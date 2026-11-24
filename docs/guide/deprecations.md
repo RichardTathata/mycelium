@@ -120,6 +120,7 @@ the notice.
 | 166 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§166](#166-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
 | 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
+| 127 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | unreleased (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§127](#127-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7086,3 +7087,37 @@ re-drained into a body the old merge wrote, is appended once more (the stored co
   `a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs`, `a_proposals_leading_indentation_is_kept`,
   `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`,
   `a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing`, `a_trailing_hard_break_counts_in_the_comparison`.
+## 127. The cancel-forward and its reply ride the control lane: a gateway's cancel opens a second connection to the provider (unreleased, B1, PR 2)
+
+**What changes.** §126 built the control lane and put no frame on it. From this release the cancel-forward
+(`sys.call-cancel.v1`, identity-and-lifecycle I4) rides it: `call_cancel`'s forward is sent by the shared path as
+before **and** as the same encoded frame on the gateway's lane to the provider (`rpc_call_ctx_control`). The provider's
+answer rides its lane back (`rpc_respond_control`) — **only** for a request that passed the receive boundary signed as
+its own sender (its envelope's `via` is the frame's `sender`); a refusal, and any other answer, goes by the shared path
+only. So a cancel no longer waits behind the gateway's own gossip in its writer, nor behind the provider's reader of
+that gossip — which under a flood of the gateway's own mints is what kept I4's bound 1 (the stop within *F* = 2 s) from
+holding (§9 O13).
+
+**What you see.**
+- **A second connection.** The first cancel to a provider opens the gateway's lane to it (TCP, and mTLS under
+  `[tls]`); the provider's first answer opens its lane back. Each is idle-evicted after `writer_idle_timeout_secs`.
+  §126's notes on `max_connections`, `max_connections_per_source` (2 per node behind one address) and conntrack now
+  apply to every fleet that cancels calls.
+- **`control_lane_sent`** rises with each cancel; **`control_late_duplicates`** at a provider counts a forward's slow
+  twin that arrived after the seen-set forgot its nonce.
+- **A cancel can overtake its call** (M6): sent while the call's request still waits behind gossip, the cancel reaches
+  the provider first. The provider holds the revocation, answers `NotRegistered` (where it would have answered
+  `Stopped`), and refuses the call `revoked` when it arrives — it never runs. If the provider's revocation windows are
+  at their cap (`NotHeld`), the late call is judged by the revocation the KV carries instead.
+- **The reader's evidence append** (§126's M4) now covers `rpc.result` too.
+
+**Mixed fleets.** A provider at an older release, or with `control_lane = false`, serves the gateway's lane like any
+connection and answers by the shared path; the receipt is the same. A gateway at an older release sends no lane copy.
+
+**Will the compiler tell me?** No — behaviour only. `GossipConfig::control_lane = false` on the gateways turns it off.
+
+- ***Check:*** after a cancel, `GET /stats` at the gateway has `control_lane_sent` ≥ 1 and `control_lanes_open` ≥ 1;
+  `control_lane_connect_failed` rising under TLS means a provider's per-source cap refuses the lane.
+- **Code:** `src/agent/call_cancel.rs` (`attempt`, `admit`, `serve`), `src/agent/rpc.rs` (`rpc_call_ctx_control`,
+  `rpc_respond_control`). Tests: `src/agent/call_cancel_lane_tests.rs`.
+
