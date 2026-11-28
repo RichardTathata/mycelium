@@ -177,7 +177,7 @@ pub enum CapabilityEvent {
 }
 
 /// Outcome of a single requirement-resolution snapshot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RequirementStatus {
     Satisfied   { providers: Vec<(NodeId, Capability)> },
     Unsatisfied { filter:    CapFilter },

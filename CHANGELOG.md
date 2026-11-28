@@ -49,6 +49,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §138.
+- **A standing watch learns of an expiry** (engineering review ER15, R10-07). Freshness is judged at read, so a
+  provider that went quiet changed nothing in the store, and `watch_capabilities`, `watch_requirement`, `watch_wiring`
+  and `watch_demand` kept it until another provider wrote. Each loop now also wakes when the next entry it reads
+  changes freshness: a quiet advertisement is `Removed` once its three-interval window passes, and an entry stamped
+  ahead comes into view when its window opens. The timer goes through the sim seam (`*/watch-expiry`), one per watch,
+  re-armed at each re-read, at least 10 ms and at most a day. A timer wake publishes only a change.
+  `RequirementStatus` gains `PartialEq`. [§TBD-ER15](docs/guide/deprecations.md).
 - **`mycelium declare` keeps track of what it declared** (engineering review ER13: R10-02, R10-05, R10-12). A skill
   template whose DELETE failed, or one written in a tick whose later PUT failed, was forgotten while the gateway kept
   serving it. A 5xx on a unit was a `rejected` that was never retried. An edit retracted the old handle before declaring

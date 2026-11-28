@@ -93,6 +93,58 @@ pub(super) fn decode_cap_entry(bytes: &[u8]) -> Option<CapEntry> {
         .or_else(|| Capability::decode(bytes).map(|cap| CapEntry { capability: cap, refresh_interval_ms: 60_000 }))
 }
 
+/// When an entry written at `written_ms` with `interval_ms` next changes freshness as `CapEntry::is_fresh` /
+/// `ReqEntry::is_fresh` read it at `now_ms`: the first millisecond past its window if it is fresh, the first of its
+/// window if it is stamped further ahead than the window, never if it is already stale (ER15, R10-07).
+pub(super) fn freshness_change_ms(written_ms: u64, interval_ms: u64, now_ms: u64) -> Option<u64> {
+    let window = 3u64.saturating_mul(interval_ms);
+    if written_ms.saturating_sub(now_ms) > window {
+        Some(written_ms - window)
+    } else if now_ms.saturating_sub(written_ms) <= window {
+        Some(written_ms.saturating_add(window).saturating_add(1))
+    } else {
+        None
+    }
+}
+
+/// The earliest wall instant at which an entry under `prefix` whose key passes `pick` changes freshness — the moment
+/// a standing watch over those keys must look again, though nothing was written (ER15, R10-07). `cap/` and `gcap/`
+/// values decode as [`CapEntry`] (legacy bare encodings included), `req/` as [`crate::capability::ReqEntry`]. One scan
+/// of the prefix, the same as the watch's own evaluation; `None` when no entry will change.
+pub(super) fn next_freshness_change_ms(
+    kv_state: &crate::store::KvState,
+    prefix:   &str,
+    pick:     impl Fn(&str) -> bool,
+    now_ms:   u64,
+) -> Option<u64> {
+    use crate::capability::{CapFilter, ReqEntry};
+    scan_prefix_kv_with_ts_unordered(kv_state, prefix)
+        .into_iter()
+        .filter(|(key, _, _)| pick(key))
+        .filter_map(|(_, bytes, hlc_ts)| {
+            let interval = if prefix.starts_with("req/") {
+                ReqEntry::decode(&bytes).map(|e| e.refresh_interval_ms)
+                    .or_else(|| CapFilter::decode(&bytes).map(|_| 60_000))?
+            } else {
+                decode_cap_entry(&bytes)?.refresh_interval_ms
+            };
+            freshness_change_ms(crate::hlc::physical_ms(hlc_ts), interval, now_ms)
+        })
+        .min()
+}
+
+/// How long a watch sleeps before looking again at `at`: never less than [`EXPIRY_WAKE_FLOOR_MS`], so a boundary read
+/// on the wrong side of a millisecond cannot spin the loop, and never more than [`EXPIRY_WAKE_CEILING_MS`], so a far
+/// stamp costs one wake a day rather than an unbounded timer.
+pub(super) fn expiry_sleep_ms(at: u64, now_ms: u64) -> u64 {
+    at.saturating_sub(now_ms).clamp(EXPIRY_WAKE_FLOOR_MS, EXPIRY_WAKE_CEILING_MS)
+}
+
+/// The shortest sleep a watch takes before re-reading for an expiry.
+pub(super) const EXPIRY_WAKE_FLOOR_MS: u64 = 10;
+/// The longest; the watch recomputes on waking.
+pub(super) const EXPIRY_WAKE_CEILING_MS: u64 = 24 * 60 * 60 * 1000;
+
 pub(super) fn parse_cap_key_or_warn(prefix: &str, key: &str) -> Option<(NodeId, Arc<str>, Arc<str>)> {
     let parsed = parse_cap_key(prefix, key);
     if parsed.is_none() {

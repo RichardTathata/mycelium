@@ -175,6 +175,8 @@ pub(crate) mod confinement;
 mod schema_handle_tests;
 #[cfg(test)]
 mod registration_tests;
+#[cfg(test)]
+mod watch_expiry_tests;
 #[cfg(feature = "a2a")]
 pub(crate) mod a2a;
 #[cfg(feature = "llm")]

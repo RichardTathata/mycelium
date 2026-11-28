@@ -1,0 +1,147 @@
+//! **A standing watch learns of an expiry** (engineering review ER15, ticket R10-07). Freshness is judged at read
+//! (`CapEntry::is_fresh`, rule `kv.expiry`), so an advertisement whose writer goes quiet changes nothing in the store:
+//! the watch loops, which woke only on a key change, kept a provider that `resolve` no longer listed until some other
+//! provider wrote. Each loop now also wakes when the next entry it reads changes freshness.
+
+use crate::capability::{CapEntry, CapFilter, Capability, CapabilityEvent, RequirementStatus, ReqEntry, WiringStatus};
+use crate::{GossipAgent, GossipConfig, NodeId};
+use std::time::Duration;
+
+async fn node() -> GossipAgent {
+    let port = crate::test_util::alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    agent.start().await.unwrap();
+    agent
+}
+
+/// Another node's advertisement of `compute/queue`, refreshed every `interval_ms`, as this node holds it — written
+/// here, so the node that "advertised" it is quiet from the start.
+fn seed(agent: &GossipAgent, peer: &NodeId, interval_ms: u64) {
+    let entry = CapEntry { capability: Capability::new("compute", "queue"), refresh_interval_ms: interval_ms };
+    assert!(agent.kv().set(format!("cap/{peer}/compute/queue"), entry.encode()));
+}
+
+fn peer(n: u16) -> NodeId {
+    NodeId::new("127.0.0.9", n).unwrap()
+}
+
+async fn until(mut f: impl FnMut() -> bool, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if f() {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The reviewer's sequence: a 200 ms advertisement (a 600 ms lifetime), four standing watches, nothing written after.
+/// By 1.1 s `resolve` is empty, and every watch has said so — one `Removed`, wiring `Unwired`, the requirement
+/// `Unsatisfied`, demand with no provider — with no other provider writing. Seen failing first: no watch heard of the
+/// expiry.
+#[tokio::test]
+async fn a_quiet_replica_publishes_provider_expiry_to_existing_watchers() {
+    let agent = node().await;
+    let filter = CapFilter::new("compute", "queue");
+    let p = peer(7001);
+    seed(&agent, &p, 200);
+    let caps = agent.capabilities();
+    let mut events = caps.watch_capabilities(filter.clone());
+    let wiring = caps.watch_wiring(filter.clone());
+    let requirement = caps.watch_requirement(filter.clone());
+    let demand = caps.watch_demand(filter.clone());
+    let first = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.expect("the initial event").unwrap();
+    assert!(matches!(&first, CapabilityEvent::Added { node_id, .. } if *node_id == p), "{first:?}");
+    assert!(matches!(&*wiring.borrow(), WiringStatus::Wired { providers } if providers.len() == 1));
+    assert!(matches!(&*requirement.borrow(), RequirementStatus::Satisfied { .. }));
+    assert_eq!(demand.borrow().providers, vec![p.clone()]);
+
+    let removed = tokio::time::timeout(Duration::from_millis(2_500), events.recv()).await;
+    assert!(caps.resolve(&filter).is_empty(), "resolve no longer lists it");
+    let removed = removed.expect("the watch heard of the expiry").unwrap();
+    assert!(matches!(&removed, CapabilityEvent::Removed { node_id, .. } if *node_id == p), "{removed:?}");
+    assert!(until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(1)).await,
+        "wiring published the expiry: {:?}", *wiring.borrow());
+    assert!(until(|| matches!(&*requirement.borrow(), RequirementStatus::Unsatisfied { .. }), Duration::from_secs(1)).await,
+        "the requirement is unsatisfied: {:?}", *requirement.borrow());
+    assert!(until(|| demand.borrow().providers.is_empty(), Duration::from_secs(1)).await,
+        "demand counts no provider: {:?}", *demand.borrow());
+    // One removal, not one per wake.
+    assert!(tokio::time::timeout(Duration::from_millis(400), events.recv()).await.is_err(), "no further event");
+    agent.shutdown().await;
+}
+
+/// A refresh moves the boundary: an advertisement re-written inside its window is not reported gone, and once it goes
+/// quiet it is. The same holds for a requirement's demanding node, which `watch_demand` reads. Seen failing first:
+/// the quiet half — no removal ever came.
+#[tokio::test]
+async fn a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires() {
+    let agent = node().await;
+    let filter = CapFilter::new("compute", "queue");
+    let p = peer(7002);
+    seed(&agent, &p, 200);
+    let demander = peer(7003);
+    let req = ReqEntry { filter: filter.clone(), refresh_interval_ms: 200 };
+    assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
+    let caps = agent.capabilities();
+    let mut events = caps.watch_capabilities(filter.clone());
+    let demand = caps.watch_demand(filter.clone());
+    assert!(matches!(events.recv().await, Some(CapabilityEvent::Added { .. })));
+    assert_eq!(demand.borrow().demanding_nodes, vec![demander.clone()]);
+    // Refresh every 150 ms for 1.2 s — twice the lifetime: nothing is removed.
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        seed(&agent, &p, 200);
+        assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
+    }
+    match events.try_recv() {
+        Err(_) => {}
+        Ok(CapabilityEvent::Added { .. }) => {} // a refresh of an unchanged value is not re-reported, but tolerate it
+        Ok(other) => panic!("a refreshed advertisement was reported gone: {other:?}"),
+    }
+    assert_eq!(demand.borrow().demanding_nodes, vec![demander.clone()], "a refreshed requirement still demands");
+    // Quiet now.
+    let removed = tokio::time::timeout(Duration::from_millis(2_500), async {
+        loop {
+            match events.recv().await {
+                Some(CapabilityEvent::Removed { node_id, .. }) => return node_id,
+                Some(_) => continue,
+                None => panic!("the watch ended"),
+            }
+        }
+    })
+    .await
+    .expect("a quiet advertisement expires at the watch");
+    assert_eq!(removed, p);
+    assert!(until(|| demand.borrow().demanding_nodes.is_empty(), Duration::from_secs(1)).await,
+        "a quiet requirement leaves demand: {:?}", *demand.borrow());
+    agent.shutdown().await;
+}
+
+/// The boundary the wake is set to agrees with `is_fresh` at every edge: fresh up to and including the window's
+/// last millisecond, stale the next; an entry stamped ahead comes into view on its window's first millisecond; an
+/// entry already stale never changes. A pin of the helper, not a fail-first test.
+#[test]
+fn the_freshness_boundary_agrees_with_is_fresh() {
+    use super::capability_ops::{expiry_sleep_ms, freshness_change_ms};
+    let entry = CapEntry { capability: Capability::new("a", "b"), refresh_interval_ms: 100 };
+    let stamp = |ms: u64| crate::hlc::pack(ms, 0);
+    let written = 1_000_000u64;
+    for now in [written, written + 150, written + 300] {
+        let at = freshness_change_ms(written, 100, now).expect("fresh: it will go stale");
+        assert_eq!(at, written + 301);
+        assert!(entry.is_fresh(stamp(written), at - 1) && !entry.is_fresh(stamp(written), at));
+    }
+    assert_eq!(freshness_change_ms(written, 100, written + 301), None, "stale stays stale");
+    let ahead = written + 1_000;
+    let at = freshness_change_ms(ahead, 100, written).expect("ahead: it will come into view");
+    assert!(!entry.is_fresh(stamp(ahead), at - 1) && entry.is_fresh(stamp(ahead), at));
+    assert_eq!(freshness_change_ms(u64::MAX, u64::MAX, 0).map(|_| ()), Some(()), "no overflow");
+    assert_eq!(expiry_sleep_ms(written, written + 5), 10, "floored");
+    assert_eq!(expiry_sleep_ms(u64::MAX, 0), 24 * 60 * 60 * 1000, "capped");
+}

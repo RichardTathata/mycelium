@@ -94,6 +94,7 @@ the notice.
 | 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
 | TBD-ER14 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§TBD-ER14](#tbd-er14-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
 | TBD-ER13 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **No** — behaviour, and two additive fields within `mycelium.declare/1` ([§TBD-ER13](#tbd-er13-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
+| TBD-ER15 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§TBD-ER15](#tbd-er15-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6381,3 +6382,26 @@ not write, since another writer may own the name.
   `a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
   `retract_deletes_the_skill_templates_too`,
   `the_placeholder_warning_reads_the_template_as_the_renderer_does`.
+
+## TBD-ER15. A standing watch learns of an expiry (unreleased, engineering review ER15)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** An advertisement expires at the reader (`CapEntry::is_fresh`, rule `kv.expiry`): nothing is written when
+its writer goes quiet. The four watch loops woke only on a key change under their prefixes. A provider that stopped
+refreshing stayed in `watch_capabilities`' view, `watch_wiring`'s `Wired`, `watch_requirement`'s `Satisfied` and
+`watch_demand`'s providers. `resolve` had dropped it. The watches caught up only when another provider of the name
+wrote (R10-07).
+
+**After.** Each loop also wakes at the next instant an entry it reads changes freshness. That is a fresh entry's first
+millisecond past its window, or an entry stamped ahead of the window's first millisecond inside it. It then re-reads
+as it does on a change. A quiet provider is `Removed` once, and the statuses follow. A refresh moves the boundary, so
+nothing is reported for a provider that keeps refreshing. The wake goes through `mycelium_core::sim_seam::sleep_ms`
+(streams `capabilities/`, `requirement/`, `wiring/` and `demand/watch-expiry`). It is recomputed after every re-read,
+is at least 10 ms and at most a day, and costs one scan of the prefix the loop already reads. A timer wake publishes
+only a change; a key change publishes as before.
+
+- ***Check:*** advertise with a 1 s interval from one node, watch from another, and stop the first ungracefully.
+  About 3 s later the watch reports the provider removed, with nothing else written.
+- **Code:** `src/agent/capability_handle.rs` (the four `watch_*`), `src/agent/capability_ops.rs`
+  (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`). Tests: `src/agent/watch_expiry_tests.rs`.
