@@ -72,9 +72,12 @@ fn get_attrs(p: &[u8], off: &mut usize) -> Option<BTreeMap<String, String>> {
     }
     Some(m)
 }
+/// One entry per constraint (ER29: a key may carry several). An older primary decodes a repeated key with its old
+/// "the later replaces the earlier" rule: it still reads `eq` + `present` right (the encoder never sends both), and
+/// reads two different equalities on one key as the last — a mixed-version limit, stated in the deprecations entry.
 fn put_predicate(buf: &mut Vec<u8>, pred: &Predicate) {
-    buf.extend_from_slice(&(pred.attrs.len() as u16).to_le_bytes());
-    for (k, m) in &pred.attrs {
+    buf.extend_from_slice(&(pred.len() as u16).to_le_bytes());
+    for (k, m) in pred.constraints() {
         put_str(buf, k);
         match m {
             AttrMatch::Present => buf.push(0),
@@ -503,6 +506,15 @@ impl Blackboard {
             _ => {}
         }
     }
+}
+
+/// A predicate through the wire encoder and decoder, for the tests that pin what crosses (ER29).
+#[cfg(test)]
+pub(crate) fn predicate_round_trip(pred: &Predicate) -> Option<Predicate> {
+    let mut buf = Vec::new();
+    put_predicate(&mut buf, pred);
+    let mut off = 0;
+    get_predicate(&buf, &mut off).filter(|_| off == buf.len())
 }
 
 #[cfg(test)]

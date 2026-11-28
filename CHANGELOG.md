@@ -197,6 +197,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A blackboard predicate's constraints on one key all hold** (engineering review ER29, R11-02). `eq(k, v)` and
+  `present(k)` inserted into a one-constraint-per-key map, so the later replaced the earlier:
+  `eq("feeder", "9").present("feeder")` matched any fact with a feeder, and two different equalities on one key matched
+  the second. Now `eq` and `present` on one key keep the equality, in either order, and two different equalities match
+  nothing; the HTTP routes' `eq` map plus `present` list build the same predicate. *Check:* `POST /gateway/bb/read` with
+  `{"eq": {"feeder": "9"}, "present": ["feeder"]}` returns no fact whose feeder is 4.
 - **The agent's own records reach the WAL** (engineering review ER11; R7-03's siblings, R12-03, R8-04, ER10-F1). The
   agent state machine's state, task counters and policy, the gateway's `overlay/log/append`, `overlay/log/compact` and
   `overlay/consistent/set` writes, and what a registration's withdrawal leaves at its key (a successor's value or the

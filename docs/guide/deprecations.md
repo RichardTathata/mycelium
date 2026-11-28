@@ -108,6 +108,7 @@ the notice.
 | 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
 | TBD-ER17 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§TBD-ER17](#tbd-er17)) |
 | TBD-ER11 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§TBD-ER11](#tbd-er11)) |
+| TBD-ER29a | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§TBD-ER29a](#tbd-er29a)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6738,3 +6739,20 @@ now written as `"Invoking:search"` and so on, and `AgentPolicy`'s `Deserialize` 
   `state_machine::tests::the_state_machines_records_survive_an_abrupt_exit`,
   `state_machine::tests::a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back`,
   `mcp::tests::a_tools_withdrawals_reach_the_wal`, `http::log_read_tests::the_log_doors_writes_survive_an_abrupt_exit`.
+
+## TBD-ER29a. A blackboard predicate's constraints on one key all hold (unreleased, engineering review ER29, R11-02)
+
+**What changes.** `Predicate::eq` and `Predicate::present` on one key are conjunctive, like constraints on different
+keys: `eq` with `present` keeps the equality, in either order; the same `eq` twice is one; two different `eq`s match
+nothing. `Predicate::len` counts constraints after that normalisation. Before, the later call replaced the earlier.
+
+**Mixed fleets.** The RPC carries one entry per constraint (the count was one per key, and it still is for every
+predicate that names each key once). An older primary decodes a repeated key with the old rule: `eq` + `present`
+cannot reach it (the encoder sends the equality alone), but two different equalities on one key are read as the last.
+Upgrade primaries before or with clients.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `Predicate::new().eq("k", "a").eq("k", "b").matches(..)` is `false` for every fact.
+- **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
+  `store::tests::constraints_on_one_key_must_all_hold`.

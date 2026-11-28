@@ -85,9 +85,14 @@ pub enum AttrMatch {
 
 /// A conjunctive predicate over fact attributes: **all** constraints must hold for a fact to match.
 /// An empty predicate matches every fact.
+///
+/// **Constraints on one key are conjunctive too** (engineering review ER29, R11-02): `eq(k, v)` and `present(k)` keep
+/// the equality, in either order (presence is implied by it); two different equalities on one key match nothing. Before,
+/// the later call replaced the earlier. A key holds its constraints normalised — at most one `Present`, and only when it
+/// has no equality; equalities once each — so two predicates that say the same thing compare equal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Predicate {
-    attrs: BTreeMap<String, AttrMatch>,
+    attrs: BTreeMap<String, Vec<AttrMatch>>,
 }
 
 impl Predicate {
@@ -96,29 +101,51 @@ impl Predicate {
         Self { attrs: BTreeMap::new() }
     }
 
-    /// Require attribute `key` to equal `value`.
-    pub fn eq(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.attrs.insert(key.into(), AttrMatch::Equals(value.into()));
+    /// Require attribute `key` to equal `value` — in addition to whatever `key` already requires.
+    pub fn eq(self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.with(key.into(), AttrMatch::Equals(value.into()))
+    }
+
+    /// Require attribute `key` to be present (any value) — implied by an equality on it, so it adds nothing there.
+    pub fn present(self, key: impl Into<String>) -> Self {
+        self.with(key.into(), AttrMatch::Present)
+    }
+
+    /// Add one constraint on `key`, normalised (see the type's doc).
+    fn with(mut self, key: String, m: AttrMatch) -> Self {
+        let held = self.attrs.entry(key).or_default();
+        match m {
+            AttrMatch::Present => {
+                if held.is_empty() {
+                    held.push(AttrMatch::Present);
+                }
+            }
+            AttrMatch::Equals(v) => {
+                held.retain(|h| *h != AttrMatch::Present);
+                if !held.iter().any(|h| *h == AttrMatch::Equals(v.clone())) {
+                    held.push(AttrMatch::Equals(v));
+                }
+            }
+        }
         self
     }
 
-    /// Require attribute `key` to be present (any value).
-    pub fn present(mut self, key: impl Into<String>) -> Self {
-        self.attrs.insert(key.into(), AttrMatch::Present);
-        self
+    /// Every `(key, constraint)` pair, in key order — what the wire carries.
+    pub(crate) fn constraints(&self) -> impl Iterator<Item = (&str, &AttrMatch)> {
+        self.attrs.iter().flat_map(|(k, ms)| ms.iter().map(move |m| (k.as_str(), m)))
     }
 
     /// True iff every constraint holds against `attributes`.
     pub fn matches(&self, attributes: &BTreeMap<String, String>) -> bool {
-        self.attrs.iter().all(|(k, m)| match m {
+        self.constraints().all(|(k, m)| match m {
             AttrMatch::Present => attributes.contains_key(k),
             AttrMatch::Equals(v) => attributes.get(k).is_some_and(|got| got == v),
         })
     }
 
-    /// Number of constraints (0 = match-all).
+    /// Number of constraints (0 = match-all), after normalisation: `eq("k", "v").present("k")` is one.
     pub fn len(&self) -> usize {
-        self.attrs.len()
+        self.constraints().count()
     }
 
     /// Whether this is the match-all predicate.
