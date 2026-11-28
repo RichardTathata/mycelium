@@ -6400,7 +6400,8 @@ as it does on a change. A quiet provider is `Removed` once, and the statuses fol
 nothing is reported for a provider that keeps refreshing. The wake goes through `mycelium_core::sim_seam::sleep_ms`
 (streams `capabilities/`, `requirement/`, `wiring/` and `demand/watch-expiry`). It is recomputed after every re-read,
 is at least 10 ms and at most a day, and costs one scan of the prefix the loop already reads. A timer wake publishes
-only a change; a key change publishes as before. A requirement's opacity (`declare_requirement`'s watcher, stream
+only a change; a key change publishes as before. Where a loop also drops an entry older than the filter's `max_age`
+(`watch_requirement`, a requirement's opacity), it wakes at that boundary too (review round 1). A requirement's opacity (`declare_requirement`'s watcher, stream
 `requirement/opacity-expiry`) and an emergent group's `requires` opacity (`group/requires-expiry`) wake the same way:
 a need whose last provider goes quiet is opaque once the window passes, where it stayed unwritten until another
 write.

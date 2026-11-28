@@ -217,7 +217,7 @@ impl CapabilitiesHandle {
                 }
             }
             let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), now_ms())
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), None, now_ms())
             };
             let mut wake_at = next_change(&kv_state);
             loop {
@@ -345,8 +345,10 @@ impl CapabilitiesHandle {
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
             // Also woken when the next advertisement it reads changes freshness (ER15, R10-07).
+            // The filter's `max_age` counts as well: `resolve_filter_against_kv` drops an entry past it (review round 1).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), now_ms())
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
             };
             let mut wake_at = next_change(&kv_state);
             loop {
@@ -518,8 +520,8 @@ impl CapabilitiesHandle {
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);
@@ -604,9 +606,9 @@ impl CapabilitiesHandle {
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
-                    next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), now),
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), now),
+                    next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);

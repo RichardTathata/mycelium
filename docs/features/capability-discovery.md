@@ -60,7 +60,9 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   nothing changes: `cap-group/{group}` is not node-scoped, so two nodes defining one group still withdraw each other.
 - **A standing watch hears of an expiry** (ER15): `watch_capabilities`, `watch_requirement`, `watch_wiring` and
   `watch_demand` re-read on a key change and when the next entry they read changes freshness, so a provider that goes
-  quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. One timer per
+  quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. Where the loop
+  also drops an entry past the filter's `max_age` (`watch_requirement`, a requirement's opacity), that boundary wakes
+  it too (`a_requirement_watch_follows_its_filters_max_age`). One timer per
   watch, through the sim seam, at least 10 ms apart (`watch_expiry_tests`, in
   [`src/agent/watch_expiry_tests.rs`](../../src/agent/watch_expiry_tests.rs)). A requirement's opacity
   (`declare_requirement`'s watcher) and an emergent group's `requires` opacity wake the same way, so a need whose last

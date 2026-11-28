@@ -107,14 +107,23 @@ pub(super) fn freshness_change_ms(written_ms: u64, interval_ms: u64, now_ms: u64
     }
 }
 
+/// When an entry written at `written_ms` next crosses a filter's `max_age` as [`is_stale`] reads it at `now_ms`: the
+/// first millisecond past it, or never once it is past (a stamp ahead of `now_ms` is not stale, and crosses later).
+pub(super) fn max_age_change_ms(written_ms: u64, max_age_ms: u64, now_ms: u64) -> Option<u64> {
+    (now_ms.saturating_sub(written_ms) <= max_age_ms).then(|| written_ms.saturating_add(max_age_ms).saturating_add(1))
+}
+
 /// The earliest wall instant at which an entry under `prefix` whose key passes `pick` changes freshness — the moment
 /// a standing watch over those keys must look again, though nothing was written (ER15, R10-07). `cap/` and `gcap/`
-/// values decode as [`CapEntry`] (legacy bare encodings included), `req/` as [`crate::capability::ReqEntry`]. One scan
-/// of the prefix, the same as the watch's own evaluation; `None` when no entry will change.
+/// values decode as [`CapEntry`] (legacy bare encodings included), `req/` as [`crate::capability::ReqEntry`]. When the
+/// reader also drops an entry older than a filter's `max_age` ([`resolve_filter_at`]), pass it: that boundary counts
+/// too (ER15, review round 1). One scan of the prefix, the same as the watch's own evaluation; `None` when no entry
+/// will change.
 pub(super) fn next_freshness_change_ms(
     kv_state: &crate::store::KvState,
     prefix:   &str,
     pick:     impl Fn(&str) -> bool,
+    max_age:  Option<Duration>,
     now_ms:   u64,
 ) -> Option<u64> {
     use crate::capability::{CapFilter, ReqEntry};
@@ -128,7 +137,10 @@ pub(super) fn next_freshness_change_ms(
             } else {
                 decode_cap_entry(&bytes)?.refresh_interval_ms
             };
-            freshness_change_ms(crate::hlc::physical_ms(hlc_ts), interval, now_ms)
+            let written = crate::hlc::physical_ms(hlc_ts);
+            let window = freshness_change_ms(written, interval, now_ms);
+            let aged = max_age.and_then(|ma| max_age_change_ms(written, ma.as_millis() as u64, now_ms));
+            window.into_iter().chain(aged).min()
         })
         .min()
 }
@@ -514,10 +526,14 @@ pub(super) async fn run_consolidated_opacity_watcher(
     // Satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` advertisement of a
     // tracked name changes freshness — a requirement whose last provider goes quiet turns opaque once its window
     // passes, with nothing written (ER15's sibling).
+    // Each tracked filter's own `max_age` counts (review round 1), so one scan per tracked name — the cost the
+    // satisfaction pass already pays.
     let next_change = |local: &[LocalEntry]| {
-        let needles: Vec<String> = local.iter().map(|l| format!("/{}/{}", l.filter.namespace, l.filter.name)).collect();
-        if needles.is_empty() { return None; }
-        next_freshness_change_ms(&ctx.kv_state, "cap/", |k| needles.iter().any(|n| k.ends_with(n.as_str())), now_ms())
+        let now = now_ms();
+        local.iter().filter_map(|l| {
+            let needle = format!("/{}/{}", l.filter.namespace, l.filter.name);
+            next_freshness_change_ms(&ctx.kv_state, "cap/", |k| k.ends_with(needle.as_str()), l.filter.max_age, now)
+        }).min()
     };
     let mut wake_at = next_change(&local);
     loop {

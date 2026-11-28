@@ -187,3 +187,61 @@ async fn a_groups_requirement_opacity_follows_its_providers_expiry() {
         "the provider expired and the member went opaque");
     agent.shutdown().await;
 }
+
+// ── ER15 review round 1: `max_age` and the boundary grid (the reviewer's probes) ──────────────────────────
+
+/// `watch_requirement` resolves through `resolve_filter_against_kv`, which also drops an entry older than the
+/// filter's `max_age`, so the wake comes at that boundary too. Seen failing first: the wake came only from the 3×
+/// window, 30 s away, and the watch stayed `Satisfied`.
+#[tokio::test]
+async fn a_requirement_watch_follows_its_filters_max_age() {
+    let agent = node().await;
+    seed(&agent, &peer(7101), 10_000); // a 30 s window
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_millis(300));
+    let caps = agent.capabilities();
+    let req = caps.watch_requirement(filter.clone());
+    assert!(matches!(&*req.borrow(), RequirementStatus::Satisfied { .. }), "{:?}", *req.borrow());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(caps.resolve(&filter).is_empty(), "resolve drops it past max_age");
+    assert!(until(|| matches!(&*req.borrow(), RequirementStatus::Unsatisfied { .. }), Duration::from_secs(3)).await,
+        "the standing watch heard of the max_age expiry: {:?}", *req.borrow());
+    agent.shutdown().await;
+}
+
+/// The same for a requirement's opacity (`declare_requirement`). Seen failing first: never went opaque.
+#[tokio::test]
+async fn a_requirements_opacity_follows_its_filters_max_age() {
+    let agent = node().await;
+    seed(&agent, &peer(7102), 10_000);
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_millis(300));
+    let _req = agent.capabilities().declare_requirement(filter, Duration::from_secs(30));
+    let key = format!("sys/load/{}/req/compute/queue", agent.node_id());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(agent.kv().get(&key).is_none(), "met at declaration");
+    assert!(until(|| agent.kv().get(&key).is_some(), Duration::from_secs(3)).await,
+        "past max_age the requirement went opaque");
+    agent.shutdown().await;
+}
+
+/// The helper against `is_fresh`, exhaustively over a small grid, future stamps included (a pin; passes on ER15).
+#[test]
+fn the_freshness_boundary_agrees_with_is_fresh_on_a_grid() {
+    use super::capability_ops::freshness_change_ms;
+    let stamp = |ms: u64| crate::hlc::pack(ms, 0);
+    for interval in [0u64, 1, 2, 5] {
+        let entry = CapEntry { capability: Capability::new("a", "b"), refresh_interval_ms: interval };
+        for written in 0u64..60 {
+            for now in 0u64..60 {
+                let fresh = entry.is_fresh(stamp(written), now);
+                match freshness_change_ms(written, interval, now) {
+                    None => for later in now..200 { assert!(!entry.is_fresh(stamp(written), later) || later < now, "w{written} n{now} i{interval} turned fresh at {later}"); },
+                    Some(at) => {
+                        assert!(at > now, "boundary not in the future: w{written} n{now} i{interval} at {at}");
+                        for t in now..at { assert_eq!(entry.is_fresh(stamp(written), t), fresh, "changed early at {t}"); }
+                        assert_ne!(entry.is_fresh(stamp(written), at), fresh, "no change at {at}: w{written} n{now} i{interval}");
+                    }
+                }
+            }
+        }
+    }
+}

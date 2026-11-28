@@ -475,8 +475,8 @@ async fn run_group_membership_task(
         let ends: Vec<String> = requires.iter().map(|f| format!("/{}/{}", f.namespace, f.name)).collect();
         let contains: Vec<String> = requires.iter().map(|f| format!("/{}/{}/", f.namespace, f.name)).collect();
         [
-            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "cap/", |k| ends.iter().any(|n| k.ends_with(n.as_str())), now),
-            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), now),
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "cap/", |k| ends.iter().any(|n| k.ends_with(n.as_str())), None, now),
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), None, now),
         ].into_iter().flatten().min()
     };
     let mut wake_at = next_change();
