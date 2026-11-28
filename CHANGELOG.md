@@ -23,7 +23,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   by `get_schema`. `mycelium-wiki`: the claim that a reader never sees a half-applied multi-section edit is corrected
   (decision D6) — on `FsStore` a page read returns each section at its newest version and is not a snapshot across
   sections; a revision-consistent read is *not built*. An identical `write_page` no longer publishes new versions on
-  `FsStore`. Upgrade note: `deprecations.md` §TBD-ER30.
+  `FsStore`. Upgrade note: `deprecations.md` §140.
 - **The Python adapters: pending writes in LangGraph's order, a cursor that does not skip, a Strands writer's
   retry, a read that claims nothing** (engineering review ER28: R5-01, R5-02, R21 Strands read, R21 checkpoint
   cursor). `langgraph-checkpoint-mycelium` returned `pending_writes` sorted by `(task_id, idx)` and never read the
@@ -34,7 +34,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   claim fenced its own writer; the token is now kept until the write lands, and a recognised retry (of a version or a message) writes only the
   pending copy its claim names, so it never buries what another writer wrote after serving that copy. A read of an id no session had used
   established its generation by consensus, a permanent claim that refused a later `create_session`; reads now
-  only look the generation up. Upgrade note: `deprecations.md` §TBD-ER28.
+  only look the generation up. Upgrade note: `deprecations.md` §139.
 - **Every TypeScript request has a deadline, and a stream honours a signal aborted before it starts** (engineering
   review ER27: R8-03, R8-05, R22 Eve void result, R22 Eve partial unit; `mycelium-ts`). `shardFor` and every
   `Blackboard`, `TupleSpace` and `Wiki` request were sent with no `AbortSignal`, so a stalled gateway held the caller
@@ -48,7 +48,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nothing answered a text block with no `text`; it answers `""`, and one returning a BigInt (which `JSON.stringify`
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
-  `deprecations.md` §TBD-ER27.
+  `deprecations.md` §138.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)
