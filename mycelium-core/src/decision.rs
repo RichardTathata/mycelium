@@ -669,8 +669,31 @@ pub fn canonical(r: &DecisionRecord) -> String {
 /// seams cover (local state, configuration, a supplied value). A gossiped or sampled input arrives
 /// from outside the recording's seams, so a difference there is **unattributable** — the trace cannot
 /// say whether the decision or its world changed.
+///
+/// A record whose decision point dropped inputs (`completeness.inputs_dropped > 0`) cannot show that every input it
+/// read was seam-covered, so it is not attributable either; when the inputs it does show are, it is
+/// [`indeterminate`] rather than unattributable (ER32, R22 omitted provenance: it was called attributable on the inputs
+/// still present).
 pub fn attributable(r: &DecisionRecord) -> bool {
+    shown_inputs_seam_covered(r) && r.completeness.inputs_dropped == 0
+}
+
+/// Every input the record shows is one the seams cover.
+fn shown_inputs_seam_covered(r: &DecisionRecord) -> bool {
     r.inputs.iter().all(|i| !matches!(i.provenance, Provenance::Gossiped | Provenance::Sampled))
+}
+
+/// A record the reader cannot classify: every input it shows is seam-covered, and some it read were dropped, so it
+/// cannot say whether one of them was gossiped or sampled (ER32). A divergence on it is neither the decision's nor
+/// the world's, as far as the trace can tell.
+pub fn indeterminate(r: &DecisionRecord) -> bool {
+    shown_inputs_seam_covered(r) && r.completeness.inputs_dropped > 0
+}
+
+/// The canonical tuple's fields, compared as fields — [`canonical`] is the display, and joining the fields into one
+/// string let `("x | y", "z")` equal `("x", "y | z")` (ER32, R22 field equality).
+fn canonical_fields(r: &DecisionRecord) -> (&str, u32, &str, Option<&str>, OutcomeKind, &str) {
+    (r.rule.as_str(), r.rule_revision, r.trigger.as_str(), r.target.as_deref(), r.outcome, r.reason.as_str())
 }
 
 /// One position where two traces differ.
@@ -683,6 +706,9 @@ pub struct Divergence {
     pub right: Option<String>,
     /// `true` when both records read only seam-covered inputs, so the difference is the decision's.
     pub attributable: bool,
+    /// `true` when neither record read a gossiped or sampled input it shows, and one of them dropped inputs, so the
+    /// reader cannot say whose difference it is ([`indeterminate`]; ER32). `attributable` is `false` for it.
+    pub indeterminate: bool,
 }
 
 /// The result of comparing two traces position by position on their canonical tuples.
@@ -693,13 +719,16 @@ pub struct Comparison {
     /// Divergences whose records read inputs outside the seams — reported, never counted as a
     /// reproduction failure.
     pub unattributable: usize,
+    /// Divergences that are [`indeterminate`] — reported, and **counted** as a reproduction failure: a divergence the
+    /// reader cannot classify is not passed as reproduced (ER32).
+    pub indeterminate: usize,
 }
 
 impl Comparison {
     /// The traces agree on every attributable decision (an unattributable divergence is stated, not
-    /// counted).
+    /// counted; an indeterminate one is counted — it fails closed).
     pub fn reproduces(&self) -> bool {
-        self.divergences.iter().all(|d| !d.attributable)
+        self.divergences.iter().all(|d| !d.attributable && !d.indeterminate)
     }
 }
 
@@ -710,11 +739,16 @@ pub fn compare(left: &[DecisionRecord], right: &[DecisionRecord]) -> Comparison 
     let mut c = Comparison { compared: n, ..Default::default() };
     for i in 0..n {
         let (l, r) = (left.get(i), right.get(i));
-        let (lc, rc) = (l.map(canonical), r.map(canonical));
-        if lc != rc {
-            let attributable = l.is_none_or(attributable) && r.is_none_or(attributable);
-            if !attributable { c.unattributable += 1; }
-            c.divergences.push(Divergence { index: i, left: lc, right: rc, attributable });
+        if l.map(canonical_fields) != r.map(canonical_fields) {
+            let covered = |x: Option<&DecisionRecord>| x.is_none_or(shown_inputs_seam_covered);
+            let dropped = |x: Option<&DecisionRecord>| x.is_some_and(|x| x.completeness.inputs_dropped > 0);
+            let (attributable, indeterminate) = match (covered(l) && covered(r), dropped(l) || dropped(r)) {
+                (true, false) => (true, false),
+                (true, true) => (false, true),
+                (false, _) => (false, false),
+            };
+            if indeterminate { c.indeterminate += 1 } else if !attributable { c.unattributable += 1 }
+            c.divergences.push(Divergence { index: i, left: l.map(canonical), right: r.map(canonical), attributable, indeterminate });
         }
     }
     c
@@ -739,6 +773,8 @@ struct Step<'a> {
     record: &'a serde_json::Value,
     /// Read gossiped or sampled inputs: unattributable under replay.
     unattributable: bool,
+    /// Shows only seam-covered inputs and dropped some: the reader cannot classify it (ER32).
+    indeterminate: bool,
     /// The record says its inputs were truncated.
     truncated: bool,
 }
@@ -786,7 +822,8 @@ fn explained<'a>(records: &'a [serde_json::Value], unparsed: usize, catalogue_js
             inputs.iter().any(|i| matches!(i.get("provenance").and_then(|p| p.as_str()), Some("gossiped" | "sampled")))
         });
         let truncated = r.pointer("/completeness/inputs_truncated").and_then(|x| x.as_bool()).unwrap_or(false);
-        e.by_target.entry(t).or_default().push(Step { record: r, unattributable, truncated });
+        let indeterminate = !unattributable && inputs_dropped(r) > 0;
+        e.by_target.entry(t).or_default().push(Step { record: r, unattributable, indeterminate, truncated });
     }
     e
 }
@@ -800,6 +837,9 @@ impl Explained<'_> {
     }
     fn truncated(&self) -> usize {
         self.by_target.values().flatten().filter(|s| s.truncated).count()
+    }
+    fn indeterminate(&self) -> usize {
+        self.by_target.values().flatten().filter(|s| s.indeterminate).count()
     }
 }
 
@@ -894,6 +934,8 @@ pub fn explain_json(jsonl: &str, catalogue_json: Option<&str>, target: Option<&s
                         "effect": field(r, "effect"),
                         "reads": reads,
                         "unattributable": s.unattributable,
+                        // ER32: additive — dropped inputs, the rest seam-covered: neither attributable nor not.
+                        "indeterminate": s.indeterminate,
                         "inputs_truncated": s.truncated,
                         "inputs_dropped": inputs_dropped(r),
                     })
@@ -911,6 +953,7 @@ pub fn explain_json(jsonl: &str, catalogue_json: Option<&str>, target: Option<&s
             "records": e.shown(),
             "targets": e.order.len(),
             "unattributable": e.unattributable(),
+            "indeterminate": e.indeterminate(),
             "inputs_truncated": e.truncated(),
             "inputs_dropped": e.by_target.values().flatten().map(|s| inputs_dropped(s.record)).sum::<u64>(),
             "unparsed": e.unparsed,
@@ -1067,6 +1110,46 @@ mod tests {
         assert_eq!(cmp.divergences[0].right, None);
     }
 
+    /// ER32 (R22 field equality): the comparison is on the tuple's fields, not on a joined string — a trigger that
+    /// contains the separator must not let `("x | y", "z")` equal `("x", "y | z")`. Before the fix both rendered
+    /// `… | x | y | z | …` and compared equal.
+    #[test]
+    fn the_comparison_keeps_the_tuples_field_boundaries() {
+        let left = DecisionRecord::new("r", 1, "x | y", OutcomeKind::Refusal, "because").target("z");
+        let right = DecisionRecord::new("r", 1, "x", OutcomeKind::Refusal, "because").target("y | z");
+        let cmp = compare(&[left], &[right]);
+        assert_eq!(cmp.divergences.len(), 1, "distinct trigger and target fields must not compare equal: {cmp:?}");
+        assert!(!cmp.reproduces());
+    }
+
+    /// ER32 (R22 omitted provenance): a record whose decision point dropped inputs (`inputs_dropped`) cannot say
+    /// what the dropped ones were, so a divergence on it is **indeterminate** — neither attributable (the inputs
+    /// shown are all seam-covered) nor unattributable. Before the fix it was called attributable on the inputs still
+    /// present. It is a field beside `attributable`, which stays `false` for it, and `reproduces` fails closed on
+    /// it: a divergence the reader cannot classify is not passed as reproduced. `explain --format json` says it per
+    /// step and in its counts, additively.
+    #[test]
+    fn a_divergence_on_a_record_with_dropped_inputs_is_indeterminate() {
+        let a = rec("declined");
+        let seen = InputSnapshot::new("load/", "fill=0.2", Provenance::Local);
+        let d = rec("elected").input(seen.clone()).inputs_dropped(2);
+        assert!(!attributable(&d), "with inputs dropped the record cannot show it read only seam-covered inputs");
+        let cmp = compare(std::slice::from_ref(&a), std::slice::from_ref(&d));
+        let j = serde_json::to_value(&cmp).unwrap();
+        assert_eq!((&j["divergences"][0]["attributable"], &j["divergences"][0]["indeterminate"]), (&serde_json::json!(false), &serde_json::json!(true)), "{j}");
+        assert_eq!((&j["unattributable"], &j["indeterminate"]), (&serde_json::json!(0), &serde_json::json!(1)), "{j}");
+        assert!(!cmp.reproduces(), "an indeterminate divergence fails closed");
+        // Control: the same divergence with nothing dropped is attributable.
+        let j = serde_json::to_value(compare(&[a], &[rec("elected").input(seen)])).unwrap();
+        assert_eq!((&j["divergences"][0]["attributable"], &j["divergences"][0]["indeterminate"]), (&serde_json::json!(true), &serde_json::json!(false)), "{j}");
+        // explain's JSON: an additive per-step field and count; `unattributable` keeps its meaning.
+        let line = rec("elected").inputs_dropped(1).to_string_line();
+        let v = explain_json(&format!("{line}\n"), None, None);
+        let step = &v["targets"][0]["steps"][0];
+        assert_eq!((&step["unattributable"], &step["indeterminate"]), (&serde_json::json!(false), &serde_json::json!(true)), "{v}");
+        assert_eq!(v["counts"]["indeterminate"], 1, "{v}");
+    }
+
     /// X4: the causal fields ride in the record's line when set and are absent otherwise, and the comparison
     /// ignores them — two recordings of one run must not diverge on an id alone.
     #[test]
@@ -1146,7 +1229,8 @@ mod tests {
         assert_eq!(doc["rules"].as_array().unwrap().len(), 3);
         assert_eq!(doc["rules"][0], serde_json::json!({ "id": "prov.demand_response", "summary": null }));
         assert_eq!(doc["rules"][1], serde_json::json!({ "id": "prov.eligible", "summary": "Can host it." }));
-        assert_eq!(doc["counts"], serde_json::json!({ "records": 3, "targets": 2, "unattributable": 1, "inputs_truncated": 0, "inputs_dropped": 0, "unparsed": 1 }));
+        // `indeterminate` is ER32's additive count; the other keys are as they were.
+        assert_eq!(doc["counts"], serde_json::json!({ "records": 3, "targets": 2, "unattributable": 1, "indeterminate": 0, "inputs_truncated": 0, "inputs_dropped": 0, "unparsed": 1 }));
         assert_eq!(first["inputs_dropped"], 0);
         let dropped = r#"{"rule":"r","target":"t","completeness":{"inputs_dropped":4}}"#;
         let d = explain_json(dropped, None, None);

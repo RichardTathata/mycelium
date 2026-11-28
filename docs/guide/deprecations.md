@@ -110,6 +110,7 @@ the notice.
 | TBD-ER11 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§TBD-ER11](#tbd-er11)) |
 | TBD-ER29a | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§TBD-ER29a](#tbd-er29a)) |
 | TBD-ER29b | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§TBD-ER29b](#tbd-er29b)) |
+| TBD-ER32 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§TBD-ER32](#tbd-er32)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6777,3 +6778,26 @@ asks.
 - **Code:** `src/consensus.rs` (`AlreadyDecided`, `live_decision_refusal`). Tests:
   `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
   `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).
+
+## TBD-ER32. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (unreleased, engineering review ER32)
+
+**What changes.**
+- `mycelium explain --correlation` reconstructs a record into the chain only when its `operation_id` **and**
+  `attempt_id` are a captured record's (a record naming no attempt joins only a captured one naming none). The others
+  are counted: a text line, and `counts.other_attempt` in the JSON (a new key; existing keys unchanged).
+- `Record::index` — the `index` field of each record in the JSON — is the record's position in its file from 0: a
+  trace's line (blank lines counted), a journal's frame. It was the count of records accepted before it.
+- `decision::compare` compares the canonical tuple's fields, not the joined string `canonical` prints.
+- `decision::attributable` is `false` for a record with `completeness.inputs_dropped > 0`; the new
+  `decision::indeterminate` is `true` for such a record whose shown inputs are all seam-covered. `Divergence` gains
+  `indeterminate`, `Comparison` gains `indeterminate` (a count), and `Comparison::reproduces` is `false` while any
+  divergence is indeterminate. `explain --format json` gains `indeterminate` per step and in `counts`; `unattributable`
+  keeps its meaning.
+
+**Will the compiler tell me?** For a `Divergence` or `Comparison` built as a literal, **yes**. Otherwise no.
+
+- ***Check:*** `mycelium explain --correlation <id> --format json <files>` has `counts.other_attempt`.
+- **Code:** `src/closure.rs` (`chain_rows`, `add_trace`, `add_journal`), `mycelium-core/src/decision.rs` (`compare`,
+  `attributable`, `indeterminate`, `explain_json`). Tests: `closure::tests::a_record_of_another_attempt_of_the_operation_is_not_reconstructed`,
+  `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
+  `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.

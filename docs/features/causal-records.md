@@ -60,6 +60,9 @@ its chain back with `mycelium explain --correlation`. The tests: in
 
 ## What it guarantees, and what it does not
 
+- **A chain joins by operation and attempt**: a record of the same operation and another attempt is counted beside
+  the chain, not reconstructed into it; a record's `index` is its line or frame in its file (engineering review ER32).
+
 - A field in the payload reaches every record the decision produces at that point, unchanged, and the record names
   the node that enforced (`node`). A field carried as a header is never read and is counted once per request against
   the door that saw it — `/mcp`, `/a2a`, the two LLM doors, the federation call and `POST /gateway/kv` — and one in

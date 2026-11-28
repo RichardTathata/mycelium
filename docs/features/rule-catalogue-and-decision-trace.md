@@ -49,6 +49,9 @@ fails when a descriptor moves and the checked-in catalogue does not.
 
 ## What it guarantees, and what it does not
 
+- **A comparison keeps the tuple's fields apart, and fails closed on what it cannot classify**: a divergence on a
+  record that dropped inputs is `indeterminate`, counted against `reproduces()` (engineering review ER32).
+
 - No guarantee or rule id of its own: the catalogue lists the rules, and the trace changes none of them.
 - **Not built:** a trace of the rules marked catalogue only; a trace that is complete under load (it is a prefix
   with drop counts); a whole agent's replay decision for decision beyond what the scheduler seam covers

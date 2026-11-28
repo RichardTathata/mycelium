@@ -197,6 +197,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **The evidence readers keep the attempt, the position and the field** (engineering review ER32; R7-02, R7-08, the two
+  R22 replay items). `mycelium explain --correlation` reconstructed a record into a run's chain by `operation_id`
+  alone, so a retry's execution record joined the first attempt; it now joins on the operation **and** the attempt,
+  and counts the others (`other_attempt` in the JSON counts, additive). A record's `index` counted accepted records,
+  so one unparsed line shifted every later one; it is the record's line or frame in its file. `decision::compare`
+  compared a joined display string, so `("x | y", "z")` equalled `("x", "y | z")`; it compares the fields. And a
+  record whose decision point dropped inputs was called attributable on the inputs left; such a divergence is now
+  **indeterminate** — `Divergence::indeterminate`, `Comparison::indeterminate`, and `indeterminate` per step and in the
+  counts of `explain --format json`, all additive — and `reproduces()` fails closed on it. Nothing sets
+  `inputs_dropped` today, so no recorded trace changes.
 - **An identical consensus re-proposal is `AlreadyDecided`, not `Superseded`** (engineering review ER29, R11-06).
   Re-proposing the value a live, unleased decision already holds returned `Superseded`, whose doc says another value
   won. It now returns the new `ConsensusResult::AlreadyDecided { slot, ballot }` — nothing was proposed, so it is not
