@@ -27,8 +27,13 @@ failing first.
   Writes still establish and are fenced from behind.
 - **Review round 1: a late retry.** Reusing the token per (record, version) let a late retry bury another writer's
   newer version: A's claim of v1 decided, its row lost; B serves v1 from A's pending copy and writes v2; A's retry
-  is recognised by its token and wrote v1 over v2. A recognised retry now reads the row and the next version's claim
-  first and is refused (`StaleWriter`, fenced) when the record has moved past it. A row *at* the retried version is
-  the retry's own (no reader writes, and the claim names its token).
+  is recognised by its token and wrote v1 over v2. Round 1 checked the row and the next claim on the writer's own
+  view first; round 2 showed that view can lag, and A's row, the later clock, then won everywhere. **Decided
+  (round 2): a recognised retry rewrites only its own pending copy** — the one its claim names — and writes neither
+  the shared row nor the copy's removal. Readers serve it from the claim chain (`_read_versioned`, `read_message`
+  and `list_messages` all go through `_from_claim`); the writer's next write moves the row on, fenced if B has
+  claimed past it. The check was removed. The same rule now covers a message's held retry, whose row could bury a
+  redaction another writer made of the message it served from the copy. A stray key under `claim/` makes reads of
+  a never-created id raise `IncompleteSession` for good: detection, documented in the README.
 
 Pages: `dev/companions/companions.md`; the adapters' READMEs.

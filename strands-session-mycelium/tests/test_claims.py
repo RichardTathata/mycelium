@@ -274,11 +274,12 @@ def test_a_versioned_write_whose_row_failed_is_retried_under_its_own_claim():
     gw.fail_once.add(AGENT)
     with pytest.raises(SessionException):
         repo.update_agent("s1", record)  # version 1 claimed; its row not written
-    repo.update_agent("s1", record)      # the retry: the same write, under the same claim
-    assert json.loads(gw.rows[AGENT])["state"] == {"v": 1}
-    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 1
+    repo.update_agent("s1", record)      # the retry: the same write, under the same claim — not fenced
+    # A retry rewrites only the pending copy its claim names (review round 2): readers serve version 1 from it.
+    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 0
+    assert MyceliumSessionRepository(gw, writer="reader").read_agent("s1", "planner").state == {"v": 1}
     record.state = {"v": 2}
-    repo.update_agent("s1", record)      # and the writer is not fenced after it
+    repo.update_agent("s1", record)      # and the writer's next write moves the row on
     assert json.loads(gw.rows[AGENT])["mycelium_version"] == 2
 
 
@@ -307,8 +308,8 @@ def test_a_versioned_retry_under_a_lost_answer_is_the_same_write():
     gw.lose = "/agent/planner/v/1"
     with pytest.raises(SessionException, match="retry"):
         repo.update_agent("s1", record)
-    repo.update_agent("s1", record)
-    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 1
+    repo.update_agent("s1", record)      # recognised: not fenced; version 1 is served from its pending copy
+    assert MyceliumSessionRepository(gw, writer="reader").read_agent("s1", "planner").state == {"v": 1}
 
 
 @pytest.mark.parametrize("read", [
@@ -385,10 +386,14 @@ def test_a_late_retry_does_not_bury_another_writers_newer_version():
     rb.update_agent("s1", got)              # B writes v2
     assert json.loads(b.rows[AGENT])["mycelium_version"] == 2
     arrive(b, a)                            # B's row reaches A
-    with pytest.raises(StaleWriter):
-        ra.update_agent("s1", rec)          # A's late retry of v1: refused, and fenced
+    n = len(a.writes)
+    ra.update_agent("s1", rec)              # A's late retry of v1: its own pending copy only (round 2)
+    assert AGENT not in a.writes[n:]
     fresh = MyceliumSessionRepository(a, writer="reader")
     assert fresh.read_agent("s1", "planner").state == {"v": 2, "by": "b"}
+    rec.state = {"v": 3}
+    with pytest.raises(StaleWriter):        # A's next write claims v2, which is B's: fenced
+        ra.update_agent("s1", rec)
 
 
 def test_a_late_retry_writes_nothing_when_only_the_next_claim_has_arrived():
@@ -430,3 +435,65 @@ def test_a_read_whose_view_has_claims_but_not_the_session_claim_is_incomplete():
         repo.read_agent("s1", "planner")
     with pytest.raises(IncompleteSession):
         repo.list_messages("s1", "planner")
+
+
+# ── review round 2 (ER28): a recognised retry writes only its own pending copy ───────────────────
+
+
+def test_a_late_retry_on_a_view_behind_does_not_bury_the_newer_version():
+    """Round 1's case with A retrying before B's claim of v2 and its row reach A's node (gossip lag). A check on
+    A's own view passes; A's row, the later clock, then wins last-writer-wins everywhere and B's v2 is lost. A
+    recognised retry now rewrites only the pending copy its claim names, never the shared row."""
+    from strands.types.session import Session, SessionType
+
+    a, b = fleet()
+    ra = MyceliumSessionRepository(a, writer="node-a")
+    ra.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    rec = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    ra.create_agent("s1", rec)
+    rec.state = {"v": 1}
+    a.fail_once.add(AGENT)
+    with pytest.raises(SessionException):
+        ra.update_agent("s1", rec)
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="node-b")
+    got = rb.read_agent("s1", "planner")
+    got.state = {"v": 2, "by": "b"}
+    rb.update_agent("s1", got)                 # B: claim v2, row v2, pending removed — none of it at A yet
+    n = len(a.writes)
+    try:
+        ra.update_agent("s1", rec)             # A's retry, from a view that has not seen B's v2
+    except (StaleWriter, IncompleteSession):
+        pass
+    assert AGENT not in a.writes[n:], "the retry wrote the shared row"
+    arrive(b, a, keep=lambda k: k != AGENT)    # gossip settles
+    if AGENT in a.writes[n:]:
+        b.rows[AGENT] = a.rows[AGENT]          # (what LWW would do with A's later clock)
+    fresh = MyceliumSessionRepository(b, writer="reader")
+    assert fresh.read_agent("s1", "planner").state == {"v": 2, "by": "b"}
+
+
+def test_a_late_message_retry_does_not_bury_a_redaction_made_from_its_pending_copy():
+    """The same rule for a message index (a sibling found in round 2): B serves A's claimed message from its
+    pending copy and redacts it (`update_message` writes the row); A's held retry wrote its unredacted row over the
+    redaction. It now rewrites only its pending copy."""
+    a, b = fleet()
+    m = MyceliumSessionManager("s1", agent=a, writer="node-a")
+    talker = Agent(agent_id="planner", model=ScriptedModel(["r1", "card 4111"]), callback_handler=None,
+                   session_manager=m)
+    talker("one")
+    a.fail_once.add(MSG.format(2))
+    with pytest.raises(SessionException):
+        talker("what card?")                   # message 2 claimed, its row not written; held for a retry
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="node-b")
+    served = rb.read_message("s1", "planner", 2)
+    assert served is not None
+    served.message = {"role": "user", "content": [{"text": "[redacted]"}]}
+    rb.update_message("s1", "planner", served)  # B's redaction lands as the row
+    arrive(b, a)
+    n = len(a.writes)
+    m.repository._write_held("s1", "planner")  # A's held retry of message 2
+    assert MSG.format(2) not in a.writes[n:], "the retry wrote the shared row over the redaction"
+    assert "[redacted]" in a.rows[MSG.format(2)].decode()
+

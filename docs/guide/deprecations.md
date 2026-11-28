@@ -6271,8 +6271,10 @@ compared by id, as before and as LangGraph's `InMemorySaver`. Listing within one
 
 **Strands.** Reads (`read_agent`, `read_multi_agent`, `read_message`, `list_messages`) no longer establish a
 session's generation; they look it up. An id that was only read can be created; a read needs no `consensus:write`.
-A versioned write's retry reuses its token, and is refused (`StaleWriter`) when the record has moved past the
-version it retries (a later row, or the next version's claim, here). A read whose view holds claims of the session but
+A versioned write's retry reuses its token, and a recognised retry (of a version or of a message) writes only the
+pending copy its claim names — not the shared row, and not the copy's removal — so a retry can never bury what
+another writer wrote after serving that copy; readers serve the version from it, and the writer's next write moves
+the row on. Code that read the row key directly after a retry sees it unchanged until then. A read whose view holds claims of the session but
 not its generation raises `IncompleteSession` instead of returning the rows it has. No key, row or API changes.
 
 ## TBD-ER30. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (unreleased, engineering review ER30)

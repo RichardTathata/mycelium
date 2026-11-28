@@ -390,10 +390,18 @@ class MyceliumSessionRepository(SessionRepository):
     def _claimed_write(
         self, session_id: str, claim_key: str, row_key: str, row: dict[str, Any], token: str,
         fence: tuple[str, ...], what: str, before_row: Optional[Callable[[], None]] = None,
+        *, pending_only: bool = False,
     ) -> None:
         """Write ``row`` at ``row_key`` under the claim ``claim_key``: the pending copy, the claim, the
         row, then the pending copy removed. A claim another writer holds fences ``fence`` and raises
-        :class:`StaleWriter` — nothing is written over."""
+        :class:`StaleWriter` — nothing is written over.
+
+        ``pending_only`` (a recognised retry): the pending copy and the claim, and nothing else. A retry's
+        claim is its own, so it no longer protects the shared row: between the attempts another writer may
+        have served this write from its pending copy and moved the row on (a newer version, a redaction), and
+        a row written now would carry the later clock and bury that everywhere — whatever this node's own,
+        possibly lagging, view says. Readers serve the claimed write from its pending copy (`_from_claim`);
+        the writer's next write moves the row on (review round 2 of ER28)."""
         pending = self._pending_key(session_id, token)
         self._write(pending, row)
         if not self._claim(claim_key, f"{self.writer}\n{token}"):
@@ -402,6 +410,8 @@ class MyceliumSessionRepository(SessionRepository):
                 f"{what} was claimed by another writer: this writer's view is behind it, so its write is "
                 f"refused rather than written over the other. Re-create it where the session has arrived."
             )
+        if pending_only:
+            return
         if before_row is not None:
             before_row()
         self._write(row_key, row)
@@ -477,14 +487,14 @@ class MyceliumSessionRepository(SessionRepository):
                 self._read_versioned(session_id, key, record, track=True)
             version = self._versions.get(record, -1) + 1
         row = {**row, VERSION_FIELD: version}
+        # A retry of this version (its token kept since the first attempt) is recognised by its claim, and
+        # writes only its pending copy: see `_claimed_write`.
         retry = (record, version) in self._version_tokens
         token = self._version_tokens.setdefault((record, version), uuid.uuid4().hex)
-        if retry:
-            self._check_retry_still_current(session_id, generation, key, record, version, what)
         try:
             self._claimed_write(
                 session_id, self._claim_key(session_id, generation, key, f"/v/{version}"), key, row,
-                token, record, f"version {version} of {what}", before_row=before_row,
+                token, record, f"version {version} of {what}", before_row=before_row, pending_only=retry,
             )
         except StaleWriter:
             self._version_tokens.pop((record, version), None)
@@ -496,29 +506,6 @@ class MyceliumSessionRepository(SessionRepository):
             raise IncompleteSession(f"{what} (created by another writer)", [key]) from None
         self._version_tokens.pop((record, version), None)
         self._versions[record] = version
-
-    def _check_retry_still_current(
-        self, session_id: str, generation: str, key: str, record: tuple[str, ...], version: int, what: str,
-    ) -> None:
-        """A retry of version ``version`` reuses its token, so its claim is recognised as its own — and so the
-        claim no longer protects it. Between the attempts another writer may have served this version from its
-        pending copy and written the next: the retry, written, would bury it (review round 1 of ER28). So a
-        retry is refused (and the record fenced) when the record has moved past it here — a row at a later
-        version, or the next version's claim decided. A row *at* ``version`` is this claim's own: no reader
-        writes, and the claim names this writer's token."""
-        current = self._read(key)
-        stored = current.get(VERSION_FIELD) if current is not None else None
-        moved = isinstance(stored, int) and not isinstance(stored, bool) and stored > version
-        if not moved:
-            moved = self._decided(self._claim_key(session_id, generation, key, f"/v/{version + 1}")) is not None
-        if moved:
-            self._version_tokens.pop((record, version), None)
-            self._fenced.add(record)
-            raise StaleWriter(
-                f"the retry of version {version} of {what} was overtaken: another writer has written the version "
-                f"after it, so the retry is refused rather than written over it. Re-create it where the session "
-                f"has arrived."
-            )
 
     # ── sessions ────────────────────────────────────────────────────────────
 
@@ -662,10 +649,14 @@ class MyceliumSessionRepository(SessionRepository):
                 if generation is None:
                     self._write(key, held[index].to_dict())
                 else:
+                    retry = (session_id, agent_id, index) in self._tokens
                     token = self._tokens.setdefault((session_id, agent_id, index), uuid.uuid4().hex)
+                    # A retry writes only its pending copy (see `_claimed_write`): a row now could bury a
+                    # redaction another writer made of the message it served from that copy.
                     self._claimed_write(
                         session_id, self._claim_key(session_id, generation, key), key, held[index].to_dict(),
                         token, (session_id, agent_id), f"message {index} of agent {agent_id!r} in session {session_id!r}",
+                        pending_only=retry,
                     )
             except StaleWriter:
                 self._held.pop((session_id, agent_id), None)

@@ -129,7 +129,9 @@ however far behind either node is.
   session can still be created (and a read needs no `consensus:write`). A reader whose view holds no
   generation and no claim of the session reads the rows it has, as with claims off; one that holds
   claims of the session but not its generation is missing that claim, and its read raises
-  `IncompleteSession` (retriable) rather than answering short. A write from either view is fenced as
+  `IncompleteSession` (retriable) rather than answering short. That is detection, not proof: any key
+  under `{prefix}/{session}/claim/` counts, so a stray one (written by any member, who can write any
+  key) makes every read of a never-created id raise until the key is removed — never a short answer. A write from either view is fenced as
   any write from behind is.
 
 **A claim names its write.** Before claiming, the writer puts the row under `pending/{token}`, and
@@ -139,9 +141,12 @@ pending copy, and writes nothing: a write from its view would carry a newer cloc
 claimant wrote since (a newer version, a redaction) and bury it. So a writer that claims and then dies before writing leaves no hole
 and blocks no one: whoever resumes the agent next reads that message. A retry reuses its token and is
 recognised as the same write — a message's, and (since this release) a record version's, whose retry
-a fresh token had fenced as another writer's. A recognised retry of a version is refused (`StaleWriter`)
-when the record has moved past it — a later version's row here, or the next version's claim — since another
-writer may have served it from its pending copy and written on; written, the retry would bury that. Any other write to a claimed index or version is refused, whoever
+a fresh token had fenced as another writer's. A recognised retry — of a message or of a record version —
+**rewrites only its own pending copy**, the one its claim already names, and neither the shared row nor the
+copy's removal: between the attempts another writer may have served that write from the pending copy and moved
+the row on (a newer version, a redaction), and a row written now would carry the later clock and bury it on every
+node, whatever this node's own view says. Readers serve the claimed write from its pending copy; the writer's
+next write moves the row on (and is fenced if the record has moved past it). Any other write to a claimed index or version is refused, whoever
 makes it. One read-side window follows from writing nothing: a node that holds a message's pending copy
 but neither its row nor the copy's removal serves the message as first written, without a redaction
 made since, until the row arrives. `writer` (the host's name by default; no newline) says who claimed what.
