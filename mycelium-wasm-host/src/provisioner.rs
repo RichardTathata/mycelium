@@ -1015,9 +1015,12 @@ impl Provisioner {
                     tier.step = step;
                     let mut cap = Capability::new(ns.clone(), "loading");
                     cap.attributes.insert("pct".into(), CapValue::Integer(step as i64));
-                    tier.reg.take(); // tombstone the previous step first
-                    tier.reg =
-                        Some(agent.capabilities().advertise_capability(cap, ADVERTISE_INTERVAL));
+                    // The new step registers first, then the previous step's registration goes: a registration's
+                    // withdrawal writes nothing over a newer one of the key (ER10, lock-order row 83), so the
+                    // replaced step tombstones nothing — and neither does a stopped sibling tier's, which advertises
+                    // the same `cap/{node}/{ns}/loading` (ER5-F3).
+                    let previous = tier.reg.replace(agent.capabilities().advertise_capability(cap, ADVERTISE_INTERVAL));
+                    drop(previous);
                 })
             };
             let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: trace.clone(), install_token: token, shadow };
@@ -4338,6 +4341,111 @@ mod tests {
         agent.shutdown().await;
         assert_eq!(before_hold, Some(false), "the stale install served before its hold retired it");
         assert!(after.is_err(), "the stale install serves after its hold: {after:?}");
+    }
+
+    /// A ranged source of several blobs, each pull held at its second range until `open` is set.
+    struct HeldRanged {
+        blobs:   HashMap<ArtifactId, bytes::Bytes>,
+        reached: Arc<AtomicU64>,
+        open:    Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl ArtifactSource for HeldRanged {
+        fn fetch(&self, id: &ArtifactId) -> Option<bytes::Bytes> {
+            self.blobs.get(id).cloned()
+        }
+        fn as_ranged(&self) -> Option<&dyn crate::artifact::RangedArtifactSource> {
+            Some(self)
+        }
+    }
+    impl crate::artifact::RangedArtifactSource for HeldRanged {
+        fn size(&self, id: &ArtifactId) -> Option<u64> {
+            self.blobs.get(id).map(|b| b.len() as u64)
+        }
+        fn fetch_range(&self, id: &ArtifactId, offset: u64, len: u64) -> Option<bytes::Bytes> {
+            let bytes = self.blobs.get(id)?;
+            if offset == 16 {
+                self.reached.fetch_add(1, Ordering::SeqCst);
+                while !self.open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let end = (offset + len).min(bytes.len() as u64);
+            Some(bytes.slice(offset as usize..end as usize))
+        }
+    }
+
+    /// ER5-F3: **a stopped loading tier does not mask a live sibling's `cap/{node}/{ns}/loading`.** Every install in a
+    /// namespace advertises that one key. Two pulls in `llm` (two names) both advertise it; one is withdrawn, which
+    /// stops its tier; the other's step stays advertised. Then the withdrawn artifact is reserved again (a floor), and
+    /// its first tier's stop does not mask the new one's either. A pin of ER10 (a registration's withdrawal writes
+    /// nothing over a newer one): passes on this branch's base — not reproduced here, read from the plan's ER5-F3 entry.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_stopped_loading_tier_does_not_mask_a_live_siblings() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let place = std::env::temp_dir().join(format!(
+            "mycelium-er5f3-loading-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let (a_bytes, b_bytes): (Vec<u8>, Vec<u8>) = ((0..160u8).collect(), (0..160u8).rev().collect());
+        let (a, b) = (ArtifactId::of(&a_bytes), ArtifactId::of(&b_bytes));
+        let (reached, open) = (Arc::new(AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        struct OpenOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for OpenOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _open_on_drop = OpenOnDrop(Arc::clone(&open));
+        let source = HeldRanged {
+            blobs: HashMap::from([(a, a_bytes.into()), (b, b_bytes.into())]), reached: Arc::clone(&reached), open: Arc::clone(&open),
+        };
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights-a"), a).with_kind(ArtifactKind::Blob).with_cost(160, 1));
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights-b"), b).with_kind(ArtifactKind::Blob).with_cost(160, 1));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
+        prov.supervise(CapFilter::new("llm", "weights-a"), 1);
+        prov.supervise(CapFilter::new("llm", "weights-b"), 1);
+        let loading_key = format!("cap/{}/llm/loading", agent.node_id());
+        let loading = || agent.kv().get(&loading_key).is_some();
+        // Stays advertised for a second (a stopped tier's tombstone is written by its task, shortly after the stop).
+        let stays = || async {
+            for _ in 0..40 {
+                if !loading() {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            true
+        };
+
+        assert_eq!(prov.provision_round(), 2, "both pulls start");
+        for _ in 0..200 {
+            if reached.load(Ordering::SeqCst) >= 2 && loading() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(reached.load(Ordering::SeqCst) >= 2 && loading(), "both pulls are under way and advertise their tier");
+        assert!(prov.withdraw(&a), "weights-a is withdrawn while it pulls: its tier stops");
+        let sibling_kept = stays().await;
+
+        // Withdraw-then-re-reserve of one artifact: the floor reserves weights-a again, and its new pull advertises.
+        assert_eq!(prov.provision_round(), 1, "the floor reserves weights-a again");
+        for _ in 0..200 {
+            if reached.load(Ordering::SeqCst) >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(prov.withdraw(&b), "weights-b is withdrawn: its tier stops");
+        let rereserved_kept = stays().await;
+        open.store(true, Ordering::SeqCst);
+        prov.shutdown();
+        agent.shutdown().await;
+        std::fs::remove_dir_all(&place).ok();
+        assert!(sibling_kept, "a stopped tier masked its live sibling's loading advertisement");
+        assert!(rereserved_kept, "a stopped tier masked the re-reserved install's loading advertisement");
     }
 
     /// ER4-F1: **an install that does not resolve by its deadline fails and frees its name.** The install waits on a

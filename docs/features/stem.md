@@ -77,7 +77,9 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
     an immediate error, *the component is no longer served*; a mesh request already queued at the receiver is not
     answered, and its caller times out — `DeliveryUnknown`, never a negative — and may ask again.
   - **An install still in flight at the stop is not waited for** (D5a): its `{ns}/loading` tier is withdrawn at the
-    stop and the rest of its pull advertises nothing; when it finishes it is not advertised and not served, and a
+    stop and the rest of its pull advertises nothing — and a stopped tier withdraws only its own step, never a live
+    sibling's (every install in a namespace advertises one `cap/{node}/{ns}/loading` key; ER5-F3,
+    `a_stopped_loading_tier_does_not_mask_a_live_siblings`); when it finishes it is not advertised and not served, and a
     blob keeps the file it placed (`an_install_that_finishes_after_shutdown_is_not_advertised_or_served`,
     `a_blob_pulling_at_shutdown_stops_its_loading_tier_and_keeps_its_file`, in
     [`provisioner.rs`](../../mycelium-wasm-host/src/provisioner.rs)).
