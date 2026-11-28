@@ -61,6 +61,14 @@ pub struct LibrarianConfig {
 #[async_trait::async_trait]
 pub trait ManifestSource: Send + Sync {
     async fn load_manifest(&self) -> Result<Manifest, ManifestError>;
+
+    /// [`load_manifest`](Self::load_manifest), telling an **absent** manifest (`Ok(None)`) from an empty one.
+    /// The librarian reconciles to an empty manifest — the library withdrew everything — but skips a pass on an
+    /// absent one while the catalogue holds its rows (ER18, R13-02). The default cannot tell them apart and
+    /// reports every manifest present; a source that can (the object store does) overrides it.
+    async fn load_manifest_present(&self) -> Result<Option<Manifest>, ManifestError> {
+        self.load_manifest().await.map(Some)
+    }
 }
 
 /// A running librarian. Dropping it stops serving, retracts the capability advertisement, and
@@ -106,11 +114,26 @@ pub fn spawn_librarian(
 /// drift is re-published — with no state carried across restarts.
 async fn sync_once(agent: &Arc<GossipAgent>, cfg: &LibrarianConfig) {
     let loaded = match &cfg.manifest_source {
-        Some(src) => src.load_manifest().await,
-        None => Manifest::load(&cfg.manifest_path),
+        Some(src) => src.load_manifest_present().await,
+        None => Manifest::load_present(&cfg.manifest_path),
     };
     let manifest = match loaded {
-        Ok(m) => m,
+        Ok(Some(m)) => m,
+        // ER18 (R13-02): an absent manifest is not a library that withdrew everything — a wrong path, an unmounted
+        // volume, a store not yet written. While the catalogue holds this publisher's rows the pass is skipped and
+        // counted: detection, not prevention; nothing is tombstoned on an absence. With no rows there is nothing to do.
+        Ok(None) => {
+            let held = agent.kv().scan_prefix(INSTALLABLE_PREFIX).into_iter()
+                .filter_map(|(_key, bytes)| InstallableEntry::decode(&bytes))
+                .filter(|e| e.signer.as_slice() == cfg.publisher.as_slice())
+                .count();
+            if held > 0 {
+                metrics::counter!("mycelium_artifact_librarian_manifest_absent_total").increment(1);
+                tracing::warn!(path = ?cfg.manifest_path, held,
+                    "librarian manifest absent while the catalogue holds this publisher's rows — skipping the pass, nothing tombstoned");
+            }
+            return;
+        }
         Err(e) => {
             // Unreadable/corrupt manifest: skip the pass, keep serving. Detection, not
             // prevention — the catalogue keeps its last-good state until the manifest heals.
@@ -256,6 +279,34 @@ mod tests {
             .is_some();
         assert!(foreign_still, "another publisher's entry survives our library's removal");
 
+        a.shutdown().await;
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// ER18 (R13-02): **an absent manifest does not tombstone the publisher's catalogue.** The catalogue holds a
+    /// row this librarian's key signed and the manifest file does not exist (a wrong path, an unmounted volume): the
+    /// pass is skipped and counted, and the row stays. An *empty* manifest that exists still withdraws it — the
+    /// control. Seen failing first: the absent file loaded as an empty manifest and the row was tombstoned.
+    #[tokio::test]
+    async fn an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws() {
+        let a = agent(alloc_port(), None).await;
+        let dir = scratch_library("absent");
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = SigningKey::from_bytes(&[31u8; 32]);
+        let entry = InstallableEntry::new(Capability::new("route", "optimize"), crate::ArtifactId::of(b"held")).signed_by(&key);
+        assert!(publish_installable(&a.kv(), &entry));
+        let cfg = LibrarianConfig {
+            manifest_path: dir.join(MANIFEST_FILE),
+            publisher: key.verifying_key().to_bytes(),
+            sync_interval: Duration::from_secs(60),
+            manifest_source: None,
+        };
+        let held = |a: &GossipAgent| InstallableCatalog::from_kv(&a.kv()).resolve_best(&CapFilter::new("route", "optimize")).is_some();
+        sync_once(&a, &cfg).await;
+        assert!(held(&a), "an absent manifest tombstoned the publisher's catalogue");
+        Manifest::new().save(&cfg.manifest_path).unwrap();
+        sync_once(&a, &cfg).await;
+        assert!(!held(&a), "the control: an empty manifest that exists withdraws the row");
         a.shutdown().await;
         std::fs::remove_dir_all(&dir).ok();
     }

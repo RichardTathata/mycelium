@@ -189,13 +189,19 @@ impl ObjectStoreFetcher {
 
     /// The manifest at `<prefix>/manifest`; absent = an empty manifest (a new library).
     pub async fn read_manifest(&self) -> Result<Manifest, ManifestError> {
+        Ok(self.read_manifest_present().await?.unwrap_or_default())
+    }
+
+    /// [`read_manifest`](Self::read_manifest), with an absent manifest as `None` (ER18: the librarian skips a
+    /// pass on an absent manifest rather than tombstone its catalogue).
+    pub async fn read_manifest_present(&self) -> Result<Option<Manifest>, ManifestError> {
         self.gate().map_err(|e| ManifestError::Io(std::io::Error::other(e)))?;
         match self.store.get(&self.manifest_location()).await {
             Ok(r) => {
                 let bytes = r.bytes().await.map_err(|e| ManifestError::Io(std::io::Error::other(e.to_string())))?;
-                Manifest::parse(&String::from_utf8_lossy(&bytes))
+                Manifest::parse(&String::from_utf8_lossy(&bytes)).map(Some)
             }
-            Err(StoreError::NotFound { .. }) => Ok(Manifest::new()),
+            Err(StoreError::NotFound { .. }) => Ok(None),
             Err(e) => Err(ManifestError::Io(std::io::Error::other(e.to_string()))),
         }
     }
@@ -280,6 +286,10 @@ impl RangedBlobFetcher for ObjectStoreFetcher {
 impl ManifestSource for ObjectStoreFetcher {
     async fn load_manifest(&self) -> Result<Manifest, ManifestError> {
         self.read_manifest().await
+    }
+
+    async fn load_manifest_present(&self) -> Result<Option<Manifest>, ManifestError> {
+        self.read_manifest_present().await
     }
 }
 

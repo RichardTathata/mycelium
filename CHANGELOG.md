@@ -89,6 +89,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The librarian no longer tombstones its catalogue on an absent manifest, and its mirror reads the manifest it
+  reconciles to** (ER18, R13-01, R13-02, R13-03, R13-05). The stem's store mirror read the library's own manifest
+  while reconciliation read `--manifest-source`; both read one source now. An absent manifest loaded as an empty one and
+  tombstoned the publisher's rows; while the catalogue holds them the pass is now skipped, warned and counted
+  (`mycelium_artifact_librarian_manifest_absent_total`) — an existing empty manifest still withdraws them. A key on two
+  manifest lines was republished every pass; the last line is read, and the pass settles. Opening a stage directory
+  removes an earlier process's half-written `.part` files (`mycelium_artifact_stage_parts_swept_total`).
+  `ManifestSource::load_manifest_present` (defaulted), `Manifest::load_present` and
+  `ObjectStoreFetcher::read_manifest_present` are new.
+
 - **The provisioner installs the catalogue line a requirement asks for** (ER20, R12-02). The demand pass read demand
   by name alone, so the first line of a name was installed whatever edition was asked for, and then kept the matching
   line out. It now reads each requirement's filter, attributes included (`CapabilitiesHandle::requirement_filters`,

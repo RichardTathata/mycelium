@@ -318,6 +318,16 @@ pull **stages to disk** through the same `DiskStagedSource` — a component in o
 blob past the frame cap in `artifact.fetch_range` pieces of 4 MiB (`MeshRangedFetcher`, zero-gaps Z3)
 — under `<placement_root>/stage` (`--stage-dir`), and re-serves what it staged in ranges too.
 
+**What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest
+reconciliation reads — `--manifest-source` when given, else the library's own — so the stage holds what the catalogue
+announces. An **absent** manifest (a wrong path, an unmounted volume, a store manifest not yet written) is not a
+library that withdrew everything: while the catalogue holds the publisher's rows the pass is skipped, warned and counted
+(`mycelium_artifact_librarian_manifest_absent_total`), and nothing is tombstoned; an *empty* manifest that exists still
+withdraws them. A key the manifest carries on two lines is read as its last line, so the pass settles instead of
+republishing every time. Opening a stage directory removes the `.part` files an earlier process left half-written (a
+shutdown mid-mirror), counted as `mycelium_artifact_stage_parts_swept_total`; one stage directory belongs to one
+process.
+
 **The tool against a store.** `mycelium-artifact` opens a store URL only when built with the
 `object_store` feature, beside the `stem` feature the binary needs:
 

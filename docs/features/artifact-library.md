@@ -56,6 +56,10 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
 
 - No guarantee or rule id of its own: provenance is [`prov.provenance`](../reference/rule-catalogue.md#provprovenance)'s
   ([the signed catalogue](signed-catalogue.md)), and the content check is in every source.
+- **The librarian reconciles to a manifest it can read** (ER18): an absent manifest skips the pass, counted, while the
+  catalogue holds the publisher's rows — only an existing manifest withdraws them; a repeated key is read as its last
+  line; the mirror stages from the manifest reconciliation reads; a stage directory's earlier-process `.part` files are
+  swept at open ([artifacts § librarian](../operations/artifacts.md)).
 - **Not built:** a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
   when one is configured ([artifacts § Object stores](../operations/artifacts.md#object-stores-what-ci-proves-and-what-it-does-not));
   redirects inside `object_store`'s own client are outside the egress check; Azure and plain HTTPS object stores (the

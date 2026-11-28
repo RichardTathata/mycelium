@@ -349,6 +349,31 @@ pub struct DiskStagedSource {
     max_stage_bytes: u64,
 }
 
+/// Remove the `.part-{hex}-{pid}-{seq}` files of other processes from `dir` (see [`DiskStagedSource::open`]).
+/// Returns how many were removed. A name that does not parse is left alone.
+fn sweep_parts(dir: &std::path::Path) -> usize {
+    let me = std::process::id().to_string();
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut swept = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(".part-")) else { continue };
+        let mut parts = rest.split('-');
+        let (Some(hex), Some(pid), Some(_seq), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        if hex.len() != 64 || pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || pid == me {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            swept += 1;
+        }
+    }
+    if swept > 0 {
+        metrics::counter!("mycelium_artifact_stage_parts_swept_total").increment(swept as u64);
+        tracing::info!(dir = %dir.display(), swept, "removed the half-written stage files an earlier process left");
+    }
+    swept
+}
+
 /// How one staging attempt ended ([`DiskStagedSource::try_stage`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageOutcome {
@@ -371,10 +396,19 @@ pub const DEFAULT_MAX_STAGE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 impl DiskStagedSource {
     /// A staged source over `dir` (created if absent), pulling in [`DEFAULT_RANGE_CHUNK_BYTES`]
     /// pieces, each artifact bounded by [`DEFAULT_MAX_STAGE_BYTES`].
+    ///
+    /// **Opening sweeps what an earlier process left half-written** (ER18, R13-03): a stage cancelled mid-pull —
+    /// the realistic case is a shutdown during a mirror — leaves its `.part-{hex}-{pid}-{seq}` file, which no later
+    /// run renames or removes. A `.part` file of another process id is removed here and counted
+    /// (`mycelium_artifact_stage_parts_swept_total`); this process's own are left to the stage that owns them. One
+    /// staging directory belongs to one process: a second live process staging into it loses its part, its rename
+    /// then fails, and its stage answers `Failed` and is retried — nothing unverified is ever served.
     pub fn open(fetcher: Arc<dyn RangedBlobFetcher>, dir: impl Into<std::path::PathBuf>) -> std::io::Result<Self> {
+        let stage = FsLibrarySource::open(dir)?;
+        sweep_parts(stage.dir());
         Ok(Self {
             fetcher,
-            stage: FsLibrarySource::open(dir)?,
+            stage,
             chunk_bytes: DEFAULT_RANGE_CHUNK_BYTES,
             max_stage_bytes: DEFAULT_MAX_STAGE_BYTES,
         })
@@ -778,6 +812,27 @@ mod tests {
         let h = hits.load(Ordering::SeqCst);
         assert!(staged.stage_artifact(&id).await);
         assert_eq!(hits.load(Ordering::SeqCst), h);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ER18 (R13-03): **opening a stage sweeps the half-written files an earlier process left.** A stage cancelled
+    /// mid-pull (a shutdown during a mirror) leaves its `.part` file; the next process's open removes it, and leaves
+    /// its own process's parts and anything else alone. Seen failing first: the earlier process's part survived.
+    #[test]
+    fn opening_a_stage_sweeps_an_earlier_processs_half_written_files() {
+        let dir = std::env::temp_dir().join(format!("mycelium-stage-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex = ArtifactId::of(b"a model cut off mid-pull").to_hex();
+        let earlier = dir.join(format!(".part-{hex}-4000000001-0"));
+        let ours = dir.join(format!(".part-{hex}-{}-7", std::process::id()));
+        let other = dir.join("notes.txt");
+        for f in [&earlier, &ours, &other] {
+            std::fs::write(f, b"partial").unwrap();
+        }
+        let _staged = DiskStagedSource::open(Arc::new(HttpLibrarySource::new("http://127.0.0.1:1")), &dir).unwrap();
+        assert!(!earlier.exists(), "an earlier process's part file is swept at open");
+        assert!(ours.exists() && other.exists(), "this process's part, and anything else, are left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

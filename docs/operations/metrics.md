@@ -187,6 +187,8 @@ Install lifecycle + librarian metrics for the durable artifact library, emitted 
 | `mycelium_artifact_presence_unranked_departures_total` | counter | — | providers without a `prov-shed` mark (unmarked for two advertise intervals) that left a band which then fell below its ceiling, **as observed by this node** — every stem supervising the band counts the same departure. During a rolling upgrade: a stem older than 2.26.0 withdrawing by its own draw; otherwise a crash, or a provider registered in code that stopped (2.28.0) | an increase during a roll = upgrade the band's stems together, or raise its ceiling for the roll; outside one, check the named providers' health; see *Presence ceilings* in [capability-lifecycle.md](capability-lifecycle.md) |
 | `mycelium_artifact_librarian_published_total` | counter | — | artifacts the local librarian published into the durable library | — |
 | `mycelium_artifact_librarian_tombstoned_total` | counter | — | library entries the librarian tombstoned (retired) | — |
+| `mycelium_artifact_librarian_manifest_absent_total` | counter | — | reconcile passes skipped because the manifest was absent while the catalogue held this publisher's rows (ER18; nothing is tombstoned on an absence) | any — a wrong `--librarian` path, an unmounted volume or an unwritten store manifest |
+| `mycelium_artifact_stage_parts_swept_total` | counter | — | half-written `.part` files of an earlier process removed when a stage directory was opened (ER18) | — |
 | `mycelium_artifact_probe_withdrawals_total` | counter | — | install probes withdrawn (a candidate backed out before committing) | a steady stream = artifacts repeatedly probing then withdrawing (resource churn) |
 
 ## Guardrails

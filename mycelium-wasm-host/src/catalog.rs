@@ -444,9 +444,15 @@ impl Manifest {
     /// Load from `path`. A missing file is an empty manifest (a new library); a malformed one is
     /// an error.
     pub fn load(path: &std::path::Path) -> Result<Self, ManifestError> {
+        Ok(Self::load_present(path)?.unwrap_or_default())
+    }
+
+    /// [`load`](Self::load), telling a missing file (`None`) from an empty one — what a librarian needs,
+    /// since an absent manifest is not a library that withdrew everything (ER18, R13-02).
+    pub fn load_present(path: &std::path::Path) -> Result<Option<Self>, ManifestError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
+            Ok(text) => Self::parse(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(ManifestError::Io(e)),
         }
     }
@@ -495,17 +501,25 @@ impl Manifest {
     /// Diff two manifest revisions into the librarian's sync actions:
     /// `(to_publish, to_tombstone)`. An entry is *published* when its KV key is new **or** its
     /// encoded value changed (LWW republish overwrites in place); *tombstoned* when its key
-    /// disappeared. Keys are [`InstallableEntry::kv_key`].
+    /// disappeared. Keys are [`InstallableEntry::kv_key`]. A key `new` carries on more than one line is
+    /// read as its **last** line, as the KV keeps the last write (ER18, R13-05): until ER18 every line was
+    /// published, the KV kept the last, and the next pass saw the first differ and published again, every pass.
     pub fn diff(old: &Manifest, new: &Manifest) -> (Vec<InstallableEntry>, Vec<InstallableEntry>) {
         use std::collections::HashMap;
         let old_by_key: HashMap<String, &InstallableEntry> =
             old.entries.iter().map(|e| (e.kv_key(), e)).collect();
-        let new_keys: std::collections::HashSet<String> =
-            new.entries.iter().map(|e| e.kv_key()).collect();
+        let mut new_by_key: HashMap<String, &InstallableEntry> = HashMap::new();
+        let mut new_order: Vec<String> = Vec::new();
+        for e in &new.entries {
+            if new_by_key.insert(e.kv_key(), e).is_none() {
+                new_order.push(e.kv_key());
+            }
+        }
+        let new_keys: std::collections::HashSet<&String> = new_by_key.keys().collect();
 
-        let to_publish = new
-            .entries
+        let to_publish = new_order
             .iter()
+            .map(|k| new_by_key[k])
             .filter(|e| old_by_key.get(&e.kv_key()).is_none_or(|o| o.encode() != e.encode()))
             .cloned()
             .collect();
@@ -958,6 +972,20 @@ mod tests {
         hexline.replace_range(0..2, "ff"); // unknown format version
         assert!(Manifest::parse(&format!("{hexline}\n")).is_err(),
             "an undecodable entry line is an error, not a skip");
+    }
+
+    #[test]
+    fn a_repeated_manifest_key_is_read_as_its_last_line_and_settles() {
+        // ER18 (R13-05): two lines with one KV key (one artifact, two cost hints). The KV keeps the last write, so
+        // the diff reads the last line too. Seen failing first: both lines were published on every pass.
+        let first = InstallableEntry::new(cap("llm", "summarize"), art(b"x.wasm")).with_cost(1, 1);
+        let last = InstallableEntry::new(cap("llm", "summarize"), art(b"x.wasm")).with_cost(2, 2);
+        let manifest = Manifest::from_entries(vec![first.clone(), last.clone()]);
+        let (publish, tombstone) = Manifest::diff(&Manifest::new(), &manifest);
+        assert_eq!(publish.iter().map(|e| e.encode()).collect::<Vec<_>>(), vec![last.encode()], "one write, the last line");
+        assert!(tombstone.is_empty());
+        let (publish, tombstone) = Manifest::diff(&Manifest::from_entries(vec![last]), &manifest);
+        assert!(publish.is_empty() && tombstone.is_empty(), "settled: the next pass writes nothing");
     }
 
     #[test]
