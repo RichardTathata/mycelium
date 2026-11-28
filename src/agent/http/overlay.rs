@@ -340,7 +340,7 @@ pub(super) async fn gw_overlay_lock_acquire(
         }
         crate::consensus::ConsensusResult::Timeout { ballots_tried, .. } =>
             (StatusCode::GATEWAY_TIMEOUT, Json(json!({ "ok": false, "error": format!("timeout after {ballots_tried} ballot(s)") }))).into_response(),
-        crate::consensus::ConsensusResult::Superseded { .. } =>
+        crate::consensus::ConsensusResult::Superseded { .. } | crate::consensus::ConsensusResult::AlreadyDecided { .. } =>
             (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "superseded" }))).into_response(),
         crate::consensus::ConsensusResult::TopologyUnsatisfied { .. } =>
             (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": "topology_unsatisfied" }))).into_response(),
@@ -420,7 +420,8 @@ pub(super) async fn gw_overlay_elect(
     let converge = matches!(result, crate::consensus::ConsensusResult::Committed { .. });
     match result {
         crate::consensus::ConsensusResult::Committed { .. }
-        | crate::consensus::ConsensusResult::Superseded { .. } => {
+        | crate::consensus::ConsensusResult::Superseded { .. }
+        | crate::consensus::ConsensusResult::AlreadyDecided { .. } => {
             if converge {
                 tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
             }

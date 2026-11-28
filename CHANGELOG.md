@@ -197,6 +197,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **An identical consensus re-proposal is `AlreadyDecided`, not `Superseded`** (engineering review ER29, R11-06).
+  Re-proposing the value a live, unleased decision already holds returned `Superseded`, whose doc says another value
+  won. It now returns the new `ConsensusResult::AlreadyDecided { slot, ballot }` — nothing was proposed, so it is not
+  a fresh `Committed` either. The verbs on top read it as they read `Superseded`, unchanged: `consistent_set`,
+  `try_lock` and `distributed_lock` answer `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`,
+  the gateway `409 superseded`. A leased slot's same-value re-proposal is still a renewal. **A pin moves in the open:**
+  `consensus_handle::tests` asserted "even the same value is Superseded" for a permanent slot; it now asserts
+  `AlreadyDecided`.
 - **A blackboard predicate's constraints on one key all hold** (engineering review ER29, R11-02). `eq(k, v)` and
   `present(k)` inserted into a one-constraint-per-key map, so the later replaced the earlier:
   `eq("feeder", "9").present("feeder")` matched any fact with a feeder, and two different equalities on one key matched

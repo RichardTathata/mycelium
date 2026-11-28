@@ -109,6 +109,7 @@ the notice.
 | TBD-ER17 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§TBD-ER17](#tbd-er17)) |
 | TBD-ER11 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§TBD-ER11](#tbd-er11)) |
 | TBD-ER29a | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§TBD-ER29a](#tbd-er29a)) |
+| TBD-ER29b | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§TBD-ER29b](#tbd-er29b)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6756,3 +6757,23 @@ Upgrade primaries before or with clients.
 - ***Check:*** `Predicate::new().eq("k", "a").eq("k", "b").matches(..)` is `false` for every fact.
 - **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
   `store::tests::constraints_on_one_key_must_all_hold`.
+
+## TBD-ER29b. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (unreleased, engineering review ER29, R11-06)
+
+**What changes.** A proposal that finds a live decision of **its own value**, with no lease to renew and not as a
+carry ballot, returns `AlreadyDecided { slot, ballot }` instead of `Superseded { slot, ballot }`. `Superseded` keeps
+its documented meaning: another value is decided. `AlreadyDecided` is not a success of this call — no ballot ran, so
+there is no `persisted`, no commit receipt and no win to report now.
+
+**What does not change.** Every verb built on the raw result maps it as it maps `Superseded`: `consistent_set`,
+`try_lock`, `distributed_lock` and `elect_leader` (`ConsistencyError::Superseded`, or the observed leader),
+`cluster_propose_receipt` / `group_propose_receipt` (`CommitError::Superseded`), the electorate declaration (adopted),
+the gateway's consistent and lock routes (`409 superseded`). So a `try_lock` on a held lock is still refused, whoever
+asks.
+
+**Will the compiler tell me?** No: `ConsensusResult` is `#[non_exhaustive]`; a `_` arm takes the new variant.
+
+- ***Check:*** `cluster_propose("s", v)` twice with no lease: `Committed`, then `AlreadyDecided`.
+- **Code:** `src/consensus.rs` (`AlreadyDecided`, `live_decision_refusal`). Tests:
+  `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
+  `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).

@@ -361,7 +361,8 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
             note(&SLOTS_CARRIED, "mycelium_electorate_slots_carried_total");
             Ok(Carried::Carried)
         }
-        ConsensusResult::Superseded { .. } => {
+        // A carry ballot never stops at a live decision, so `AlreadyDecided` does not arise here; read like `Superseded`.
+        ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {
             // The successor decided something else: its own earlier carry of the same decision (a restart re-carry, the
             // same identity) is carried; another identity is a conflict.
             let top = match crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()) {
