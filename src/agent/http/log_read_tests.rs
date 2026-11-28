@@ -450,3 +450,55 @@ async fn a_consensus_read_token_reads_application_streams_only_at_every_log_door
     }
     agent.shutdown().await;
 }
+
+/// ER11: the log doors' writes — an append and a compaction's tombstones — are handed to the WAL, as
+/// `KvHandle::append` and `compact_log` hand theirs. Before the fix the two routes applied and gossiped only, so a
+/// node that exited without `shutdown()` restarted with neither the entries appended through the gateway nor the
+/// deletes of a compaction. The on-disk receipt of a later write is the barrier (one WAL writer, in order).
+#[cfg(unix)]
+#[tokio::test]
+async fn the_log_doors_writes_survive_an_abrupt_exit() {
+    use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+    let base = std::env::temp_dir().join(format!("mycelium-er11-log-wal-{}", alloc_port()));
+    let _ = std::fs::remove_dir_all(&base);
+    let persistence = PersistenceConfig {
+        base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
+        snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+    };
+    let p = persistence.clone();
+    let (agent, base_url, client) = node(move |c| c.persistence = Some(p)).await;
+    let id = agent.node_id().clone();
+    let dir = base.join(id.to_string()).join("kv");
+    let mut stamps = Vec::new();
+    for v in ["Zmlyc3Q=", "c2Vjb25k"] {
+        let r = client.post(format!("{base_url}/gateway/overlay/log/append")).json(&serde_json::json!({"stream": "events", "value_b64": v})).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        stamps.push(r.json::<serde_json::Value>().await.unwrap()["hlc"].as_u64().unwrap());
+    }
+    let r = client.post(format!("{base_url}/gateway/overlay/log/compact")).json(&serde_json::json!({"stream": "events", "before_hlc": stamps[1]})).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(agent.kv().scan_log("events", 0, u64::MAX).len(), 1, "the compaction left the second entry");
+    let r = agent.kv().set_with_receipt(&crate::OperationId::new("er11-log-fence"), "er11/log-fence", "on-disk").await.unwrap();
+    assert_eq!(r.local_durability, crate::LocalDurability::OnDisk);
+    let crash = base.join("crash");
+    std::fs::create_dir_all(&crash).unwrap();
+    for f in ["snapshot.bin", "wal.bin"] {
+        if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+    }
+    agent.shutdown().await;
+    for f in ["snapshot.bin", "wal.bin"] {
+        let _ = std::fs::remove_file(dir.join(f));
+        if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+    }
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = id.to_socket_addr().port();
+    cfg.persistence = Some(persistence);
+    let b = Arc::new(GossipAgent::new(id, cfg));
+    b.start().await.unwrap();
+    assert!(b.kv().get("er11/log-fence").is_some(), "the barrier replayed");
+    let entries = b.kv().scan_log("events", 0, u64::MAX);
+    assert_eq!(entries.iter().map(|e| e.value.as_ref().to_vec()).collect::<Vec<_>>(), [b"second".to_vec()],
+        "the appended entry survives and the compacted one stays deleted");
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}

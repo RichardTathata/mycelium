@@ -197,6 +197,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **The agent's own records reach the WAL** (engineering review ER11; R7-03's siblings, R12-03, R8-04, ER10-F1). The
+  agent state machine's state, task counters and policy, the gateway's `overlay/log/append`, `overlay/log/compact` and
+  `overlay/consistent/set` writes, and what a registration's withdrawal leaves at its key (a successor's value or the
+  tombstone — an MCP tool's `tools/{name}/{node}` among them) were applied and gossiped but never handed to the WAL. A
+  node that exited without `shutdown()` restarted with whatever a snapshot had last caught: a completed task back at an
+  earlier state, an entry appended through the gateway gone, a compacted one back, a dropped tool live again. Each is
+  now appended after it is applied (the buffered rung, `append_try`, as the other ordinary writes). **A policy with a
+  timeout on a state that carries data** (`Invoking { tool }`, `Custom(..)`) was silently not published at all — JSON
+  object keys must be strings; the timeouts' keys are now written in the state's KV form (`"Invoking:search"`; a unit
+  state's key is spelt as before), and a policy that still fails to encode is logged by key. The enumeration of every
+  apply-and-gossip site, and which are soft state by design, is in the wiki (`dev/.log/2026-11-28-er11-own-records-wal.md`).
+  *Check:* with `[persistence]` on, `kill -9` a node mid-task and restart it: `agent/{node}/state` reads the last state.
 - **An identical tombstone is not a new change** (engineering review ER17, R8-06). Under last-writer-wins an
   equal-stamp tombstone always won, the identical one included, and anti-entropy re-sends a divergent bucket's
   tombstones every round, so held tombstones woke every key subscriber and prefix watcher over them each round, and a

@@ -248,18 +248,7 @@ pub(super) async fn gw_overlay_consistent_set(
     match super::consensus_handle::receipt_from(result, &ctx.agent_ctx) {
         Ok(receipt) => {
             let key_arc: Arc<str> = Arc::from(key.as_str());
-            let update = crate::framing::make_gossip_update(
-                &ctx.agent_ctx.node_id, ctx.agent_ctx.default_ttl,
-                key_arc, value, false, &ctx.agent_ctx.hlc,
-            );
-            crate::store::apply_and_notify(&ctx.agent_ctx.kv_state, &update);
-            crate::framing::dispatch_gossip_try_send(
-                &ctx.agent_ctx.gossip_txs,
-                crate::framing::local_kv_wire_msg(&ctx.agent_ctx, update),
-                ctx.agent_ctx.node_id.id_hash(),
-                crate::framing::ForwardHint::All,
-                &ctx.agent_ctx.kv_state.dropped_frames,
-            );
+            write_and_persist(&ctx.agent_ctx, key_arc, value, false);
             Json(commit_json(persisted, &receipt.local_durability)).into_response()
         }
         Err(err) => commit_error_response(err),
@@ -555,6 +544,26 @@ pub(super) fn electorate_not_governed_response(group: Option<&str>) -> axum::res
 #[derive(Deserialize)]
 pub(super) struct LogAppendBody { stream: String, value_b64: Option<String> }
 
+/// One write from an overlay door — a consistent value after its commit, a log entry, a compaction's tombstone:
+/// applied, **handed to the WAL** when the node persists, then gossiped — what `KvHandle::append`, `compact_log` and
+/// `consistent_set` do through `kv_set` and `kv_delete` (ER11). Before, these doors applied and gossiped only, so a
+/// node that exited without `shutdown()` lost what a client appended through the gateway and brought back what it
+/// compacted. The rung is the buffered one at most (`append_try`).
+fn write_and_persist(ctx: &crate::agent::TaskCtx, key: Arc<str>, value: Bytes, tombstone: bool) {
+    let update = crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value, tombstone, &ctx.hlc);
+    crate::store::apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    if let Some(wal) = ctx.wal.get() {
+        wal.append_try(crate::framing::sync_entry_from(&update));
+    }
+    crate::framing::dispatch_gossip_try_send(
+        &ctx.gossip_txs,
+        crate::framing::local_kv_wire_msg(ctx, update),
+        ctx.node_id.id_hash(),
+        crate::framing::ForwardHint::All,
+        &ctx.kv_state.dropped_frames,
+    );
+}
+
 /// `POST /gateway/overlay/log/append` — append to `stream`.
 ///
 /// Body: `{"stream": "S", "value_b64": "V"}`.
@@ -581,18 +590,7 @@ pub(super) async fn gw_overlay_log_append(
     // and silently drop an entry via LWW (audit 2026-07-15); HLC stays the first key segment.
     let node = &ctx.agent_ctx.node_id;
     let key: Arc<str> = Arc::from(format!("log/{}/{hlc:016x}/{node}", body.stream).as_str());
-    let update = crate::framing::make_gossip_update(
-        &ctx.agent_ctx.node_id, ctx.agent_ctx.default_ttl,
-        key, value, false, &ctx.agent_ctx.hlc,
-    );
-    crate::store::apply_and_notify(&ctx.agent_ctx.kv_state, &update);
-    crate::framing::dispatch_gossip_try_send(
-        &ctx.agent_ctx.gossip_txs,
-        crate::framing::local_kv_wire_msg(&ctx.agent_ctx, update),
-        ctx.agent_ctx.node_id.id_hash(),
-        crate::framing::ForwardHint::All,
-        &ctx.agent_ctx.kv_state.dropped_frames,
-    );
+    write_and_persist(&ctx.agent_ctx, key, value, false);
     Json(json!({ "hlc": hlc })).into_response()
 }
 
@@ -645,18 +643,7 @@ pub(super) async fn gw_overlay_log_compact(
         let suffix = k.strip_prefix(&prefix).unwrap_or("");
         if let Some(hlc) = suffix.split('/').next().and_then(|s| u64::from_str_radix(s, 16).ok())
             && hlc < body.before_hlc {
-                let update = crate::framing::make_gossip_update(
-                    &ctx.agent_ctx.node_id, ctx.agent_ctx.default_ttl,
-                    k, Bytes::new(), true, &ctx.agent_ctx.hlc,
-                );
-                crate::store::apply_and_notify(&ctx.agent_ctx.kv_state, &update);
-                crate::framing::dispatch_gossip_try_send(
-                    &ctx.agent_ctx.gossip_txs,
-                    crate::framing::local_kv_wire_msg(&ctx.agent_ctx, update),
-                    ctx.agent_ctx.node_id.id_hash(),
-                    crate::framing::ForwardHint::All,
-                    &ctx.agent_ctx.kv_state.dropped_frames,
-                );
+                write_and_persist(&ctx.agent_ctx, k, Bytes::new(), true);
             }
     }
     Json(json!({ "ok": true })).into_response()

@@ -92,6 +92,24 @@ impl std::fmt::Display for ExecutionState {
 
 /// Policy rules enforced before any state transition is committed.
 ///
+/// [`AgentPolicy::state_timeouts`] with each key in [`ExecutionState::to_kv_str`]'s form: a JSON object key must be a
+/// string, and serde's derived form of a state carrying data (`Invoking { tool }`, `Custom(..)`) is not one, which left
+/// the whole policy unpublished (ER11, R8-04). A unit state's KV form is its variant name, which is what serde wrote.
+mod state_timeout_keys {
+    use super::{Duration, ExecutionState, HashMap};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(map: &HashMap<ExecutionState, Duration>, s: S) -> Result<S::Ok, S::Error> {
+        let by_name: std::collections::BTreeMap<String, &Duration> = map.iter().map(|(k, v)| (k.to_kv_str(), v)).collect();
+        by_name.serialize(s)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<ExecutionState, Duration>, D::Error> {
+        let by_name = HashMap::<String, Duration>::deserialize(d)?;
+        Ok(by_name.into_iter().map(|(k, v)| (ExecutionState::from_kv_str(&k), v)).collect())
+    }
+}
+
 /// All fields are optional — the zero value permits all transitions.
 ///
 /// The active policy is written to `agent/{node}/policy` in the gossip KV store
@@ -117,6 +135,11 @@ pub struct AgentPolicy {
     /// Auto-transition to `Failed` after spending longer than the specified
     /// duration in the given state. The timer is armed on each committed
     /// transition and cancelled when the agent moves to a new state.
+    ///
+    /// Serialised with each key in the state's KV form ([`ExecutionState::to_kv_str`]: `"Planning"`,
+    /// `"Invoking:search"`), so a timeout on a state that carries data publishes (ER11, R8-04); a unit state's key is
+    /// spelt as serde always spelt it.
+    #[serde(with = "state_timeout_keys")]
     pub state_timeouts: HashMap<ExecutionState, Duration>,
 
     /// Tools that require a supervisor approval signal before `Invoking` is
@@ -741,18 +764,17 @@ impl AgentStateMachine {
         Ok(())
     }
 
-    fn write_kv_and_signal(&self, from: &ExecutionState, to: &ExecutionState) {
-        let state_str = to.to_kv_str();
-        let key: Arc<str> = format!("agent/{}/state", self.ctx.node_id).into();
-        let update = make_gossip_update(
-            &self.ctx.node_id,
-            self.ctx.default_ttl,
-            key,
-            Bytes::copy_from_slice(state_str.as_bytes()),
-            false,
-            &self.ctx.hlc,
-        );
-        apply_and_notify(&self.ctx.kv_state, &update);
+    /// One of the state machine's own records — the state, a task counter, the policy: applied, **handed to the
+    /// WAL** when the node persists, then gossiped (ER11; R7-03's siblings, R12-03). Before, these three were applied
+    /// and gossiped only, so a node that exited without `shutdown()` restarted with whatever a snapshot had last caught
+    /// — a completed task back at an earlier state — or, on a single node with no snapshot yet, with none of them. The
+    /// rung is the buffered one at most (`append_try`: a full queue drops and counts), as `write_owned_kv` says.
+    fn write_own(&self, key: Arc<str>, value: Bytes) {
+        let update = make_gossip_update(&self.ctx.node_id, self.ctx.default_ttl, key, value, false, &self.ctx.hlc);
+        apply_and_notify(&self.ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+        if let Some(wal) = self.ctx.wal.get() {
+            wal.append_try(crate::framing::sync_entry_from(&update));
+        }
         dispatch_gossip_try_send(
             &self.ctx.gossip_txs,
             crate::framing::local_kv_wire_msg(&self.ctx, update),
@@ -760,6 +782,12 @@ impl AgentStateMachine {
             ForwardHint::All,
             &self.ctx.kv_state.dropped_frames,
         );
+    }
+
+    fn write_kv_and_signal(&self, from: &ExecutionState, to: &ExecutionState) {
+        let state_str = to.to_kv_str();
+        let key: Arc<str> = format!("agent/{}/state", self.ctx.node_id).into();
+        self.write_own(key, Bytes::copy_from_slice(state_str.as_bytes()));
         let payload = serde_json::json!({
             "node": self.ctx.node_id.to_string(),
             "from": from.to_kv_str(),
@@ -799,46 +827,24 @@ impl AgentStateMachine {
     fn write_counter_kv(&self, suffix: &str, value: usize) {
         let task_id = self.task_id.lock().clone();
         let key: Arc<str> = format!("agent/{}/task/{}/{}", self.ctx.node_id, task_id, suffix).into();
-        let update = make_gossip_update(
-            &self.ctx.node_id,
-            self.ctx.default_ttl,
-            key,
-            Bytes::from(value.to_string()),
-            false,
-            &self.ctx.hlc,
-        );
-        apply_and_notify(&self.ctx.kv_state, &update);
-        dispatch_gossip_try_send(
-            &self.ctx.gossip_txs,
-            crate::framing::local_kv_wire_msg(&self.ctx, update),
-            self.ctx.node_id.id_hash(),
-            ForwardHint::All,
-            &self.ctx.kv_state.dropped_frames,
-        );
+        self.write_own(key, Bytes::from(value.to_string()));
     }
 
+    /// Publishes the policy at `agent/{node}/policy`. A policy that does not encode is **not silently dropped**
+    /// (ER11, R8-04): before, a timeout on a state carrying data — `Invoking { tool }`, `Custom(..)` — had a map key
+    /// JSON cannot write and the whole policy, allow and deny lists included, went unpublished with no word. The
+    /// timeouts' keys are now written in the state's KV form ([`state_timeout_keys`]), so that cannot happen; if an
+    /// encoding still fails, it is logged by key and error, and the previous value stays where it is.
     fn write_policy_kv(&self) {
+        let key: Arc<str> = format!("agent/{}/policy", self.ctx.node_id).into();
         let encoded = match serde_json::to_vec(&*self.policy.read()) {
             Ok(v) => Bytes::from(v),
-            Err(_) => return,
+            Err(e) => {
+                tracing::warn!(key = %key, error = %e, "the agent policy did not encode and was not published; the key keeps its previous value");
+                return;
+            }
         };
-        let key: Arc<str> = format!("agent/{}/policy", self.ctx.node_id).into();
-        let update = make_gossip_update(
-            &self.ctx.node_id,
-            self.ctx.default_ttl,
-            key,
-            encoded,
-            false,
-            &self.ctx.hlc,
-        );
-        apply_and_notify(&self.ctx.kv_state, &update);
-        dispatch_gossip_try_send(
-            &self.ctx.gossip_txs,
-            crate::framing::local_kv_wire_msg(&self.ctx, update),
-            self.ctx.node_id.id_hash(),
-            ForwardHint::All,
-            &self.ctx.kv_state.dropped_frames,
-        );
+        self.write_own(key, encoded);
     }
 }
 
@@ -1207,6 +1213,87 @@ mod tests {
         sm.transition(ExecutionState::Planning).await.unwrap();
         let err = sm.transition(ExecutionState::Invoking { tool: "dangerous".into() }).await;
         assert!(matches!(err, Err(PolicyViolation::ToolDenied(_))));
+    }
+
+    /// ER11 (R8-04): a policy with a timeout on a state that carries data — `Invoking { tool }`, `Custom(..)` — has
+    /// a map key JSON cannot write as serde derives it, and before the fix the whole policy (allow and deny lists
+    /// included) was silently not published. It is published, the key written in the state's KV form, and it reads
+    /// back; a unit state's key is spelt as it always was.
+    #[tokio::test]
+    async fn a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back() {
+        let agent = crate::lib_tests::make_agent_for_sm_tests();
+        let mut state_timeouts = HashMap::new();
+        state_timeouts.insert(ExecutionState::Invoking { tool: "search".into() }, Duration::from_secs(5));
+        state_timeouts.insert(ExecutionState::Custom("review".into()), Duration::from_secs(7));
+        state_timeouts.insert(ExecutionState::Planning, Duration::from_secs(9));
+        let policy = AgentPolicy { denied_tools: vec!["rm".into()], state_timeouts, ..AgentPolicy::default() };
+        let _sm = agent.agent_state_machine(policy);
+        let bytes = agent.kv().get(&format!("agent/{}/policy", agent.node_id()))
+            .expect("the policy must be published, not dropped for its map keys");
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["state_timeouts"]["Planning"]["secs"], 9, "a unit state's key is spelt as before: {json}");
+        assert_eq!(json["state_timeouts"]["Invoking:search"]["secs"], 5, "{json}");
+        let back: AgentPolicy = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back.denied_tools, ["rm"]);
+        assert_eq!(back.state_timeouts.get(&ExecutionState::Invoking { tool: "search".into() }), Some(&Duration::from_secs(5)));
+        assert_eq!(back.state_timeouts.get(&ExecutionState::Custom("review".into())), Some(&Duration::from_secs(7)));
+        assert_eq!(back.state_timeouts.get(&ExecutionState::Planning), Some(&Duration::from_secs(9)));
+    }
+
+    /// ER11 (R7-03's siblings, R12-03): the state machine's own records — the state, the task counters and the
+    /// policy — are handed to the WAL, so a node that exits without `shutdown()` restarts with them. Before the fix
+    /// they were applied and gossiped only, and a single node restarted with none of them: a completed task's state
+    /// reverted to whatever a snapshot had last caught, or was gone. The on-disk receipt of a later write is the
+    /// barrier (one WAL writer, in order), as in the mailbox's test.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_state_machines_records_survive_an_abrupt_exit() {
+        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::{GossipAgent, GossipConfig, NodeId};
+        let port = crate::test_util::alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-er11-sm-wal-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
+            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        });
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let sm = a.agent_state_machine(AgentPolicy { denied_tools: vec!["rm".into()], ..AgentPolicy::default() });
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        sm.transition(ExecutionState::Invoking { tool: "search".into() }).await.unwrap();
+        sm.transition(ExecutionState::Reflecting).await.unwrap();
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let r = a.kv().set_with_receipt(&crate::OperationId::new("er11-fence"), "er11/fence", "on-disk").await.unwrap();
+        assert_eq!(r.local_durability, crate::LocalDurability::OnDisk);
+
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        drop(sm);
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+
+        let b = Arc::new(GossipAgent::new(id.clone(), cfg));
+        b.start().await.unwrap();
+        assert_eq!(b.kv().get("er11/fence").as_deref(), Some(b"on-disk".as_slice()), "the barrier replayed");
+        let text = |k: String| b.kv().get(&k).map(|v| String::from_utf8_lossy(&v).into_owned());
+        assert_eq!(text(format!("agent/{id}/state")).as_deref(), Some("Planning"), "the state survives");
+        assert_eq!(text(format!("agent/{id}/task/current/turn")).as_deref(), Some("2"), "the turn counter survives");
+        assert_eq!(text(format!("agent/{id}/task/current/calls")).as_deref(), Some("1"), "the call counter survives");
+        let policy: AgentPolicy = serde_json::from_slice(&b.kv().get(&format!("agent/{id}/policy")).expect("the policy survives")).unwrap();
+        assert_eq!(policy.denied_tools, ["rm"]);
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// M2 Run-28 probe (dim 9 — concurrency), **flipped to a regression gate**

@@ -1056,4 +1056,80 @@ pub(super) mod tests {
         assert_eq!(failed["error"]["code"], -32022, "{failed}");
         assert_eq!(count, 1, "FORWARDED: the external server saw a replayed or unverified call");
     }
+
+    /// ER11 with ER10-F1: what a tool's registrations leave at `tools/{name}/{node}` — the successor's schema when
+    /// the newest registration drops, the tombstone when the last does — reaches the WAL, as the first write always
+    /// did. Before the fix only `register_written` was appended, so a node that exited without `shutdown()` replayed
+    /// the newest schema of a registration already dropped, and a tool dropped altogether came back live.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tools_withdrawals_reach_the_wal() {
+        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-er11-tools-wal-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
+            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        });
+        let key = format!("tools/er11/{id}");
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let first = a.mcp().register_mcp_tool("er11", serde_json::json!({"v": 1}), |_| async { Ok(serde_json::json!(null)) });
+        let second = a.mcp().register_mcp_tool("er11", serde_json::json!({"v": 2}), |_| async { Ok(serde_json::json!(null)) });
+        let wait_for = |want: Option<&'static str>| {
+            let a = Arc::clone(&a);
+            let key = key.clone();
+            async move {
+                for _ in 0..300 {
+                    if a.kv().get(&key).map(|v| String::from_utf8_lossy(&v).into_owned()).as_deref() == want { return; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("{key} never became {want:?}");
+            }
+        };
+        let crash_copy = |name: &str| {
+            let crash = base.join(name);
+            std::fs::create_dir_all(&crash).unwrap();
+            for f in ["snapshot.bin", "wal.bin"] {
+                if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+            }
+            crash
+        };
+        let fence = |n: &'static str| {
+            let a = Arc::clone(&a);
+            async move {
+                let r = a.kv().set_with_receipt(&crate::OperationId::new(n), n, "on-disk").await.unwrap();
+                assert_eq!(r.local_durability, crate::LocalDurability::OnDisk);
+            }
+        };
+        wait_for(Some(r#"{"v":2}"#)).await;
+        drop(second);
+        wait_for(Some(r#"{"v":1}"#)).await;
+        fence("er11/fence-1").await;
+        let after_successor = crash_copy("crash-1");
+        drop(first);
+        wait_for(None).await;
+        fence("er11/fence-2").await;
+        let after_last = crash_copy("crash-2");
+        a.shutdown().await;
+
+        for (crash, fence_key, want) in [(after_successor, "er11/fence-1", Some(r#"{"v":1}"#)), (after_last, "er11/fence-2", None)] {
+            for f in ["snapshot.bin", "wal.bin"] {
+                let _ = std::fs::remove_file(dir.join(f));
+                if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+            }
+            let b = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+            b.start().await.unwrap();
+            assert!(b.kv().get(fence_key).is_some(), "the barrier replayed");
+            let got = b.kv().get(&key).map(|v| String::from_utf8_lossy(&v).into_owned());
+            assert_eq!(got.as_deref(), want, "after an abrupt exit, {key} replays as the last withdrawal left it");
+            b.shutdown().await;
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

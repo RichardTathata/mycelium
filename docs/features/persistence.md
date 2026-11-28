@@ -43,6 +43,15 @@ end-to-end run is a test in [`mycelium-core/src/persistence.rs`](../../mycelium-
   acknowledgement is a durability claim, only under `Flush`;
   [`persist.unreadable_refused`](../reference/guarantee-catalogue.md#persist.unreadable_refused) — no start over
   state the node could not read.
+- **What reaches the WAL:** every write through `KvHandle` and the gateway's KV, log and consistent doors, the
+  agent state machine's records, a consumed mailbox event's delete and a registration's withdrawal (engineering
+  review ER1, ER11). Soft state refreshed on a timer and aged at read (`cap/`, `req/`, `gcap/` re-asserts) is not
+  appended by design: its writer re-asserts it after a restart.
+- **Not built:** three of a node's own marks are applied without a WAL record and are read **unaged** by the node
+  itself — a requirement's and the opacity governor's `sys/load/{self}/…` opacity marks, and the snapshot's own
+  `sys/load/{self}/persistence` mark, which the snapshot it brackets contains raised. A snapshot can therefore restore a
+  mark the WAL never saw lowered, and after an abrupt exit the node may read itself opaque until its next snapshot or a
+  new transition lowers it (the ER11 enumeration's findings F1 and F3).
 - **Not built:** directory fsync is assumed honoured (ext4, XFS, btrfs); on macOS `fsync` does not force the drive's
   write cache, so a laptop is development only; a plain `set` under `Flush` logs a writer failure rather than
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes)).

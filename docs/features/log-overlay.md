@@ -53,6 +53,9 @@ reasoning log).
 - **A group consumer** delivers each entry after its persisted `(hlc, key)` position, recording the position as the
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
   ([guide 04 § consumer groups](../guide/04-consensus.md)).
+- **The append and compact doors persist like `KvHandle::append`**: each entry and each compaction tombstone is
+  handed to the WAL after it is applied (engineering review ER11; before, a gateway append was lost and a compacted
+  entry came back after an abrupt exit).
 - **Not built:** a group consumer does not deliver an entry that replicates after its position has passed it
   ([the ledger row](../operations/what-is-proven.md#log-group-skips-a-late-row)); no SSE log route sends an event
   `id:` or reads `Last-Event-ID`, so a dropped stream is re-opened by the client; a log entry is unsigned — any

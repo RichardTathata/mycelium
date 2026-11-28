@@ -58,7 +58,7 @@ grows a tool on demand ([hosted components](hosted-components.md)).
 - **Not built:** a tool registration is a claim, not proof the tool does what its description says; a bridged external
   server's own behaviour is outside the node; discovery is as fresh as gossip. A call that arrives at the instant a
   replacement is registered or dropped may be served by the outgoing registration, or, if both look in the same
-  instant, by neither (the caller times out); `tools/{name}/{node}` is written once and not refreshed. **A bridged server's tool, and a tool
+  instant, by neither (the caller times out); `tools/{name}/{node}` is written once and not refreshed; what a registration's drop leaves there (a successor's schema, or the tombstone) reaches the WAL as the first write does (engineering review ER11). **A bridged server's tool, and a tool
   registered with `register_mcp_tool_unstoppable`, refuse a call under a cancellable rule** (`door_cannot_stop`,
   [§110](../guide/deprecations.md)): neither can stop a call once it runs, and a bridged server cannot promise
   through the node (the maintainer's decision (C) of 2026-11-16, I4's PR 3b). **Under any other rule, a bridged call
