@@ -78,7 +78,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or 429, make the tick an `error` with nothing marked seen, so the next tick retries. An edit declares first and
   retracts after, which ER10 makes safe. `retract` (Ctrl-C) deletes the templates too: the `retracted` event gains
   `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`. The `{{ input }}` warning reads the
-  template as the renderer does. The limit, stated: a restarted watch does not know what its predecessor declared.
+  template as the renderer does. A retraction the gateway did not confirm is kept and retried rather than forgotten;
+  a heartbeat forgets a handle only on a 404, not on a 503; `Tick::Rejected` carries the tick's `not_enforced` and
+  `warnings`. The limit, stated: a restarted watch does not know what its predecessor declared.
   [§TBD-ER13](docs/guide/deprecations.md).
 - **A ranked resolve is a total order, and `ne` fails across types** (engineering review ER14: R10-11, R7-07;
   `cap.match` revision 4). A ranking read an incomparable pair — a `NaN`, or an `Integer` beside a `Float` — as

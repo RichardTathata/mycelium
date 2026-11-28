@@ -52,7 +52,8 @@ edit reaching the fleet, a refused unit leaving the previous declaration, Ctrl-C
 `every_event_has_a_json_line_and_the_text_is_unchanged`, `a_retraction_with_the_gateway_down_is_reported_failed`; against a
 gateway that answers 503 on demand (ER13): `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
 `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
-`a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`, beside `retract_deletes_the_skill_templates_too` and
+`a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
+`a_gone_units_failed_retraction_is_tried_again`, `a_503_heartbeat_keeps_the_live_handle`, beside `retract_deletes_the_skill_templates_too` and
 `the_placeholder_warning_reads_the_template_as_the_renderer_does`; the JSON
 form through the binary, once, refused and watched to Ctrl-C, is `declare_as_json_matches_its_goldens_once_refused_and_watched`
 in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gateway_does_not_answer_is_reported_failed` and
@@ -80,12 +81,16 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
   twice`). The check is per request: two unit files, or a stem's unit and a gateway declare, can still give one name
   two filters on one node, and its record carries the newest declaration's.
 - A removed unit file is retracted; a removed skill file's template is deleted. A retraction the gateway does not
-  confirm is said — in the tick's warnings, or at Ctrl-C as `failed` with exit 1 — never counted retracted; it lapses
-  with its lease.
+  confirm — a gone unit's handle, or an edited unit's previous one — is kept and tried again at every tick (the tick
+  is an `error` naming it until it is confirmed, or the node answers 404), and at Ctrl-C, where one still unconfirmed
+  is `failed` with exit 1 — never counted retracted; it lapses with its lease (ER13, review round 1).
+- A heartbeat forgets a handle only on a 404 — the node no longer knows it. Any other failure (no answer, 5xx) keeps
+  the handle and is said; the next beat tries again, so a passing outage does not make the next tick declare a second
+  registration that Ctrl-C would leave behind.
 - The watch keeps every skill template it wrote until the gateway confirms its deletion (ER13): a tick whose PUT or
   DELETE fails is an `error` naming the skill, and the next tick tries again; a template written in a tick that failed
-  later is still the watch's. A PUT the gateway answered with a refusal is not recorded; one it did not answer may
-  have landed, and is. Ctrl-C deletes the templates too (`skills_deleted`, `skills_failed`). A template has no lease:
+  later is still the watch's. A PUT the gateway answered with a refusal is not recorded; one it did not answer, or
+  answered 502 or 504 (a proxy's — the node behind it may have written it), may have landed, and is. Ctrl-C deletes the templates too (`skills_deleted`, `skills_failed`). A template has no lease:
   one whose deletion fails stays until it is deleted.
 - **The limit:** what the watch declared is this process's memory. A restarted watch does not know what its
   predecessor declared: the predecessor's units lapse with their lease under `--watch`, or live until the node

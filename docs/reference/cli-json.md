@@ -107,10 +107,12 @@ event, so the stream is JSON Lines. An unchanged tick prints nothing, as in the 
   this watch holds an earlier declaration). Exit 1 on the first tick.
 - `rejected` — the gateway refused a unit the check passed: `unit`, `error`; its previous declaration stands (since
   ER13 the new text is declared before the old handle is retracted, so nothing was withdrawn), and the rest of the tree
-  is declared; a second refused unit is named in `error`. A gateway that is down
+  is declared; a second refused unit is named in `error`; `not_enforced` and `warnings` as on `declared` (ER13,
+  review round 1, additive). A gateway that is down
   or answers 5xx, 408 or 429 is an `error`, not a rejection, and the next tick tries again.
 - `error` — the watch itself was refused (no credential, no scope, no gateway): `error`.
-- `heartbeat_lost` — a handle the node no longer knows; declared again at the next tick: `error`.
+- `heartbeat_lost` — a heartbeat failed: `error`, naming each unit. A handle the node no longer knows (404) is
+  declared again at the next tick; any other failure keeps the handle, marked *kept* in `error` (ER13, review round 1).
 - `retracting` — Ctrl-C under `--watch`, before the retraction: `declarations`, the count about to be retracted.
 - `retracted` — after it: `retracted` (the units whose DELETE the gateway confirmed), `skills_deleted` (the skill
   templates, `ns/name`, whose DELETE it confirmed; ER13, additive), `skills_failed` (`{skill, error}` for each it did

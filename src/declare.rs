@@ -56,8 +56,9 @@ pub enum Tick {
     /// The gateway refused a unit the check passed (a reserved namespace, a stem-only section, a governed group);
     /// that unit's previous declaration stands — the new text is declared before the old handle is retracted, so it
     /// was never withdrawn (ER13) — the rest of the tree is declared, and the tick is not retried until a file changes
-    /// (#667's review, D6). A second refused unit in one tick is named in `error`. A gateway that is down or answers 5xx, 408 or 429 is not a rejection: the tick is an `Err`, and retried.
-    Rejected { unit: String, error: String },
+    /// (#667's review, D6). A second refused unit in one tick is named in `error`. `not_enforced` and `warnings` are
+    /// the rest of the tick's, as `Declared` carries them (ER13, review round 1). A gateway that is down or answers 5xx, 408 or 429 is not a rejection: the tick is an `Err`, and retried.
+    Rejected { unit: String, error: String, not_enforced: Vec<String>, warnings: Vec<String> },
     /// Declared: how many units and skills, and what the node said it does not enforce.
     Declared { units: usize, skills: usize, not_enforced: Vec<String>, warnings: Vec<String> },
 }
@@ -113,6 +114,11 @@ pub struct Watch {
     /// answered with a refusal is not recorded; one it did not answer may have landed, so it is (an unanswered write
     /// is unknown, not refused).
     skills: std::collections::BTreeSet<(String, String)>,
+    /// Handles this watch is retracting — a gone unit's, or an edited unit's previous one — whose DELETE the gateway
+    /// has not confirmed, by handle, with the unit's name. Kept and tried again at every tick until the gateway
+    /// confirms (or answers 404: nothing to retract), and at `retract` (ER13, review round 1). Not heartbeaten, so
+    /// under a lease the node retracts one the gateway never confirms when the lease lapses.
+    retiring: BTreeMap<String, String>,
     seen: BTreeMap<PathBuf, (u128, u64)>,
     ticked: bool,
 }
@@ -160,7 +166,7 @@ fn fingerprint(paths: impl Iterator<Item = PathBuf>) -> BTreeMap<PathBuf, (u128,
 
 impl Watch {
     pub fn new(cfg: WatchConfig) -> Self {
-        Self { cfg, client: reqwest::Client::new(), handles: BTreeMap::new(), skills: Default::default(), seen: BTreeMap::new(), ticked: false }
+        Self { cfg, client: reqwest::Client::new(), handles: BTreeMap::new(), skills: Default::default(), retiring: BTreeMap::new(), seen: BTreeMap::new(), ticked: false }
     }
 
     /// The handles this watch currently holds, by unit name.
@@ -184,6 +190,17 @@ impl Watch {
     async fn drop_handle(&self, handle: &str) -> Result<(), String> {
         let route = format!("/gateway/capability/{handle}");
         self.send(&route, self.request(reqwest::Method::DELETE, &route)).await.map(|_| ())
+    }
+
+    /// Retract one handle the watch is moving off (a gone unit's, an edited unit's previous one): `Ok` when the
+    /// gateway confirms, or answers 404 — the node no longer holds it, so there is nothing left to retract.
+    async fn retire_handle(&self, handle: &str) -> Result<(), String> {
+        let route = format!("/gateway/capability/{handle}");
+        match self.send_typed(&route, self.request(reqwest::Method::DELETE, &route)).await {
+            Ok(_) => Ok(()),
+            Err(e) if matches!(e.status, Some((404, _))) => Ok(()),
+            Err(e) => Err(e.text),
+        }
     }
 
     fn request(&self, method: reqwest::Method, route: &str) -> reqwest::RequestBuilder {
@@ -243,9 +260,17 @@ impl Watch {
         // new declaration leaves the previous one standing — nothing to put back. A renamed capability is still
         // retracted, once its successor is declared.
         let mut not_enforced: Vec<String> = Vec::new();
-        // A retraction the gateway did not confirm, said in the tick's warnings: the old advert may linger until its
-        // lease or the node's restart (#767's review, M1).
         let mut warnings = Vec::new();
+        // What did not complete — a retraction, a skill write or delete the gateway did not confirm. It is kept, the
+        // tick is an error naming it, and nothing is marked seen, so the next tick tries again (R10-02; for a
+        // retraction, review round 1 — it was a warning, and the handle was forgotten).
+        let mut pending: Vec<String> = Vec::new();
+        for (handle, unit) in std::mem::take(&mut self.retiring) {
+            if let Err(e) = self.retire_handle(&handle).await {
+                pending.push(format!("unit `{unit}`: retracting its handle {handle} failed — {e}"));
+                self.retiring.insert(handle, unit);
+            }
+        }
         // A unit whose content the gateway refused: its previous declaration stands, and the rest of the tree is still
         // declared — a refusal does not leave another unit's edit, a removed unit or a skill change undone behind a
         // tree marked seen (ER13).
@@ -255,9 +280,10 @@ impl Watch {
             match self.declare_unit(&toml).await {
                 Ok((handle, ne)) => {
                     if let Some((old, _)) = self.handles.insert(name.clone(), (handle, toml))
-                        && let Err(e) = self.drop_handle(&old).await
+                        && let Err(e) = self.retire_handle(&old).await
                     {
-                        warnings.push(format!("unit `{name}`: retracting its previous handle {old} failed — {e}"));
+                        pending.push(format!("unit `{name}`: retracting its previous handle {old} failed — {e}"));
+                        self.retiring.insert(old, name.clone());
                     }
                     for s in ne {
                         if !not_enforced.contains(&s) {
@@ -285,14 +311,14 @@ impl Watch {
         let gone: Vec<String> = self.handles.keys().filter(|k| !present.contains(k)).cloned().collect();
         for name in gone {
             if let Some((old, _)) = self.handles.remove(&name)
-                && let Err(e) = self.drop_handle(&old).await
+                && let Err(e) = self.retire_handle(&old).await
             {
-                warnings.push(format!("unit `{name}` is gone from the directory, and retracting its handle {old} failed — {e}"));
+                pending.push(format!("unit `{name}` is gone from the directory, and retracting its handle {old} failed — {e}"));
+                self.retiring.insert(old, name);
             }
         }
         // Skills: write each file's template; delete the template of a file that is gone. What fails is kept and
         // the tick is an error naming it, with nothing marked seen, so the next tick tries again (R10-02).
-        let mut pending: Vec<String> = Vec::new();
         for (ns, name, path) in &skills {
             let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             if let Some(w) = placeholder_warning(&text) {
@@ -305,8 +331,9 @@ impl Watch {
                     self.skills.insert((ns.clone(), name.clone()));
                 }
                 Err(e) => {
-                    if e.status.is_none() {
-                        // Unanswered: it may have landed, so the template is ours to delete if the file goes.
+                    if matches!(e.status, None | Some((502 | 504, _))) {
+                        // Unanswered, or a proxy's 502/504 — the write may have reached the node behind it: it may have
+                        // landed, so the template is ours to delete if the file goes.
                         self.skills.insert((ns.clone(), name.clone()));
                     }
                     pending.push(format!("skill `{ns}/{name}`: writing its template failed — {}", e.text));
@@ -330,7 +357,7 @@ impl Watch {
         self.seen = now;
         self.ticked = true;
         if let Some((unit, error)) = rejected {
-            return Ok(Tick::Rejected { unit, error });
+            return Ok(Tick::Rejected { unit, error, not_enforced, warnings });
         }
         Ok(Tick::Declared { units: parsed.len(), skills: skills.len(), not_enforced, warnings })
     }
@@ -340,21 +367,30 @@ impl Watch {
     /// declares again whether or not a file changed (#667's review, D2): the route's own contract says a 404 is
     /// *re-advertise*.
     pub async fn heartbeat(&mut self) -> Result<(), String> {
+        // Only a 404 — the handle the node no longer knows, the route's *re-advertise* — forgets the handle. Any other
+        // failure (no answer, 5xx, a refused token) is not evidence the declaration is gone: the handle is kept and
+        // the next beat tries again, so a passing 503 does not make the next tick declare a second registration that
+        // Ctrl-C would leave behind (ER13, review round 1).
         let mut lost = Vec::new();
+        let mut failed = Vec::new();
         for (name, (h, _)) in &self.handles {
             let route = format!("/gateway/capability/{h}/heartbeat");
-            if let Err(e) = self.send(&route, self.request(reqwest::Method::POST, &route)).await {
-                lost.push((name.clone(), e));
+            match self.send_typed(&route, self.request(reqwest::Method::POST, &route)).await {
+                Ok(_) => {}
+                Err(e) if matches!(e.status, Some((404, _))) => lost.push((name.clone(), e.text)),
+                Err(e) => failed.push(format!("{name}: {} (kept; beaten again next time)", e.text)),
             }
         }
-        if lost.is_empty() {
+        if lost.is_empty() && failed.is_empty() {
             return Ok(());
         }
         for (name, _) in &lost {
             self.handles.remove(name);
         }
-        self.ticked = false;
-        Err(lost.into_iter().map(|(n, e)| format!("{n}: {e}")).collect::<Vec<_>>().join("; "))
+        if !lost.is_empty() {
+            self.ticked = false;
+        }
+        Err(lost.into_iter().map(|(n, e)| format!("{n}: {e}")).chain(failed).collect::<Vec<_>>().join("; "))
     }
 
     /// Retract every declaration this watch holds — its units' handles and its skill templates (ER13) — and say what
@@ -364,7 +400,8 @@ impl Watch {
     /// stays until it is deleted.
     pub async fn retract(&mut self) -> Retraction {
         let mut out = Retraction::default();
-        for (unit, (h, _)) in std::mem::take(&mut self.handles) {
+        let retiring: Vec<(String, String)> = std::mem::take(&mut self.retiring).into_iter().map(|(h, u)| (u, h)).collect();
+        for (unit, h) in std::mem::take(&mut self.handles).into_iter().map(|(u, (h, _))| (u, h)).chain(retiring) {
             match self.drop_handle(&h).await {
                 Ok(()) => out.retracted.push(unit),
                 Err(error) => out.failed.push(FailedRetraction { unit, handle: h, error }),
@@ -447,7 +484,9 @@ pub fn event_json(event: &Event<'_>, gateway: &str) -> Option<serde_json::Value>
         Event::Tick(Ok(Tick::Refused { errors, report }), held) => {
             json!({ "event": "refused", "errors": errors, "report": report, "previous_stands": *held > 0 })
         }
-        Event::Tick(Ok(Tick::Rejected { unit, error }), _) => json!({ "event": "rejected", "unit": unit, "error": error }),
+        Event::Tick(Ok(Tick::Rejected { unit, error, not_enforced, warnings }), _) => {
+            json!({ "event": "rejected", "unit": unit, "error": error, "not_enforced": not_enforced, "warnings": warnings })
+        }
         Event::Tick(Err(e), _) => json!({ "event": "error", "error": e }),
         Event::HeartbeatLost(e) => json!({ "event": "heartbeat_lost", "error": e }),
         Event::Retracting(n) => json!({ "event": "retracting", "declarations": n }),
@@ -482,8 +521,8 @@ fn event_text(event: &Event<'_>, gateway: &str) -> Option<String> {
             "{report}\nrefused: wire-check found {errors} error(s); {}",
             if *held == 0 { "this run declared nothing" } else { "the previous declaration stands" }
         ),
-        Event::Tick(Ok(Tick::Rejected { unit, error }), _) => {
-            format!("rejected: the gateway refused unit `{unit}` — {error}; its previous declaration stands, and the rest is declared")
+        Event::Tick(Ok(Tick::Rejected { unit, error, warnings, .. }), _) => {
+            warnings.iter().map(|w| format!("warning: {w}\n")).collect::<String>() + &format!("rejected: the gateway refused unit `{unit}` — {error}; its previous declaration stands, and the rest is declared")
         }
         Event::Tick(Ok(Tick::Declared { units, skills, not_enforced, warnings }), _) => {
             let mut out = String::new();
@@ -497,7 +536,7 @@ fn event_text(event: &Event<'_>, gateway: &str) -> Option<String> {
             out
         }
         Event::Tick(Err(e), _) => format!("declare: {e}"),
-        Event::HeartbeatLost(e) => format!("heartbeat lost a declaration, declaring again at the next tick: {e}"),
+        Event::HeartbeatLost(e) => format!("heartbeat failed — a handle the node no longer knows is declared again at the next tick, any other is kept: {e}"),
         Event::Retracting(n) => format!("retracting {n} declaration(s)"),
         // The text form printed nothing after a retraction that worked, and says only what did not.
         Event::Retracted(r) if Watch::all_confirmed(r) => return None,
@@ -772,7 +811,7 @@ mod tests {
         let declared: Result<Tick, String> =
             Ok(Tick::Declared { units: 2, skills: 1, not_enforced: vec!["mandate".into()], warnings: vec!["w1".into()] });
         let refused: Result<Tick, String> = Ok(Tick::Refused { errors: 1, report: "error: x".into() });
-        let rejected: Result<Tick, String> = Ok(Tick::Rejected { unit: "a".into(), error: "403".into() });
+        let rejected: Result<Tick, String> = Ok(Tick::Rejected { unit: "a".into(), error: "403".into(), not_enforced: vec![], warnings: vec![] });
         let failed: Result<Tick, String> = Err("/gateway/units/declare: 401".into());
         let unchanged: Result<Tick, String> = Ok(Tick::Unchanged);
         let all_retracted = Retraction { retracted: vec!["a".into()], ..Retraction::default() };
@@ -787,12 +826,12 @@ mod tests {
              Some("error: x\nrefused: wire-check found 1 error(s); this run declared nothing")),
             (Event::Tick(&refused, 1), Some(json!({ "schema": DECLARE_SCHEMA, "event": "refused", "errors": 1, "report": "error: x", "previous_stands": true })),
              Some("error: x\nrefused: wire-check found 1 error(s); the previous declaration stands")),
-            (Event::Tick(&rejected, 1), Some(json!({ "schema": DECLARE_SCHEMA, "event": "rejected", "unit": "a", "error": "403" })),
+            (Event::Tick(&rejected, 1), Some(json!({ "schema": DECLARE_SCHEMA, "event": "rejected", "unit": "a", "error": "403", "not_enforced": [], "warnings": [] })),
              Some("rejected: the gateway refused unit `a` — 403; its previous declaration stands, and the rest is declared")),
             (Event::Tick(&failed, 0), Some(json!({ "schema": DECLARE_SCHEMA, "event": "error", "error": "/gateway/units/declare: 401" })),
              Some("declare: /gateway/units/declare: 401")),
             (Event::HeartbeatLost("a: 404"), Some(json!({ "schema": DECLARE_SCHEMA, "event": "heartbeat_lost", "error": "a: 404" })),
-             Some("heartbeat lost a declaration, declaring again at the next tick: a: 404")),
+             Some("heartbeat failed — a handle the node no longer knows is declared again at the next tick, any other is kept: a: 404")),
             (Event::Retracting(3), Some(json!({ "schema": DECLARE_SCHEMA, "event": "retracting", "declarations": 3 })), Some("retracting 3 declaration(s)")),
             (Event::Retracted(&all_retracted), Some(json!({ "schema": DECLARE_SCHEMA, "event": "retracted", "retracted": ["a"], "failed": [], "skills_deleted": [], "skills_failed": [] })), None),
             (Event::Retracted(&one_failed), Some(json!({ "schema": DECLARE_SCHEMA, "event": "retracted", "retracted": [],
@@ -1128,6 +1167,55 @@ mod tests {
         std::fs::write(dir.join("skills/demo/ticket.md"), "No placeholder here at all, none.").unwrap();
         let wn = warnings(w.tick().await.unwrap());
         assert!(wn.len() == 1 && wn[0].contains("verbatim"), "{wn:?}");
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 503 on a heartbeat is the gateway's state, not "a handle the node no longer knows": the watch keeps the live
+    /// handle, so the next tick declares nothing twice and Ctrl-C retracts what it declared. Seen failing first: the
+    /// handle was forgotten, re-declared, and the forgotten one still advertised after the retraction.
+    #[tokio::test]
+    async fn a_503_heartbeat_keeps_the_live_handle() {
+        let (agent, base) = gateway_node().await;
+        let (proxy, faults) = faulty_proxy(base.clone()).await;
+        let dir = project("rev-hb-503");
+        unit(&dir, "thing", "1");
+        let mut w = Watch::new(cfg(&proxy, &dir));
+        assert!(matches!(w.tick().await.unwrap(), Tick::Declared { units: 1, .. }));
+        wait_for(&base, "thing", |p| !p.is_empty()).await;
+        faults.fail("POST", "/gateway/capability/", 1);
+        let hb = w.heartbeat().await;
+        assert!(matches!(&hb, Err(e) if e.contains("kept")), "a failed beat is said, and the handle kept: {hb:?}");
+        assert_eq!(w.handles().len(), 1, "the live handle is kept");
+        assert_eq!(w.tick().await.unwrap(), Tick::Unchanged, "nothing is declared a second time");
+        let r = w.retract().await;
+        assert!(r.failed.is_empty(), "{r:?}");
+        assert!(wait_for(&base, "thing", |p| p.is_empty()).await.is_empty(),
+            "after Ctrl-C the watch's declaration is gone, with no forgotten handle advertising");
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A gone unit whose DELETE fails is kept and tried again, as the module doc says. Seen failing first: it was
+    /// forgotten after one warning and its advert stayed.
+    #[tokio::test]
+    async fn a_gone_units_failed_retraction_is_tried_again() {
+        let (agent, base) = gateway_node().await;
+        let (proxy, faults) = faulty_proxy(base.clone()).await;
+        let dir = project("rev-gone-503");
+        unit(&dir, "thing", "1");
+        std::fs::write(dir.join("units/b.toml"), "principal = \"b\"\n\n[[capability]]\nns = \"demo\"\nname = \"other\"\nttl_secs = 30\n").unwrap();
+        let mut w = Watch::new(cfg(&proxy, &dir));
+        assert!(matches!(w.tick().await.unwrap(), Tick::Declared { units: 2, .. }));
+        wait_for(&base, "other", |p| !p.is_empty()).await;
+        std::fs::remove_file(dir.join("units/b.toml")).unwrap();
+        let hb = w.handles()["b"].clone();
+        faults.fail("DELETE", &format!("/gateway/capability/{hb}"), 1);
+        let t = w.tick().await;
+        assert!(matches!(&t, Err(e) if e.contains("503")), "the failed retraction is said, and the tree is not marked seen: {t:?}");
+        let t = w.tick().await;
+        assert!(t.is_ok(), "the retry is confirmed: {t:?}");
+        assert!(wait_for(&base, "other", |p| p.is_empty()).await.is_empty(), "the gone unit's advert was retracted on a retry");
         agent.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
