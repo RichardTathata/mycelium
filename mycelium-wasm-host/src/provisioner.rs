@@ -40,6 +40,15 @@ use crate::runtime::{
 /// How often a provisioned capability re-asserts its `cap/` advertisement.
 const ADVERTISE_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The longest one install may run before it fails and frees its name (ER4-F1): an hour, by default. Long enough
+/// for a multi-gigabyte pull on a slow link; short enough that a pull which never resolves — a source that accepted
+/// the connection and stopped — does not hold `{ns}/{name}` on this node until it restarts. Set it with
+/// [`Provisioner::set_install_deadline`], or a stem's `[hosts].install_deadline_secs`.
+pub const DEFAULT_INSTALL_DEADLINE: Duration = Duration::from_secs(3_600);
+
+/// The timer stream the install deadline sleeps on (`mycelium_core::sim_seam`), so a recorded run replays.
+const INSTALL_DEADLINE_STREAM: &str = "wasm_host.install_deadline";
+
 /// One hosted artifact's node-level lifecycle state.
 enum HostedState {
     /// A background install task is in flight — the reservation that prevents a later round
@@ -74,6 +83,18 @@ impl HostedState {
 /// failure, a failed install, a shutdown — with no release code of its own.
 fn name_holder(map: &HashMap<ArtifactId, HostedState>, ns: &str, name: &str) -> Option<ArtifactId> {
     map.iter().find_map(|(artifact, state)| (state.serves() == (ns, name)).then_some(*artifact))
+}
+
+/// The failed-install removal (lock-order row 21): drop `artifact`'s reservation if it is still this install's —
+/// `Installing` under `token` — which frees the name it held. A withdrawn or superseded reservation, or one already
+/// live, is left alone. One hold; the removed entry is dropped after it.
+fn release_reservation(hosted: &Mutex<Hosted>, artifact: &ArtifactId, token: u64) -> bool {
+    let removed = {
+        let mut hosted = hosted.lock().unwrap_or_else(|e| e.into_inner());
+        let ours = matches!(hosted.map.get(artifact), Some(HostedState::Installing { token: t, .. }) if *t == token);
+        if ours { hosted.map.remove(artifact) } else { None }
+    };
+    removed.is_some()
 }
 
 /// An in-flight install's `{ns}/loading` tier (lock-order row 22): the last step advertised, its registration,
@@ -269,6 +290,8 @@ pub struct Provisioner {
     wasm_host:    Arc<WasmHost>,
     /// The WASM runtime's invocation log, shared with it (D19's execution record).
     invocations:  InvocationLog,
+    /// How long one install may run before it fails and its reservation — the name with it — is released (ER4-F1).
+    install_deadline: Duration,
 }
 
 use crate::runtime::TraceCtx as Trace;
@@ -356,7 +379,22 @@ impl Provisioner {
             install_rights: None,
             wasm_host: host,
             invocations,
+            install_deadline: DEFAULT_INSTALL_DEADLINE,
         }
+    }
+
+    /// Bound every install this provisioner starts from now on (default [`DEFAULT_INSTALL_DEADLINE`], an hour; floored
+    /// at 1 ms). An install still running at its deadline **fails** — `prov.install` records `deadline`,
+    /// `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks — and its reservation leaves the map, which
+    /// frees the capability name, so a later round retries it or a sibling line. The deadline runs on the replay
+    /// seam's timer (ER4-F1).
+    ///
+    /// The runtime's future is dropped at the deadline; work it handed to a blocking thread runs on until that
+    /// thread returns, and its result is discarded. The blob runtime's pull stops at its next chunk and leaves no
+    /// temporary file; a pull blocked inside one read of its source ends when that read does (an HTTP source's read
+    /// is bounded by [`DEFAULT_HTTP_READ_TIMEOUT`](crate::DEFAULT_HTTP_READ_TIMEOUT)).
+    pub fn set_install_deadline(&mut self, deadline: Duration) {
+        self.install_deadline = deadline.max(Duration::from_millis(1));
     }
 
     /// D19 — fuel by publisher: an entry signed by a key in `policy.operator_publishers` runs under
@@ -910,6 +948,7 @@ impl Provisioner {
         let hosted = Arc::clone(&self.hosted);
         let trace = self.trace.clone();
         let round = self.rounds;
+        let deadline_ms = u64::try_from(self.install_deadline.as_millis()).unwrap_or(u64::MAX);
         tokio::spawn(async move {
             let artifact = entry.artifact;
             let provides = entry.provides.clone();
@@ -950,8 +989,23 @@ impl Provisioner {
             };
             let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: trace.clone(), install_token: token, shadow };
 
-            let result = runtime.install(entry, source, ctx, progress).await;
-            stop_loading(&loading); // install resolved — the loading tier ends
+            // ER4-F1: bounded. `biased` so an install that resolves as the deadline fires is taken as resolved. The
+            // deadline's sleep goes through the replay seam; a sleep cancelled because the install resolved first
+            // records nothing.
+            let result = tokio::select! {
+                biased;
+                result = runtime.install(entry, source, ctx, progress) => Some(result),
+                () = mycelium::sim_seam::sleep_ms(INSTALL_DEADLINE_STREAM, deadline_ms) => None,
+            };
+            stop_loading(&loading); // install resolved, or its deadline passed — the loading tier ends
+            let Some(result) = result else {
+                metrics::counter!("mycelium_artifact_installs_failed_total", "stage" => "deadline").increment(1);
+                tracing::warn!(ns = %provides.namespace, name = %provides.name, deadline_ms,
+                    "provisioning failed: the install did not resolve by its deadline — the name is released and a later round retries");
+                release_reservation(&hosted, &artifact, token);
+                record(OutcomeKind::Refusal, "deadline", None);
+                return;
+            };
 
             match result {
                 Ok(installed) => {
@@ -1018,14 +1072,7 @@ impl Provisioner {
                         "stage" => e.stage()).increment(1);
                     tracing::warn!(ns = %provides.namespace, name = %provides.name, %e,
                         "provisioning failed");
-                    {
-                        let mut hosted = hosted.lock().unwrap_or_else(|e| e.into_inner());
-                        if matches!(hosted.map.get(&artifact),
-                            Some(HostedState::Installing { token: t, .. }) if *t == token)
-                        {
-                            hosted.map.remove(&artifact);
-                        }
-                    }
+                    release_reservation(&hosted, &artifact, token);
                     record(OutcomeKind::Refusal, e.stage(), None);
                 }
             }
@@ -3994,6 +4041,91 @@ mod tests {
         assert_eq!(install().as_deref(), Some("superseded"), "the late blob install is not made live");
         assert!(!advertised, "the late blob install is advertised");
         assert_eq!(placed.as_deref(), Some(&payload[..]), "the late blob install kept its placed file");
+    }
+
+    /// ER4-F1: **an install that does not resolve by its deadline fails and frees its name.** The install waits on a
+    /// gate that never opens — a pull from a source that accepted the connection and stopped. Seen failing first: with
+    /// no deadline the reservation was still held after 5 s, so the name stayed held and no round could start a
+    /// build of it (`builds == 1`, no `deadline` record).
+    #[tokio::test]
+    async fn an_install_past_its_deadline_fails_and_frees_its_name() {
+        let agent = live_agent().await;
+        let mut source = InMemorySource::new();
+        let a = source.insert(b"weights, build a".to_vec());
+        let b = source.insert(b"weights, build b".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm", "weights", a));
+        catalog.add(blob_line("llm", "weights", b));
+        let gate = Arc::new(tokio::sync::Semaphore::new(0)); // never opened: the install never resolves
+        let mut prov = gated_blob_prov(&agent, catalog, source, &gate);
+        prov.set_install_deadline(Duration::from_millis(200));
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        let _req = declare_and_await_demand(&agent, "llm", "weights").await;
+        assert_eq!(prov.provision_round(), 1, "the first build starts");
+        assert_eq!(prov.provision_round(), 0, "the sibling waits while the first installs");
+        for _ in 0..200 {
+            if builds(&prov) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let reasons: Vec<String> = sink.snapshot().into_iter().filter(|r| r.rule == "prov.install").map(|r| r.reason).collect();
+        assert_eq!(builds(&prov), 0, "the install past its deadline still holds its reservation: {reasons:?}");
+        assert_eq!(reasons, vec!["deadline".to_string()], "its record names the deadline");
+        assert_eq!(prov.provision_round(), 1, "the name is free: a round starts a build of it again");
+        agent.shutdown().await;
+    }
+
+    /// ER4-F1, the blob runtime: **a pull whose install passed its deadline stops and leaves no temporary file.** The
+    /// runtime's future is dropped at the deadline; its pull runs on a blocking thread, held here at its second range,
+    /// then let go. Seen failing first: the pull finished on its thread after the deadline and its `.tmp-*` file stayed
+    /// in the placement directory (the rename followed the await the dropped future never reached).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_blob_pull_past_its_deadline_leaves_no_temporary_file() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let place = std::env::temp_dir().join(format!(
+            "mycelium-er4f1-deadline-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let payload: Vec<u8> = (0..160u8).collect();
+        let id = ArtifactId::of(&payload);
+        let (reached, open) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let source = GatedRanged { id, bytes: payload.clone().into(), reached: Arc::clone(&reached), open: Arc::clone(&open) };
+        struct OpenOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for OpenOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _open_on_drop = OpenOnDrop(Arc::clone(&open));
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob).with_cost(160, 1));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
+        prov.set_install_deadline(Duration::from_millis(300));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        for _ in 0..200 {
+            if reached.load(Ordering::SeqCst) && builds(&prov) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(builds(&prov), 0, "the install past its deadline still holds its reservation");
+        open.store(true, Ordering::SeqCst); // the held read returns; the thread runs on
+        let leftovers = || -> Vec<String> {
+            std::fs::read_dir(&place).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default()
+        };
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let left = leftovers();
+        prov.shutdown();
+        agent.shutdown().await;
+        std::fs::remove_dir_all(&place).ok();
+        assert!(left.iter().all(|f| !f.starts_with(".tmp-")), "a temporary file outlived the abandoned pull: {left:?}");
+        assert!(!left.contains(&id.to_hex()), "the abandoned pull placed its file: {left:?}");
     }
 
     /// ER5 (R14-01, item 1): a call already running when its install is withdrawn finishes and is answered —

@@ -88,6 +88,11 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   `capability_already_held`, until the first build goes; one call runs on one build. The stem ticks every 500 ms, so
   the earlier one-round guard let the next tick start the sibling. Per stem: two stems on one node hold names
   separately. No upgrade is built yet — see [demand-driven provisioning](demand-provisioning.md).
+- **An install is bounded** (ER4-F1): `[hosts].install_deadline_secs`, an hour when absent, bounds each install;
+  one still running at it fails, `deadline`, and frees its name — see
+  [demand-driven provisioning](demand-provisioning.md). On the mesh and store paths a stem stages each entry before
+  the provisioner installs it, and the staging pull is bounded by its fetcher: the mesh fetcher's timeout, the object
+  store client's own, and for the HTTP source 10 s to connect and 30 s per read.
 - **One requirement per name on a node** (ER10, R21): a unit with two `[[requirement]]`s of one `ns/name` and different
   filters (two schema editions) is refused at start, by name, before anything is declared — the node publishes one
   `req/` record per name, so the fleet would see one edition only. `wire-check` still reads such a file. Two installs

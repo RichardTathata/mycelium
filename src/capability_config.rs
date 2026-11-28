@@ -142,7 +142,7 @@
 //! lane or rule with an empty name or field; a mandate with an empty holder or scope, or one that
 //! enumerates nothing; a presence floor of zero or a ceiling below it; a `[hosts]` table naming an
 //! unknown kind, a headroom outside `(0, 1]`, a `fuel_per_call`, `operator_fuel_per_call` or
-//! `call_deadline_ms` of `0`,
+//! `call_deadline_ms` or `install_deadline_secs` of `0`,
 //! or `operator_publishers` that are not all in `trusted_publishers`; an `[[activation]]` with an
 //! empty `command`, `timeout_secs = 0`, a placeholder outside `{path} {dir} {artifact} {ns} {name}
 //! {rendered}`, `{rendered}` without `resolve_artifact_refs = true`, or in a unit whose `[hosts]`
@@ -1130,6 +1130,11 @@ pub struct HostsDecl {
     /// *deadline exceeded*. Absent = the wasm host's default (5 s). `0` is refused.
     #[serde(default)]
     pub call_deadline_ms: Option<u64>,
+    /// ER4-F1: the bound, in seconds, on each install — the pull, the verify, the placement and the activation —
+    /// after which it fails and the capability name it held is free for a later round. Absent = the provisioner's
+    /// default (`mycelium_wasm_host::DEFAULT_INSTALL_DEADLINE`, 3 600 s). `0` is refused.
+    #[serde(default)]
+    pub install_deadline_secs: Option<u64>,
     /// D20: the reviewer keys whose acceptance promotes a proposed entry from the shadow lane
     /// to a real load. Absent = a proposal never loads for real on this host.
     #[serde(default)]
@@ -1303,6 +1308,9 @@ impl NodeCapabilityConfig {
             }
             if h.call_deadline_ms == Some(0) {
                 return Err(invalid("hosts.call_deadline_ms", "a deadline of 0 stops every call before its first instruction"));
+            }
+            if h.install_deadline_secs == Some(0) {
+                return Err(invalid("hosts.install_deadline_secs", "a deadline of 0 fails every install before it starts"));
             }
             if !h.operator_publishers.is_empty() && h.trusted_publishers.is_empty() {
                 return Err(invalid(
@@ -2010,6 +2018,9 @@ max_providers = 4
 
         let e = refused("[hosts]\ncall_deadline_ms = 0\n");
         assert!(e.contains("hosts.call_deadline_ms") && e.contains("deadline of 0"), "{e}");
+
+        let e = refused("[hosts]\ninstall_deadline_secs = 0\n");
+        assert!(e.contains("hosts.install_deadline_secs") && e.contains("deadline of 0"), "{e}");
 
         let e = refused("[hosts]\noperator_publishers = [\"ed25519:aa\"]\n");
         assert!(e.contains("hosts.operator_publishers") && e.contains("trusted_publishers is empty"), "{e}");

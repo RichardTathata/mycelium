@@ -248,6 +248,7 @@ Present only for a unit that runs a provisioner. These are the provisioner's own
 | `operator_publishers` | array of strings | empty | The operator's own keys. Each must also be in `trusted_publishers`; refused otherwise, and refused when `trusted_publishers` is empty. |
 | `operator_fuel_per_call` | integer | absent (unbounded) | Fuel budget for entries signed by an operator key. `0` is refused. |
 | `call_deadline_ms` | integer | absent (the host's `5000`) | Wall-clock bound, in milliseconds, on each call into a hosted component (and on its instantiation), whoever signed it: a call past it is interrupted and recorded as *deadline exceeded*. Unlike fuel it needs no metering and applies to the operator's entries too. `0` is refused. |
+| `install_deadline_secs` | integer | absent (the provisioner's `3600`) | Bound, in seconds, on each install — pull, verify, placement and activation. An install still running at it fails (`prov.install` records `deadline`), and the capability name it held is free for a later round. `0` is refused. |
 | `trusted_reviewers` | array of strings | empty | Reviewer keys whose acceptance promotes a proposed entry from the shadow lane to a real load. Empty means a proposed entry never loads for real here. See [shadow → accept](../guide/00-concepts.md#shadow). |
 
 ```toml

@@ -101,6 +101,7 @@ the notice.
 | 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 | 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 | 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
+| TBD-ER4-F1 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§TBD-ER4-F1](#tbd-er4-f1-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6551,3 +6552,40 @@ reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.p
 **Check:** `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws`,
 `opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
 `review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
+
+## TBD-ER4-F1. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (unreleased, engineering-review follow-up ER4-F1)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** Nothing bounded an install. The HTTP object-store source's client had no timeout, and neither the runtime
+nor the provisioner set a deadline, so a pull from a server that accepted the connection and never sent the body
+never resolved. Since ER4 (§135) such an install held its `{ns}/{name}` on the node until restart, and every sibling
+line deferred `capability_already_held` all that time.
+
+**Now.**
+- Every install a `Provisioner` starts runs against a deadline: `DEFAULT_INSTALL_DEADLINE`, **3 600 s**, unless set
+  with `Provisioner::set_install_deadline` or a stem's new `[hosts].install_deadline_secs` (`0` is refused at load).
+  An install still running at it **fails**: `prov.install` records `deadline` (rule revision 2),
+  `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks, and its reservation leaves the map, which frees
+  the name. The deadline sleeps on the replay seam's timer (stream `wasm_host.install_deadline`).
+- The blob runtime's pull checks, between pieces, whether its install was abandoned, and stops and removes its
+  temporary file if so; its rename into place now runs on the pull's thread, after the pull.
+- `HttpLibrarySource` connects within `DEFAULT_HTTP_CONNECT_TIMEOUT` (10 s) and waits at most
+  `DEFAULT_HTTP_READ_TIMEOUT` (30 s) for any one read — the response's head, or the next piece of its body; a body
+  that keeps arriving is never cut off. `with_read_timeout` changes the read bound.
+
+**What did not change.** No wire, key, value or unit-file field other than the new one. A failed install is retried by
+a later round, as every failed install is. Work an install handed to a blocking thread — a component's compile, a
+source read that blocks inside one call — is not stopped at the deadline; it runs to its end and its result is
+discarded.
+
+***Check:*** an install that legitimately runs longer than an hour (a very large model over a slow link) now fails and
+is retried from the start: raise `[hosts].install_deadline_secs` above your longest install. A store that pauses
+more than 30 s mid-body needs `with_read_timeout`. A `HostsDecl` built as a struct literal needs
+`..Default::default()` (or the new field).
+- **Code:** `mycelium-wasm-host/src/provisioner.rs` (`DEFAULT_INSTALL_DEADLINE`, `set_install_deadline`, the install
+  task's deadline, `release_reservation`), `mycelium-wasm-host/src/runtime.rs` (`pull_to_temp`, `BlobRuntime::install`),
+  `mycelium-wasm-host/src/http_source.rs` (`client_for`, `with_read_timeout`), `mycelium-wasm-host/src/stem.rs`,
+  `src/capability_config.rs` (`HostsDecl::install_deadline_secs`). Tests:
+  `an_install_past_its_deadline_fails_and_frees_its_name`, `a_blob_pull_past_its_deadline_leaves_no_temporary_file`
+  (`provisioner.rs`), `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs`).

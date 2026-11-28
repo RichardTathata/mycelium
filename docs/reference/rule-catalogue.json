@@ -1084,7 +1084,7 @@
     },
     {
       "id": "prov.install",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "response"
@@ -1105,6 +1105,11 @@
           "source": "the artifact bytes, by content address (library, mesh, or store)",
           "scope": "wherever the source reaches",
           "freshness": "verified against the entry's hash"
+        },
+        {
+          "source": "`[hosts].install_deadline_secs` (`Provisioner::set_install_deadline`; default 3 600 s)",
+          "scope": "this node",
+          "freshness": "read at start; timed on the replay seam"
         }
       ],
       "outcomes": [
@@ -1122,7 +1127,8 @@
             "place",
             "activation",
             "resources",
-            "host"
+            "host",
+            "deadline"
           ]
         },
         {
@@ -1152,10 +1158,11 @@
       "docs": "docs/operations/capability-lifecycle.md",
       "tests": [
         "the_stem_fleet_fills_a_presence_floor_and_reheals",
-        "an_installed_tool_component_is_bridged_as_an_mcp_tool"
+        "an_installed_tool_component_is_bridged_as_an_mcp_tool",
+        "an_install_past_its_deadline_fails_and_frees_its_name"
       ],
       "trace": "instrumented",
-      "summary": "Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it."
+      "summary": "Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. An install still running at its deadline fails as `deadline` and releases its reservation and name (rev 2; rev 1 had no deadline, so a pull that never resolved held the name until restart)."
     },
     {
       "id": "prov.loadable",

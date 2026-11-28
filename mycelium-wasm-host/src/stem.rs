@@ -439,6 +439,9 @@ impl Stem {
                 if let Some(b) = h.install_budget_bytes {
                     prov.set_install_budget(b);
                 }
+                if let Some(secs) = h.install_deadline_secs {
+                    prov.set_install_deadline(Duration::from_secs(secs));
+                }
                 if let Some(hr) = h.headroom {
                     prov.set_resource_policy(Arc::new(SystemResourceProbe::new()), hr);
                 }

@@ -925,14 +925,19 @@ impl BlobRuntime {
 /// Pull `id` from `source` into `tmp`, hashing as it goes: streamed in `chunk_bytes` ranges
 /// when the source supports it (progress per chunk), whole-bytes otherwise (one progress
 /// tick). The hash must equal the content address or the temp file is removed and the pull
-/// fails — the source is untrusted either way.
+/// fails — the source is untrusted either way. Once `abandoned` is set — the install's future was dropped, at its
+/// deadline (ER4-F1) — the pull stops at its next piece and removes the temp file, rather than finishing one nobody
+/// will place.
 fn pull_to_temp(
     source: &(dyn ArtifactSource + Send + Sync),
     id: &crate::artifact::ArtifactId,
     chunk_bytes: u64,
     tmp: &std::path::Path,
     progress: &ProgressFn,
+    abandoned: &std::sync::atomic::AtomicBool,
 ) -> Result<(), InstallError> {
+    let gone = || abandoned.load(std::sync::atomic::Ordering::Acquire);
+    let abandon = || InstallError::Fetch("the install was abandoned (its deadline passed): the pull stops here".into());
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
@@ -954,6 +959,9 @@ fn pull_to_temp(
                         "source returned an empty range at {fetched}/{total}"
                     )));
                 }
+                if gone() {
+                    return Err(abandon());
+                }
                 hasher.update(&chunk);
                 file.write_all(&chunk).map_err(|e| InstallError::Place(format!("write temp: {e}")))?;
                 fetched += chunk.len() as u64;
@@ -967,6 +975,9 @@ fn pull_to_temp(
             let bytes = source
                 .fetch(id)
                 .ok_or_else(|| InstallError::Fetch(format!("no source holds artifact {id}")))?;
+            if gone() {
+                return Err(abandon());
+            }
             crate::artifact::verify_artifact(&bytes, id)
                 .map_err(|e| InstallError::Verify(e.to_string()))?;
             std::fs::write(tmp, &bytes).map_err(|e| InstallError::Place(format!("write temp: {e}")))?;
@@ -1035,20 +1046,31 @@ impl ArtifactRuntime for BlobRuntime {
                 TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ));
             // The pull is synchronous I/O (ranged reads + file writes + hashing) — run it on
-            // the blocking pool so a multi-GB stream never stalls the async workers.
+            // the blocking pool so a multi-GB stream never stalls the async workers. The rename is on that
+            // thread too, after the pull (ER4-F1): if this future is dropped — the provisioner's install deadline —
+            // the thread runs on, sees `abandoned` at its next piece and removes its temp file, and a pull that had
+            // already finished still places its verified file (content-addressed: the next install reuses it).
+            // Before, the rename followed the await here, so a dropped future left the finished temp file behind.
+            struct Abandon(Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for Abandon {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
+            let abandoned = Abandon(Arc::new(std::sync::atomic::AtomicBool::new(false)));
             let pull = {
                 let source = Arc::clone(&source);
                 let id = entry.artifact;
                 let chunk = self.chunk_bytes;
-                let tmp = tmp.clone();
+                let (tmp, dest) = (tmp.clone(), dest.clone());
                 let progress = Arc::clone(&progress);
+                let abandoned = Arc::clone(&abandoned.0);
                 tokio::task::spawn_blocking(move || {
-                    pull_to_temp(&*source, &id, chunk, &tmp, &progress)
+                    pull_to_temp(&*source, &id, chunk, &tmp, &progress, &abandoned)?;
+                    std::fs::rename(&tmp, &dest).map_err(|e| InstallError::Place(format!("place blob: {e}")))
                 })
             };
             pull.await.map_err(|e| InstallError::Host(format!("pull task: {e}")))??;
-            std::fs::rename(&tmp, &dest)
-                .map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
         }
 
         // ER25 (R21): the path-only hook runs on the blocking pool, as the entry hook below does — it

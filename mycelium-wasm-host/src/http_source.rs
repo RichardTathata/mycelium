@@ -147,7 +147,19 @@ pub struct HttpLibrarySource {
     egress_set: bool,
     client:    reqwest::Client,
     max_bytes: u64,
+    /// How long one read may wait for bytes — the response's head, or the next piece of its body — before the
+    /// request fails ([`DEFAULT_HTTP_READ_TIMEOUT`]; ER4-F1).
+    read_timeout: std::time::Duration,
 }
+
+/// How long [`HttpLibrarySource`] waits to connect before a request fails (ER4-F1).
+pub const DEFAULT_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long [`HttpLibrarySource`] waits for any one read — the response's head, or the next piece of its body —
+/// before the request fails (ER4-F1). A read, not the whole request: a large body that keeps arriving is never cut
+/// off, and a server that accepts the connection and then sends nothing fails here instead of holding the pull for
+/// good. Change it with [`HttpLibrarySource::with_read_timeout`].
+pub const DEFAULT_HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The redirect policy for a client that knows the node's egress policy: every hop goes through
 /// [`EgressPolicy::redirect_verdict`] (realignment repairs R3). This crate builds its own clients —
@@ -175,28 +187,40 @@ impl HttpLibrarySource {
             headers:  Vec::new(),
             egress:   EgressPolicy::default(),
             egress_set: false,
-            client:   Self::client_for(None),
+            client:   Self::client_for(None, DEFAULT_HTTP_READ_TIMEOUT),
             max_bytes: DEFAULT_MAX_IN_MEMORY_BYTES,
+            read_timeout: DEFAULT_HTTP_READ_TIMEOUT,
         }
     }
 
     /// A client that follows **no** redirect unless the node's policy is known and no static header
     /// is attached; then every hop is re-checked. A static header may be a credential reqwest does
     /// not strip on a cross-host hop, so a source carrying one never follows (realignment repairs
-    /// R3).
-    fn client_for(policy: Option<&EgressPolicy>) -> reqwest::Client {
+    /// R3). Every request is bounded by [`DEFAULT_HTTP_CONNECT_TIMEOUT`] to connect and by `read_timeout` per read
+    /// (ER4-F1): until then the client had no timeout, so a pull from a server that never answered never ended.
+    fn client_for(policy: Option<&EgressPolicy>, read_timeout: std::time::Duration) -> reqwest::Client {
         let redirect = match policy {
             Some(p) => redirect_policy(p.clone()),
             None => reqwest::redirect::Policy::none(),
         };
-        reqwest::Client::builder().redirect(redirect).build().unwrap_or_else(|_| {
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a plain client builds")
+        let bounded = || reqwest::Client::builder().connect_timeout(DEFAULT_HTTP_CONNECT_TIMEOUT).read_timeout(read_timeout);
+        bounded().redirect(redirect).build().unwrap_or_else(|_| {
+            bounded().redirect(reqwest::redirect::Policy::none()).build().expect("a plain client builds")
         })
     }
 
     fn rebuild_client(&mut self) {
         let policy = (self.egress_set && self.headers.is_empty()).then_some(&self.egress);
-        self.client = Self::client_for(policy);
+        self.client = Self::client_for(policy, self.read_timeout);
+    }
+
+    /// How long one read may wait — the response's head, or the next piece of its body — before the request fails
+    /// (default [`DEFAULT_HTTP_READ_TIMEOUT`]; floored at 1 ms). The connect bound is
+    /// [`DEFAULT_HTTP_CONNECT_TIMEOUT`].
+    pub fn with_read_timeout(mut self, read_timeout: std::time::Duration) -> Self {
+        self.read_timeout = read_timeout.max(std::time::Duration::from_millis(1));
+        self.rebuild_client();
+        self
     }
 
     /// The most bytes [`fetch_remote`](BlobFetcher::fetch_remote) will read for one artifact
@@ -1028,5 +1052,32 @@ mod tests {
         let src = HttpLibrarySource::new(format!("http://localhost:{hop}")).with_egress(both).with_header("Authorization", "Bearer secret");
         let _ = fetch(src).await;
         assert_eq!(cred_hits.load(Ordering::SeqCst), 0, "a source carrying a header never follows");
+    }
+
+    /// ER4-F1: **a server that accepts the connection and never answers fails the request.** Until then the client
+    /// had no timeout, so such a pull never ended — and since ER4 it held its `{ns}/{name}` on the node until restart.
+    /// Seen failing first: with no read timeout on the client, the fetch was still waiting at the test's 5 s bound,
+    /// for the head (`fetch_remote`) and for a range (`fetch_range`).
+    #[tokio::test]
+    async fn a_server_that_never_answers_fails_the_request_at_the_read_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepts, reads the request, and holds the connection open without a byte back.
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                held.push(stream);
+            }
+        });
+        let src = HttpLibrarySource::new(format!("http://{addr}")).with_read_timeout(std::time::Duration::from_millis(200));
+        let id = ArtifactId::of(b"never sent");
+        let bound = std::time::Duration::from_secs(5);
+        let whole = tokio::time::timeout(bound, src.fetch_remote(&id)).await;
+        assert!(matches!(whole, Ok(Err(_))), "the whole-object GET did not fail at its read timeout: {whole:?}");
+        let ranged = tokio::time::timeout(bound, src.fetch_range(&id, 0, 16)).await;
+        assert!(matches!(ranged, Ok(Err(_))), "the ranged GET did not fail at its read timeout: {ranged:?}");
     }
 }

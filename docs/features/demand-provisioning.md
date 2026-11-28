@@ -66,7 +66,7 @@ same way.
   can start a sibling of the other's install (`a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs`).
   A line whose artifact this node hosts as another capability is refused `artifact_hosted_as` and never served under a
   second name. A pull holds its name for as long as it runs: a first line that fails delays its sibling until it
-  fails, and one that never resolves holds the name for good (below).
+  fails, and one that never resolves holds it until its install deadline (next).
 - **The line installed is one that satisfies what was asked for** (ER20, R12-02). The demand pass reads each fresh
   requirement of the name with its attributes (`CapabilitiesHandle::requirement_filters`) and considers a line only
   for the requirements it satisfies, unmet when one of them has no provider that satisfies it; a line no requirement
@@ -74,15 +74,25 @@ same way.
   filter. Before, a name-only filter stood in for every requirement, so the first line of the name was installed
   whatever edition was asked for (`the_demand_pass_installs_the_edition_that_was_asked_for`). One build per name still
   holds: while one edition is live here, a requirement for another edition of the name waits `capability_already_held`.
+- **An install is bounded** (ER4-F1). Each install — pull, verify, placement, activation — runs against a deadline,
+  **an hour by default**, set by `[hosts].install_deadline_secs` ([unit-file § hosts](../reference/unit-file.md#hosts))
+  or [`Provisioner::set_install_deadline`](../../mycelium-wasm-host/src/provisioner.rs). An install still running at
+  it fails: `prov.install` records `deadline`, `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks, and
+  its reservation leaves the map, which frees `{ns}/{name}` for a later round or a sibling line
+  (`an_install_past_its_deadline_fails_and_frees_its_name`). The deadline runs on the replay seam's timer. The blob
+  runtime's pull stops at its next piece and leaves no temporary file
+  (`a_blob_pull_past_its_deadline_leaves_no_temporary_file`). The HTTP object-store source bounds each request: 10 s
+  to connect, 30 s per read (`HttpLibrarySource::with_read_timeout`), so a server that accepts the connection and
+  never sends the body fails the request rather than holding it
+  (`a_server_that_never_answers_fails_the_request_at_the_read_timeout`).
 - **Not built:** serving one artifact under two names — hosted state is keyed by content address, so a second signed
   name for the same bytes is refused `artifact_hosted_as`, by name, rather than served (aliasing, a later decision; ER4,
   ER20); two editions of one name live on one node (above); an upgrade — a live build stays live whether or not its line is still in the catalogue, and a
   replacement line waits until something withdraws the old build (retire-then-replace is a separate change, D4a of the
   engineering review); one build per name across provisioners — two provisioners on one node (two stems) hold names
-  separately; an install deadline — nothing bounds an install, and the HTTP source sets no timeout, so a pull from a
-  server that accepts the connection and never sends the body holds `{ns}/{name}` on that node until it restarts, and
-  every sibling line defers `capability_already_held` all that time (before ER4 a sibling started the next round; a
-  bounded deadline is a queued follow-up); a stopped stem's late install — a stem stopped while an install is in flight
+  separately; stopping the work at the deadline — the install's future is dropped, but work it handed to a blocking
+  thread runs on until that thread returns (a WASM component's compile, or a source read that blocks inside one
+  call), and its result is discarded; a stopped stem's late install — a stem stopped while an install is in flight
   (D5a) is replaced by a new stem with its own provisioner, which holds names separately and brings the same name live;
   when the old install finishes, its runtime registers its receiver and, for a `tool/{name}` build, its MCP tool
   (re-writing `tools/{name}/{node}`) before its completion sees the old provisioner closed and retires it, so for that

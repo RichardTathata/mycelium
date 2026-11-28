@@ -158,6 +158,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **An install is bounded: one still running at its deadline fails and frees its capability name** (engineering-review
+  follow-up ER4-F1). Nothing bounded an install, and the HTTP object-store source's client had no timeout, so since
+  ER4 a pull from a server that accepted the connection and never answered held `{ns}/{name}` on the node until
+  restart. Each install now runs against a deadline — an hour by default, `[hosts].install_deadline_secs` or
+  `Provisioner::set_install_deadline` — on the replay seam's timer; at it the install fails (`prov.install` rev 2,
+  reason `deadline`; `mycelium_artifact_installs_failed_total{stage="deadline"}`) and its reservation and name are
+  released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file.
+  `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
+  `docs/guide/deprecations.md` §TBD-ER4-F1.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

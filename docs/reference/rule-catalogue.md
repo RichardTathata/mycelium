@@ -22,7 +22,7 @@ Schema `mycelium.rules/1` · 32 rules.
 | [`prov.demand_response`](#provdemand_response) | Response | instrumented | A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only). |
 | [`prov.eligible`](#proveligible) | Response | instrumented | An entry providing an `llm-meta` ad is never hosted (a model's metadata is its serving node's own, post-360 row R); an entry of a kind outside `[hosts].kinds` is refused by name (rev 3); otherwise this node hosts the entry's kind, has install budget left, and has memory and disk headroom for it. The check has side effects (counters) and is never re-evaluated for a record. |
 | [`prov.health_pass`](#provhealth_pass) | Response | instrumented | A live install whose probe fails this round is withdrawn; restart ≡ provisioning brings it back. |
-| [`prov.install`](#provinstall) | Response | instrumented | Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. |
+| [`prov.install`](#provinstall) | Response | instrumented | Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. An install still running at its deadline fails as `deadline` and releases its reservation and name (rev 2; rev 1 had no deadline, so a pull that never resolved held the name until restart). |
 | [`prov.loadable`](#provloadable) | Authority | catalogue only | A proposed entry loads live only once a listed reviewer has accepted it; until then it may load into the shadow lane only (D20). |
 | [`prov.presence_floor`](#provpresence_floor) | Response | instrumented | Fewer live providers than the declared floor, as this node sees it, makes this node a candidate installer of the cheapest loadable entry that passes provenance and eligibility; a name this node already holds answers the floor, and a line whose artifact is hosted here as another capability is passed over (rev 4; rev 3 started a second build of a held name; earlier revisions chose the cheapest before checking, so a cheaper bad line any member gossiped stalled the floor). |
 | [`prov.probe`](#provprobe) | Response | instrumented | The probe gates the capability: a failing initial probe is an activation error (nothing advertised); a later failure flips the health flag the next health pass withdraws on. A confined re-probe re-resolves a profile whose declared path was replaced, every check repeated, and runs under the fresh one; only a refused re-resolution (`confinement_*`), or a path that changed under every attempt (`confinement_changed`), withdraws. Recorded under the install's token; a re-probe records only a change of verdict. |
@@ -342,24 +342,25 @@ A live install whose probe fails this round is withdrawn; restart ≡ provisioni
 
 ## `prov.install`
 
-rev 1 · `mycelium-wasm-host::provisioner` · Response · trace: instrumented
+rev 2 · `mycelium-wasm-host::provisioner` · Response · trace: instrumented
 
-Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it.
+Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. An install still running at its deadline fails as `deadline` and releases its reservation and name (rev 2; rev 1 had no deadline, so a pull that never resolved held the name until restart).
 
 - **Trigger:** an admitted install
 - **Reads:**
   - the signed catalogue (`installable/` as gossiped, or the library manifest) — scope: the fleet as this node sees it; freshness: as gossiped; verified on read
   - `Provisioner::hosted (lock-order row 21)` — scope: this node; freshness: local, atomic
   - `the artifact bytes, by content address (library, mesh, or store)` — scope: wherever the source reaches; freshness: verified against the entry's hash
+  - `[hosts].install_deadline_secs` (`Provisioner::set_install_deadline`; default 3 600 s) — scope: this node; freshness: read at start; timed on the replay seam
 - **Outcomes:**
   - Action: `completed`
-  - Refusal: `fetch`, `verify`, `place`, `activation`, `resources`, `host`
+  - Refusal: `fetch`, `verify`, `place`, `activation`, `resources`, `host`, `deadline`
   - NoAction: `superseded`
 - **Effects:** `HostedState::Installing` → `Live` under the install token · the `{ns}/loading` tier while bytes arrive · `mycelium_artifact_installs_started_total`, `_completed_total`, `_failed_total{stage}`
 - **Guards:** Provenance
 - **May trigger:** [`prov.activation`](#provactivation), [`prov.advertise`](#provadvertise)
 - **Depends on:** [`prov.rights_admission`](#provrights_admission)
-- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_installed_tool_component_is_bridged_as_an_mcp_tool`
+- **Code:** `provisioner::Provisioner::start_install_as` · **Docs:** docs/operations/capability-lifecycle.md · **Tests:** `the_stem_fleet_fills_a_presence_floor_and_reheals`, `an_installed_tool_component_is_bridged_as_an_mcp_tool`, `an_install_past_its_deadline_fails_and_frees_its_name`
 
 ## `prov.loadable`
 
