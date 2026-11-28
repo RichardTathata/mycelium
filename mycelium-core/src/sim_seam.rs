@@ -265,11 +265,21 @@ mod installed {
         /// wait on tokio's paused clock instead of yielding once. See that function for why the
         /// two facts are set together rather than separately.
         static CLOCK_PAUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// This thread's kernel's epoch ([`super::kernel_epoch`]): 0 with none installed.
+        static EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     }
+
+    /// The last epoch handed to an installed kernel, process-wide, so no two installs share one.
+    static LAST_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// Install a kernel for this thread. Replaces any previous one and returns it.
     pub fn install(ctx: SimContext) -> Option<SimContext> {
+        EPOCH.with(|e| e.set(LAST_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1));
         CTX.with(|c| c.borrow_mut().replace(ctx))
+    }
+
+    pub fn epoch() -> u64 {
+        EPOCH.with(|e| e.get())
     }
 
     /// Remove and return this thread's kernel — how a test reads the trace back. Also disarms the
@@ -277,6 +287,7 @@ mod installed {
     /// so a later test on this thread cannot inherit half of it.
     pub fn take() -> Option<SimContext> {
         set_clock_paused(false);
+        EPOCH.with(|e| e.set(0));
         CTX.with(|c| c.borrow_mut().take())
     }
 
@@ -491,6 +502,23 @@ mod installed {
 
 #[cfg(feature = "sim")]
 pub use installed::{install, take, SimContext};
+
+/// **Which kernel this thread runs under**: 0 when none is installed (every shipped build, and any test that installs
+/// none), otherwise a number no other install in this process has had. Process-wide state a recorded run depends on —
+/// a companion's last fresh id base (ER3-F1) — is kept per epoch, so a kernel installed after another starts from what
+/// a new process would, and a replay in the same test binary as its recording draws and decides as the recording did.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub fn kernel_epoch() -> u64 {
+    0
+}
+
+/// **Which kernel this thread runs under** — see the build without `sim`.
+#[cfg(feature = "sim")]
+#[inline]
+pub fn kernel_epoch() -> u64 {
+    installed::epoch()
+}
 
 /// The wall clock, through the kernel.
 #[cfg(feature = "sim")]
@@ -1859,6 +1887,21 @@ mod tests {
             assert!(rng_u64_from("nonce", 1) >= 1, "a nonce must never be zero");
         }
         installed::take();
+    }
+
+    /// Each install has an epoch of its own and none outlives its kernel (ER3-F1): what a companion keeps per kernel
+    /// starts again at each install, and a thread with no kernel reads 0, as a shipped build does.
+    #[test]
+    fn each_kernel_install_has_its_own_epoch() {
+        assert_eq!(kernel_epoch(), 0, "no kernel installed");
+        let ctx = |seed| SimContext { kernel: Kernel::recording(), sources: Sources::seeded(seed, 0), node: "n1".into(), offsets: Default::default() };
+        installed::install(ctx(1));
+        let first = kernel_epoch();
+        installed::install(ctx(2));
+        let second = kernel_epoch();
+        installed::take();
+        assert!(first != 0 && second != 0 && first != second, "epochs {first}, {second}");
+        assert_eq!(kernel_epoch(), 0, "a taken kernel leaves no epoch");
     }
 
     /// And the draws replay: a recorded nonce comes back as itself, not as a fresh number.

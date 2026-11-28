@@ -447,6 +447,13 @@ impl TupleSpace {
         &self.cfg
     }
 
+    /// Records this node's store refused because the id they name has no next id below 2^53 (ER3-F1): applied, it
+    /// would have left the id counter at the edge of `u64` and the next put would have wrapped it to 0. Counted,
+    /// logged, never re-fetched.
+    pub fn mirror_refused_ids(&self) -> u64 {
+        self.store().map_or(0, |s| s.refused_ids())
+    }
+
     /// This space's namespace.
     pub fn namespace(&self) -> &Arc<str> {
         &self.cfg.namespace
@@ -948,6 +955,7 @@ impl TupleSpace {
                 Record::Put { .. } => None,
             };
             if let Some(named) = named
+                // Saturating: an id at `u64::MAX` reaches `fence_past` past the limit, which refuses it (ER3-F1).
                 && let Err(e) = store.fence_past(named.saturating_add(1))
             {
                 tracing::error!(id = named, error = %e, "tuple-space: the mirror's id fence was set but not logged");

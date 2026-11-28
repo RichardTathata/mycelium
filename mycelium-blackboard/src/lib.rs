@@ -494,6 +494,13 @@ impl Blackboard {
         self.store().map_or(0, |s| s.refused_acked())
     }
 
+    /// Records this node's store refused because the id they name has no next id below 2^53 (ER3-F1): applied, it
+    /// would have left the id counter at the edge of `u64` and the next post would have wrapped it to 0. Counted,
+    /// logged, never re-synced.
+    pub fn mirror_refused_ids(&self) -> u64 {
+        self.store().map_or(0, |s| s.refused_ids())
+    }
+
     /// Whether the mirror should re-sync from the primary now.
     /// Not while this mirror's WAL refuses appends: every fact would be refused again and the
     /// primary's whole board re-fetched per tick (#597 re-review, finding 2). The gap waits.
