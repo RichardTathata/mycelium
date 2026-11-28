@@ -1,4 +1,4 @@
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import { wholeSeconds, withCausal } from "./wire";
 import type { CausalOptions } from "./types";
 /**
@@ -66,15 +66,17 @@ function fromB64(b64: string): Uint8Array {
 export class TupleSpace {
   private baseUrl: string;
   private readonly auth: Record<string, string>;
+  private readonly timeoutMs: number;
 
   constructor(
     host: string,
     port: number,
     private ns: string = "pipeline",
-    opts: AuthOptions = {},
+    opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
     this.auth = authHeaders(resolveToken(opts.token));
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /**
@@ -117,6 +119,7 @@ export class TupleSpace {
         stage,
         payload_b64: toB64(payload),
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 503) {
       const retryAfter = Number(r.headers.get("Retry-After") ?? "1");
@@ -166,6 +169,7 @@ export class TupleSpace {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ ns: this.ns, stage, key, payload_b64: toB64(payload) }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 503) {
       const retryAfter = Number(r.headers.get("Retry-After") ?? "1");
@@ -222,6 +226,7 @@ export class TupleSpace {
         next_stage: nextStage,
         next_payload_b64: toB64(payload),
       }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
     if (!r.ok) throw new Error(`tuple complete failed: ${r.status}`);
@@ -235,6 +240,7 @@ export class TupleSpace {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ ns: this.ns, id: itemId }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (r.status === 404) throw new TupleNotFoundError(itemId);
     if (!r.ok) throw new Error(`tuple ack failed: ${r.status}`);
@@ -246,7 +252,7 @@ export class TupleSpace {
     if (stage !== undefined) params.set("stage", stage);
     const r = await fetch(
       `${this.baseUrl}/gateway/tuple/depth?${params.toString()}`,
-      { headers: this.auth },
+      { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) },
     );
     if (!r.ok) throw new Error(`tuple depth failed: ${r.status}`);
     const body = (await r.json()) as {

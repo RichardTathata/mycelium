@@ -89,6 +89,7 @@ the notice.
 | 135 | a node, or code driving `Provisioner::provision_round`, that ran two builds of one capability name side by side (two catalogue lines for one `{ns}/{name}`, each a different artifact); a decision-trace reader matching `already_started_this_round` | unreleased (engineering review ER4, R12-01) | one line per name, or expect the second line to wait — it installs once the first build's entry leaves the map (a withdraw, a shed, a probe failure, a failed install, a stop); read `capability_already_held` | **No** — behaviour and trace reasons ([§135](#135-one-capability-name-runs-one-build-per-provisioner-a-second-catalogue-line-for-the-name-waits-unreleased-er4-r12-01)) |
 | 136 | code that calls `BoardStore::discard` or `post_with_id` directly and relies on an absent id being forgotten, on a re-post of a held id being logged again, or on a post of an acked id being applied | unreleased (engineering review ER6) | read `remembers_acked` / `refused_acked`; a board that must take an id again needs a new id, which is the rule | **No** — a behaviour change only ([§136](#136-a-blackboard-remembers-the-ids-it-acked-and-a-mirror-acts-on-them-unreleased-engineering-review-er6-r11-01-r11-04)) |
 | 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | unreleased (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10)) |
+| TBD-ER27 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, `rpcServe`, a signal, mailbox, grant or log stream) to learn it was aborted; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§TBD-ER27](#tbd-er27-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6223,3 +6224,28 @@ revision 1 of either rule, updates.
   `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up`,
   `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so`),
   `src/agent/http/schedule_run_tests.rs` (`a_clients_schedule_over_a_poisoned_entry_is_handed_one_run_per_slot`).
+
+## TBD-ER27. The TypeScript SDK: every request has a deadline; an aborted stream ends; Eve's void result and interrupted declaration (unreleased, engineering review ER27)
+
+This applies to `mycelium-ts`.
+
+**An aborted stream ends; it does not throw.** `sseStream` and every stream built on it (`scheduleRuns`,
+`runSchedule`, `rpcServe`, `onSignal`, `mailbox`, grant and log streams) read the caller's signal before the request
+and before each event. A signal aborted before the stream starts makes no request — before, the request went ahead,
+so a schedule worker whose signal was already aborted was made a candidate on the node. An abort while events from
+one chunk are buffered hands out none of them. An abort while the reader waits on the connection ends the generator
+normally; before, it threw `AbortError`. Code that caught `AbortError` to learn it had aborted reads the end of the
+iteration instead; code that ignored it is unaffected.
+
+**Every request has a deadline.** `MyceliumAgent.shardFor` sends the agent's `timeout`, as every other verb does.
+`Blackboard`, `TupleSpace` and `Wiki` requests carry `AbortSignal.timeout(timeoutMs)`, a new constructor option
+(`ClientOptions`, default `DEFAULT_TIMEOUT_MS`, 30 s); `take` and `takeByKey` keep their own `timeoutSecs` plus 5 s,
+and `Wiki.ingest` waits its `timeoutSecs` plus 15 s, as the Python SDK does. Before, these requests had no deadline.
+
+**Eve.** A tool whose `execute` returns nothing answers `{"type":"text","text":""}`; before, the block had no `text`,
+which is not a valid MCP `TextContent`. A `declareEveAgent` whose skill write fails after the unit is declared throws
+`EveDeclareError` with `unit` (the handle), `skills` (those written), `failedSkill` and `cause`. The unit is not
+dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it should not stay.
+
+**What did not change.** No route, wire or key format; `AuthOptions` is unchanged, and `ClientOptions` extends it.
+

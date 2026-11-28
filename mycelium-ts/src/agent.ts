@@ -1429,7 +1429,8 @@ export class MyceliumAgent {
   async shardFor(ns: string, name: string, key: string): Promise<string> {
     const resp = await fetch(
       `${this.base}/gateway/shard/${pathSegment(ns)}/${pathSegment(name)}?key=${encodeURIComponent(key)}`,
-      { headers: this.auth },
+      // The agent's request timeout, as every other verb has it (ER27: this one had none).
+      { headers: this.auth, signal: AbortSignal.timeout(this.timeout) },
     );
     if (resp.status === 404) throw new Error(`no providers for ${ns}/${name}`);
     if (!resp.ok) throw new Error(`shardFor failed: ${resp.status}`);

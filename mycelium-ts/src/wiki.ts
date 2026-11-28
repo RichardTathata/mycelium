@@ -1,4 +1,4 @@
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import { wholeSeconds } from "./wire";
 /**
  * mycelium/wiki — TypeScript client for the Mycelium group wiki.
@@ -59,14 +59,16 @@ export interface ProposeArgs {
 export class Wiki {
   private readonly baseUrl: string;
   private readonly auth: Record<string, string>;
+  private readonly timeoutMs: number;
   constructor(
     host: string,
     port: number,
     private readonly group: string = "wiki",
-    opts: AuthOptions = {},
+    opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
     this.auth = authHeaders(resolveToken(opts.token));
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Read a page (manifest + live sections), or `null` if it has no manifest. Served directly from the store. */
@@ -75,6 +77,7 @@ export class Wiki {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, page }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki read failed: ${r.status}`);
     return ((await r.json()) as { page: Page | null }).page;
@@ -86,6 +89,7 @@ export class Wiki {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, equals }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki query failed: ${r.status}`);
     return ((await r.json()) as { hits: SectionRef[] }).hits;
@@ -97,6 +101,7 @@ export class Wiki {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, ...args }),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!r.ok) throw new Error(`wiki propose failed: ${r.status}`);
     return (await r.json()) as { proposal: string; section: string };
@@ -112,6 +117,8 @@ export class Wiki {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
       body: JSON.stringify({ group: this.group, reference, timeout_secs: wholeSeconds(timeoutSecs) }),
+      // The curator holds the request for up to `timeoutSecs`: its deadline is that and a margin, as the Python SDK's.
+      signal: AbortSignal.timeout((wholeSeconds(timeoutSecs) + 15) * 1000),
     });
     if (!r.ok) throw new Error(`wiki ingest failed: ${r.status}`);
     return (await r.json()) as { summary: { applied: number; refused: number; findings: string[] } };

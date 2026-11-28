@@ -7,7 +7,12 @@ export interface SseOptions {
    * it the stream throws `SseOverflowError` — an ordered stream is never silently dropped from.
    */
   maxPending?: number;
-  /** Cancels the request and ends the stream when aborted. */
+  /**
+   * Cancels the request and ends the stream when aborted: the generator returns, with no error. Read before the
+   * request is made and before each event is handed out, so a signal aborted before the stream starts makes no
+   * request, and no event parsed before an abort is yielded after it (ER27; before it, an already-aborted signal was
+   * never seen and the buffered events of one chunk were all yielded).
+   */
   signal?: AbortSignal;
   /**
    * Maps a refused request (a non-2xx answer, its body parsed as JSON when it is JSON) to the error to throw,
@@ -46,11 +51,20 @@ export async function* sseStream<T>(
 ): AsyncGenerator<T> {
   const { url, headers } = typeof target === "string" ? { url: target, headers: undefined } : target;
   const maxPending = Math.max(1, options.maxPending ?? 1024);
+  // An aborted signal's `abort` event has fired already and does not fire again: read it, and ask for nothing.
+  if (options.signal?.aborted) return;
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   options.signal?.addEventListener("abort", onAbort, { once: true });
 
-  const resp = await fetch(url, { headers, signal: controller.signal });
+  let resp: Response;
+  try {
+    resp = await fetch(url, { headers, signal: controller.signal });
+  } catch (e) {
+    options.signal?.removeEventListener("abort", onAbort);
+    if (options.signal?.aborted) return;
+    throw e;
+  }
   if (!resp.ok || !resp.body) {
     options.signal?.removeEventListener("abort", onAbort);
     if (!resp.ok && options.refusal) {
@@ -81,9 +95,18 @@ export async function* sseStream<T>(
   try {
     while (true) {
       while (pending.length > 0) {
+        if (options.signal?.aborted) return;
         yield pending.shift()!;
       }
-      const chunk = await reader.read();
+      if (options.signal?.aborted) return;
+      let chunk: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        chunk = await reader.read();
+      } catch (e) {
+        // The caller's abort cancels the read; that is the stream ending, not failing.
+        if (options.signal?.aborted) return;
+        throw e;
+      }
       if (chunk.done) return;
       parser.feed(decoder.decode(chunk.value, { stream: true }));
       if (pending.length > maxPending) {

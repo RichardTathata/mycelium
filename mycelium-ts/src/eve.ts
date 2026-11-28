@@ -707,7 +707,9 @@ export async function answer(agent: EveAgent, body: string): Promise<Record<stri
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: typeof output === "string" ? output : JSON.stringify(output) }],
+            // A void tool returns `undefined`, which `JSON.stringify` does not write (nor a function or a symbol): the
+            // text is then empty, so the block is still MCP's `TextContent` (ER27; before it, `{"type":"text"}`).
+            content: [{ type: "text", text: typeof output === "string" ? output : (JSON.stringify(output) ?? "") }],
             ...(structured ? { structuredContent: output } : {}),
           },
         };
@@ -741,6 +743,32 @@ export function eveUnitToml(agent: EveAgent, options: { principal?: string } = {
   return lines.join("\n");
 }
 
+/**
+ * {@link declareEveAgent} declared the unit and then failed to write a skill. The unit is declared and is **not**
+ * dropped here — a drop sent during the same outage may fail too, and the unit is yours to keep or end — so its handle
+ * is carried: call `unit.drop()` to withdraw it, or retry the skills. The prompts written before the failure
+ * (`skills`) are left as they are: one may have existed before this call, and removing it is not this helper's to do.
+ */
+export class EveDeclareError extends Error {
+  constructor(
+    /** The unit declared before the failure. */
+    public readonly unit: UnitHandle,
+    /** `(ns, name)` of every prompt skill written before the failure. */
+    public readonly skills: readonly [string, string][],
+    /** The skill whose write failed. */
+    public readonly failedSkill: string,
+    /** The error the write threw. */
+    public readonly cause: unknown,
+  ) {
+    super(
+      `declareEveAgent: the unit is declared (handle ${unit.handleId}) but writing skill \`${failedSkill}\` failed: ` +
+        `${cause instanceof Error ? cause.message : String(cause)}; ${skills.length} skill(s) written. ` +
+        "The unit is not dropped: drop it with the error's `unit`, or retry.",
+    );
+    this.name = "EveDeclareError";
+  }
+}
+
 /** What {@link declareEveAgent} declared. */
 export interface EveDeclaration {
   readonly unit: UnitHandle;
@@ -752,7 +780,8 @@ export interface EveDeclaration {
  * Declare an Eve agent to a gateway: the unit ({@link eveUnitToml}) through `POST /gateway/units/declare`
  * (`cap:write`), and each skill through `PUT /gateway/prompts/{agent}/{skill}` (`llm:write`, a node built with
  * `llm`) — the text as the system prompt, `{{input}}` as the user's turn. The tools are not declared here: a node
- * bridges the server {@link serveEveTools} runs.
+ * bridges the server {@link serveEveTools} runs. A skill write that fails after the unit is declared throws
+ * {@link EveDeclareError}, which carries the unit's handle and the skills written; nothing is dropped or removed.
  */
 export async function declareEveAgent(
   agent: EveAgent,
@@ -761,13 +790,18 @@ export async function declareEveAgent(
   const unit = await to.mycelium.declareUnits(eveUnitToml(agent, { principal: to.principal }), { leaseSecs: to.leaseSecs });
   const skills: [string, string][] = [];
   for (const skill of agent.skills) {
-    await to.prompts.updatePrompt(agent.name, skill.name, {
-      system: skill.text,
-      userTemplate: "{{input}}",
-      maxTokens: 512,
-      temperature: 0,
-      metadata: { source: "eve", eve_version: agent.eveVersion },
-    });
+    try {
+      await to.prompts.updatePrompt(agent.name, skill.name, {
+        system: skill.text,
+        userTemplate: "{{input}}",
+        maxTokens: 512,
+        temperature: 0,
+        metadata: { source: "eve", eve_version: agent.eveVersion },
+      });
+    } catch (e) {
+      // The unit is declared: the caller gets its handle with the failure, never an error that loses it (ER27).
+      throw new EveDeclareError(unit, skills.slice(), skill.name, e);
+    }
     skills.push([agent.name, skill.name]);
   }
   return { unit, skills };

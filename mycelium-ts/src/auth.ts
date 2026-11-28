@@ -60,3 +60,15 @@ export interface AuthOptions {
   /** `"http"` (default) or `"https"` for a gateway serving TLS. See {@link baseUrl} for the CA. */
   scheme?: Scheme;
 }
+
+/** The default request timeout of a companion client (`Blackboard`, `TupleSpace`, `Wiki`), as `MyceliumAgent`'s. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
+/** A companion client's options: {@link AuthOptions} and the deadline every request it sends carries. */
+export interface ClientOptions extends AuthOptions {
+  /**
+   * Milliseconds before a request is abandoned (default {@link DEFAULT_TIMEOUT_MS}). A blocking take or an ingest waits
+   * for its own `timeoutSecs` and a margin instead. Before ER27 these requests had no deadline at all.
+   */
+  timeoutMs?: number;
+}

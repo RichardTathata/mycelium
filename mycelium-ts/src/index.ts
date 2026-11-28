@@ -65,11 +65,12 @@ export {
   CatalogView,
 } from "./federation";
 export { Artifacts, ArtifactError, PublishReceipt } from "./artifacts";
-export { TOKEN_ENV, resolveToken, authHeaders, baseUrl, type AuthOptions, type Scheme } from "./auth";
+export { TOKEN_ENV, DEFAULT_TIMEOUT_MS, resolveToken, authHeaders, baseUrl, type AuthOptions, type ClientOptions, type Scheme } from "./auth";
 export { sseStream, SseOverflowError, type SseOptions } from "./sse";
 export {
   EVE_PINNED_VERSION,
   EVE_SLOTS,
+  EveDeclareError,
   EveRefusedError,
   EveToolInputError,
   classifyEveDirectory,

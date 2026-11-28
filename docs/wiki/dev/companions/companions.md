@@ -140,6 +140,12 @@ via wasm-host).
   `SupersededError` and `scatterGather`'s defaults became the gateway's (`minOk` 1, 10 s). **SSE reconnect is not
   built:** no gateway SSE route sends an event id or reads `Last-Event-ID`, so there is no resume point; guide 10
   says what each stream loses on a drop (`.log/2026-10-10-sdk-edges.md`).
+  **Every TypeScript request has a deadline (ER27, 2026-11-28):** `shardFor` and the `Blackboard`, `TupleSpace` and
+  `Wiki` clients sent theirs with no signal, so a stalled gateway held the caller for ever; the clients now take
+  `timeoutMs` (default 30 s, `DEFAULT_TIMEOUT_MS`). `sseStream` reads its caller's signal before the request and
+  before each event, and an abort ends the stream quietly at any point, so a worker whose signal is already aborted
+  is never made a schedule candidate. The Eve loader's void tool answers empty text, and an interrupted
+  `declareEveAgent` throws `EveDeclareError` with the unit's handle (`../.log/2026-11-28-er27-ts-sdk.md`).
   **Why a blob is missing (with 2.26.0, #542 — `mycelium-reason` 0.7.0, checkpointer 0.3.0):**
   `MeshBlobStore::fetch` returns a `BlobMiss` — `NotFound` / `Unavailable` / `Corrupt`, corrupt only when every
   copy currently on offer fails its address — and the route answers 404 / 503 / 502 with the reason in its body;

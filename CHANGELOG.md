@@ -11,6 +11,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Every TypeScript request has a deadline, and a stream honours a signal aborted before it starts** (engineering
+  review ER27: R8-03, R8-05, R22 Eve void result, R22 Eve partial unit; `mycelium-ts`). `shardFor` and every
+  `Blackboard`, `TupleSpace` and `Wiki` request were sent with no `AbortSignal`, so a stalled gateway held the caller
+  for ever; they now carry the agent's timeout, and the companion clients take `timeoutMs` (default 30 s). `sseStream`
+  never saw a signal aborted before it started — the request went ahead, so a retired schedule worker was made a
+  candidate — and handed out every event of a chunk after an abort; it now reads the signal before the request and
+  before each event, and an abort ends the stream without an `AbortError` wherever it lands. An Eve tool returning
+  nothing answered a text block with no `text`; it answers `""`. A `declareEveAgent` whose skill write failed lost the
+  unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
+  `deprecations.md` §TBD-ER27.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

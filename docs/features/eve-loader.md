@@ -29,10 +29,13 @@ From TypeScript, with `mycelium-ts` (`import … from "mycelium-ts"`), against a
   not one key segment, a tool or a schedule that cannot be carried — so a directory may take more than one run to
   hear every refusal.
 - `serveEveTools(agent)`: the tools as an MCP server, which a node bridges with `connect_mcp_server`
-  ([MCP tools](mcp-tools.md)).
+  ([MCP tools](mcp-tools.md)). A tool's result is one text block: a string as it is, anything else as JSON, and a
+  void tool's `undefined` as empty text.
 - `declareEveAgent(agent, { mycelium, prompts })`: the unit through `POST /gateway/units/declare` (`cap:write`), and
   the instructions and skills as prompt skills through `PUT /gateway/prompts/{agent}/{skill}` (`llm:write`; the route exists on a node built with `llm`) — scopes
-  checked only on a node built with `compliance` (the published node is; without it any valid bearer declares).
+  checked only on a node built with `compliance` (the published node is; without it any valid bearer declares). A
+  skill write that fails after the unit is declared throws `EveDeclareError`, carrying the unit's handle and the
+  skills written: the unit is not dropped and no prompt is removed, so the caller decides.
 - `runEveSchedules(agent, mycelium, { onMarkdown })`: its schedules through the gateway's schedule route
   ([recurring work](recurring-work.md), `schedule:run`, checked only on a node built with `compliance`), each cron read only when it is a period and a phase. A
   Markdown schedule's prompt goes to `onMarkdown`; without one it refuses every Markdown schedule before opening a

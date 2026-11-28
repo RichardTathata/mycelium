@@ -25,6 +25,13 @@ import {
   type EveAgent,
   type LoadOptions,
 } from "../src/eve";
+import * as eve from "../src/eve";
+
+// A stand-in when the module predates the error, so the fail-first run reaches the behaviour instead of stopping at
+// the import.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const EveDeclareError: any = (eve as any).EveDeclareError ?? class EveDeclareErrorMissing extends Error {};
+type EveDeclareError = { unit: unknown; skills: unknown; failedSkill: string; cause: unknown; message: string };
 
 const README = path.join(__dirname, "..", "..", "examples", "eve_weather", "README.md");
 
@@ -449,6 +456,53 @@ describe("the MCP answers", () => {
     expect(units).toEqual([eveUnitToml(agent)]);
     expect(declared.skills).toEqual([[agent.name, "instructions"]]);
     expect(prompts[0][2]).toMatchObject({ system: "You are a weather-focused assistant.\n", userTemplate: "{{input}}" });
+  });
+
+  // ER27 (the review's R22 eve-partial-unit): a prompt write that fails after the unit is declared used to lose the
+  // unit's handle with the error, so the caller could neither drop it nor keep it.
+  test("an interrupted declareEveAgent's error carries the unit handle and the skills written; no prompt is removed", async () => {
+    const withSkill = await loadEveAgent(agentDir({ ...WEATHER, "skills/forecast.md": "Forecast.\n" }), opts());
+    const handle = { handleId: "unit-1" };
+    const calls: string[] = [];
+    const mycelium = { declareUnits: async () => (calls.push("declare"), handle) };
+    const promptClient = {
+      updatePrompt: async (_ns: string, name: string) => {
+        calls.push(`put ${name}`);
+        if (name === "forecast") throw new Error("503 from the gateway");
+      },
+      deletePrompt: async (_ns: string, name: string) => void calls.push(`delete ${name}`),
+    };
+    let err: unknown;
+    try {
+      await declareEveAgent(withSkill, { mycelium: mycelium as never, prompts: promptClient as never });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(EveDeclareError);
+    const d = err as EveDeclareError;
+    expect(d.unit).toBe(handle);
+    expect(d.skills).toEqual([[withSkill.name, "instructions"]]);
+    expect(d.failedSkill).toBe("forecast");
+    expect((d.cause as Error).message).toBe("503 from the gateway");
+    expect(d.message).toContain("unit-1");
+    // Nothing removed: a prompt written before the failure may have existed before this call.
+    expect(calls).toEqual(["declare", "put instructions", "put forecast"]);
+  });
+
+  // ER27 (the review's R22 eve-void-tool-result): `JSON.stringify(undefined)` is `undefined`, so a void tool's text
+  // block had no `text` and the reply serialised as `{"type":"text"}` — not a valid MCP TextContent.
+  test("a void tool's result is a text block that has its text", async () => {
+    const voidAgent = await loadEveAgent(
+      agentDir({
+        ...WEATHER,
+        "tools/get_weather.ts": `export default { description: "d", inputSchema: ${SCHEMA}, async execute() { return undefined; } };`,
+      }),
+      opts(),
+    );
+    const reply = await answer(voidAgent, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_weather", arguments: { city: "x" } } }));
+    const wire = JSON.parse(JSON.stringify(reply)) as { result: { content: { type: string; text?: unknown }[]; isError?: boolean } };
+    expect(wire.result.isError).toBeUndefined();
+    expect(wire.result.content).toEqual([{ type: "text", text: "" }]);
   });
 });
 
