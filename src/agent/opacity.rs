@@ -232,6 +232,24 @@ pub(crate) fn is_self_opaque(kv_state: &KvState, node_id: &crate::node_id::NodeI
     any_self_mark(kv_state, node_id, |_, s| s.is_opaque)
 }
 
+/// Clear this node's own replayed opacity marks at start — every live `sys/load/{node_id}/…` the store holds once
+/// persistence has replayed (F1 of the ER11 enumeration; the maintainer's decision of 2026-11-28). Those marks state
+/// what a previous process observed; [`is_self_opaque`] reads them unaged, and the process now starting raised none of
+/// them, so it would read itself opaque until something lowered a mark it does not know it holds. Each owner — a
+/// requirement's watcher, a group requirement, the opacity governor — derives its mark again from what it observes
+/// now. **Only this node's keys** (`sys/load/{node_id}/`, a self-owned `sys/` prefix): another node's mark is that
+/// node's to state. Applied locally; the startup snapshot that follows persists the tombstones and anti-entropy
+/// carries them to peers. Returns how many marks were cleared.
+pub(crate) fn clear_own_replayed_marks(ctx: &mycelium_core::CoreCtx, node_id: &crate::node_id::NodeId) -> usize {
+    let prefix = format!("{}{}/", kv_ns::LOAD, node_id);
+    let held = crate::store::scan_kv_prefix(&ctx.kv_state, &prefix);
+    for (key, _) in &held {
+        let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc);
+        apply_and_notify(&ctx.kv_state, &upd);
+    }
+    held.len()
+}
+
 /// The kind under which `do_snapshot` marks the node opaque for the snapshot's duration.
 const PERSISTENCE_KIND: &str = "persistence";
 
@@ -680,5 +698,65 @@ mod tests {
         assert_eq!(agent.opacity("task"), 0.0, "empty channel: fully transparent");
         let _ = agent.mesh().emit("task", SignalScope::Cluster, Bytes::new());
         assert_eq!(agent.opacity("task"), 1.0, "full channel: fully opaque");
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use crate::{GossipAgent, GossipConfig, NodeId};
+    use crate::signal::{encode_load_state, kv_ns, LoadState};
+    use std::sync::Arc;
+
+    /// F1 of the ER11 enumeration (the maintainer's decision of 2026-11-28): a node clears **its own** opacity marks
+    /// at start and lets its watchers derive them again, so it states only what it observes now. Before the fix a
+    /// mark a snapshot caught raised — a requirement's, the governor's — was replayed after an abrupt exit and read
+    /// unaged by `is_self_opaque`, though the new process had raised nothing. Control: another node's mark, which
+    /// this node does not own, is left as it was.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_restarted_node_does_not_inherit_its_own_opacity_marks() {
+        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        let port = crate::test_util::alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let other = NodeId::new("127.0.0.1", 1).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-f1-own-marks-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
+            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        });
+        let mark = || encode_load_state(&LoadState {
+            fill_ratio: 1.0, is_opaque: true, written_at_ms: mycelium_core::sim_seam::wall_now_ms(),
+        });
+        let own_key = format!("{}{}/requirement-x", kv_ns::LOAD, id);
+        let other_key = format!("{}{}/requirement-x", kv_ns::LOAD, other);
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let _ = a.kv().set(own_key.clone(), mark());
+        let _ = a.kv().set(other_key.clone(), mark());
+        assert!(super::is_self_opaque(&a.task_ctx.kv_state, &id), "control: the mark reads opaque while held");
+        let r = a.kv().set_with_receipt(&crate::OperationId::new("f1-fence"), "f1/fence", "on-disk").await.unwrap();
+        assert_eq!(r.local_durability, crate::LocalDurability::OnDisk);
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+        let b = Arc::new(GossipAgent::new(id.clone(), cfg));
+        b.start().await.unwrap();
+        assert!(b.kv().get("f1/fence").is_some(), "the barrier replayed");
+        assert_eq!(b.kv().get(&own_key), None, "the node's own replayed mark is cleared at start");
+        assert!(!super::is_self_opaque(&b.task_ctx.kv_state, &id), "the restarted node does not read itself opaque");
+        assert!(b.kv().get(&other_key).is_some(), "another node's mark is not this node's to clear");
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

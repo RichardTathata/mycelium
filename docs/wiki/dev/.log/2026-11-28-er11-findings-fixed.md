@@ -1,4 +1,4 @@
-## [2026-11-28] ingest | ER11's findings: F3 fixed in the bucket
+## [2026-11-28] ingest | ER11's findings: F3 and F1 fixed in the bucket
 
 The maintainer's amendment of 2026-11-28 (significant sibling defects are fixed in the bucket).
 
@@ -8,8 +8,11 @@ The maintainer's amendment of 2026-11-28 (significant sibling defects are fixed 
   now leaves that one key out (node-local, never in the WAL, so absence is its lowered state). Test:
   `persistence::durability_tests::a_snapshot_does_not_carry_its_own_raised_mark` (failed first: the replayed store held
   the mark). The ER11 entry called F3 an inference; it is reproduced.
-- **F1, deferred — needs a decision.** The requirement's and the governor's own opacity marks replay raised after an
-  abrupt exit when a snapshot caught them; the fix is a start-time sweep of the node's own replayed marks, and which
-  marks it sweeps (and what happens to a requirement declared before replay) is a design choice.
+- **F1, fixed (the maintainer's decision of 2026-11-28).** At start, after persistence replays and before the startup
+  snapshot, `opacity::clear_own_replayed_marks` tombstones every live `sys/load/{self}/…` (applied locally; the
+  snapshot persists it, anti-entropy carries it). The owners — requirement watchers, group requirements, the opacity
+  governor — derive their marks again from what they observe now. Only this node's keys. Test:
+  `opacity::restart_tests::a_restarted_node_does_not_inherit_its_own_opacity_marks` (failed first: the replayed mark was
+  live; control: another node's mark survives).
 - **F2, listed (not significant).** A stale emergent `grp/{g}/{self}` can replay; admission is local, so peers forward
   group signals a node then does not admit — bounded waste, no wrong delivery.

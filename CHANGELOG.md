@@ -197,6 +197,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A restarted node does not inherit its own opacity marks** (F1 of the ER11 enumeration, the maintainer's decision of
+  2026-11-28). A requirement's or the governor's `sys/load/{self}/…` mark caught raised by a snapshot was replayed
+  after an abrupt exit and read unaged by `is_self_opaque` (`is_overloaded`, `SelfDegraded`, consensus abstention),
+  though the new process had raised nothing. At start, after replay, the node clears every `sys/load/{self}/…` it holds;
+  the owners derive them again. Another node's marks are untouched.
 - **A snapshot does not carry its own opacity mark** (F3 of the ER11 enumeration). The snapshot raises
   `sys/load/{self}/persistence` before it scans the store and lowers it in memory after, so it persisted the mark
   raised, and a node restarted from that snapshot read itself opaque (`is_self_opaque` does not age it) until its next
