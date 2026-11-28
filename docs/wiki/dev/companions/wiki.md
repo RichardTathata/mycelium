@@ -19,8 +19,11 @@ intends — and the worked example demonstrates both:
   **Mycelium-agnostic**. `read`/`read_versioned`/`query`/`write_section`/`update_manifest`/`write_page`/
   `list_pages`/`location`. The concurrent write path is a **section-granular compare-and-swap**
   (`read_versioned` → reconcile → `write_section`/`update_manifest`, each keyed on the version read);
-  `write_page` is a non-CAS full-replace convenience. Torn-read-safe for readers; `read` is
-  manifest-authoritative (a stray unreferenced section is invisible). **Readers go direct to the store,
+  `write_page` is a non-CAS full-replace convenience. No object is read torn; `read` is
+  manifest-authoritative (a stray unreferenced section is invisible), but on `FsStore` it reads each
+  member section at its newest version, so a page read is **not a snapshot across sections** — a
+  multi-section write in progress or interrupted is read half-applied (decision D6, ER30; a
+  revision-consistent read is not built). An identical rewrite publishes nothing. **Readers go direct to the store,
   in parallel — no node, no curator.** That node-independence is what makes the wiki a *store, not a
   service*.
 - **Control plane** (feature `control-plane`, the Mycelium side): a single elected **curator**

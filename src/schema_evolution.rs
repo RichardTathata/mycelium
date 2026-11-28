@@ -29,15 +29,22 @@ pub const MIGRATION_PREFIX: &str = "schemas/migrations/";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum MigrationRule {
-    /// Move the value at `from` to `to` (a field rename). No-op if `from` is absent.
+    /// Move the value at `from` to `to` (a field rename). No-op if `from` is absent. **Detected, never
+    /// guessed:** a destination that already holds a value, or whose parent is not an object, is a
+    /// [`RuleConflict`] — the source is kept and nothing is overwritten (before ER30 the source was removed
+    /// and the value lost, or the destination silently overwritten, and the migration returned `Ok`).
     Rename { from: String, to: String },
-    /// Set `path` to `value` **only if absent** (fill a newly-required field).
+    /// Set `path` to `value` **only if absent** (fill a newly-required field). A path whose parent is
+    /// not an object is a [`RuleConflict`].
     Default { path: String, value: Value },
     /// Remove `path` (drop a field a newer schema no longer has).
     Drop { path: String },
     /// Coerce the value at `path` to `to_type` (`"string"` | `"number"` | `"bool"`). No-op if absent
     /// or already that type; leaves it unchanged if the value can't be coerced (the result still
-    /// fails to parse downstream → tier-2 detection, never a silent wrong value).
+    /// fails to parse downstream → tier-2 detection, never a silent wrong value). A string of an
+    /// integer becomes that integer exactly (`"42"` → `42`, any `i64` or `u64`); an integer string
+    /// outside both is left unchanged, not rounded through `f64` (before ER30 every string went through
+    /// `f64`: `"9007199254740993"` became `9007199254740992.0`, and `"42"` a float a `u64` field refuses).
     Coerce { path: String, to_type: String },
 }
 
@@ -115,7 +122,7 @@ fn coerce(value: &Value, to_type: &str) -> Option<Value> {
         },
         "number" => match value {
             Value::Number(_) => Some(value.clone()),
-            Value::String(s) => s.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number),
+            Value::String(s) => coerce_number(s),
             _ => None,
         },
         "bool" => match value {
@@ -131,34 +138,95 @@ fn coerce(value: &Value, to_type: &str) -> Option<Value> {
     }
 }
 
+/// A number from a string, exactly: an integer string as that integer, anything else through `f64`.
+/// `None` for an integer string no JSON integer holds (it would be rounded) and for a non-finite `f64`.
+fn coerce_number(s: &str) -> Option<Value> {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        return s
+            .parse::<i64>()
+            .map(Value::from)
+            .or_else(|_| s.parse::<u64>().map(Value::from))
+            .ok();
+    }
+    s.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)
+}
+
+/// A rule that could not be applied without losing or overwriting data: the payload is not the shape
+/// the migration's author assumed. Reported, never guessed (the module's rule); the value is left as
+/// it was before the migration.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("rule {index} ({rule:?}) cannot be applied: {reason}")]
+pub struct RuleConflict {
+    /// The rule's position in the migration's `rules`.
+    pub index:  usize,
+    pub rule:   MigrationRule,
+    pub reason: String,
+}
+
+/// Apply one rule in place, or say why it cannot be applied. On `Err` the value is unchanged.
+fn apply_rule(value: &mut Value, rule: &MigrationRule) -> Result<(), String> {
+    match rule {
+        MigrationRule::Rename { from, to } => {
+            if from == to || path_get_mut(value, from).is_none() {
+                return Ok(()); // nothing to move
+            }
+            if path_get_mut(value, to).is_some() {
+                return Err(format!("the destination `{to}` already holds a value; it is not overwritten"));
+            }
+            let Some(v) = path_remove(value, from) else { return Ok(()) };
+            // `path_set` changes nothing when it refuses (it creates objects only below a missing
+            // segment, and refuses only at an existing scalar, before creating any). The source goes back
+            // where it was, so a blocked rename loses nothing.
+            if !path_set(value, to, v.clone()) {
+                let restored = path_set(value, from, v);
+                debug_assert!(restored, "the source's parent is an object: the value was just removed from it");
+                return Err(format!("the destination `{to}` cannot be set: a parent of it is not an object"));
+            }
+            Ok(())
+        }
+        MigrationRule::Default { path, value: dv } => {
+            if path_get_mut(value, path).is_none() && !path_set(value, path, dv.clone()) {
+                return Err(format!("`{path}` cannot be set: a parent of it is not an object"));
+            }
+            Ok(())
+        }
+        MigrationRule::Drop { path } => {
+            let _ = path_remove(value, path);
+            Ok(())
+        }
+        MigrationRule::Coerce { path, to_type } => {
+            if let Some(slot) = path_get_mut(value, path)
+                && let Some(coerced) = coerce(slot, to_type)
+            {
+                *slot = coerced;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Apply an ordered list of declarative rules to a JSON value, **all or none**: `Err` names the first rule
+/// that cannot be applied without losing or overwriting data (a [`RuleConflict`]), and the value is then
+/// left as it was. [`migrate_value`] reports the same as [`MigrationError::RuleConflict`].
+pub fn try_apply_rules(value: &mut Value, rules: &[MigrationRule]) -> Result<(), RuleConflict> {
+    let mut work = value.clone();
+    for (index, rule) in rules.iter().enumerate() {
+        apply_rule(&mut work, rule).map_err(|reason| RuleConflict { index, rule: rule.clone(), reason })?;
+    }
+    *value = work;
+    Ok(())
+}
+
 /// Apply an ordered list of declarative rules to a JSON value **in place**. Pure (no I/O); the unit
 /// of a migration. A rule whose target is absent is a no-op (the migration is forward-tolerant);
 /// `Coerce` that can't convert leaves the value unchanged (so a genuine incompatibility still
-/// surfaces downstream rather than being silently mis-coerced).
+/// surfaces downstream rather than being silently mis-coerced). A rule that cannot be applied without
+/// losing or overwriting data (a [`RuleConflict`]: a rename onto a value, or onto a path under a
+/// scalar) is **skipped** and changes nothing; [`try_apply_rules`] reports it instead.
 pub fn apply_rules(value: &mut Value, rules: &[MigrationRule]) {
     for rule in rules {
-        match rule {
-            MigrationRule::Rename { from, to } => {
-                if let Some(v) = path_remove(value, from) {
-                    path_set(value, to, v);
-                }
-            }
-            MigrationRule::Default { path, value: dv } => {
-                if path_get_mut(value, path).is_none() {
-                    path_set(value, path, dv.clone());
-                }
-            }
-            MigrationRule::Drop { path } => {
-                let _ = path_remove(value, path);
-            }
-            MigrationRule::Coerce { path, to_type } => {
-                if let Some(slot) = path_get_mut(value, path)
-                    && let Some(coerced) = coerce(slot, to_type)
-                {
-                    *slot = coerced;
-                }
-            }
-        }
+        let _ = apply_rule(value, rule);
     }
 }
 
@@ -195,6 +263,11 @@ pub enum MigrationError {
     /// The payload was not valid JSON.
     #[error("payload is not valid JSON: {0}")]
     InvalidJson(String),
+    /// A rule of the `from → to` migration on the chain cannot be applied without losing or overwriting
+    /// data — the payload is not the shape the migration assumes (ER30). **Detect, don't guess**: no
+    /// partial result is returned.
+    #[error("the migration from {from:?} to {to:?} does not fit the payload: {conflict}")]
+    RuleConflict { from: String, to: String, conflict: Box<RuleConflict> },
 }
 
 /// Shortest `from → to` path over the directed migration graph (BFS), as the ordered migrations to
@@ -240,7 +313,8 @@ pub fn resolve_path<'a>(
 }
 
 /// Migrate a JSON `value` from schema `from` to `to` by composing the registered migration chain.
-/// `Err(NoMigrationPath)` when no chain connects them — the migration is *explicit*, never guessed.
+/// `Err(NoMigrationPath)` when no chain connects them — the migration is *explicit*, never guessed —
+/// and `Err(RuleConflict)` when a rule on the chain cannot be applied without losing or overwriting data.
 pub fn migrate_value(
     migrations: &[SchemaMigration],
     from: &str,
@@ -250,7 +324,11 @@ pub fn migrate_value(
     let path = resolve_path(migrations, from, to)
         .ok_or_else(|| MigrationError::NoMigrationPath { from: from.to_string(), to: to.to_string() })?;
     for m in path {
-        apply_rules(&mut value, &m.rules);
+        try_apply_rules(&mut value, &m.rules).map_err(|conflict| MigrationError::RuleConflict {
+            from: m.from.clone(),
+            to: m.to.clone(),
+            conflict: Box::new(conflict),
+        })?;
     }
     Ok(value)
 }
@@ -356,12 +434,105 @@ mod migration_tests {
             MigrationRule::Coerce { path: "kg".into(), to_type: "number".into() },
             MigrationRule::Coerce { path: "ok".into(), to_type: "bool".into() },
         ]);
-        assert_eq!(v["kg"], json!(12.0));
+        assert_eq!(v["kg"], json!(12), "an integer string is that integer (ER30: was 12.0, through f64)");
         assert_eq!(v["ok"], json!(true));
         // An un-coercible value is left unchanged (genuine incompatibility surfaces downstream).
         let mut bad = json!({ "kg": "twelve" });
         apply_rules(&mut bad, &[MigrationRule::Coerce { path: "kg".into(), to_type: "number".into() }]);
         assert_eq!(bad["kg"], json!("twelve"));
+    }
+
+    // ── ER30 (R6-03, R6-04): detect, do not guess ─────────────────────────────
+
+    #[test]
+    fn a_rename_whose_destination_cannot_be_set_keeps_the_source_and_is_reported() {
+        // `meta` is a scalar, so `meta.origin` cannot be set. Before ER30 the source was removed first and
+        // the value lost, and the migration returned `Ok`.
+        let rules = [MigrationRule::Rename { from: "origin".into(), to: "meta.origin".into() }];
+        let before = json!({ "origin": "southwark", "meta": "v1" });
+        let mut v = before.clone();
+        apply_rules(&mut v, &rules);
+        assert_eq!(v, before, "the blocked rename changes nothing: the field is kept");
+        let migs = vec![mig("d@v1", "d@v2", rules.to_vec())];
+        assert!(migrate_value(&migs, "d@v1", "d@v2", before).is_err(), "and the migration reports it");
+    }
+
+    #[test]
+    fn a_rename_onto_an_existing_destination_does_not_overwrite_it_and_is_reported() {
+        let rules = [MigrationRule::Rename { from: "origin".into(), to: "origin_zone".into() }];
+        let before = json!({ "origin": "southwark", "origin_zone": "lambeth" });
+        let mut v = before.clone();
+        apply_rules(&mut v, &rules);
+        assert_eq!(v, before, "neither the destination nor the source is touched");
+        let migs = vec![mig("d@v1", "d@v2", rules.to_vec())];
+        assert!(migrate_value(&migs, "d@v1", "d@v2", before).is_err(), "detected, not guessed");
+        // A rename onto the source's own parent is the same collision (it would replace the parent).
+        let mut nested = json!({ "a": { "b": 1, "c": 2 } });
+        apply_rules(&mut nested, &[MigrationRule::Rename { from: "a.b".into(), to: "a".into() }]);
+        assert_eq!(nested, json!({ "a": { "b": 1, "c": 2 } }));
+    }
+
+    #[test]
+    fn a_conflict_reports_its_rule_and_leaves_the_value_as_it_was() {
+        let rules = vec![
+            MigrationRule::Drop { path: "legacy".into() },
+            MigrationRule::Rename { from: "origin".into(), to: "origin_zone".into() },
+        ];
+        let before = json!({ "legacy": true, "origin": "a", "origin_zone": "b" });
+        let mut v = before.clone();
+        let err = try_apply_rules(&mut v, &rules).unwrap_err();
+        assert_eq!((err.index, &err.rule), (1, &rules[1]));
+        assert!(err.reason.contains("already holds a value"), "{}", err.reason);
+        assert_eq!(v, before, "all or none: the drop before it is not kept either");
+        let migs = vec![mig("d@v1", "d@v2", rules)];
+        match migrate_value(&migs, "d@v1", "d@v2", before) {
+            Err(MigrationError::RuleConflict { from, to, conflict }) => {
+                assert_eq!((from.as_str(), to.as_str(), conflict.index), ("d@v1", "d@v2", 1));
+            }
+            other => panic!("expected RuleConflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_default_under_a_scalar_is_reported_not_skipped_silently() {
+        let migs = vec![mig("d@v1", "d@v2", vec![MigrationRule::Default { path: "meta.priority".into(), value: json!(0) }])];
+        assert!(matches!(
+            migrate_value(&migs, "d@v1", "d@v2", json!({ "meta": 7 })),
+            Err(MigrationError::RuleConflict { .. })
+        ));
+    }
+
+    #[test]
+    fn a_rename_that_fits_still_moves_and_a_missing_source_is_a_no_op() {
+        let migs = vec![mig("d@v1", "d@v2", vec![MigrationRule::Rename { from: "origin".into(), to: "meta.origin".into() }])];
+        assert_eq!(
+            migrate_value(&migs, "d@v1", "d@v2", json!({ "origin": "x", "meta": {} })).unwrap(),
+            json!({ "meta": { "origin": "x" } })
+        );
+        assert_eq!(migrate_value(&migs, "d@v1", "d@v2", json!({ "kg": 1 })).unwrap(), json!({ "kg": 1 }));
+    }
+
+    #[test]
+    fn an_integer_string_coerces_to_that_integer_exactly() {
+        // R6-04: through `f64`, 2^53 + 1 became 2^53, and every integer became a float a `u64` field refuses.
+        let coerced = |s: &str| {
+            let mut v = json!({ "n": s });
+            apply_rules(&mut v, &[MigrationRule::Coerce { path: "n".into(), to_type: "number".into() }]);
+            v["n"].clone()
+        };
+        assert_eq!(coerced("9007199254740993"), json!(9007199254740993_u64));
+        assert_eq!(coerced("18446744073709551615"), json!(u64::MAX));
+        assert_eq!(coerced("-9223372036854775808"), json!(i64::MIN));
+        assert_eq!(coerced("42"), json!(42));
+        #[derive(serde::Deserialize)]
+        struct Kg { n: u64 }
+        let typed: Kg = serde_json::from_value(json!({ "n": coerced("42") })).expect("a u64 field reads it");
+        assert_eq!(typed.n, 42);
+        // Beyond every JSON integer: left unchanged, not rounded — it fails downstream, loudly.
+        assert_eq!(coerced("18446744073709551616"), json!("18446744073709551616"));
+        // A decimal still goes through f64, as before; a non-finite one is left unchanged.
+        assert_eq!(coerced("2.5"), json!(2.5));
+        assert_eq!(coerced("1e400"), json!("1e400"));
     }
 
     #[test]

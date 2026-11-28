@@ -91,6 +91,7 @@ the notice.
 | 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | unreleased (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10)) |
 | TBD-ER27 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, `rpcServe`, a signal, mailbox, grant or log stream) to learn it was aborted; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§TBD-ER27](#tbd-er27-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
 | TBD-ER28 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§TBD-ER28](#tbd-er28-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
+| TBD-ER30 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `RuleConflict` arm; read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant (an exhaustive match breaks); otherwise behaviour ([§TBD-ER30](#tbd-er30-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6263,4 +6264,28 @@ naming only a checkpoint id is compared as before. Listing within one namespace 
 **Strands.** Reads (`read_agent`, `read_multi_agent`, `read_message`, `list_messages`) no longer establish a
 session's generation; they look it up. An id that was only read can be created; a read needs no `consensus:write`.
 A versioned write's retry reuses its token. No key, row or API changes.
+
+## TBD-ER30. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (unreleased, engineering review ER30)
+
+**Migrations (`mycelium::schema_evolution`).** A `Rename` whose destination already holds a value, or whose
+destination's parent is not an object, is a `RuleConflict`: `migrate_value` and `GossipAgent::migrate_payload`
+return `MigrationError::RuleConflict { from, to, conflict }` (`conflict` a boxed `RuleConflict`: the rule, its index, the reason; and `migrate_payload` counts it on
+`schema_mismatch`), and the value is left as it was. Before, the first case overwrote the destination and the second
+removed the source and lost it, and both returned `Ok`. A `Default` whose path is under a scalar is reported the same
+way (before, skipped silently). The infallible `apply_rules` now skips such a rule and changes nothing for it;
+`try_apply_rules` (new) applies a rule list all or none and reports the first conflict. `MigrationError` gained a
+variant, so an exhaustive `match` on it needs an arm.
+
+**Coerce to `number`.** A string of an integer becomes that integer exactly (any `i64` or `u64`): `"42"` → `42`,
+where it was `42.0`, and `"9007199254740993"` is no longer rounded to `9007199254740992.0`. An integer string beyond
+both is left unchanged, so it fails downstream; a decimal string still goes through `f64`.
+
+**The schema registry.** `list_schemas` leaves out `schemas/migrations/…`, the migration registry's records.
+`publish_schema` and `force_publish_schema` refuse an id under `migrations/` (`InvalidSchemaId`), and `get_schema`
+returns `None` for one. A schema published under such an id before this release is no longer served by id.
+
+**The wiki (`mycelium-wiki`).** `FsStore::write_page` does not republish an object whose head already holds the same
+bytes, so an identical rewrite moves no version (as `GitStore` already did). The documentation of reads is
+corrected, with no behaviour change: on `FsStore` a page read returns each section at its newest committed version,
+and is not a snapshot across sections.
 

@@ -463,3 +463,55 @@ fn every_mutation_asks_the_authority_and_a_refusal_writes_nothing() {
     switch.0.store(true, Ordering::SeqCst);
     assert!(s.remove_page("p", "erase").unwrap(), "granted again: the same removal proceeds");
 }
+
+// ── What a page read is, and what an identical rewrite records (engineering review ER30) ─────────────
+
+#[test]
+fn a_page_read_returns_each_section_at_its_newest_version_not_a_snapshot_across_sections() {
+    // A pin of decision D6 (R6-01): the manifest names section ids, not versions, so a read resolves each id
+    // to its newest committed object. A replacement of an existing section is visible as soon as it lands,
+    // before (or without) any manifest write, and a page read can join sections from different revisions:
+    // here `s-a` from the second and `s-b` from the first, under the first manifest. A revision-consistent
+    // read is not built (`docs/features/wiki-substrate.md`).
+    let (_d, s) = store();
+    let a1 = sec("s-a", "A", "first", &[]);
+    let b1 = sec("s-b", "B", "first", &[]);
+    s.write_page("p", &[a1, b1.clone()], &BTreeMap::new()).unwrap();
+    let vp = s.read_versioned("p").unwrap().unwrap();
+    let manifest_before = vp.manifest_version;
+
+    // The first section of a two-section rewrite lands; the second (and the manifest) do not — an
+    // interrupted `write_page`, or a curator's per-section CAS between its two writes.
+    let a2 = sec("s-a", "A", "second", &[]);
+    s.write_section("p", &a2, Some(vp.sections["s-a"].0)).unwrap();
+
+    let page = s.read("p").unwrap().unwrap();
+    assert_eq!(page.sections, vec![a2.clone(), b1], "s-a at its newest version, s-b at its own: a mixed page");
+    assert_eq!(s.read_versioned("p").unwrap().unwrap().manifest_version, manifest_before, "no manifest was written");
+    let hits = s.query(&Predicate::default()).unwrap();
+    assert!(hits.iter().any(|h| &*h.id == "s-a" && h.heading == "A"), "query resolves the same way");
+}
+
+#[test]
+fn an_identical_rewrite_publishes_no_new_version() {
+    // R6-09: `ingest` and `write_pages` promise that "an unchanged rewrite records nothing — already-applied
+    // pages are no-ops", which `GitStore` kept and `FsStore` did not: every `write_page` published head+1 of
+    // every object, identical or not, so a resubmitted batch moved every CAS token a curator held.
+    let (_d, s) = store();
+    let page = [sec("s-a", "A", "1", &[]), sec("s-b", "B", "2", &[])];
+    let at = attrs(&[("k", "v")]);
+    s.write_page("p", &page, &at).unwrap();
+    let before = s.read_versioned("p").unwrap().unwrap();
+    s.write_page("p", &page, &at).unwrap();
+    let after = s.read_versioned("p").unwrap().unwrap();
+    assert_eq!(after.manifest_version, before.manifest_version, "the manifest is not republished");
+    let versions = |v: &crate::store::VersionedPage| v.sections.iter().map(|(k, (n, _))| (k.clone(), *n)).collect::<Vec<_>>();
+    assert_eq!(versions(&after), versions(&before), "no section is republished");
+
+    // A rewrite that changes one section publishes that section, and the manifest only if it changed.
+    s.write_page("p", &[sec("s-a", "A", "changed", &[]), page[1].clone()], &at).unwrap();
+    let changed = s.read_versioned("p").unwrap().unwrap();
+    assert_eq!(changed.manifest_version, before.manifest_version, "same order and attributes: same manifest");
+    assert_eq!(changed.sections["s-a"].0, before.sections["s-a"].0 + 1);
+    assert_eq!(changed.sections["s-b"].0, before.sections["s-b"].0);
+}

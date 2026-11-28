@@ -11,6 +11,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A schema migration that does not fit its payload is reported, not applied with loss; the wiki says what a page read is**
+  (engineering review ER30: R6-01, R6-03, R6-04, R6-08, R6-09). `schema_evolution`: a `Rename` whose destination
+  could not be set removed the source and returned `Ok`, and one onto a set destination overwrote it; both are now a
+  `RuleConflict` (`MigrationError::RuleConflict` from `migrate_value` / `migrate_payload`, which trips
+  `schema_mismatch`; `try_apply_rules` is new), the value is left as it was, and `apply_rules` skips such a rule
+  instead of losing data. A `Default` under a scalar is reported the same way. `Coerce` to `number` turns an integer
+  string into that integer exactly (`"42"` → `42`, was `42.0`; `"9007199254740993"` was rounded). `list_schemas`
+  no longer lists the migration registry's records, and an id under `migrations/` is refused at publish and not read
+  by `get_schema`. `mycelium-wiki`: the claim that a reader never sees a half-applied multi-section edit is corrected
+  (decision D6) — on `FsStore` a page read returns each section at its newest version and is not a snapshot across
+  sections; a revision-consistent read is *not built*. An identical `write_page` no longer publishes new versions on
+  `FsStore`. Upgrade note: `deprecations.md` §TBD-ER30.
 - **The Python adapters: pending writes in LangGraph's order, a cursor that does not skip, a Strands writer's
   retry, a read that claims nothing** (engineering review ER28: R5-01, R5-02, R21 Strands read, R21 checkpoint
   cursor). `langgraph-checkpoint-mycelium` returned `pending_writes` sorted by `(task_id, idx)` and never read the
