@@ -49,6 +49,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §138.
+- **A ranked resolve is a total order, and `ne` fails across types** (engineering review ER14: R10-11, R7-07;
+  `cap.match` revision 4). A ranking read an incomparable pair — a `NaN`, or an `Integer` beside a `Float` — as
+  equal, so a provider with no usable reading could rank first and measured providers come back out of order. Numbers
+  now rank by value whatever their variant, a NaN after every comparable value, other types in a fixed order after
+  numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
+  another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
+  [§TBD-ER14](docs/guide/deprecations.md).
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

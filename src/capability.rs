@@ -55,9 +55,13 @@ pub enum RankingOrder {
 }
 
 /// Optional ranking applied to filter matches after the attribute constraints
-/// have all been satisfied. Sorts providers by the named attribute using
-/// [`partial_cmp_cap`]; providers missing the attribute (or whose value is
-/// incomparable, e.g. `Float(NaN)`) sort to the end deterministically.
+/// have all been satisfied. Sorts providers by the named attribute, in a total
+/// order (ER14): numbers by value — an `Integer` beside a `Float` included — in
+/// the requested direction; a value of another type after them, in a fixed type
+/// order (versions, text, booleans) that the direction does not reverse; an
+/// incomparable value (`Float(NaN)`) after every comparable one; providers missing
+/// the attribute last. Ties keep scan order. Constraints are unchanged by this:
+/// an `Integer` constraint still does not match a `Float` attribute.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapRanking {
     pub attribute: Arc<str>,
@@ -319,8 +323,10 @@ impl CapabilityGroupHandle {
 /// Total/partial ordering over two `CapValue`s.
 ///
 /// Returns `None` when the variants disagree (e.g. comparing `Text` to
-/// `Integer`) or when either value is `Float(NaN)`. All gt/gte/lt/lte
-/// constraints in `CapConstraint` treat `None` as a non-match.
+/// `Integer`, or `Integer` to `Float`) or when either value is `Float(NaN)`. All
+/// gt/gte/lt/lte constraints in `CapConstraint` treat `None` as a non-match, and
+/// `Ne` fails across variants too. A ranking does not use this order directly:
+/// it needs a total one (`agent::wiring::cmp_optional_capvalues`).
 pub(crate) fn partial_cmp_cap(a: &CapValue, b: &CapValue) -> Option<Ordering> {
     match (a, b) {
         (CapValue::Text(x),    CapValue::Text(y))    => Some(x.as_ref().cmp(y.as_ref())),
@@ -337,7 +343,11 @@ impl CapConstraint {
     pub fn matches(&self, value: &CapValue) -> bool {
         match self {
             CapConstraint::Eq(expected)  => value == expected,
-            CapConstraint::Ne(expected)  => value != expected,
+            // Type-cross constraints always fail (the type's doc) — `Ne` included (ER14, R7-07): a value of
+            // another type is not "different from" the threshold, it is not comparable with it.
+            CapConstraint::Ne(expected)  => {
+                std::mem::discriminant(value) == std::mem::discriminant(expected) && value != expected
+            }
             CapConstraint::Gt(threshold) => matches!(partial_cmp_cap(value, threshold), Some(Ordering::Greater)),
             CapConstraint::Gte(threshold) => matches!(
                 partial_cmp_cap(value, threshold),
@@ -686,6 +696,21 @@ mod tests {
     #[test]
     fn constraint_type_mismatch_fails_ordering() {
         assert!(!CapConstraint::Gt(iv(5)).matches(&tv("6")));
+    }
+
+    #[test]
+    fn a_ne_across_types_fails_like_every_type_cross_constraint() {
+        // R7-07: "type-cross constraints always fail" — `Ne` matched any value of another type.
+        assert!(!CapConstraint::Ne(iv(5)).matches(&tv("x")));
+        assert!(!CapConstraint::Ne(tv("eu")).matches(&iv(1)));
+        assert!(!CapConstraint::Ne(iv(7)).matches(&fv(7.5)));
+        assert!(!CapConstraint::Ne(CapValue::Bool(true)).matches(&CapValue::Version([1, 0, 0])));
+        // Within one type it is the negation of `Eq`.
+        assert!(CapConstraint::Ne(tv("eu")).matches(&tv("us")));
+        assert!(!CapConstraint::Ne(tv("eu")).matches(&tv("eu")));
+        // A filter through the public door.
+        let cap = Capability::new("a", "b").with("region", tv("eu"));
+        assert!(!CapFilter::new("a", "b").with("region", CapConstraint::Ne(iv(3))).matches(&cap));
     }
 
     #[test]

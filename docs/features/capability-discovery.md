@@ -58,6 +58,12 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   its handle drops, and the node's value returns at once. Each is the newer promise of the same node; what a caller
   may run is still decided where the work runs ([provider enforcement](provider-enforcement.md)). Across nodes
   nothing changes: `cap-group/{group}` is not node-scoped, so two nodes defining one group still withdraw each other.
+- **Ranking** (ER14): a filter's ranking orders the matches totally — numbers by value, an `Integer` beside a
+  `Float` included, in the requested direction; values of other types after them in a fixed order (versions, text,
+  booleans); a `NaN` after every comparable value; a missing attribute last; ties in scan order. A constraint never
+  matches across types, `ne` included (`cap.match` revision 4); `Integer` and `Float` are different types to a
+  constraint, though not to a ranking ([§TBD-ER14](../guide/deprecations.md)). Tests: `src/agent/wiring.rs`
+  (`the_ranking_comparator_is_a_total_order_on_a_wide_mix`, `an_integer_and_a_float_rank_by_value`).
 - **Not built:** an advertisement is a claim, not proof the provider serves it or is authorised to — authority is
   checked where the work runs ([provider enforcement](provider-enforcement.md)); resolution is per node and can
   differ between nodes while gossip settles, and a crashed provider stays resolvable for up to three refresh

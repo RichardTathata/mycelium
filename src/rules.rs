@@ -63,14 +63,14 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "A kind can be suppressed until a time: until then its signals are dropped at delivery, not held, while quorum counting and the last-signal time still see them. Suppression never changes forwarding.",
     },
     RuleDescriptor {
-        id: "cap.match", revision: 3, subsystem: "mycelium::capability", responsibilities: &[Response],
+        id: "cap.match", revision: 4, subsystem: "mycelium::capability", responsibilities: &[Response],
         trigger: "a resolve, a demand, the offline check, a group filter",
         inputs: &[Input { source: "`cap/` advertisements as gossiped", scope: "the fleet as this node sees it", freshness: "as gossiped; every reader skips an entry older than three refresh intervals (`CapEntry::is_fresh`, rule `kv.expiry`) — revision 3" }],
         outcomes: &[Outcome { kind: Action, reasons: &["matched"] }, Outcome { kind: NoAction, reasons: &["ns_or_name_differs", "schema_id_differs", "constraint_unmet"] }],
         effects: &[], guards: &[], may_trigger: &["prov.demand_response"], may_inhibit: &[], depends_on: &["kv.propagation"],
         symbol: "capability::CapFilter::matches", docs: "docs/guide/02-capabilities.md",
-        tests: &["filter_matches_capability", "constraint_matches_eq_ne", "constraint_matches_ordering"], trace: CatalogueOnly,
-        summary: "The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`).",
+        tests: &["filter_matches_capability", "constraint_matches_eq_ne", "constraint_matches_ordering", "a_ne_across_types_fails_like_every_type_cross_constraint"], trace: CatalogueOnly,
+        summary: "The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. A constraint across value types never matches — `ne` included, which until revision 4 matched any value of another type. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`).",
     },
     RuleDescriptor {
         id: "membership.governed", revision: 3, subsystem: "mycelium::membership_governor", responsibilities: &[Response],

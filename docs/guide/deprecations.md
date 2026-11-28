@@ -92,6 +92,7 @@ the notice.
 | 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
 | 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
 | 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
+| TBD-ER14 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§TBD-ER14](#tbd-er14-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6310,3 +6311,34 @@ corrected, with no behaviour change: on `FsStore` a page read returns each secti
 and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
 commit per section.
 
+## TBD-ER14. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** A ranked resolve (`CapFilter::with_ranking`, a unit's `[requirement.ranking]`, wiring) compared two
+values with `partial_cmp_cap` and read *incomparable* as *equal*. Incomparable covered a `Float(NaN)` and any two
+values of different types — `latency = 7` beside `latency = 7.5` among them. Equality that is not transitive is not
+an order: a NaN could stay first, and measured providers could come back out of order around it (R10-11). A group's
+best value was kept by the same rule, so a NaN contributor held its group's place. Separately, `ne` matched any value
+of another type, against the type's own doc that a type-cross constraint always fails (R7-07).
+
+**After.** The ranking is a total order: numbers by value (an `Integer` and a `Float` compared exactly), then
+versions, text and booleans — each type in the requested direction, the type order fixed — then a NaN, then a
+missing attribute. Ties keep scan order. A group's best value is chosen by the same order. `ne` across types does not
+match, like every other constraint. Constraints still treat `Integer` and `Float` as different types: `gte = 8192`
+does not match `8192.0`. `wire-check` already reported a type-cross `ne` as an error, so a unit that passes it is
+unaffected.
+
+**Was the old sort a panic?** §7 of the review asked whether `sort_by` could panic on the old comparator. Not seen:
+400 mixed providers sorted in both directions came back without a panic, and out of order
+(`a_large_mixed_ranking_comes_back_sorted`, seen failing first on the order, not on a panic).
+
+- ***Check:*** resolve a ranked filter over providers advertising `7`, `7.5` and `NaN` for the ranked attribute;
+  ascending answers `7`, `7.5`, then the NaN.
+- **Code:** `src/agent/wiring.rs` (`cmp_optional_capvalues`, `rank_cmp`, `better_value`), `src/capability.rs`
+  (`CapConstraint::matches`). Tests: `src/agent/wiring.rs` (`an_integer_and_a_float_rank_by_value`,
+  `a_nan_sorts_after_every_comparable_value_in_either_order`,
+  `mixed_types_rank_by_a_fixed_type_order_and_missing_is_last`,
+  `the_ranking_comparator_is_a_total_order_on_a_wide_mix`, `a_large_mixed_ranking_comes_back_sorted`,
+  `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
+  (`a_ne_across_types_fails_like_every_type_cross_constraint`).
