@@ -98,6 +98,7 @@ the notice.
 | 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 | TBD-ER12 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied, or a newer value kept the key | **No** — additive fields, and a `503` that was wrong is a `200` ([§TBD-ER12](#tbd-er12-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
 | TBD-ER23 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§TBD-ER23](#tbd-er23-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
+| TBD-ER24 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§TBD-ER24](#tbd-er24-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6485,3 +6486,21 @@ unchanged: its prefixes are that wire's convention.
 
 **Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
 `provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).
+
+## TBD-ER24. An LLM reply with no content is an error, not an empty answer (unreleased, ER24)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `OpenAiBackend::complete` read `choices[0].message.content` and answered `Ok("")` when there was no choice,
+or when `content` was null — which is how a provider's refusal reads. The gateway's `/gateway/llm/stream` turned a
+reply with no `output` into a `done` event with an empty output; `/gateway/llm/call` answered `200` with `output: null`.
+The bridge reported answers the provider had not given (R20).
+
+**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices`; a first choice with
+no `content` is `LlmError::Api` naming its `finish_reason`. The provider's own empty string is still its answer. A
+provider reply without a string `output` is `502 {"error": "no_output"}` at `/gateway/llm/call` and the error event
+`no_output` at `/gateway/llm/stream`, as `call_prompt_skill` already refused it. Relaying a refusal as such, in a field
+beside the content, is D7's second PR, decided with the SDKs.
+
+**Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
+`neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).

@@ -184,10 +184,17 @@ impl LlmBackend for OpenAiBackend {
         let json: serde_json::Value = resp.json().await
             .map_err(|e| LlmError::Parse(e.to_string()))?;
 
-        let output = json["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_owned();
+        // ER24 (R20, D7): the bridge reports only what the provider gave. No choice, or a first choice whose
+        // `content` is absent or null (a refusal reads this way), is an error — `skillrunner`'s `NoChoices` —
+        // never an empty answer. The provider's own empty string is its answer. Relaying a refusal as such is
+        // D7's second PR.
+        let Some(choice) = json["choices"].as_array().and_then(|c| c.first()) else {
+            return Err(LlmError::Api("no choices in LLM response".into()));
+        };
+        let Some(output) = choice["message"]["content"].as_str().map(str::to_owned) else {
+            let finish = choice["finish_reason"].as_str().unwrap_or("none");
+            return Err(LlmError::Api(format!("the LLM response's first choice has no content (finish_reason: {finish})")));
+        };
         let tokens_used = json["usage"]["total_tokens"]
             .as_u64()
             .unwrap_or(0) as u32;
@@ -608,6 +615,62 @@ mod tests {
         let r = b.complete("sys", "the prompt", 8, 0.0).await;
         assert!(r.is_err(), "a redirect is not followed: {r:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "the prompt never reaches the redirect target");
+    }
+
+    /// ER24 (R20, decision D7's first PR): **a completion with no content is an error, not `Ok("")`**, as
+    /// `skillrunner`'s `NoChoices` already is. No choice at all, and a first choice whose `content` is null (a
+    /// provider's refusal reads this way: `refusal` beside a null `content`) are both `Err`; the provider's own
+    /// empty string is its answer and stays `Ok`. Seen failing first: both answered `Ok("")`.
+    #[tokio::test]
+    async fn a_completion_with_no_content_is_an_error_not_an_empty_answer() {
+        use crate::test_util::spawn_counting_listener;
+        for (case, body) in [
+            ("no choice", r#"{"choices":[],"usage":{"total_tokens":1},"model":"m"}"#),
+            ("no choices field", r#"{"usage":{"total_tokens":1},"model":"m"}"#),
+            ("null content (a refusal)", r#"{"choices":[{"message":{"content":null,"refusal":"I can't help with that"},"finish_reason":"stop"}],"model":"m"}"#),
+        ] {
+            let (port, _hits) = spawn_counting_listener(body).await;
+            let b = OpenAiBackend::new(format!("http://127.0.0.1:{port}"), "k", "m");
+            let r = b.complete("sys", "p", 8, 0.0).await;
+            assert!(r.is_err(), "{case}: an answer the provider did not give: {:?}", r.map(|r| r.output));
+        }
+        let (port, _hits) = spawn_counting_listener(r#"{"choices":[{"message":{"content":""}}],"model":"m"}"#).await;
+        let b = OpenAiBackend::new(format!("http://127.0.0.1:{port}"), "k", "m");
+        assert_eq!(b.complete("sys", "p", 8, 0.0).await.expect("the provider's own empty answer").output, "");
+    }
+
+    /// ER24 (R20): **neither LLM door reports an output the provider did not give.** A provider that answers
+    /// `llm.invoke` with no `output` (an older or a foreign one) is an upstream failure at both doors:
+    /// `/gateway/llm/call` answers `502 no_output`, `/gateway/llm/stream` its error event. Seen failing first:
+    /// the stream sent `done` with an empty output, and the call `200` with `output: null`.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn neither_llm_door_invents_an_output_the_provider_did_not_give() {
+        let (port, http_port) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http_port);
+        let a = Arc::new(crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        a.start().await.unwrap();
+        // A provider of `demo/raw` that answers without an output.
+        let mut rx = a.service().rpc_rx(signal_kind::LLM_INVOKE);
+        let responder = Arc::clone(&a);
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                responder.service().rpc_respond(&req, Bytes::from_static(br#"{"model_used":"m","tokens_used":0}"#));
+            }
+        });
+        let _cap = a.capabilities().advertise_capability(crate::Capability::new("demo", "raw"), std::time::Duration::from_secs(30));
+        crate::agent::capability_ops::until_advertised(&a.task_ctx, "demo", "raw").await;
+        let client = reqwest::Client::new();
+        let body = serde_json::json!({"ns": "demo", "name": "raw", "input": "hi"});
+        let call = client.post(format!("http://127.0.0.1:{http_port}/gateway/llm/call")).json(&body).send().await.unwrap();
+        let status = call.status().as_u16();
+        let call_body: serde_json::Value = call.json().await.unwrap_or_default();
+        let stream = client.post(format!("http://127.0.0.1:{http_port}/gateway/llm/stream")).json(&body).send().await.unwrap().text().await.unwrap();
+        a.shutdown().await;
+        assert_eq!((status, call_body["error"].as_str()), (502, Some("no_output")), "/gateway/llm/call: {call_body}");
+        assert!(stream.contains("no_output") && !stream.contains("\"done\""), "/gateway/llm/stream: {stream}");
     }
 
     /// With the node's policy (`with_egress`) an allowed redirect is followed — the plant — and a

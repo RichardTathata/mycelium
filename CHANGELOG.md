@@ -89,6 +89,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The LLM bridge no longer invents an answer** (ER24's first PR, decision D7; R20 missing completion). A completion
+  with no choice, or whose first choice has no `content` (a provider's refusal reads this way), was `Ok("")` from
+  `OpenAiBackend`; it is now `LlmError::Api`, as `skillrunner`'s `NoChoices` already was. A provider reply with no
+  `output` was a `done` event with an empty output at `/gateway/llm/stream` and `200 {"output": null}` at
+  `/gateway/llm/call`; both doors now answer `no_output` as an upstream failure. Relaying a refusal's text is D7's
+  second PR ([deprecations §TBD-ER24](docs/guide/deprecations.md)).
+
 - **A hosted WASM tool is listed with its arguments' schema, and its result is classed by how its call ended** (ER23,
   R22 and R12-04). The host registered a `{description, inputSchema}` envelope under `tools/{name}/{node}` and the
   gateway's `tools/list` wrapped it again, so a client saw the arguments one level too deep; the host now registers the
