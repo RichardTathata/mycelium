@@ -49,6 +49,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §138.
+- **`mycelium declare` keeps track of what it declared** (engineering review ER13: R10-02, R10-05, R10-12). A skill
+  template whose DELETE failed, or one written in a tick whose later PUT failed, was forgotten while the gateway kept
+  serving it. A 5xx on a unit was a `rejected` that was never retried. An edit retracted the old handle before declaring
+  the new, so a failed declaration left a healthy unit undeclared. The watch now keeps every template it wrote until
+  the gateway confirms its deletion. A failed write or delete, and a gateway that does not answer or answers 5xx, 408
+  or 429, make the tick an `error` with nothing marked seen, so the next tick retries. An edit declares first and
+  retracts after, which ER10 makes safe. `retract` (Ctrl-C) deletes the templates too: the `retracted` event gains
+  `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`. The `{{ input }}` warning reads the
+  template as the renderer does. The limit, stated: a restarted watch does not know what its predecessor declared.
+  [§TBD-ER13](docs/guide/deprecations.md).
 - **A ranked resolve is a total order, and `ne` fails across types** (engineering review ER14: R10-11, R7-07;
   `cap.match` revision 4). A ranking read an incomparable pair — a `NaN`, or an `Integer` beside a `Float` — as
   equal, so a provider with no usable reading could rank first and measured providers come back out of order. Numbers

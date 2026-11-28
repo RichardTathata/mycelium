@@ -93,6 +93,7 @@ the notice.
 | 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
 | 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
 | TBD-ER14 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§TBD-ER14](#tbd-er14-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
+| TBD-ER13 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **No** — behaviour, and two additive fields within `mycelium.declare/1` ([§TBD-ER13](#tbd-er13-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6342,3 +6343,41 @@ unaffected.
   `the_ranking_comparator_is_a_total_order_on_a_wide_mix`, `a_large_mixed_ranking_comes_back_sorted`,
   `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
   (`a_ne_across_types_fails_like_every_type_cross_constraint`).
+
+## TBD-ER13. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** A skill template whose DELETE failed was forgotten, and the next tick read the tree as unchanged while
+the gateway kept serving it. A tick whose second PUT failed forgot the first skill it had written (R10-02). A 5xx on
+`POST /gateway/units/declare` was a `rejected`, remembered with the tree, so a valid unit stayed undeclared until a
+file changed (R10-05). An edit retracted the unit's old handle before declaring the new text, so a gateway that failed
+the new declaration and the put-back left a healthy unit undeclared. `retract` (Ctrl-C) dropped units only, and every
+skill template outlived it. A template written `{{ input }}`, or with only context variables, was warned it would
+answer verbatim (R10-12).
+
+**After.** The watch keeps every template it wrote until the gateway confirms its deletion. A failed PUT or DELETE,
+and a gateway that does not answer or answers 5xx, 408 or 429, make the tick an `error` naming what failed. Nothing is
+marked seen, and the next tick tries again with no file changed. A PUT the gateway refused is not recorded; one it did
+not answer may have landed, and is. An edit declares the new text first and retracts the previous handle after: since
+ER10 ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10))
+the newer registration survives either order, so there is no gap, and a failed declaration leaves the old one
+standing. A `rejected` now says *its previous declaration stands, and the rest is declared*: a refused unit no
+longer stops the tick before the other units, the removed units and the skills (it returned early and marked the tree
+seen). `retract` deletes the templates too. The
+`retracted` event gains `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`, and exit 1 when a
+template's deletion was not confirmed. The placeholder warning reads a template as `render_template` does.
+
+**The limit, stated.** The record is the process's memory. A restarted watch does not know what its predecessor
+declared. Its units lapse with their lease under `--watch`, and live until the node restarts when declared once. A
+template whose file was removed while no watch ran stays at the gateway. The watch never deletes a template it did
+not write, since another writer may own the name.
+
+- ***Check:*** under `--watch`, remove a skill file while the gateway is down. The tick prints an `error` naming the
+  skill. Once the gateway is back, the next tick deletes the template with no file touched.
+- **Code:** `src/declare.rs` (`Watch::tick`, `Watch::retract`, `GatewayError::is_transient`, `placeholder_warning`).
+  Tests: `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
+  `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
+  `a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
+  `retract_deletes_the_skill_templates_too`,
+  `the_placeholder_warning_reads_the_template_as_the_renderer_does`.

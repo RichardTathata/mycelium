@@ -105,11 +105,16 @@ event, so the stream is JSON Lines. An unchanged tick prints nothing, as in the 
   skill without a placeholder, and a previous handle whose retraction the gateway did not confirm).
 - `refused` — `wire-check` found errors: `errors`, `report` (wire-check's text report), `previous_stands` (whether
   this watch holds an earlier declaration). Exit 1 on the first tick.
-- `rejected` — the gateway refused a unit the check passed: `unit`, `error`; its previous declaration was put back.
+- `rejected` — the gateway refused a unit the check passed: `unit`, `error`; its previous declaration stands (since
+  ER13 the new text is declared before the old handle is retracted, so nothing was withdrawn), and the rest of the tree
+  is declared; a second refused unit is named in `error`. A gateway that is down
+  or answers 5xx, 408 or 429 is an `error`, not a rejection, and the next tick tries again.
 - `error` — the watch itself was refused (no credential, no scope, no gateway): `error`.
 - `heartbeat_lost` — a handle the node no longer knows; declared again at the next tick: `error`.
 - `retracting` — Ctrl-C under `--watch`, before the retraction: `declarations`, the count about to be retracted.
-- `retracted` — after it: `retracted` (the units whose DELETE the gateway confirmed) and `failed`
+- `retracted` — after it: `retracted` (the units whose DELETE the gateway confirmed), `skills_deleted` (the skill
+  templates, `ns/name`, whose DELETE it confirmed; ER13, additive), `skills_failed` (`{skill, error}` for each it did
+  not; exit 1) and `failed`
   (`{unit, handle, error}` for each it did not; exit 1). A failed one lapses with its lease.
 
 ## `mycelium tls … --format json` — `mycelium.tls/1`

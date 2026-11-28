@@ -8,5 +8,7 @@
       "handle": "h-1",
       "error": "<contains:/gateway/capability/h-1>"
     }
-  ]
+  ],
+  "skills_deleted": [],
+  "skills_failed": []
 }

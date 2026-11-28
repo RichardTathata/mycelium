@@ -4,9 +4,9 @@
 
 `mycelium declare [project-dir] [--watch]` sends a project's declaration to a gateway and, under `--watch`, keeps it
 current as the files change — the [declaration watch](../guide/00-concepts.md#declaration-watch). The project's
-`units/*.toml` go through `POST /gateway/units/declare`, each unit's previous handle retracted first so a renamed
-capability does not linger; its `skills/<ns>/<name>.md` become prompt templates through the route that owns
-`prompts/`. Every tick runs the same `wire-check` the subcommand runs first: a finding leaves the last good
+`units/*.toml` go through `POST /gateway/units/declare`, each unit's previous handle retracted once the new text is
+declared, so a renamed capability does not linger and a good edit shows no gap; its `skills/<ns>/<name>.md` become
+prompt templates through the route that owns `prompts/`. Every tick runs the same `wire-check` the subcommand runs first: a finding leaves the last good
 declaration standing and says so. Nothing is restarted — the loop is over data the node accepts live.
 
 ## When to use it, and when not
@@ -23,7 +23,8 @@ declaration standing and says so. Nothing is restarted — the loop is over data
 This feature is turned on in code.
 
 - [`Watch`](../../src/declare.rs) — holds the handles of one project's declarations against one gateway; `tick`
-  reads, compares, checks and declares; `heartbeat` keeps the handles alive within their lease; `retract` drops them.
+  reads, compares, checks and declares; `heartbeat` keeps the handles alive within their lease; `retract` drops them
+  and deletes the skill templates the watch wrote.
 - [`run`](../../src/declare.rs) — the command: once, or polled until Ctrl-C, which retracts.
 - The token is `--token` or `MYCELIUM_GATEWAY_TOKEN`; the routes need `cap:write` for units and `llm:write` for
   skills ([rbac](../operations/rbac.md)) on a gateway built with `compliance` — the published node is; a node built
@@ -48,7 +49,11 @@ edit reaching the fleet, a refused unit leaving the previous declaration, Ctrl-C
 `a_unit_the_gateway_refuses_is_rejected_once_and_its_previous_declaration_put_back`,
 `a_lost_handle_is_declared_again_at_the_next_tick`, `a_unit_removed_from_the_directory_is_retracted`,
 `a_refused_token_is_an_error_naming_the_route`, `a_skill_file_becomes_a_prompt_template` and
-`every_event_has_a_json_line_and_the_text_is_unchanged`, `a_retraction_with_the_gateway_down_is_reported_failed`; the JSON
+`every_event_has_a_json_line_and_the_text_is_unchanged`, `a_retraction_with_the_gateway_down_is_reported_failed`; against a
+gateway that answers 503 on demand (ER13): `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
+`an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
+`a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`, beside `retract_deletes_the_skill_templates_too` and
+`the_placeholder_warning_reads_the_template_as_the_renderer_does`; the JSON
 form through the binary, once, refused and watched to Ctrl-C, is `declare_as_json_matches_its_goldens_once_refused_and_watched`
 in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gateway_does_not_answer_is_reported_failed` and
 `a_ctrl_c_during_the_first_tick_retracts`.
@@ -57,22 +62,37 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
 
 - The declaration the fleet holds is the last one `wire-check` passed and the gateway accepted; a refused edit
   changes nothing — a unit the gateway refuses after the check passed (a reserved namespace, a stem-only section)
-  has its previous text declared again, and the refusal is printed once, not retried every poll.
+  keeps its previous declaration, which was never withdrawn, while the rest of the tree is declared, and the refusal
+  is printed once, not retried every poll.
+- A gateway that does not answer, or answers 5xx, 408 or 429, has not refused the content: the tick is an `error`,
+  nothing is marked seen, and the next tick does the work again with no file changed (ER13). On the first tick of a
+  run that is still exit 1, as before. While it lasts, each tick re-declares every unit, so an outage can leave a
+  previous handle whose retraction failed; it is said in the warnings and lapses with its lease.
 - Under `--watch` a declaration lives under a lease the watch heartbeats within; if the watch dies, the node
   retracts it when the lease lapses, as for any SDK agent ([the lease](../guide/10-language-bridges.md)).
   A handle the node no longer knows — after a node restart, or a lapsed lease — fails the heartbeat and is declared
   again at the next tick whether or not a file changed. Once, without `--watch`, no lease is sent: the declaration
   lives until the node stops or it is retracted, as an SDK agent's does.
-- A good edit briefly shows no provider: a unit's previous handle is retracted before the new text is declared, and
-  the window between the two is a reader's moment of absence. The order was forced by one KV key per `ns/name`, whose
-  old handle's drop tombstoned the new advert; since ER10 a node keeps the newer registration in either order
-  ([§137](../guide/deprecations.md)), so declaring first would close the window — not done yet.
+- A good edit shows no gap (ER13): the new text is declared first and the previous handle retracted after, which
+  ER10 makes safe — a node keeps the newer registration of a name whichever handle drops first
+  ([§137](../guide/deprecations.md)). A gateway that fails the new declaration leaves the previous one standing.
 - A unit with two `[[requirement]]`s of one name and different filters is refused (`422`, `requirement declared
   twice`). The check is per request: two unit files, or a stem's unit and a gateway declare, can still give one name
   two filters on one node, and its record carries the newest declaration's.
 - A removed unit file is retracted; a removed skill file's template is deleted. A retraction the gateway does not
   confirm is said — in the tick's warnings, or at Ctrl-C as `failed` with exit 1 — never counted retracted; it lapses
   with its lease.
+- The watch keeps every skill template it wrote until the gateway confirms its deletion (ER13): a tick whose PUT or
+  DELETE fails is an `error` naming the skill, and the next tick tries again; a template written in a tick that failed
+  later is still the watch's. A PUT the gateway answered with a refusal is not recorded; one it did not answer may
+  have landed, and is. Ctrl-C deletes the templates too (`skills_deleted`, `skills_failed`). A template has no lease:
+  one whose deletion fails stays until it is deleted.
+- **The limit:** what the watch declared is this process's memory. A restarted watch does not know what its
+  predecessor declared: the predecessor's units lapse with their lease under `--watch`, or live until the node
+  restarts when declared once; a skill template whose file was removed while no watch ran stays at the gateway. The
+  watch never deletes a template it did not write — another writer may own the name.
+- The placeholder warning reads a template as the renderer does: `{{ input }}` is the input; a template with only
+  context variables is told the input is not passed, not that it answers verbatim (R10-12).
 - Under `--watch`, a Ctrl-C from the first tick's first request on is a retraction: the handler is installed before
   it, and before the files are first read. Before that — process start and argument parsing — and once, without
   `--watch`, Ctrl-C keeps its default.
