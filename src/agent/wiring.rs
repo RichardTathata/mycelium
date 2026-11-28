@@ -645,6 +645,54 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_ranking_order_holds_at_the_numeric_extremes() {
+        use std::cmp::Ordering::*;
+        let two53 = (1u64 << 53) as f64;
+        let vals: Vec<Option<CapValue>> = vec![
+            None,
+            Some(CapValue::Float(f64::NAN)), Some(CapValue::Float(-f64::NAN)),
+            Some(CapValue::Float(0.0)), Some(CapValue::Float(-0.0)), Some(CapValue::Integer(0)),
+            Some(CapValue::Float(f64::MIN_POSITIVE)), Some(CapValue::Float(-f64::MIN_POSITIVE)), Some(CapValue::Float(5e-324)),
+            Some(CapValue::Integer(1i64 << 53)), Some(CapValue::Integer((1i64 << 53) + 1)), Some(CapValue::Integer((1i64 << 53) - 1)),
+            Some(CapValue::Float(two53)), Some(CapValue::Float(two53 + 2.0)), Some(CapValue::Float(two53 - 1.0)),
+            Some(CapValue::Integer(i64::MAX)), Some(CapValue::Integer(i64::MAX - 1)), Some(CapValue::Integer(i64::MIN)), Some(CapValue::Integer(i64::MIN + 1)),
+            Some(CapValue::Float(9_223_372_036_854_775_808.0)), Some(CapValue::Float(-9_223_372_036_854_775_808.0)),
+            Some(CapValue::Float(9_223_372_036_854_774_784.0)), Some(CapValue::Float(-9_223_372_036_854_777_856.0)),
+            Some(CapValue::Float(f64::INFINITY)), Some(CapValue::Float(f64::NEG_INFINITY)), Some(CapValue::Float(f64::MAX)), Some(CapValue::Float(f64::MIN)),
+            Some(CapValue::Float(-1.5)), Some(CapValue::Integer(-1)), Some(CapValue::Integer(-2)), Some(CapValue::Float(-1.0)),
+            Some(CapValue::Text(Arc::from(""))), Some(CapValue::Text(Arc::from("b"))),
+            Some(CapValue::Bool(true)), Some(CapValue::Bool(false)),
+            Some(CapValue::Version([0, 0, 0])), Some(CapValue::Version([u32::MAX as _, 0, 0])),
+        ];
+        for order in [RankingOrder::Ascending, RankingOrder::Descending] {
+            for a in &vals { for b in &vals {
+                let ab = cmp_optional_capvalues(a, b, order);
+                assert_eq!(ab, cmp_optional_capvalues(b, a, order).reverse(), "antisym {a:?} {b:?}");
+                for c in &vals {
+                    let bc = cmp_optional_capvalues(b, c, order);
+                    let ac = cmp_optional_capvalues(a, c, order);
+                    if ab == Equal && bc == Equal { assert_eq!(ac, Equal, "eq-trans {a:?} {b:?} {c:?}"); }
+                    if ab == Less && bc != Greater { assert_eq!(ac, Less, "lt-trans {a:?} {b:?} {c:?} {order:?}"); }
+                    if ab != Greater && bc == Less { assert_eq!(ac, Less, "lt-trans2 {a:?} {b:?} {c:?} {order:?}"); }
+                }
+            }}
+        }
+        let asc = RankingOrder::Ascending;
+        let c = |a: CapValue, b: CapValue| cmp_optional_capvalues(&Some(a), &Some(b), asc);
+        assert_eq!(c(CapValue::Integer(1 << 53), CapValue::Float(two53)), Equal);
+        assert_eq!(c(CapValue::Integer((1 << 53) + 1), CapValue::Float(two53)), Greater);
+        assert_eq!(c(CapValue::Integer((1 << 53) + 1), CapValue::Float(two53 + 2.0)), Less);
+        assert_eq!(c(CapValue::Integer(i64::MAX), CapValue::Float(9_223_372_036_854_775_808.0)), Less);
+        assert_eq!(c(CapValue::Integer(i64::MIN), CapValue::Float(-9_223_372_036_854_775_808.0)), Equal);
+        assert_eq!(c(CapValue::Integer(i64::MIN), CapValue::Float(-9_223_372_036_854_777_856.0)), Greater);
+        assert_eq!(c(CapValue::Integer(-2), CapValue::Float(-1.5)), Less);
+        assert_eq!(c(CapValue::Integer(-1), CapValue::Float(-1.5)), Greater);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(-0.0)), Equal);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(5e-324)), Less);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(-5e-324)), Greater);
+    }
+
     // ── suggest_leader ────────────────────────────────────────────────────
 
     #[cfg(feature = "consensus")]
