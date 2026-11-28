@@ -89,6 +89,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The WASM host's artifact publish route answers with the write's receipt** (ER12, R15-01). `POST
+  /gateway/artifacts/publish` read `kv.set`'s `false` as *not written* and answered `503`, but that `false` also means
+  *applied here, the gossip hand-off refused*, so a line the catalogue held was reported unwritten. It now writes through
+  the receipt path `POST /gateway/kv` uses: a `200` carries `operation_id`, `application`, `local_durability` and
+  `queued_for_gossip`, and `503 not written` names why nothing was applied or a newer value kept the key
+  ([deprecations §TBD-ER12](docs/guide/deprecations.md)).
+
 - **The artifact tools no longer advertise object stores they cannot open** (ER22, decision D8; R19 store
   backends). `mycelium-wasm-host` builds `object_store` with `aws` and `gcp` only, yet `mycelium-artifact`'s help, the
   adapter's module doc, the crate README, `docs/operations/artifacts.md` and `what-is-proven.md` named Azure

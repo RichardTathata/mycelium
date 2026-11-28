@@ -96,6 +96,7 @@ the notice.
 | 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
 | 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
 | 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
+| TBD-ER12 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied, or a newer value kept the key | **No** — additive fields, and a `503` that was wrong is a `200` ([§TBD-ER12](#tbd-er12-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6450,3 +6451,18 @@ member's to write.
   `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
   `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
   `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
+## TBD-ER12. The artifact publish route answers with its receipt (unreleased, ER12)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `POST /gateway/artifacts/publish` wrote the line with `kv.set` and answered `503 not written` when it
+returned `false`. That `false` also means *applied here, the gossip hand-off refused* (a full queue), so a line the
+KV held, and that anti-entropy would carry, was reported unwritten (R15-01).
+
+**Now.** The route writes through the receipt path `POST /gateway/kv` uses (`KvHandle::set_with_receipt`). A `200`
+carries, beside the fields it had, `operation_id`, `application` (`applied` or `already_current`), `local_durability`
+(`on_disk` · `buffered` · `not_configured` · `failed`, with `local_durability_error`) and `queued_for_gossip`. A `503
+not written` names why: refused before anything was applied (an oversized line), the store at its entry cap, or
+superseded by a newer value at the key. It claims no rung above local application.
+
+**Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.

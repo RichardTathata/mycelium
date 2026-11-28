@@ -31,7 +31,9 @@ use mycelium::GossipAgent;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::catalog::{hex_line, publish_installable, InstallableEntry};
+use mycelium::{LocalApplication, OperationId};
+
+use crate::catalog::{hex_line, InstallableEntry};
 use crate::tools::kind_name;
 
 /// The route's state: whose entries it admits, and which key a local librarian owns.
@@ -91,17 +93,83 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
             format!("ed25519:{} is a librarian's key on this node; its manifest is the truth for that key and would tombstone this line at the next sync — publish to the library instead", hex(&signer)),
         );
     }
-    if !publish_installable(&gw.agent.kv(), &entry) {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "the KV write was refused (size gate or a stopped node)");
+    // ER12 (R15-01): the receipt path the core KV route uses (`src/agent/http/kv.rs`), so the answer
+    // names the rung the write reached and nothing above it. `kv.set`'s `false` was read as *not
+    // written*, but it also means *applied here, gossip hand-off refused* — anti-entropy carries that.
+    let kv = gw.agent.kv();
+    let op = OperationId::generate(gw.agent.node_id());
+    let receipt = match kv.set_with_receipt(&op, entry.kv_key(), entry.encode()).await {
+        Ok(r) => r,
+        Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", format!("the KV write was refused before anything was applied: {e}")),
+    };
+    match receipt.application {
+        a if a.is_current() => {}
+        LocalApplication::Superseded => {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "superseded: a newer value already holds this key, and last-writer-wins kept it")
+        }
+        LocalApplication::Refused => {
+            return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "refused: the node's store is at its live-entry cap (max_store_entries)")
+        }
+        other => return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", format!("{other:?}")),
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "key": entry.kv_key(),
-            "artifact": entry.artifact.to_hex(),
-            "signer": format!("ed25519:{}", hex(&signer)),
-            "kind": kind_name(entry.kind),
-            "provides": { "ns": entry.provides.namespace.as_ref(), "name": entry.provides.name.as_ref() },
-        })),
-    )
+    let mut answer = json!({
+        "key": entry.kv_key(),
+        "artifact": entry.artifact.to_hex(),
+        "signer": format!("ed25519:{}", hex(&signer)),
+        "kind": kind_name(entry.kind),
+        "provides": { "ns": entry.provides.namespace.as_ref(), "name": entry.provides.name.as_ref() },
+        "operation_id": receipt.operation_id.to_string(),
+        "application": if receipt.application == LocalApplication::Applied { "applied" } else { "already_current" },
+        "local_durability": receipt.local_durability.tag(),
+        "queued_for_gossip": receipt.queued_for_gossip,
+    });
+    if let Some(reason) = receipt.local_durability.failure_reason() {
+        answer["local_durability_error"] = json!(reason);
+    }
+    (StatusCode::OK, Json(answer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifact::ArtifactId;
+    use ed25519_dalek::SigningKey;
+    use mycelium::{Capability, GossipConfig, NodeId};
+
+    /// ER12 (R15-01): **the publish answer names the rung the write reached.** A one-slot gossip
+    /// queue on a node that is not draining it: the second line is applied to the store and only
+    /// its gossip hand-off is refused. Seen failing first: the answer named no rung (no `application`,
+    /// `local_durability` or `operation_id`), and the `kv.set` bool it read made a refused hand-off
+    /// `503 not written` for a line the KV holds. The answer is now the receipt's local rungs, as the
+    /// core KV route's.
+    #[tokio::test]
+    async fn an_applied_line_is_answered_with_its_receipt_not_as_unwritten() {
+        let key = SigningKey::from_bytes(&[61u8; 32]);
+        let trusted = key.verifying_key().to_bytes();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = mycelium::test_util::alloc_port();
+        cfg.gossip_channel_capacity = 1;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![trusted], librarian_publisher: None });
+        let publish = |name: &str| {
+            let e = InstallableEntry::new(Capability::new("route", name), ArtifactId::of(name.as_bytes())).signed_by(&key);
+            let body = PublishBody { entry_hex: hex(&e.encode()) };
+            (e, gw_publish(State(Arc::clone(&gw)), Json(body)))
+        };
+        // The plant: on this node `kv.set` — what the route read before — answers `false` for a write it applied.
+        let plant: Vec<bool> = (0..3).map(|i| agent.kv().set(format!("plant/{i}"), b"x".to_vec())).collect();
+        assert!(plant.contains(&false), "the plant: a one-slot queue on an undrained node refuses a hand-off: {plant:?}");
+        assert!((0..3).all(|i| agent.kv().get(&format!("plant/{i}")).is_some()), "and applies every write");
+        for name in ["first", "second", "third"] {
+            let (entry, answer) = publish(name);
+            let (status, Json(body)) = answer.await;
+            assert_eq!(status, StatusCode::OK, "{name}: an applied line is not 'not written': {body}");
+            assert!(agent.kv().get(&entry.kv_key()).is_some(), "{name}: the line is in the store");
+            assert_eq!(body["key"], entry.kv_key());
+            assert_eq!(body["application"], "applied", "{body}");
+            assert_eq!(body["local_durability"], "not_configured", "{body}");
+            assert!(body["operation_id"].as_str().is_some_and(|s| !s.is_empty()), "{body}");
+            assert!(body["queued_for_gossip"].is_boolean(), "{body}");
+        }
+    }
 }
