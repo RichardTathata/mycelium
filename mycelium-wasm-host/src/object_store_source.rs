@@ -1,8 +1,9 @@
-//! The **object-store adapter** — S3, GCS, Azure, plain HTTP and local, through one crate
+//! The **object-store adapter** — S3, GCS and local, through one crate
 //! (`docs/plans/design-time-tooling.md` §11, D11–D14; phases S2/S3).
 //!
 //! [`ObjectStoreFetcher`] wraps an `object_store` store selected by URL — `s3://bucket/prefix`,
-//! `gs://bucket/prefix`, `az://…`, `https://host/prefix`, `file:///dir` — and implements both
+//! `gs://bucket/prefix`, `file:///dir`, or an `https://` URL that `object_store` reads as S3 (a host
+//! ending `amazonaws.com` or `r2.cloudflarestorage.com`) — and implements both
 //! [`BlobFetcher`] (whole-object, bounded by the in-memory bound) and [`RangedBlobFetcher`]
 //! (`head` for the size, `get_range` for a piece), so a large artifact stages to disk through
 //! [`DiskStagedSource`](crate::DiskStagedSource) in pieces exactly as it does from HTTP.
@@ -14,8 +15,14 @@
 //! node's [`EgressPolicy`] on **the endpoint the store dials** — derived from the URL and the same
 //! option keys `object_store` reads ([`dial_hosts`]) — **before** a client is built. It used to
 //! be gated on the store URL, whose host for `s3://bucket/…` is the bucket name, not a host anyone
-//! dials (realignment repairs R3b). An endpoint this adapter does not model (Azure, S3 Express) is
+//! dials (realignment repairs R3b). An endpoint this adapter does not model (S3 Express) is
 //! refused under a non-empty allow-list rather than guessed at.
+//!
+//! **Built with `object_store`'s `aws` and `gcp` features only** (ER22, decision D8): an Azure URL
+//! (`az://…`, or `https://` on a `*.core.windows.net` host) and a plain HTTPS store (`https://` on any
+//! other host) are refused when the store is opened, by `object_store`'s *feature not enabled*. Blobs on
+//! a plain HTTP(S) server are read with [`HttpLibrarySource`](crate::HttpLibrarySource) instead, which
+//! is not this adapter and does not publish.
 //!
 //! **Not covered:** the credential traffic of the node's cloud identity (the instance-metadata
 //! address, STS), and redirects inside `object_store`'s own HTTP client, which this adapter does not
@@ -62,7 +69,8 @@ pub struct ObjectStoreFetcher {
 /// - `gs://`: `google_base_url` / `base_url`, else `storage.googleapis.com`.
 /// - `http(s)://`: the URL's host, **and** any endpoint option present, since the builder applies
 ///   the options after the URL.
-/// - Azure and anything else: refused, naming the scheme.
+/// - Azure and anything else: refused, naming the scheme. (An Azure store cannot be opened in any case:
+///   the crate is built without `object_store`'s `azure` feature, ER22.)
 pub fn dial_hosts(url: &reqwest::Url, options: impl IntoIterator<Item = (String, String)>) -> Result<Vec<String>, String> {
     let o: std::collections::HashMap<String, String> =
         options.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
@@ -580,6 +588,19 @@ mod tests {
         assert_eq!(dial_hosts(&u("https://store.example/p"), o(&[])).unwrap(), vec!["store.example"]);
         assert!(dial_hosts(&u("az://acct/c"), o(&[])).is_err(), "Azure is not modelled, so it is refused under a list");
         assert!(dial_hosts(&u("file:///tmp/lib"), o(&[])).unwrap().is_empty(), "a local store dials nothing");
+    }
+
+    /// ER22 (D8): the stores the tools no longer advertise are refused when opened, with no allow-list
+    /// in the way — a pin on the build's `object_store` features (`aws`, `gcp`), so a change to them
+    /// changes this test and the documents in the open. An `https://` URL on an S3 host still opens.
+    #[test]
+    fn azure_and_plain_https_stores_are_refused_when_opened() {
+        let open = |url: &str| ObjectStoreFetcher::from_url(url, EgressPolicy { allow_hosts: Vec::new() });
+        for url in ["az://account/container", "https://acct.blob.core.windows.net/c/p", "https://store.example/prefix"] {
+            let err = open(url).expect_err(url);
+            assert!(err.contains("not enabled"), "{url}: {err}");
+        }
+        assert!(open("https://s3.eu-west-2.amazonaws.com/bucket/prefix").is_ok(), "an S3 host is read as S3");
     }
 
     #[test]

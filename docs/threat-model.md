@@ -156,7 +156,8 @@ allow all (default); set it to fail-closed against unlisted hosts. Since 2.23.0
   reqwest uses. Before, a hand-rolled parser read `http://evil\@allowed/` as `allowed`
   while the client dialled `evil`, with no redirect needed.
 - **An object store is gated on its endpoint**, not its bucket name; an endpoint the
-  adapter cannot derive (Azure, S3 Express) is refused under a non-empty list.
+  adapter cannot derive (S3 Express) is refused under a non-empty list; Azure and plain HTTPS
+  stores are not built, and are refused when opened.
 
 *Residual & coverage (be honest):*
 

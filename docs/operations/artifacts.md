@@ -279,8 +279,8 @@ node-local staging directory, and served to the blob runtime from disk; peak mem
 whatever the size, and a store that ignores `Range` gets its `200` dropped unread. Implement
 `BlobFetcher` (and `RangedBlobFetcher` for large artifacts) for a vendor SDK, or use the shipped
 **object-store adapter** (`ObjectStoreFetcher`, feature `object_store`): one URL selects the store —
-`s3://bucket/prefix`, `gs://bucket/prefix`, `az://…` (only with an empty allow-list — below),
-`https://host/prefix`, `file:///dir` — and the
+`s3://bucket/prefix`, `gs://bucket/prefix` or `file:///dir`, and an `https://` URL only where
+`object_store` reads it as S3 (a host ending `amazonaws.com` or `r2.cloudflarestorage.com`) — and the
 credentials are the node's cloud identity from the environment (an instance or task role, or
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`; `AWS_ENDPOINT` + `AWS_ALLOW_HTTP=true` for an
 S3-compatible store), never a file this project defines. It is ranged, so a model
@@ -291,8 +291,13 @@ host it dials** — not the bucket name — before a client is built (2.23.0, `d
 |---|---|
 | `s3://bucket/…` | `AWS_ENDPOINT_URL_S3`'s host, else `AWS_ENDPOINT`'s; otherwise `s3.<region>.amazonaws.com`, the region from `AWS_REGION` / `AWS_DEFAULT_REGION`, default **`us-east-1`** — or `<bucket>.s3.<region>.amazonaws.com` under `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true`. `.amazonaws.com` (leading dot) covers both. S3 Express is refused |
 | `gs://bucket/…` | `storage.googleapis.com`, or `GOOGLE_BASE_URL`'s host |
-| `https://host/…` | the URL's host, **and** any endpoint variable above that is set |
-| `az://…` | refused under any non-empty allow-list — its endpoint is not modelled |
+| `https://<s3 host>/…` | the URL's host, **and** any endpoint variable above that is set |
+
+**Azure and plain HTTPS stores are not built** (ER22, decision D8): the adapter is compiled with
+`object_store`'s `aws` and `gcp` features only, so `az://…`, an `https://` URL on a
+`*.core.windows.net` host, and an `https://` URL on any host `object_store` does not read as S3 are
+refused when the store is opened (`feature for … not enabled`), with or without an allow-list. Blobs on
+a plain HTTP(S) server are read by `HttpLibrarySource`, above.
 
 A store that does not pass is refused with `egress policy denies <url>: the store dials <host>`; an
 endpoint that cannot be derived, with `egress policy cannot gate <url>: …`. **The manifest lives in the store too**, at `<prefix>/manifest`: a

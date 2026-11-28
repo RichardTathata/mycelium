@@ -41,8 +41,8 @@ end-to-end run is a test in [`src/agent/mcp.rs`](../../src/agent/mcp.rs):
 - **Guarantee:** [`egress.allow_list`](../reference/guarantee-catalogue.md#egress.allow_list), whose row lists every
   gated path and what is not covered.
 - **Not built:** name resolution (an allowed name resolving to a denied address), a cloud identity's credential
-  traffic, and redirects inside `object_store`'s own client; Azure and S3 Express object stores are refused under a
-  non-empty list ([crown jewel § Coverage](../operations/crown-jewel.md#coverage)).
+  traffic, and redirects inside `object_store`'s own client; S3 Express object stores are refused under a
+  non-empty list, and Azure and plain HTTPS object stores are not built (refused when opened) ([crown jewel § Coverage](../operations/crown-jewel.md#coverage)).
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the list on its own;
   [credentials attached at egress](credentials-at-egress.md) build on it.
 

@@ -89,6 +89,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The artifact tools no longer advertise object stores they cannot open** (ER22, decision D8; R19 store
+  backends). `mycelium-wasm-host` builds `object_store` with `aws` and `gcp` only, yet `mycelium-artifact`'s help, the
+  adapter's module doc, the crate README, `docs/operations/artifacts.md` and `what-is-proven.md` named Azure
+  (`az://`) and plain HTTPS stores. Those are refused when the store is opened (`feature for … not enabled`), with or
+  without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
+  An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
+
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

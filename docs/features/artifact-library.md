@@ -55,7 +55,8 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
   ([the signed catalogue](signed-catalogue.md)), and the content check is in every source.
 - **Not built:** a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
   when one is configured ([artifacts § Object stores](../operations/artifacts.md#object-stores-what-ci-proves-and-what-it-does-not));
-  redirects inside `object_store`'s own client are outside the egress check; a librarian reconciles only its own
+  redirects inside `object_store`'s own client are outside the egress check; Azure and plain HTTPS object stores (the
+  `object_store` crate is built with `aws` and `gcp` only, ER22); a librarian reconciles only its own
   signer's entries — scoped to the key, not the node, so a librarian on another node holding the same key with a
   different manifest tombstones what this one lists.
 - **Evidence:** the ledger rows
