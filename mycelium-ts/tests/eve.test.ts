@@ -491,6 +491,28 @@ describe("the MCP answers", () => {
 
   // ER27 (the review's R22 eve-void-tool-result): `JSON.stringify(undefined)` is `undefined`, so a void tool's text
   // block had no `text` and the reply serialised as `{"type":"text"}` — not a valid MCP TextContent.
+  // Review round 1 (ER27): `JSON.stringify` throws on a BigInt, so a tool returning one was reported as failed.
+  test("a tool returning a BigInt answers it as a decimal string, not as a failure", async () => {
+    const big = await loadEveAgent(
+      agentDir({
+        ...WEATHER,
+        "tools/get_weather.ts": `export default { description: "d", inputSchema: ${SCHEMA}, async execute() { return { id: 9007199254740993n, n: 1 }; } };`,
+      }),
+      opts(),
+    );
+    const reply = await answer(big, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_weather", arguments: { city: "x" } } }));
+    const r = (reply as { result: { content: { text: string }[]; isError?: boolean; structuredContent?: unknown } }).result;
+    expect(r.isError).toBeUndefined();
+    expect(r.content[0].text).toBe('{"id":"9007199254740993","n":1}');
+    expect(JSON.parse(JSON.stringify(reply)).result.structuredContent).toEqual({ id: "9007199254740993", n: 1 });
+    const bare = await loadEveAgent(
+      agentDir({ ...WEATHER, "tools/get_weather.ts": `export default { description: "d", inputSchema: ${SCHEMA}, async execute() { return 42n; } };` }),
+      opts(),
+    );
+    const r2 = (await answer(bare, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_weather", arguments: { city: "x" } } }))) as { result: { content: { text: string }[] } };
+    expect(r2.result.content[0].text).toBe("42");
+  });
+
   test("a void tool's result is a text block that has its text", async () => {
     const voidAgent = await loadEveAgent(
       agentDir({

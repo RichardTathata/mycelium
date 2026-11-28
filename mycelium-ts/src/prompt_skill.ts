@@ -237,6 +237,8 @@ export class PromptSkillClient {
     const fetchOpts: RequestInit = {
       ...rest,
       headers: { ...this.auth, ...((headers as Record<string, string> | undefined) ?? {}) },
+      // Every request has a deadline (review round 1 of ER27): the client's timeout unless the call set its own.
+      signal: rest.signal ?? AbortSignal.timeout(this.defaultTimeoutMs),
     };
     const resp = await globalThis.fetch(`${this.baseUrl}${path}`, fetchOpts);
     if (!resp.ok && !(ignoreNotFound && resp.status === 404)) {

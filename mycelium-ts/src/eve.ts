@@ -664,6 +664,11 @@ export function serveEveTools(agent: EveAgent, options: { port?: number; host?: 
   });
 }
 
+/** `JSON.stringify`'s replacer for a tool's result: a BigInt as its decimal string. */
+function bigintAsString(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
+}
+
 /** One JSON-RPC answer, or `null` for a notification. Exported for the tests. */
 export async function answer(agent: EveAgent, body: string): Promise<Record<string, unknown> | null> {
   let parsed: unknown;
@@ -703,14 +708,20 @@ export async function answer(agent: EveAgent, body: string): Promise<Record<stri
       try {
         const output = await tool.call(msg.params?.arguments ?? {});
         const structured = typeof output === "object" && output !== null && !Array.isArray(output);
+        // A BigInt is written as its decimal string: `JSON.stringify` throws on one, and the tool's success was
+        // reported as a failure (review round 1 of ER27). A void tool returns `undefined`, which `JSON.stringify`
+        // does not write (nor a function or a symbol): the text is then empty, so the block is still MCP's
+        // `TextContent` (ER27; before it, `{"type":"text"}`).
+        const text = typeof output === "string" ? output
+          : typeof output === "bigint" ? output.toString()
+          : (JSON.stringify(output, bigintAsString) ?? "");
         return {
           jsonrpc: "2.0",
           id,
           result: {
-            // A void tool returns `undefined`, which `JSON.stringify` does not write (nor a function or a symbol): the
-            // text is then empty, so the block is still MCP's `TextContent` (ER27; before it, `{"type":"text"}`).
-            content: [{ type: "text", text: typeof output === "string" ? output : (JSON.stringify(output) ?? "") }],
-            ...(structured ? { structuredContent: output } : {}),
+            content: [{ type: "text", text }],
+            // The same JSON the text carries, so the reply serialises whatever the tool returned.
+            ...(structured ? { structuredContent: JSON.parse(text) } : {}),
           },
         };
       } catch (e) {

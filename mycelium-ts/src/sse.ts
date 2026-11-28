@@ -66,16 +66,28 @@ export async function* sseStream<T>(
     throw e;
   }
   if (!resp.ok || !resp.body) {
-    options.signal?.removeEventListener("abort", onAbort);
-    if (!resp.ok && options.refusal) {
-      let body: unknown = undefined;
-      try {
-        body = JSON.parse(await resp.text());
-      } catch {
-        // not JSON: the generic error below
+    // The abort listener stays until the refusal's body is read: a stalled body is cut by the caller's abort,
+    // which ends the stream (review round 1 of ER27; before it the listener went first and the read hung).
+    try {
+      if (!resp.ok && options.refusal) {
+        let text: string | undefined;
+        try {
+          text = await resp.text();
+        } catch (e) {
+          if (options.signal?.aborted) return;
+          throw e;
+        }
+        let body: unknown = undefined;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          // not JSON: the generic error below
+        }
+        const typed = options.refusal(resp.status, body);
+        if (typed) throw typed;
       }
-      const typed = options.refusal(resp.status, body);
-      if (typed) throw typed;
+    } finally {
+      options.signal?.removeEventListener("abort", onAbort);
     }
     throw new Error(`SSE request failed: ${resp.status} ${resp.statusText}`);
   }

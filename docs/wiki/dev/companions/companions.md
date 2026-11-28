@@ -144,8 +144,9 @@ via wasm-host).
   built:** no gateway SSE route sends an event id or reads `Last-Event-ID`, so there is no resume point; guide 10
   says what each stream loses on a drop (`.log/2026-10-10-sdk-edges.md`).
   **Every TypeScript request has a deadline (ER27, 2026-11-28):** `shardFor` and the `Blackboard`, `TupleSpace` and
-  `Wiki` clients sent theirs with no signal, so a stalled gateway held the caller for ever; the clients now take
-  `timeoutMs` (default 30 s, `DEFAULT_TIMEOUT_MS`). `sseStream` reads its caller's signal before the request and
+  `Wiki` clients (and `PromptSkillClient`) sent theirs with no signal, so a stalled gateway held the caller for ever;
+  the clients now take `timeoutMs` (default 30 s, `DEFAULT_TIMEOUT_MS`), and the grant, signal, mailbox and log
+  streams a caller `signal`. `sseStream` reads its caller's signal before the request and
   before each event, and an abort ends the stream quietly at any point, so a worker whose signal is already aborted
   is never made a schedule candidate. The Eve loader's void tool answers empty text, and an interrupted
   `declareEveAgent` throws `EveDeclareError` with the unit's handle (`../.log/2026-11-28-er27-ts-sdk.md`).

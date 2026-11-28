@@ -37,11 +37,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Every TypeScript request has a deadline, and a stream honours a signal aborted before it starts** (engineering
   review ER27: R8-03, R8-05, R22 Eve void result, R22 Eve partial unit; `mycelium-ts`). `shardFor` and every
   `Blackboard`, `TupleSpace` and `Wiki` request were sent with no `AbortSignal`, so a stalled gateway held the caller
-  for ever; they now carry the agent's timeout, and the companion clients take `timeoutMs` (default 30 s). `sseStream`
+  for ever; they now carry the agent's timeout, and the companion clients take `timeoutMs` (default 30 s);
+  `PromptSkillClient`, which `declareEveAgent` writes through, sends its own timeout too. The grant, signal, mailbox
+  and log streams take a caller `signal`. `sseStream`
   never saw a signal aborted before it started — the request went ahead, so a retired schedule worker was made a
   candidate — and handed out every event of a chunk after an abort; it now reads the signal before the request and
   before each event, and an abort ends the stream without an `AbortError` wherever it lands. An Eve tool returning
-  nothing answered a text block with no `text`; it answers `""`. A `declareEveAgent` whose skill write failed lost the
+  nothing answered a text block with no `text`; it answers `""`, and one returning a BigInt (which `JSON.stringify`
+  rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §TBD-ER27.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**

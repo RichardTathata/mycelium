@@ -29,8 +29,8 @@ From TypeScript, with `mycelium-ts` (`import … from "mycelium-ts"`), against a
   not one key segment, a tool or a schedule that cannot be carried — so a directory may take more than one run to
   hear every refusal.
 - `serveEveTools(agent)`: the tools as an MCP server, which a node bridges with `connect_mcp_server`
-  ([MCP tools](mcp-tools.md)). A tool's result is one text block: a string as it is, anything else as JSON, and a
-  void tool's `undefined` as empty text.
+  ([MCP tools](mcp-tools.md)). A tool's result is one text block: a string as it is, anything else as JSON (a BigInt as its decimal
+  string), and a void tool's `undefined` as empty text.
 - `declareEveAgent(agent, { mycelium, prompts })`: the unit through `POST /gateway/units/declare` (`cap:write`), and
   the instructions and skills as prompt skills through `PUT /gateway/prompts/{agent}/{skill}` (`llm:write`; the route exists on a node built with `llm`) — scopes
   checked only on a node built with `compliance` (the published node is; without it any valid bearer declares). A

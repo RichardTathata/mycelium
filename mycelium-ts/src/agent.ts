@@ -631,12 +631,12 @@ export class MyceliumAgent {
    * lapsed unanswered); the `event` field names which. On connect the requests standing now come first,
    * then each new one as it lands; a request is reported once. Return from the loop to stop.
    */
-  async *grantsStream(): AsyncGenerator<GrantEvent> {
+  async *grantsStream(options: { signal?: AbortSignal } = {}): AsyncGenerator<GrantEvent> {
     const url = this._sseUrl("/gateway/grants/stream");
     yield* sseStream<GrantEvent>({ url, headers: this.auth }, (data, event) => {
       const raw = parseLossless(data) as Record<string, unknown>;
       return { ...raw, event: (typeof event === "string" && event) || "grant_request" } as GrantEvent;
-    });
+    }, { signal: options.signal });
   }
 
   /**
@@ -725,7 +725,7 @@ export class MyceliumAgent {
   /**
    * Async generator yielding admitted signals of `kind` as SSE events.
    */
-  async *onSignal(kind: string): AsyncGenerator<Signal> {
+  async *onSignal(kind: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<Signal> {
     const url = this._sseUrl(`/gateway/signal/sse/${pathSegment(kind)}`);
     // A kind the stream refuses (`403 protected_kind`: protected work, an RPC reply kind, one of the substrate's
     // own, a hosted capability's) is thrown as ProtectedKindError, not as an SSE failure (0.2.10).
@@ -740,7 +740,7 @@ export class MyceliumAgent {
         payload: fromb64(raw.payload_b64),
         nonce: toBigInt(raw.nonce),
       };
-    }, { refusal: protectedKindRefusal(kind) });
+    }, { refusal: protectedKindRefusal(kind), signal: options.signal });
   }
 
   // ── KV store ──────────────────────────────────────────────────────────────
@@ -1207,7 +1207,7 @@ export class MyceliumAgent {
    * Streams events of `kind` addressed to this node.
    * Events are delivered in HLC-causal order and tombstoned on delivery.
    */
-  async *mailbox(kind: string): AsyncGenerator<MailboxEvent> {
+  async *mailbox(kind: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<MailboxEvent> {
     const url = this._sseUrl(`/gateway/mailbox/${pathSegment(kind)}`);
     yield* sseStream<MailboxEvent>({ url, headers: this.auth }, (data) => {
       const raw = JSON.parse(data) as {
@@ -1218,7 +1218,7 @@ export class MyceliumAgent {
         sender: raw.sender,
         payload: fromb64(raw.payload_b64),
       };
-    }, { refusal: protectedKindRefusal(kind) });
+    }, { refusal: protectedKindRefusal(kind), signal: options.signal });
   }
 
   // ── Consistency & Ordering Overlay ────────────────────────────────────────
@@ -1368,7 +1368,7 @@ export class MyceliumAgent {
    * and drops what it has handled.
    * Throws `ProtectedStreamError` for a stream under `cn/`, `wiki/` or `reason/`, before any entry.
    */
-  async *subscribeLog(stream: string, options: { sinceHlc?: bigint } = {}): AsyncGenerator<LogEntry> {
+  async *subscribeLog(stream: string, options: { sinceHlc?: bigint; signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {
     const params: Record<string, string> = { stream };
     // `since`, as the gateway reads it; `since_hlc` was ignored and every resume replayed from 0.
     if (options.sinceHlc !== undefined) params.since = options.sinceHlc.toString();
@@ -1376,7 +1376,7 @@ export class MyceliumAgent {
     yield* sseStream<LogEntry>({ url, headers: this.auth }, (data) => {
       const raw = parseLossless(data) as { hlc: number | string; value_b64: string };
       return { hlc: toBigInt(raw.hlc), value: fromb64(raw.value_b64) };
-    }, { refusal: streamRefusal(stream) });
+    }, { refusal: streamRefusal(stream), signal: options.signal });
   }
 
   /**
@@ -1384,12 +1384,12 @@ export class MyceliumAgent {
    * entry at a time. The offset is persisted in the gossip KV.
    * Throws `ProtectedStreamError` for a stream under `cn/`, `wiki/` or `reason/`, before the claim is contended for.
    */
-  async *subscribeLogGroup(stream: string, group: string): AsyncGenerator<LogEntry> {
+  async *subscribeLogGroup(stream: string, group: string, options: { signal?: AbortSignal } = {}): AsyncGenerator<LogEntry> {
     const url = this._sseUrl("/gateway/overlay/log/group/subscribe", { stream, group });
     yield* sseStream<LogEntry>({ url, headers: this.auth }, (data) => {
       const raw = parseLossless(data) as { hlc: number | string; value_b64: string };
       return { hlc: toBigInt(raw.hlc), value: fromb64(raw.value_b64) };
-    }, { refusal: streamRefusal(stream) });
+    }, { refusal: streamRefusal(stream), signal: options.signal });
   }
 
   /**

@@ -9,7 +9,7 @@
  *   the stream started was never seen (the listener is added to an aborted signal, which does not fire again), so
  *   the request went ahead; and events parsed from one chunk were all yielded after an abort.
  */
-import { Blackboard, MyceliumAgent, TupleSpace, Wiki, sseStream } from "../src/index";
+import { Blackboard, MyceliumAgent, PromptSkillClient, TupleSpace, Wiki, sseStream } from "../src/index";
 
 const realFetch = globalThis.fetch;
 afterAll(() => { globalThis.fetch = realFetch; });
@@ -148,5 +148,88 @@ test("a schedule worker whose signal is already aborted is never made a candidat
     { signal: abort.signal },
   );
   expect(runs).toEqual([]);
+  expect(f.fetched()).toBe(0);
+});
+
+// ── review round 1 (ER27) ──────────────────────────────────────────────────────
+
+test("PromptSkillClient.updatePrompt against a stalled gateway rejects at its timeout", async () => {
+  // What declareEveAgent writes through: with no signal a stalled gateway held it for ever, and EveDeclareError
+  // (which carries the unit's handle) was never thrown.
+  stall();
+  const c = new PromptSkillClient("127.0.0.1", 1, 50);
+  const p = c.updatePrompt("a", "b", { system: "s", userTemplate: "{{input}}" } as never);
+  const r = await Promise.race([
+    p.then(() => "settled", () => "rejected"),
+    new Promise((res) => setTimeout(() => res("still pending after 2s"), 2000)),
+  ]);
+  expect(r).toBe("rejected");
+});
+
+test.each(["list", "get", "delete"])("PromptSkillClient %s sends its request with an AbortSignal", async (verb) => {
+  stub({ prompts: [], system: "s", user_template: "u" });
+  const c = new PromptSkillClient("127.0.0.1", 1);
+  if (verb === "list") await c.list();
+  if (verb === "get") await c.get("a", "b");
+  if (verb === "delete") await c.deletePrompt("a", "b");
+  expect(seen[seen.length - 1].signal).toBeInstanceOf(AbortSignal);
+});
+
+test("an abort while a refused stream's body is read: the typed refusal or a quiet end, never a hang", async () => {
+  // The abort listener was removed before `resp.text()`, so the caller's abort no longer reached a stalled
+  // refusal body.
+  const abort = new AbortController();
+  globalThis.fetch = (async (_i: unknown, init?: RequestInit) => {
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        init?.signal?.addEventListener("abort", () => c.error(init.signal!.reason), { once: true });
+        setTimeout(() => abort.abort(), 10);
+      },
+    });
+    return new Response(body, { status: 409 });
+  }) as typeof fetch;
+  const outcome = await Promise.race([
+    (async () => {
+      try {
+        for await (const _ of sseStream("http://x/y", JSON.parse, { signal: abort.signal, refusal: () => new Error("typed") })) { /* */ }
+        return "ended";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    })(),
+    new Promise<string>((res) => setTimeout(() => res("hung"), 2000)),
+  ]);
+  expect(["ended", "typed"]).toContain(outcome);
+});
+
+test("a reset connection with no abort still throws (a pin)", async () => {
+  const abort = new AbortController();
+  globalThis.fetch = (async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new TextEncoder().encode("data: 1\n\n")); setTimeout(() => c.error(new TypeError("terminated")), 10); },
+    });
+    return new Response(body, { status: 200 });
+  }) as typeof fetch;
+  const got: unknown[] = [];
+  await expect((async () => { for await (const e of sseStream("http://x/y", JSON.parse, { signal: abort.signal })) got.push(e); })()).rejects.toThrow("terminated");
+  expect(got).toEqual([1]);
+});
+
+type StreamCall = (a: MyceliumAgent, signal: AbortSignal) => AsyncGenerator<unknown>;
+const CALLER_SIGNAL_STREAMS: Record<string, StreamCall> = {
+  grantsStream: (a, signal) => (a.grantsStream as (o: unknown) => AsyncGenerator<unknown>)({ signal }),
+  onSignal: (a, signal) => (a.onSignal as (k: string, o: unknown) => AsyncGenerator<unknown>)("k", { signal }),
+  mailbox: (a, signal) => (a.mailbox as (k: string, o: unknown) => AsyncGenerator<unknown>)("k", { signal }),
+  subscribeLog: (a, signal) => a.subscribeLog("s", { signal } as never),
+  subscribeLogGroup: (a, signal) => (a.subscribeLogGroup as (s: string, g: string, o: unknown) => AsyncGenerator<unknown>)("s", "g", { signal }),
+};
+
+test.each(Object.keys(CALLER_SIGNAL_STREAMS))("%s takes the caller's signal: aborted first, it asks for nothing", async (verb) => {
+  const f = sse(["data: {}\n\n"]);
+  const abort = new AbortController();
+  abort.abort();
+  const got: unknown[] = [];
+  for await (const ev of CALLER_SIGNAL_STREAMS[verb](new MyceliumAgent("127.0.0.1", 1, 1000), abort.signal)) got.push(ev);
+  expect(got).toEqual([]);
   expect(f.fetched()).toBe(0);
 });
