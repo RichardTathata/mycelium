@@ -212,10 +212,10 @@ pub(super) fn scan_prefix_kv_with_ts(kv_state: &crate::store::KvState, prefix: &
 }
 
 fn scan_prefix_kv_with_ts_unordered(kv_state: &crate::store::KvState, prefix: &str) -> Vec<(Arc<str>, Bytes, u64)> {
-    let seg = prefix.find('/').map_or(prefix, |i| &prefix[..i]);
     let store_guard = kv_state.store.pin();
     let idx_guard   = kv_state.prefix_index.pin();
-    if let Some(bucket) = idx_guard.get(seg) {
+    // The bucket only for a prefix that names a whole first segment; a slash-less one scans the store (ER16).
+    if let Some(bucket) = crate::store::indexed_segment(prefix).and_then(|seg| idx_guard.get(seg)) {
         bucket.pin().iter()
             .filter_map(|(key, _)| {
                 if !key.starts_with(prefix) { return None; }

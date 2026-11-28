@@ -59,6 +59,10 @@ local replica, in a browser.
   both ways. An own entry stamped far ahead and persisted before a clock correction therefore stays live until the
   wall clock catches up with its stamp. A
   tombstone is collected by the sweep (revision 2 replaced a function and tests the tree does not have).
+- **A prefix scan** (`scan_prefix`, `GET /gateway/kv/keys?prefix=`) returns every live key that starts with the
+  prefix, byte for byte. A prefix containing a `/` reads one bucket of the store's first-segment index; one without a
+  `/` (including the empty prefix) reads the whole store, so it costs O(store) — pass a `/`-terminated prefix when you
+  mean a namespace (engineering review ER16).
 - **Not built:** agreement between writers; authenticated anti-entropy (a state reply's entries carry no author, the
   [mesh mTLS](mesh-mtls.md) page's limit); the store enforces no ownership of a namespace — the doors do, and the
   `sys/` tripwire counts rather than refuses. An inbound entry stamped beyond the receiver's drift bound

@@ -197,6 +197,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A prefix scan sees every key under its prefix** (engineering review ER16, R8-02). A prefix with no `/` that equals
+  a key's first segment — `scan_prefix("grp")`, `GET /gateway/kv/keys?prefix=orders` — read only that segment's index
+  bucket, so `grpx/…` and a key with no `/` at all (`grp`, `grpz`) were left out though they start with the prefix. A
+  prefix without a `/` is now a scan of the store; one with a `/` reads its one bucket as before, and every internal
+  caller passes one. *Check:* `GET /gateway/kv/keys?prefix=orders` lists `orders`, `orders/42` and `ordersx/1`.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

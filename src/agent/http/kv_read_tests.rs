@@ -189,6 +189,23 @@ async fn kv_keys_hides_the_hidden_names_and_refuses_a_prefix_inside_them() {
     agent.shutdown().await;
 }
 
+/// ER16 (R8-02), at the door: `GET /gateway/kv/keys?prefix=orders` lists every key that starts with `orders`, not
+/// only those whose first segment is `orders` — before the fix the slash-less prefix read one index bucket and
+/// left out `ordersx/1` and the slash-less `orders`.
+#[tokio::test]
+async fn kv_keys_with_a_slashless_prefix_lists_every_key_under_it() {
+    let (agent, base, client) = node(|_| {}).await;
+    for key in ["orders/42", "ordersx/1", "orders", "other/1"] {
+        let _ = agent.kv().set(key.to_string(), Bytes::from_static(b"application"));
+    }
+    let (status, body) = get(&client, format!("{base}/gateway/kv/keys?prefix=orders"), None).await;
+    assert_eq!(status, 200);
+    let mut keys = names(&body);
+    keys.sort();
+    assert_eq!(keys, ["orders", "orders/42", "ordersx/1"], "{body}");
+    agent.shutdown().await;
+}
+
 /// Door 3, `GET /gateway/overlay/consistent/get?key=`: its fallback reads the raw key, so an owned key is 403
 /// there too; an application key still falls back to its raw value.
 #[cfg(feature = "consensus")]
