@@ -197,6 +197,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **An identical tombstone is not a new change** (engineering review ER17, R8-06). Under last-writer-wins an
+  equal-stamp tombstone always won, the identical one included, and anti-entropy re-sends a divergent bucket's
+  tombstones every round, so held tombstones woke every key subscriber and prefix watcher over them each round, and a
+  relayed copy of a self-owned `sys/` delete counted again on the tripwire. The identical tombstone is now
+  `AlreadyCurrent`, as an identical data write has been since 2026-09-15; a tombstone over equal-stamp live data still
+  wins. **A pin moves in the open:** the local-application receipt of an identical tombstone was `Applied`
+  (`store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`, `contracts-receipts.md` §8). The
+  golden on-disk fixtures do not move: replay ends in the same state. *Check:* a prefix watcher over a deleted key
+  stays quiet across anti-entropy rounds.
 - **A prefix scan sees every key under its prefix** (engineering review ER16, R8-02). A prefix with no `/` that equals
   a key's first segment — `scan_prefix("grp")`, `GET /gateway/kv/keys?prefix=orders` — read only that segment's index
   bucket, so `grpx/…` and a key with no `/` at all (`grp`, `grpz`) were left out though they start with the prefix. A

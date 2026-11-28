@@ -586,8 +586,11 @@ pub fn bucket_for_key(key: &str) -> usize {
 /// LWW comparison: does the incoming write replace the current entry?
 ///
 /// - Different timestamps: strictly newer wins (unchanged).
-/// - Equal timestamps, incoming tombstone: tombstone wins (unchanged — deletes
+/// - Equal timestamps, incoming tombstone over **live data**: tombstone wins (unchanged — deletes
 ///   are never resurrected by a concurrent same-timestamp data write).
+/// - Equal timestamps, incoming tombstone over **the same tombstone**: nothing to replace — it is
+///   the same record (ER17, R8-06). Before, it "won", so anti-entropy's re-send of a divergent
+///   bucket's tombstones reported `Applied` and woke every watcher over those keys each round.
 /// - Equal timestamps, current entry is a tombstone: data loses (unchanged).
 /// - Equal timestamps, **data vs data: lexicographically greater value wins.**
 ///   This tiebreak is deterministic and order-independent, so two nodes that
@@ -602,7 +605,7 @@ pub(crate) fn lww_wins(incoming_ts: u64, incoming_tombstone: bool, incoming_val:
     if incoming_ts != curr.timestamp {
         return incoming_ts > curr.timestamp;
     }
-    if incoming_tombstone { return true; }
+    if incoming_tombstone { return curr.data.is_some(); }
     match (&curr.data, incoming_val) {
         (None, _)          => false,    // tie against a tombstone: data never resurrects
         (Some(c), Some(v)) => v > c,    // deterministic concurrent-data tiebreak
@@ -1096,6 +1099,39 @@ mod tests {
         assert_eq!(scan("gr"), ["grp", "grp/a", "grpx/b", "grpz"]);
         assert_eq!(scan("").len(), keys.len(), "the empty prefix is every live key, the one under `/` included");
         assert_eq!(scan("/"), ["/lead"]);
+    }
+
+    /// ER17 (R8-06): re-applying the identical tombstone — the anti-entropy re-send of a divergent bucket's
+    /// tombstones, every round — is `AlreadyCurrent` and wakes no watcher. Before the fix an equal-stamp
+    /// tombstone always won, so it reported `Applied` and bumped every prefix watcher over the key each round.
+    /// **The pin this moves** (`docs/design/contracts-receipts.md` §8): an identical tombstone's local-application
+    /// receipt was `Applied`; it is `AlreadyCurrent`, as an identical data write's has been since 2026-09-15.
+    /// Controls: an equal-stamp tombstone over live data still wins (deletes are never resurrected), and an
+    /// equal-stamp data write still loses to the tombstone.
+    #[test]
+    fn an_identical_tombstone_is_already_current_and_wakes_no_watcher() {
+        use crate::receipt::LocalApplication;
+        let kv = KvState::new(0);
+        let id = crate::node_id::NodeId::new("127.0.0.1", 1).unwrap();
+        let at = |key: &str, tomb: bool, ts: u64| crate::framing::make_gossip_update_stamped(
+            &id, 60, Arc::from(key), if tomb { Bytes::new() } else { Bytes::from_static(b"v") }, tomb, ts);
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", false, 10)), LocalApplication::Applied);
+        let mut rx = subscribe_prefix_watch(&kv, Arc::from("app/"));
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 10)), LocalApplication::Applied,
+            "control: an equal-stamp tombstone over live data wins");
+        assert!(rx.has_changed().unwrap());
+        rx.mark_unchanged();
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 10)), LocalApplication::AlreadyCurrent,
+            "the identical tombstone again: nothing changed");
+        assert!(!rx.has_changed().unwrap(), "an identical tombstone must not wake a prefix watcher");
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", false, 10)), LocalApplication::Superseded,
+            "control: an equal-stamp data write never resurrects the delete");
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 9)), LocalApplication::Superseded);
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 11)), LocalApplication::Applied,
+            "a newer tombstone is a new change");
+        // The store-level rule the WAL merge and replay share (`persistence::sync_entry_wins`).
+        let held = StoreEntry { data: None, timestamp: 11 };
+        assert!(!lww_wins(11, true, &None, &held), "an identical tombstone does not replace the held one");
     }
 
     #[test]

@@ -106,6 +106,7 @@ the notice.
 | 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 | 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
 | 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
+| TBD-ER17 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§TBD-ER17](#tbd-er17)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6324,23 +6325,20 @@ corrected, with no behaviour change: on `FsStore` a page read returns each secti
 and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
 commit per section.
 
-## 146. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
+## TBD-ER17. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
 
-*Numbered by the release: the medium rows of the engineering review land in parallel.*
+**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
+the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
+key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
+the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
+each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
+tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
+still loses.
 
-**Before.** A ranked resolve (`CapFilter::with_ranking`, a unit's `[requirement.ranking]`, wiring) compared two
-values with `partial_cmp_cap` and read *incomparable* as *equal*. Incomparable covered a `Float(NaN)` and any two
-values of different types — `latency = 7` beside `latency = 7.5` among them. Equality that is not transitive is not
-an order: a NaN could stay first, and measured providers could come back out of order around it (R10-11). A group's
-best value was kept by the same rule, so a NaN contributor held its group's place. Separately, `ne` matched any value
-of another type, against the type's own doc that a type-cross constraint always fails (R7-07).
+**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
+state. An old node still wakes its own watchers on the re-send.
 
-**After.** The ranking is a total order: numbers by value (an `Integer` and a `Float` compared exactly), then
-versions, text and booleans — each type in the requested direction, the type order fixed — then a NaN, then a
-missing attribute. Ties keep scan order. A group's best value is chosen by the same order. `ne` across types does not
-match, like every other constraint. Constraints still treat `Integer` and `Float` as different types: `gte = 8192`
-does not match `8192.0`. `wire-check` already reported a type-cross `ne` as an error, so a unit that passes it is
-unaffected.
+**Will the compiler tell me?** No.
 
 **Was the old sort a panic?** §7 of the review asked whether `sort_by` could panic on the old comparator. Not seen:
 400 mixed providers sorted in both directions came back without a panic, and out of order
@@ -6711,3 +6709,7 @@ give the two sections the same settings, or different names.
 - **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
   Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
   `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).
+- ***Check:*** subscribe to a prefix over a deleted key on a two-node fleet whose stores differ elsewhere: the receiver's
+  `has_changed()` stays `false` across anti-entropy rounds.
+- **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
+  the floor row in `docs/design/contracts-receipts.md` §8.
