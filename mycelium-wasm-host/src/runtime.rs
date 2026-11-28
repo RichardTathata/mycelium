@@ -849,6 +849,22 @@ pub struct BlobRuntime {
     probe:       Arc<ProbeFn>,
     activate:    Option<Arc<ActivateFn>>,
     entry_activate: Option<Arc<EntryActivateFn>>,
+    /// Which install owns each placed path (ER5-F2): the newest install token that started for it or placed it.
+    /// `uninstall` removes the file only for its owner, so a withdrawn install that finishes late never deletes the
+    /// file a newer reservation of the same artifact placed or reuses. Lock-order row (`BlobRuntime::placements`): a
+    /// leaf, taken alone.
+    placements:  Placements,
+}
+
+/// Per placed path, the install token that owns it ([`BlobRuntime`]'s `placements`).
+type Placements = Arc<Mutex<std::collections::HashMap<std::path::PathBuf, u64>>>;
+
+/// Record `token` as `path`'s owner unless a newer install already is: install tokens rise, so the newest
+/// reservation wins whichever order its task and an older one's reach this.
+fn claim_placement(placements: &Placements, path: &std::path::Path, token: u64) {
+    let mut owners = placements.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = owners.entry(path.to_path_buf()).or_insert(token);
+    *owner = (*owner).max(token);
 }
 
 /// Post-placement activation that sees the whole entry (X2) — see
@@ -877,6 +893,7 @@ impl BlobRuntime {
             probe:       Arc::new(|path| path.exists()),
             activate:    None,
             entry_activate: None,
+            placements:  Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -1013,6 +1030,10 @@ impl ArtifactRuntime for BlobRuntime {
         std::fs::create_dir_all(&self.place_dir)
             .map_err(|e| InstallError::Place(format!("create place dir: {e}")))?;
         let dest = self.place_dir.join(entry.artifact.to_hex());
+        // ER5-F2: this install owns the path from its start, so an older install of the same artifact — withdrawn
+        // while it pulled, finishing late — leaves the file this one places, or reuses, where it is.
+        claim_placement(&self.placements, &dest, ctx.install_token);
+        let token = ctx.install_token;
 
         // Fail fast before a multi-GB pull if the declared footprint provably can't land.
         // Advisory only (time-of-check): the eligibility gate applies headroom *policy*; this
@@ -1065,9 +1086,14 @@ impl ArtifactRuntime for BlobRuntime {
                 let (tmp, dest) = (tmp.clone(), dest.clone());
                 let progress = Arc::clone(&progress);
                 let abandoned = Arc::clone(&abandoned.0);
+                let placements = Arc::clone(&self.placements);
                 tokio::task::spawn_blocking(move || {
                     pull_to_temp(&*source, &id, chunk, &tmp, &progress, &abandoned)?;
-                    std::fs::rename(&tmp, &dest).map_err(|e| InstallError::Place(format!("place blob: {e}")))
+                    std::fs::rename(&tmp, &dest).map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
+                    // A stale install that places after a newer one's claim stays a non-owner; one that places after
+                    // the owner's uninstall owns what it placed, so its own uninstall removes it.
+                    claim_placement(&placements, &dest, token);
+                    Ok::<(), InstallError>(())
                 })
             };
             pull.await.map_err(|e| InstallError::Host(format!("pull task: {e}")))??;
@@ -1094,7 +1120,7 @@ impl ArtifactRuntime for BlobRuntime {
             None => None,
         };
 
-        Ok(Box::new(BlobInstalled { path: dest, probe: Arc::clone(&self.probe), health }))
+        Ok(Box::new(BlobInstalled { path: dest, probe: Arc::clone(&self.probe), health, token, placements: Arc::clone(&self.placements) }))
     }
 }
 
@@ -1103,6 +1129,9 @@ struct BlobInstalled {
     path:   std::path::PathBuf,
     probe:  Arc<ProbeFn>,
     health: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// This install's token and the runtime's owners: `uninstall` removes the file only while this install owns it.
+    token:      u64,
+    placements: Placements,
 }
 
 impl Installed for BlobInstalled {
@@ -1110,8 +1139,16 @@ impl Installed for BlobInstalled {
         (self.probe)(&self.path) && self.health.as_ref().is_none_or(|h| h.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Removes the placed file only while this install owns it (ER5-F2): a withdrawn install that finished after a
+    /// newer reservation of the same artifact started leaves the newer one's file. The check and the removal sit in
+    /// one hold of the owners' lock, so a newer install's claim lands either before (the file stays) or after (it
+    /// finds no file and pulls).
     fn uninstall(self: Box<Self>) {
-        std::fs::remove_file(&self.path).ok();
+        let mut owners = self.placements.lock().unwrap_or_else(|e| e.into_inner());
+        if owners.get(&self.path) == Some(&self.token) {
+            owners.remove(&self.path);
+            std::fs::remove_file(&self.path).ok();
+        }
     }
 
     /// A stop keeps the placed file: the next install of this artifact reuses it (`dest.exists()` in

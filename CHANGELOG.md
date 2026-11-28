@@ -158,6 +158,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **A withdrawn blob install that finishes late no longer deletes the file a newer install of the same artifact
+  placed** (engineering-review follow-up ER5-F2). Its `uninstall` removed `{place}/{hex}` whoever had placed it since,
+  and the newer install went live with no file until its next probe. `BlobRuntime` now records which install owns each
+  placed path, and only the owner's `uninstall` removes it. See `docs/guide/deprecations.md` §TBD-ER5-F2.
 - **A capability named `x.shadow` no longer blocks `x`'s shadow, and an install task that panics releases its name**
   (engineering-review follow-up ER4-F2). A catalogue line whose name ends `.shadow` is refused at load and by
   `provision_round` (`reserved_name`; `prov.demand_response` rev 3, `prov.presence_floor` rev 5), so it never holds the

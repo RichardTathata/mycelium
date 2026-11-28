@@ -4180,6 +4180,99 @@ mod tests {
         agent.shutdown().await;
     }
 
+    /// A ranged source holding one blob whose **first** pull to reach its second range waits there until `open` is set;
+    /// every later pull runs straight through.
+    struct FirstPullHeld {
+        id:      ArtifactId,
+        bytes:   bytes::Bytes,
+        arrived: Arc<AtomicU64>,
+        open:    Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl ArtifactSource for FirstPullHeld {
+        fn fetch(&self, id: &ArtifactId) -> Option<bytes::Bytes> {
+            (*id == self.id).then(|| self.bytes.clone())
+        }
+        fn as_ranged(&self) -> Option<&dyn crate::artifact::RangedArtifactSource> {
+            Some(self)
+        }
+    }
+    impl crate::artifact::RangedArtifactSource for FirstPullHeld {
+        fn size(&self, id: &ArtifactId) -> Option<u64> {
+            (*id == self.id).then_some(self.bytes.len() as u64)
+        }
+        fn fetch_range(&self, id: &ArtifactId, offset: u64, len: u64) -> Option<bytes::Bytes> {
+            if *id != self.id {
+                return None;
+            }
+            if offset == 16 && self.arrived.fetch_add(1, Ordering::SeqCst) == 0 {
+                while !self.open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let end = (offset + len).min(self.bytes.len() as u64);
+            Some(self.bytes.slice(offset as usize..end as usize))
+        }
+    }
+
+    /// ER5-F2: **a withdrawn blob install that finishes late leaves the file a newer reservation of the same artifact
+    /// placed.** The first pull is withdrawn while it is held; the floor reserves the artifact again, and the second
+    /// pull places the file and goes live; then the first is let go, finishes, finds itself superseded and is
+    /// uninstalled. Seen failing first: that `uninstall` removed `{place}/{hex}`, the live install's file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed() {
+        use mycelium::decision::DecisionSink;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let place = std::env::temp_dir().join(format!(
+            "mycelium-er5f2-placed-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let payload: Vec<u8> = (0..160u8).collect();
+        let id = ArtifactId::of(&payload);
+        let (arrived, open) = (Arc::new(AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        struct OpenOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for OpenOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _open_on_drop = OpenOnDrop(Arc::clone(&open));
+        let source = FirstPullHeld { id, bytes: payload.clone().into(), arrived: Arc::clone(&arrived), open: Arc::clone(&open) };
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob).with_cost(160, 1));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(crate::runtime::BlobRuntime::new(&place).with_chunk_bytes(16)));
+        let sink = Arc::new(DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1, "the first reservation starts");
+        for _ in 0..200 {
+            if arrived.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(prov.withdraw(&id), "the first reservation is withdrawn while it pulls");
+        assert_eq!(prov.provision_round(), 1, "the floor reserves the artifact again");
+        wait_live(&prov, 1).await;
+        let placed = place.join(id.to_hex());
+        assert!(placed.exists(), "the second reservation placed its file");
+
+        open.store(true, Ordering::SeqCst); // the first pull finishes now, superseded
+        let superseded = || sink.snapshot().into_iter().any(|r| r.rule == "prov.install" && r.reason == "superseded");
+        for _ in 0..200 {
+            if superseded() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let (was_superseded, still_placed) = (superseded(), placed.exists());
+        prov.shutdown();
+        agent.shutdown().await;
+        std::fs::remove_dir_all(&place).ok();
+        assert!(was_superseded, "the first install never finished");
+        assert!(still_placed, "the stale install's uninstall removed the live install's file");
+    }
+
     /// ER4-F1: **an install that does not resolve by its deadline fails and frees its name.** The install waits on a
     /// gate that never opens — a pull from a source that accepted the connection and stopped. Seen failing first: with
     /// no deadline the reservation was still held after 5 s, so the name stayed held and no round could start a

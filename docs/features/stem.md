@@ -67,7 +67,10 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   one (`a_restarted_stem_dispatches_only_to_the_current_build`, `a_dropped_stem_stops_serving_its_installs`, in
   [`stem.rs`](../../mycelium-wasm-host/src/stem.rs)).
   - **Placed bytes are kept on a stop**, so the next start reuses a placed blob; they are removed only on a withdraw,
-    a shed or a probe failure (`a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it`).
+    a shed or a probe failure (`a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it`) — and only by the
+    install that owns the file (ER5-F2): an install withdrawn while it pulled, which finishes after a newer reservation
+    of the same artifact placed or reused `{place}/{hex}`, leaves that file where it is
+    (`a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`).
   - **A call already running when its install retires finishes and is answered**, bounded by the host's call deadline.
     What was still queued at the retiring install is answered three ways (D5c): a request still awaiting a deferred
     provider check (a `gateway` build with `tls`) is refused `authority_not_established`; a bridged MCP tool call gets

@@ -103,6 +103,7 @@ the notice.
 | 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
 | TBD-ER4-F1 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§TBD-ER4-F1](#tbd-er4-f1-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
 | TBD-ER4-F2 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 2 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§TBD-ER4-F2](#tbd-er4-f2-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
+| TBD-ER5-F2 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§TBD-ER5-F2](#tbd-er5-f2-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6620,3 +6621,26 @@ consumer pinned to the earlier revisions of the two rules updates.
   `mycelium-wasm-host/src/provisioner.rs` (`provision_round`, `InstallTaskGuard`, `Provisioner::hosted`). Tests:
   `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`,
   `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs`).
+
+
+## TBD-ER5-F2. A stale blob install removes only the file it owns (unreleased, engineering-review follow-up ER5-F2)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A blob install withdrawn while it pulled, whose artifact was then reserved again, finished late, found its
+reservation superseded and was uninstalled — which removed `{place}/{hex}`, the file the newer reservation had placed
+or was reusing. The newer install went live with no file until its next probe withdrew it.
+
+**Now.** `BlobRuntime` keeps, per placed path, the token of the install that owns it — the newest that started for
+it or placed it — and `uninstall` removes the file only for its owner, the check and the removal in one hold of a
+new leaf lock (lock-order row 84). The newer install's `uninstall` (a withdraw, a shed, a probe failure) removes it as
+before.
+
+**What did not change.** No public API, key, wire or unit-file format. `retire` still keeps the file. Ownership is per
+`BlobRuntime` instance: two provisioners on one placement directory (two stems) do not see each other's claims — a
+stale install across them is retired (it keeps the file) rather than uninstalled, so it removes nothing.
+
+***Check:*** nothing to change.
+- **Code:** `mycelium-wasm-host/src/runtime.rs` (`BlobRuntime::placements`, `claim_placement`,
+  `BlobInstalled::uninstall`). Test: `a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`
+  (`provisioner.rs`).
