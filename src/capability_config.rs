@@ -1198,6 +1198,29 @@ impl NodeCapabilityConfig {
         None
     }
 
+    /// **Two `[[serve]]` sections of one `ns/name` whose serving settings differ**, named — `None` when there are none
+    /// (the engineering review's bucket C, beside ER10's R21). A node holds one prompt skill per name, and its template
+    /// and backend are the newest registration's, so while both sections' installs are live the newer section's
+    /// `endpoint`, `model`, key, `max_tokens` and `temperature` would serve calls the older one declared. The settings
+    /// compared are those; `while_live` is not one — two sections of one name with the same settings and two
+    /// installs to wait for keep the skill while either is live. A stem's `Stem::start` refuses such a unit with this
+    /// sentence; the loader does not (`wire-check` reads the file as shapes). Only field names are said, never a key.
+    pub fn serve_settings_conflict(&self) -> Option<String> {
+        let settings = |s: &ServeDecl| (
+            s.endpoint.clone(), s.model.clone(), s.api_key.clone(), s.api_key_env.clone(), s.credential.clone(),
+            s.max_tokens, s.temperature.map(f32::to_bits),
+        );
+        for (i, s) in self.serves.iter().enumerate() {
+            if let Some(j) = self.serves[..i].iter().position(|t| t.ns == s.ns && t.name == s.name && settings(t) != settings(s)) {
+                return Some(format!(
+                    "[[serve]] [{i}] {}/{} is declared at [{j}] with different settings (endpoint, model, key, max_tokens or temperature) — a node serves one prompt skill per name, with the newest registration's template and backend, so one section's settings would answer the other's calls; give both sections the same settings, or different names",
+                    s.ns, s.name
+                ));
+            }
+        }
+        None
+    }
+
     /// Every refusal the loader makes, by name. Called by [`load_from_file`](Self::load_from_file)
     /// after parsing; call it yourself on a config built in code.
     pub fn validate(&self) -> Result<(), GossipError> {
@@ -1768,6 +1791,26 @@ max_providers = 4
         assert_eq!(same.requirement_filters_conflict(), None, "the same filter twice is one requirement");
         let distinct = NodeCapabilityConfig::from_toml_str(&format!("{}[[requirement]]\nns = \"library\"\nname = \"missing\"\n", req("v1"))).unwrap();
         assert_eq!(distinct.requirement_filters_conflict(), None, "distinct names");
+    }
+
+    /// Bucket C (beside R21): **two `[[serve]]` sections of one name whose settings differ are named** for the declaring
+    /// door, in both orders; the same settings with two installs to wait for are not a conflict, and neither are two
+    /// names. Seen failing first: no such check existed, and the newer section's `max_tokens` and `temperature` served
+    /// both.
+    #[test]
+    fn two_serve_sections_of_one_name_with_different_settings_are_named() {
+        let serve = |max_tokens: u32, while_live: &str| format!(
+            "[[serve]]\nname = \"chat\"\nendpoint = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\nmax_tokens = {max_tokens}\nwhile_live = {{ ns = \"llm\", name = \"{while_live}\" }}\n");
+        for (a, b) in [(256, 1024), (1024, 256)] {
+            let cfg = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(a, "weights-a"), serve(b, "weights-b"))).expect("the loader loads it");
+            let why = cfg.serve_settings_conflict().unwrap_or_else(|| panic!("{a}/{b}: two settings of llm/chat not named"));
+            assert!(why.contains("llm/chat") && why.contains("different settings"), "{a}/{b}: {why}");
+        }
+        let same = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(256, "weights-a"), serve(256, "weights-b"))).unwrap();
+        assert_eq!(same.serve_settings_conflict(), None, "the same settings with two installs to wait for");
+        let other = serve(1024, "weights-b").replace("name = \"chat\"", "name = \"chat-long\"");
+        let distinct = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(256, "weights-a"), other)).unwrap();
+        assert_eq!(distinct.serve_settings_conflict(), None, "distinct names");
     }
 
     /// The plan's §3 example loads, and its requirement — through `CapFilter::matches`, the

@@ -103,6 +103,8 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   `req/` record per name, so the fleet would see one edition only. `wire-check` still reads such a file. Two installs
   of one `tool/{name}` on the node (two stems, or a stopped stem's late install) no longer withdraw each other's
   `tools/{name}/{node}` entry ([§137](../guide/deprecations.md)).
+- **One set of `[[serve]]` settings per name:** two sections of one name with different settings are refused at start,
+  by name — see [model serving](model-serving.md).
 - **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` is the posture to review; a stem's
   placement is decided at runtime, never by the file; a stem built without `llm` refuses a unit file with a `[[serve]]`.
 - **Evidence:** the ledger row

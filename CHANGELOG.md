@@ -158,6 +158,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **A stem refuses two `[[serve]]` sections of one name with different settings** (the engineering review's bucket C,
+  beside ER10's R21). The node serves one prompt skill per name with the newest registration's template and backend,
+  so the newer section's `max_tokens`, `temperature`, endpoint, model and key answered both sections' calls. The stem
+  now refuses such a unit at start, by name (`NodeCapabilityConfig::serve_settings_conflict`); sections with the same
+  settings waiting for different installs are accepted. See `docs/guide/deprecations.md` §TBD-SERVE-SETTINGS.
 - **A node re-serving artifacts reads its source off the executor** (the engineering review's bucket C, beside ER25).
   `serve_artifacts` answered `artifact.fetch`, `artifact.size` and `artifact.fetch_range` with the source's synchronous
   read inline in its task — a file, a staged blob — holding a runtime worker for as long as the read took (on a

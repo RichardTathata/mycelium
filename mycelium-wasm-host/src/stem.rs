@@ -311,6 +311,11 @@ impl Stem {
         if let Some(why) = units.requirement_filters_conflict() {
             return Err(StemError(why));
         }
+        // Beside R21: one prompt skill per name on a node carries one template and backend, so two `[[serve]]` sections
+        // of one name with different settings are refused before anything is declared.
+        if let Some(why) = units.serve_settings_conflict() {
+            return Err(StemError(why));
+        }
         // Adopter-surface Y2: refused before anything is declared, so a refused stem has advertised nothing.
         if !units.schedules.is_empty() {
             return Err(StemError("[[schedule]] is run by the application that embeds the node (mycelium::GossipAgent::run_schedule), which supplies the work: a stem has none to run".into()));
@@ -1112,6 +1117,27 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("library/hours") && err.contains("different filter"), "{err}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!watch.has_changed().unwrap_or(true), "nothing was declared");
+        node.shutdown().await;
+    }
+
+    /// Bucket C (beside R21): **a stem whose unit declares two `[[serve]]` sections of one name with different settings
+    /// refuses to start, by name, before it declares anything** — the skill would serve with the newer section's
+    /// `max_tokens` and `temperature` for both. Seen failing first: the stem started (without `llm`, it then refused
+    /// `[[serve]]` as a whole, with another sentence).
+    #[tokio::test]
+    async fn two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem() {
+        let serve = |max_tokens: u32| format!(
+            "[[serve]]\nname=\"chat\"\nendpoint=\"http://127.0.0.1:1/v1\"\nmodel=\"m\"\nmax_tokens={max_tokens}\n");
+        let units = NodeCapabilityConfig::from_toml_str(&format!("[[capability]]\nns=\"text\"\nname=\"echo\"\n{}{}", serve(256), serve(1024))).unwrap();
+        let node = agent(alloc_port(), None).await;
+        let watch = node.kv().subscribe_prefix(format!("cap/{}/", node.node_id()));
+        let err = match Stem::start(Arc::clone(&node), &units, stem_opts(&scratch("serve-settings"))) {
+            Ok(stem) => { stem.stop().await; panic!("a stem must refuse two settings of one [[serve]] name") }
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("llm/chat") && err.contains("different settings"), "{err}");
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!watch.has_changed().unwrap_or(true), "nothing was declared");
         node.shutdown().await;

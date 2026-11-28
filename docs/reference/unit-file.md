@@ -690,6 +690,11 @@ ns   = "llm"
 name = "storyteller-deploy"
 ```
 
+**Two sections of one name.** A node serves one prompt skill per `ns/name`. Two `[[serve]]` sections of one name may
+wait for different installs (`while_live`) with the same settings; a stem refuses to start, naming both sections,
+when their `endpoint`, `model`, key, `max_tokens` or `temperature` differ. The loader and `wire-check` accept such a
+file.
+
 **Keys.** A keyed endpoint names its variable — `api_key_env = "OPENAI_API_KEY"` — and the stem reads it
 once at start, so the unit file carries no secret and stays safe to commit
 ([capability-lifecycle.md](../operations/capability-lifecycle.md) §1). A host where the variable is unset

@@ -105,6 +105,7 @@ the notice.
 | TBD-ER4-F2 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 2 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§TBD-ER4-F2](#tbd-er4-f2-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
 | TBD-ER5-F2 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§TBD-ER5-F2](#tbd-er5-f2-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 | TBD-ER5-F1 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§TBD-ER5-F1](#tbd-er5-f1-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
+| TBD-SERVE-SETTINGS | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§TBD-SERVE-SETTINGS](#tbd-serve-settings-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6678,3 +6679,27 @@ confirmed, as before.
 - **Code:** `mycelium-wasm-host/src/runtime.rs` (`Installed::activate`, `WasmInstalled`, `PendingServe`),
   `mycelium-wasm-host/src/provisioner.rs` (the completion hold). Test:
   `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs`).
+
+
+## TBD-SERVE-SETTINGS. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (unreleased, engineering review, bucket C)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A unit could declare two `[[serve]]` sections of one `ns/name` with different settings. The node holds one
+prompt skill per name, with the newest registration's template and backend, so while both sections' installs were
+live the newer section's `max_tokens`, `temperature`, `endpoint`, `model` and key answered calls the older one
+declared.
+
+**Now.** `Stem::start` refuses such a unit before it declares anything, with the sentence of the new
+`NodeCapabilityConfig::serve_settings_conflict()` — it names both sections and the fields compared, never a key. The
+settings compared are `endpoint`, `model`, `api_key`, `api_key_env`, `credential`, `max_tokens` and `temperature`;
+`while_live` is not one, so two sections with the same settings waiting for different installs are accepted, as
+before.
+
+**What did not change.** The loader and `wire-check` still accept such a file. No wire, key or value format.
+
+***Check:*** a stem that now refuses to start with *"[[serve]] [i] … is declared at [j] with different settings"*:
+give the two sections the same settings, or different names.
+- **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
+  Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
+  `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).
