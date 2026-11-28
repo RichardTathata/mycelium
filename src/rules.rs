@@ -73,15 +73,15 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. A constraint across value types never matches — `ne` included, which until revision 4 matched any value of another type. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`).",
     },
     RuleDescriptor {
-        id: "membership.governed", revision: 3, subsystem: "mycelium::membership_governor", responsibilities: &[Response],
+        id: "membership.governed", revision: 4, subsystem: "mycelium::membership_governor", responsibilities: &[Response],
         trigger: "the governor tick",
         inputs: &[Input { source: "the governed group's roster and floor (`grp/`, `sys/`), less the members this node has evicted (its peer table) — revision 2, adopter-surface X6", scope: "the group as this node sees it", freshness: "as gossiped; the confidence bound applies" }, Input { source: "the eligible set: the nodes whose `cap/` advertisements match the group's filter — revision 3, fresh ones only (`CapEntry::is_fresh`), so a crashed node is not counted eligible; this node's own judged on staleness only (rule `kv.expiry`)", scope: "the fleet as this node sees it", freshness: "as gossiped; three refresh intervals" }, Input { source: "ViewConfidence (peers heard, staleness)", scope: "this node", freshness: "computed at the tick" }],
         outcomes: &[Outcome { kind: Action, reasons: &["join", "leave"] }, Outcome { kind: Deferral, reasons: &["view_not_confident", "settling", "spacing"] }, Outcome { kind: NoAction, reasons: &["hold"] }],
         effects: &["this node joins or leaves the group (`grp/`); the control ledger"],
         guards: &[Guard::Settling, Guard::Cooldown], may_trigger: &["prov.presence_floor"], may_inhibit: &[], depends_on: &["kv.propagation"],
         symbol: "agent::membership_governor", docs: "docs/guide/22-stability-and-control.md",
-        tests: &["a_membership_decision_classifies_by_cost_not_by_verb", "a_stale_membership_intent_stops_declaring_a_floor", "healthy_membership_in_bounds_does_not_trip", "a_node_whose_advertisement_has_gone_stale_is_not_eligible", "a_node_whose_own_stamp_runs_ahead_is_still_eligible"], trace: Instrumented,
-        summary: "This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view.",
+        tests: &["a_membership_decision_classifies_by_cost_not_by_verb", "a_stale_membership_intent_stops_declaring_a_floor", "healthy_membership_in_bounds_does_not_trip", "a_node_whose_advertisement_has_gone_stale_is_not_eligible", "a_node_whose_own_stamp_runs_ahead_is_still_eligible", "an_inverted_membership_band_is_refused_and_read_as_absent"], trace: Instrumented,
+        summary: "This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. An intent whose band is inverted (`min > max`) governs nothing: it is read as absent and counted (revision 4).",
     },
     RuleDescriptor {
         id: "gateway.auth", revision: 1, subsystem: "mycelium::agent::http", responsibilities: &[Authority],
