@@ -218,12 +218,16 @@ mycelium-artifact verify /srv/mycelium-library --trusted ed25519:<hex> --descrip
 ```
 
 `publish` stores the bytes content-addressed, builds and signs the entry, and appends the manifest
-line (idempotent: the same bytes are one line and one blob). The manifest (`manifest` in the
+line (idempotent: the same bytes are one line and one blob). Re-running a publish of the same signed content keeps a
+reviewer's acceptance, verified again over the new entry; any change to the content drops it, since the review was of
+other content (ER21). A blob already at the address is checked — its size, then its hash, streamed — and replaced if
+damaged, at the cost of one more read of it (the publish already read and hashed the source bytes). The manifest (`manifest` in the
 library directory) is **line-hex**: one signed `InstallableEntry` per line, the lowercase hex of its
 canonical encoding, signature included. A malformed line is an error, not a skip. `list` renders every line back into the
-description shape with the content address and the signer shown. `verify` exits 1 naming each
+description shape with the content address and the signer shown, as TOML a description reader parses back (keys
+quoted where TOML needs it, strings escaped as TOML spells them). `verify` exits 1 naming each
 problem: a signer outside the trusted keys, bytes missing from the library or not hashing to their
-address, and — with `--descriptions` — a description whose bytes changed under an unchanged manifest,
+address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability,
 which is the check a CI job runs so the reviewable file and the signed truth cannot drift. The tool is
 the `mycelium-artifact` binary of `mycelium-wasm-host` (feature `stem`). The same in code, for a
 pipeline that already has the types: store the bytes in the library, describe them, sign, append:

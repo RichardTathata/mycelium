@@ -498,6 +498,31 @@ impl Manifest {
         }
     }
 
+    /// [`upsert`](Self::upsert) for a **republish** (ER21, R19 publish retry): when the row this entry replaces
+    /// carries a reviewer's acceptance and the new entry is the same signed content byte for byte, the acceptance is
+    /// carried onto it — after it is verified again over the new entry — so re-running a publish does not undo a
+    /// review. Any other change drops the acceptance, as it must: the reviewer accepted other content. Returns the
+    /// reviewer whose acceptance was kept.
+    pub fn upsert_republished(&mut self, entry: InstallableEntry) -> Option<[u8; 32]> {
+        let key = entry.kv_key();
+        let carried = match self.entries.iter().find(|e| e.kv_key() == key) {
+            Some(old) if entry.acceptance.is_none() => old.acceptance.as_ref().and_then(|a| {
+                let mut bare = old.clone();
+                bare.acceptance = None;
+                if bare.encode() != entry.encode() {
+                    return None;
+                }
+                let mut carried = entry.clone();
+                carried.acceptance = Some(a.clone());
+                carried.verify_acceptance(&[a.reviewer]).then_some(carried)
+            }),
+            _ => None,
+        };
+        let kept = carried.as_ref().and_then(|c| c.acceptance.as_ref().map(|a| a.reviewer));
+        self.upsert(carried.unwrap_or(entry));
+        kept
+    }
+
     /// Diff two manifest revisions into the librarian's sync actions:
     /// `(to_publish, to_tombstone)`. An entry is *published* when its KV key is new **or** its
     /// encoded value changed (LWW republish overwrites in place); *tombstoned* when its key

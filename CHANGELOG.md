@@ -89,6 +89,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The artifact tool keeps a review across a republish, verifies against the newest row, repairs a damaged blob and
+  writes TOML** (ER21; R19 publish retry, description verification, list keys; R20 damaged blob). Re-running `publish`
+  replaced an accepted row with an un-accepted one; the acceptance is now carried when the signed content is byte for
+  byte the same, verified again (`Manifest::upsert_republished`, directory and store alike). `verify --descriptions`
+  read the oldest row of a capability and failed after the first version bump; it reads the newest. A republish over a
+  truncated or altered blob answered success (`path.exists()`); the blob's size and streamed hash are checked and a
+  damaged one replaced. `list` wrote keys and strings with Rust's `{:?}`, which is not TOML; it escapes them as TOML.
+  The blob-reuse gap waits on decision D4.
+
 - **The librarian no longer tombstones its catalogue on an absent manifest, and its mirror reads the manifest it
   reconciles to** (ER18, R13-01, R13-02, R13-03, R13-05). The stem's store mirror read the library's own manifest
   while reconciliation read `--manifest-source`; both read one source now. An absent manifest loaded as an empty one and

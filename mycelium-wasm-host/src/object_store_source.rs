@@ -306,7 +306,8 @@ pub async fn publish_to_store(
     let artifact = fetcher.put_blob(Bytes::from(bytes.clone())).await?;
     let entry = crate::tools::build_entry(&d, &bytes, artifact, key)?;
     let mut manifest = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
-    manifest.upsert(entry.clone());
+    // ER21: a republish of the same signed content keeps a reviewer's verified acceptance.
+    manifest.upsert_republished(entry.clone());
     fetcher.write_manifest(&manifest).await?;
     Ok(crate::tools::PublishOutcome {
         artifact,

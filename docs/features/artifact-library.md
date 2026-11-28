@@ -60,7 +60,8 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
   catalogue holds the publisher's rows — only an existing manifest withdraws them; a repeated key is read as its last
   line; the mirror stages from the manifest reconciliation reads; a stage directory's earlier-process `.part` files are
   swept at open ([artifacts § librarian](../operations/artifacts.md)).
-- **Not built:** a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
+- **Not built:** the blob-reuse gap of the engineering review (§1) — waiting on decision D4's reproduction, nothing
+  is claimed about it until it is observed; a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
   when one is configured ([artifacts § Object stores](../operations/artifacts.md#object-stores-what-ci-proves-and-what-it-does-not));
   redirects inside `object_store`'s own client are outside the egress check; Azure and plain HTTPS object stores (the
   `object_store` crate is built with `aws` and `gcp` only, ER22); a librarian reconciles only its own

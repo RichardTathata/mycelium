@@ -264,11 +264,20 @@ impl FsLibrarySource {
     /// renamed into place only after the full write, so a concurrent reader never observes a
     /// partial blob (the same manifest-last discipline as the wiki's `FsStore`). Idempotent —
     /// storing bytes the library already holds is a no-op returning the same id.
+    ///
+    /// **A blob already at the address is checked before it is kept** (ER21, R20 damaged blob): its size, then its
+    /// hash, streamed in 4 MiB pieces. A truncated or altered file is replaced, complete-or-absent, and the
+    /// replacement logged — until ER21 `path.exists()` was the whole check, so a republish answered success over a
+    /// damaged blob. The cost is one more read of the blob: the caller already holds and has hashed these bytes,
+    /// so a republish's work stays linear in the blob's size, and its memory one piece.
     pub fn store(&self, bytes: &[u8]) -> std::io::Result<ArtifactId> {
         let id = ArtifactId::of(bytes);
         let path = self.blob_path(&id);
         if path.exists() {
-            return Ok(id);
+            if self.holds_intact(&id, bytes.len() as u64) {
+                return Ok(id);
+            }
+            tracing::warn!(artifact = %id, path = %path.display(), "the blob at this address is damaged (size or hash) — replacing it");
         }
         static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let tmp = self.dir.join(format!(
@@ -280,6 +289,26 @@ impl FsLibrarySource {
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &path)?;
         Ok(id)
+    }
+
+    /// Does the file at `id`'s address hold exactly `len` bytes that hash to `id`? Read in pieces, never whole.
+    fn holds_intact(&self, id: &ArtifactId, len: u64) -> bool {
+        const PIECE: u64 = 4 * 1024 * 1024;
+        if RangedArtifactSource::size(self, id) != Some(len) {
+            return false;
+        }
+        let mut hasher = Sha256::new();
+        let mut off = 0u64;
+        while off < len {
+            match self.fetch_range(id, off, PIECE.min(len - off)) {
+                Some(piece) if !piece.is_empty() => {
+                    hasher.update(&piece);
+                    off += piece.len() as u64;
+                }
+                _ => return false,
+            }
+        }
+        ArtifactId::from_bytes(hasher.finalize().into()) == *id
     }
 
     /// Remove the blob for `id`, returning whether it was present.

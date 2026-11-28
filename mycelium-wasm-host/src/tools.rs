@@ -172,7 +172,11 @@ pub fn publish(description: &Path, library: &Path, key: &SigningKey) -> Result<P
     let artifact = lib.store(&bytes).map_err(|e| format!("store: {e}"))?;
     let entry = build_entry(&d, &bytes, artifact, key)?;
     let (provides, kind) = (entry.provides.clone(), entry.kind);
-    Manifest::append_entry(&library.join(MANIFEST_FILE), entry).map_err(|e| format!("manifest: {e}"))?;
+    // ER21: a republish of the same signed content keeps a reviewer's verified acceptance (`upsert_republished`).
+    let path = library.join(MANIFEST_FILE);
+    let mut m = Manifest::load(&path).map_err(|e| format!("manifest: {e}"))?;
+    m.upsert_republished(entry);
+    m.save(&path).map_err(|e| format!("manifest: {e}"))?;
     Ok(PublishOutcome {
         artifact,
         provides,
@@ -183,10 +187,44 @@ pub fn publish(description: &Path, library: &Path, key: &SigningKey) -> Result<P
     })
 }
 
+/// A TOML basic string (ER21, R19 list keys): `"` and `\` escaped, every control character as TOML spells it.
+/// Rust's `{:?}` is not TOML: it writes `\u{1b}` and escapes printable non-ASCII, which TOML reads otherwise or
+/// refuses.
+fn toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A TOML key: bare when TOML allows it bare (`A-Za-z0-9_-`), a quoted basic string otherwise.
+fn toml_key(k: &str) -> String {
+    if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        k.to_string()
+    } else {
+        toml_string(k)
+    }
+}
+
 fn toml_value(v: &CapValue) -> String {
     match v {
-        CapValue::Text(s) => format!("{:?}", s.as_ref()),
+        CapValue::Text(s) => toml_string(s),
         CapValue::Integer(n) => n.to_string(),
+        CapValue::Float(f) if f.is_nan() => "nan".to_string(),
+        CapValue::Float(f) if f.is_infinite() => if *f > 0.0 { "inf".to_string() } else { "-inf".to_string() },
         CapValue::Float(f) => format!("{f:?}"),
         CapValue::Bool(b) => b.to_string(),
         CapValue::Version([a, b, c]) => format!("{{ version = \"{a}.{b}.{c}\" }}"),
@@ -204,20 +242,20 @@ pub fn render_entry(e: &InstallableEntry) -> String {
         (true, Some(a)) => format!(" — proposed, accepted by ed25519:{}", hex(&a.reviewer)),
     };
     out.push_str(&format!("# artifact {} — {} B — {}{status}\n", e.artifact.to_hex(), e.size_bytes, signer));
-    out.push_str(&format!("kind = {:?}\n", kind_name(e.kind)));
+    out.push_str(&format!("kind = {}\n", toml_string(kind_name(e.kind))));
     if e.proposed {
         out.push_str("proposed = true\n");
     }
     out.push_str(&format!("est_install_secs = {}\n", e.est_install_secs));
     out.push_str("\n[provides]\n");
-    out.push_str(&format!("ns = {:?}\nname = {:?}\n", e.provides.namespace.as_ref(), e.provides.name.as_ref()));
+    out.push_str(&format!("ns = {}\nname = {}\n", toml_string(&e.provides.namespace), toml_string(&e.provides.name)));
     if let Some(sid) = &e.provides.schema_id {
-        out.push_str(&format!("schema_id = {:?}\n", sid.as_ref()));
+        out.push_str(&format!("schema_id = {}\n", toml_string(sid)));
     }
     if !e.provides.attributes.is_empty() {
         out.push_str("\n[provides.attrs]\n");
         for (k, v) in &e.provides.attributes {
-            out.push_str(&format!("{} = {}\n", k.as_ref(), toml_value(v)));
+            out.push_str(&format!("{} = {}\n", toml_key(k), toml_value(v)));
         }
     }
     out.push_str("\n[requires]\n");
@@ -302,7 +340,9 @@ pub fn verify(
             };
             let now = ArtifactId::of(&bytes);
             let cap = d.provides.to_capability();
-            match m.entries().iter().find(|e| e.provides.namespace == cap.namespace && e.provides.name == cap.name) {
+            // ER21 (R19): the newest row for the capability — the manifest's last, as a version bump appends one — not
+            // the oldest, which failed every description after the first bump.
+            match m.entries().iter().rev().find(|e| e.provides.namespace == cap.namespace && e.provides.name == cap.name) {
                 None => r.problems.push(format!("{}: {}/{} is not in the manifest — publish it", path.display(), cap.namespace, cap.name)),
                 Some(e) if e.artifact != now => r.problems.push(format!(
                     "{}: bytes changed under an unchanged manifest — the manifest names {} and the description's bytes hash to {}; publish again",
@@ -417,6 +457,61 @@ mem_bytes = 67108864
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ER21 (R19 list keys): **`list` writes TOML a description reader parses back**, whatever the keys and strings
+    /// hold. Seen failing first: an attribute key with a space was written bare, and a text value with a control
+    /// character as Rust's `\u{1b}` — neither is TOML.
+    #[test]
+    fn list_escapes_keys_and_strings_as_toml() {
+        let cap = Capability::new("route", "opt \"imiser\"")
+            .with("context window", CapValue::Text("a \u{1b} b \\ \"q\" é\n".into()))
+            .with("plain_key", CapValue::Float(f64::INFINITY));
+        let e = InstallableEntry::new(cap.clone(), ArtifactId::of(b"x"));
+        let rendered = render_entry(&e);
+        let back = ArtifactDescription::from_toml_str(&rendered).unwrap_or_else(|err| panic!("{err}:\n{rendered}"));
+        assert_eq!(back.provides.to_capability(), cap, "{rendered}");
+    }
+
+    /// ER21 (R19 description verification): **`verify --descriptions` checks a description against the newest row of
+    /// its capability.** After a version bump the manifest holds two rows for `route/optimize`; the description's
+    /// bytes are the newer one's. Seen failing first: verify read the oldest row and reported "bytes changed".
+    #[test]
+    fn verify_reads_the_newest_row_for_a_capability() {
+        let dir = scratch("newest");
+        let descriptions = dir.join("artifacts");
+        std::fs::create_dir_all(&descriptions).unwrap();
+        std::fs::write(descriptions.join("optimizer.toml"), DESCRIPTION).unwrap();
+        let lib = dir.join("library");
+        let key = signing_key_from_hex(&"cd".repeat(32)).unwrap();
+        for bytes in [b"v1 bytes".as_slice(), b"v2 bytes"] {
+            std::fs::write(descriptions.join("optimizer.wasm"), bytes).unwrap();
+            publish(&descriptions.join("optimizer.toml"), &lib, &key).unwrap();
+        }
+        assert_eq!(Manifest::load(&lib.join(MANIFEST_FILE)).unwrap().entries().len(), 2, "two versions, two rows");
+        let r = verify(&lib, &[key.verifying_key().to_bytes()], &[], Some(&descriptions)).unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ER21 (R20 damaged blob): **a republish repairs a damaged blob** rather than answer success over it. Seen
+    /// failing first: the truncated file stayed, because `path.exists()` was the whole check.
+    #[test]
+    fn a_republish_replaces_a_damaged_blob() {
+        let dir = scratch("damaged");
+        std::fs::write(dir.join("optimizer.toml"), DESCRIPTION).unwrap();
+        std::fs::write(dir.join("optimizer.wasm"), b"pretend component bytes").unwrap();
+        let lib = dir.join("library");
+        let key = signing_key_from_hex(&"ab".repeat(32)).unwrap();
+        let out = publish(&dir.join("optimizer.toml"), &lib, &key).unwrap();
+        let blob = lib.join(out.artifact.to_hex());
+        for damage in [b"pretend".as_slice(), b"PRETEND component bytes"] {
+            std::fs::write(&blob, damage).unwrap();
+            publish(&dir.join("optimizer.toml"), &lib, &key).unwrap();
+            assert_eq!(std::fs::read(&blob).unwrap(), b"pretend component bytes", "the damaged blob ({} B) is replaced", damage.len());
+        }
+        assert!(verify(&lib, &[key.verifying_key().to_bytes()], &[], None).unwrap().problems.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn keys_and_kinds_are_parsed_by_name() {
         assert!(signing_key_from_hex("abc").unwrap_err().contains("64 hex"));
@@ -499,6 +594,18 @@ mod d20_tests {
         let err = accept(&lib, &out.artifact.to_hex()[..12], &reviewer).unwrap_err();
         assert!(err.contains("already accepted"), "{err}");
         assert!(list(&lib).unwrap().contains("accepted by ed25519:"));
+        // ER21 (R19 publish retry): re-running the publish of the same signed content keeps the review — the
+        // acceptance is verified again over the new entry and carried. Seen failing first: the row was replaced by an
+        // un-accepted one. Changed bytes are a new row that needs its own review.
+        publish(&dir.join("opt.toml"), &lib, &publisher).unwrap();
+        let m3 = Manifest::load(&lib.join(MANIFEST_FILE)).unwrap();
+        assert_eq!(m3.entries().len(), 1);
+        assert!(m3.entries()[0].is_loadable(&reviewers), "a republish of the same content undid the review");
+        std::fs::write(dir.join("opt.wasm"), b"other component").unwrap();
+        publish(&dir.join("opt.toml"), &lib, &publisher).unwrap();
+        let m4 = Manifest::load(&lib.join(MANIFEST_FILE)).unwrap();
+        assert!(m4.entries().iter().any(|e| e.acceptance.is_none() && e.artifact != out.artifact), "new bytes, no acceptance");
+        std::fs::write(dir.join("opt.wasm"), b"pretend component").unwrap();
         // Selectors refused by name.
         assert!(select_entry(&m2, "abc").unwrap_err().contains("at least 12 hex"));
         assert!(select_entry(&m2, "route/nothing").unwrap_err().contains("no manifest entry"));
