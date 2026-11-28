@@ -371,21 +371,27 @@ impl TuningGovernor {
 
     /// Apply a fleet intent — only to fields the node has **not** locally pinned, and
     /// honouring `enabled` only if the node has not locally pinned the master switch.
+    ///
+    /// The intent **replaces** the previous one (ER31, R9-03): a param it does not name, and
+    /// a switch it leaves `None`, return to what [`revert_fleet`](Self::revert_fleet) leaves —
+    /// unconstrained, the tuner on — so a narrower intent lifts what it no longer names, as
+    /// `docs/operations/tuning.md` says ("a lock/ratchet is just the currently-winning intent,
+    /// lifted by a newer one"). Until ER31 only the named fields were written, and the old
+    /// ones stayed applied while the newer intent was fresh. Two directives for one param: the
+    /// last wins, as before.
     fn apply_fleet(&self, intent: &GovernIntent) {
-        if !self.enabled_local.load(Ordering::Relaxed)
-            && let Some(e) = intent.enabled
-        {
-            self.auto_enabled.store(e, Ordering::Relaxed);
+        if !self.enabled_local.load(Ordering::Relaxed) {
+            self.auto_enabled.store(intent.enabled.unwrap_or(true), Ordering::Relaxed);
         }
-        for d in &intent.params {
-            let Some(param) = HotParam::from_key(&d.param) else { continue };
+        for param in HotParam::all() {
             let p = self.p(param);
             if p.local_set.load(Ordering::Relaxed) {
                 continue; // local wins
             }
-            p.floor.store(d.floor.unwrap_or(NO_FLOOR), Ordering::Relaxed);
-            p.ceiling.store(d.ceiling.unwrap_or(NO_CEIL), Ordering::Relaxed);
-            p.ratchet.store(d.ratchet.to_u8(), Ordering::Relaxed);
+            let d = intent.params.iter().rev().find(|d| HotParam::from_key(&d.param) == Some(param));
+            p.floor.store(d.and_then(|d| d.floor).unwrap_or(NO_FLOOR), Ordering::Relaxed);
+            p.ceiling.store(d.and_then(|d| d.ceiling).unwrap_or(NO_CEIL), Ordering::Relaxed);
+            p.ratchet.store(d.map_or(0, |d| d.ratchet.to_u8()), Ordering::Relaxed);
         }
         self.emit_metrics();
     }
@@ -609,6 +615,38 @@ impl GossipAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn param(s: &GovernorSnapshot, p: HotParam) -> &ParamSnapshot {
+        s.params.iter().find(|x| x.param == p).unwrap()
+    }
+
+    /// R9-03: a fleet intent replaces the previous one, so a narrower intent lifts what it no longer names — "a
+    /// lock/ratchet is just the currently-winning intent, lifted by a newer one" (`docs/operations/tuning.md`). A
+    /// locally pinned field is untouched either way. Seen failing first: the inbound floor, the writer ceiling and
+    /// ratchet, and the master switch all stayed as the first intent set them.
+    #[test]
+    fn a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names() {
+        let g = TuningGovernor::default();
+        g.lock_floor(HotParam::BulkHandlers, 3); // local: sovereign over both intents
+        let mut wide = GovernIntent::bound(HotParam::WriterDepth, Some(10), Some(100), Ratchet::Up);
+        wide.params.push(ParamDirective { param: HotParam::InboundFps.key().into(), floor: Some(5), ceiling: None, ratchet: Ratchet::Off });
+        wide.params.push(ParamDirective { param: HotParam::BulkHandlers.key().into(), floor: Some(9), ceiling: None, ratchet: Ratchet::Off });
+        wide.enabled = Some(false);
+        g.apply_fleet(&wide);
+        let s = g.snapshot();
+        assert_eq!((param(&s, HotParam::WriterDepth).floor, param(&s, HotParam::WriterDepth).ceiling), (Some(10), Some(100)));
+        assert_eq!(param(&s, HotParam::InboundFps).floor, Some(5));
+        assert!(!s.auto_enabled);
+        // A narrower intent: the writer's floor only.
+        g.apply_fleet(&GovernIntent::bound(HotParam::WriterDepth, Some(20), None, Ratchet::Off));
+        let s = g.snapshot();
+        let w = param(&s, HotParam::WriterDepth);
+        assert_eq!((w.floor, w.ceiling, w.ratchet), (Some(20), None, Ratchet::Off), "the writer is what the new intent says");
+        assert_eq!(param(&s, HotParam::InboundFps).floor, None, "a field the new intent does not name is lifted");
+        assert!(s.auto_enabled, "an intent that does not name the switch leaves the tuner on");
+        assert_eq!(param(&s, HotParam::BulkHandlers).floor, Some(3), "the local pin stands");
+        assert!(param(&s, HotParam::BulkHandlers).locally_pinned);
+    }
 
     /// The bound a spec carries is the operator's, not `Default`'s (doc-coverage run 17, code gap 1:
     /// every governor hardcoded the default and the runbook's "loosen it" turned nothing).

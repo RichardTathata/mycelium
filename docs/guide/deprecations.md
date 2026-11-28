@@ -95,6 +95,7 @@ the notice.
 | TBD-ER14 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§TBD-ER14](#tbd-er14-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
 | TBD-ER13 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **No** — behaviour, and two additive fields within `mycelium.declare/1` ([§TBD-ER13](#tbd-er13-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
 | TBD-ER15 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§TBD-ER15](#tbd-er15-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
+| TBD-ER31 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§TBD-ER31](#tbd-er31-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6405,3 +6406,35 @@ only a change; a key change publishes as before.
   About 3 s later the watch reports the provider removed, with nothing else written.
 - **Code:** `src/agent/capability_handle.rs` (the four `watch_*`), `src/agent/capability_ops.rs`
   (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`). Tests: `src/agent/watch_expiry_tests.rs`.
+
+## TBD-ER31. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** `TuningGovernor::apply_fleet` wrote the params an intent named and left the rest as the previous intent
+set them. A narrower intent, the writer's floor alone after one that also bounded the inbound rate, left the inbound
+bound applied for as long as the newer intent was fresh. The master switch behaved the same way (R9-03). The timing
+governor did the same with a `0` or out-of-bound field. `docs/operations/tuning.md` says "a lock/ratchet is just the
+currently-winning intent, lifted by a newer one", and the code did not keep that. `diagnose_fleet` escalated every
+conflicting governed group to `governed_group_thrash` when the fleet's flap count was above zero, so one group's
+flapping made a steady group read as a thrash (R9-06). A membership intent with `min > max` was published by both
+publishers and acted on by every reader (R9-10).
+
+**After.** A tuning intent replaces the previous one. A param it does not name is unconstrained, and a switch it
+leaves `None` is on, which is the state an evaporated intent leaves. A timing intent's `0` or out-of-bound field is
+the node's own value (`0`, use config). Local pins win, as before. The diagnosis reads each group's own flapping
+pairs: `GroupStatus.flaps` is new on `GET /gateway/fleet`, and the fleet-wide gauges are unchanged. An inverted band
+is refused at `publish_membership_intent` (`false`, a warning, nothing written) and at
+`POST /gateway/govern/membership` (400). Every reader reads one as absent: the governor's pass, the governed-group
+check, the conflict detector, the fleet snapshot and `declared_electorate_min`. The governor counts each pass that
+finds one (`membership_intents_inverted` on `/stats`), as detection rather than prevention, because the key is any
+member's to write.
+
+- ***Check:*** publish `GovernIntent::bound(WriterDepth, Some(10), Some(100), Up)` plus an inbound floor, then
+  `GovernIntent::bound(WriterDepth, Some(20), None, Off)`. `tuning_governor()` shows the inbound param unconstrained.
+- **Code:** `src/agent/tuning_governor.rs` (`apply_fleet`), `src/agent/timing_governor.rs` (`apply`),
+  `src/agent/emergent.rs` (`diagnose_fleet`, `FlapTracker::flapping_by_group`, `GroupStatus.flaps`),
+  `src/agent/membership_governor.rs` (`MembershipIntent::band_is_valid`, `converge`, `publish_membership_intent`),
+  `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
+  `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
+  `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.

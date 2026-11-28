@@ -42,7 +42,9 @@ const TIMING_PREFIX: &str = "sys/govern/timing";
 pub const TIMING_INTENT_TTL_MS: u64 = 30_000;
 
 /// A cluster-wide timing intent. `0` for a field means "do not govern this field" (leave the node's
-/// own value). `target = None` ⇒ whole fleet; `Some(node)` ⇒ only that node applies it.
+/// own value). `target = None` ⇒ whole fleet; `Some(node)` ⇒ only that node applies it. An intent
+/// **replaces** the previous one (ER31): a field it leaves at `0` — or sets outside the bound —
+/// returns to the node's own value, rather than keeping what an earlier intent set.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimingIntent {
     pub health_check_interval_secs: u64,
@@ -89,22 +91,20 @@ impl super::intent::FleetIntent for TimingIntent {
 }
 
 /// Apply a fresh fleet intent to this node — **unless** timing is locally pinned (local-wins). Only
-/// non-zero fields are governed.
+/// non-zero, in-bound fields are governed; every other unpinned field returns to the static baseline
+/// (`0` = use config), so the intent replaces the previous one (ER31, R9-03).
 fn apply(ctx: &Arc<TaskCtx>, intent: &TimingIntent) {
     // Per-param local-wins (pass 5): a node that pinned only one param still accepts fleet governance
     // of the other. Bound live intent values to the same ranges `config::validate()` enforces — the
     // live TimingIntent path SKIPS validate(), so a hostile `{health: u64::MAX}` otherwise stalls the
     // health/eviction/fan-out loop fleet-wide until the intent evaporates (audit 2026-07-15 pass 5).
     // (`validate()`: health ∈ [1,3600], reconnect ∈ [1,300].)
-    if !ctx.hot.health_locally_pinned.load(Ordering::Relaxed)
-        && (1..=3600).contains(&intent.health_check_interval_secs)
-    {
-        ctx.hot.health_check_interval_secs.store(intent.health_check_interval_secs, Ordering::Relaxed);
+    let governed = |v: u64, max: u64| if (1..=max).contains(&v) { v } else { 0 };
+    if !ctx.hot.health_locally_pinned.load(Ordering::Relaxed) {
+        ctx.hot.health_check_interval_secs.store(governed(intent.health_check_interval_secs, 3600), Ordering::Relaxed);
     }
-    if !ctx.hot.reconnect_locally_pinned.load(Ordering::Relaxed)
-        && (1..=300).contains(&intent.reconnect_backoff_secs)
-    {
-        ctx.hot.reconnect_backoff_secs.store(intent.reconnect_backoff_secs, Ordering::Relaxed);
+    if !ctx.hot.reconnect_locally_pinned.load(Ordering::Relaxed) {
+        ctx.hot.reconnect_backoff_secs.store(governed(intent.reconnect_backoff_secs, 300), Ordering::Relaxed);
     }
 }
 
@@ -151,6 +151,32 @@ pub fn publish_timing_intent(ctx: &Arc<TaskCtx>, intent: TimingIntent) -> Result
 mod tests {
     use super::*;
     use crate::agent::intent::FleetIntent;
+
+    /// R9-03's sibling: the timing governor replaces too — a later intent that governs only the health interval
+    /// returns the reconnect backoff to the node's own (`0`, use config), and a value outside the bound governs
+    /// nothing rather than keeping the previous intent's. Seen failing first: the backoff stayed at 9.
+    #[tokio::test]
+    async fn a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline() {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        let ctx = &agent.task_ctx;
+        let intent = |h, r| TimingIntent { health_check_interval_secs: h, reconnect_backoff_secs: r, target: None, written_at_ms: 0 };
+        apply(ctx, &intent(7, 9));
+        assert_eq!(ctx.hot.health_check_interval_secs.load(Ordering::Relaxed), 7);
+        assert_eq!(ctx.hot.reconnect_backoff_secs.load(Ordering::Relaxed), 9);
+        apply(ctx, &intent(5, 0));
+        assert_eq!(ctx.hot.health_check_interval_secs.load(Ordering::Relaxed), 5);
+        assert_eq!(ctx.hot.reconnect_backoff_secs.load(Ordering::Relaxed), 0, "the unnamed field is the node's own again");
+        apply(ctx, &intent(99_999, 4));
+        assert_eq!(ctx.hot.health_check_interval_secs.load(Ordering::Relaxed), 0, "an out-of-bound value governs nothing");
+        assert_eq!(ctx.hot.reconnect_backoff_secs.load(Ordering::Relaxed), 4);
+        // A pinned field is the node's: untouched by either.
+        ctx.hot.reconnect_locally_pinned.store(true, Ordering::Relaxed);
+        apply(ctx, &intent(5, 0));
+        assert_eq!(ctx.hot.reconnect_backoff_secs.load(Ordering::Relaxed), 4);
+    }
 
     #[test]
     fn timing_intent_round_trips_and_stamps() {

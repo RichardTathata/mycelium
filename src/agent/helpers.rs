@@ -106,6 +106,7 @@ pub(crate) fn declared_electorate_min(ctx: &crate::agent::TaskCtx, group: &str) 
     else { return 0 };
     let now = mycelium_core::sim_seam::wall_now_ms();
     if now.saturating_sub(intent.written_at_ms) > ELECTORATE_INTENT_TTL_MS { return 0; }
+    if !intent.band_is_valid() { return 0; } // an inverted band governs nothing (ER31, R9-10)
     intent.min
 }
 

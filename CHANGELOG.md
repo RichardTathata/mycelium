@@ -49,6 +49,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §138.
+- **The governors: a fleet intent replaces the last one, a thrash is per group, an inverted band governs nothing**
+  (engineering review ER31: R9-03, R9-06, R9-10). `apply_fleet` wrote only the params a tuning intent named, and the
+  timing governor only its non-zero in-bound fields, so a narrower intent left the old constraints applied while it
+  was fresh. `docs/operations/tuning.md` says a newer intent lifts them. Both now replace: an unnamed param is
+  unconstrained, an unnamed switch is on, and a `0` or out-of-bound timing field is the node's own value. Local pins
+  still win. `diagnose_fleet` escalated every conflicting group to `governed_group_thrash` when any group flapped; it
+  now reads each group's own flaps (`GroupStatus.flaps` on `GET /gateway/fleet`). A membership intent with
+  `min > max` is refused by `publish_membership_intent` (`false`) and by `POST /gateway/govern/membership` (400).
+  Every reader reads one as absent, since any member can write the key: the governor, the governed-group check, the
+  conflict detector, the fleet snapshot and the electorate floor. The governor counts it on `/stats` as
+  `membership_intents_inverted`. [§TBD-ER31](docs/guide/deprecations.md).
 - **A standing watch learns of an expiry** (engineering review ER15, R10-07). Freshness is judged at read, so a
   provider that went quiet changed nothing in the store, and `watch_capabilities`, `watch_requirement`, `watch_wiring`
   and `watch_demand` kept it until another provider wrote. Each loop now also wakes when the next entry it reads
