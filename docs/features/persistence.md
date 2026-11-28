@@ -47,11 +47,13 @@ end-to-end run is a test in [`mycelium-core/src/persistence.rs`](../../mycelium-
   agent state machine's records, a consumed mailbox event's delete and a registration's withdrawal (engineering
   review ER1, ER11). Soft state refreshed on a timer and aged at read (`cap/`, `req/`, `gcap/` re-asserts) is not
   appended by design: its writer re-asserts it after a restart.
-- **Not built:** three of a node's own marks are applied without a WAL record and are read **unaged** by the node
-  itself — a requirement's and the opacity governor's `sys/load/{self}/…` opacity marks, and the snapshot's own
-  `sys/load/{self}/persistence` mark, which the snapshot it brackets contains raised. A snapshot can therefore restore a
-  mark the WAL never saw lowered, and after an abrupt exit the node may read itself opaque until its next snapshot or a
-  new transition lowers it (the ER11 enumeration's findings F1 and F3).
+- **A snapshot does not carry its own opacity mark** (`sys/load/{self}/persistence`, raised around the snapshot and
+  never handed to the WAL): it is left out of the snapshot, so a restart from it does not find the node opaque (the ER11
+  enumeration's F3).
+- **Not built:** a requirement's and the opacity governor's `sys/load/{self}/…` opacity marks are applied without a WAL
+  record and read **unaged** by the node itself, so a snapshot taken while one is raised restores it after an abrupt
+  exit and the new process, which did not raise it, does not lower it (F1; the fix — a start-time sweep of the node's
+  own replayed marks — needs a decision on which marks are swept and on requirements declared before replay).
 - **Not built:** directory fsync is assumed honoured (ext4, XFS, btrfs); on macOS `fsync` does not force the drive's
   write cache, so a laptop is development only; a plain `set` under `Flush` logs a writer failure rather than
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes)).

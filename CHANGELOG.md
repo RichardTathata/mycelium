@@ -197,6 +197,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A snapshot does not carry its own opacity mark** (F3 of the ER11 enumeration). The snapshot raises
+  `sys/load/{self}/persistence` before it scans the store and lowers it in memory after, so it persisted the mark
+  raised, and a node restarted from that snapshot read itself opaque (`is_self_opaque` does not age it) until its next
+  snapshot. The mark is now left out of the snapshot.
 - **The simulator's bundle writer** (engineering review ER33; R10-08, R10-09; `mycelium-sim`, test builds only). A bundle written into a directory a bundle already used **replaces** what the format owns
   there (`witness.json`, the known attachments, `initial/`, `inputs/`) rather than leaving the old witness under the new
   trace. A trace whose fields hold a line break, a carriage return or a tab is refused at write
