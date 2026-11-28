@@ -136,29 +136,33 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use mycelium::{Capability, GossipConfig, NodeId};
 
-    /// ER12 (R15-01): **the publish answer names the rung the write reached.** A one-slot gossip
-    /// queue on a node that is not draining it: the second line is applied to the store and only
-    /// its gossip hand-off is refused. Seen failing first: the answer named no rung (no `application`,
-    /// `local_durability` or `operation_id`), and the `kv.set` bool it read made a refused hand-off
-    /// `503 not written` for a line the KV holds. The answer is now the receipt's local rungs, as the
-    /// core KV route's.
+    /// ER12 (R15-01): **the publish answer names the rung the write reached.** A node whose gossip
+    /// shards have stopped (started, then shut down): every write is applied to the store and its
+    /// gossip hand-off refused, on every feature set and shard count. Seen failing first: the old route
+    /// answered `503 not written` for a line the KV held, and named no rung. The answer is now the
+    /// receipt's local rungs, as the core KV route's, with `queued_for_gossip: false`.
+    ///
+    /// (The first plant — a one-slot queue on a node never started — was not deterministic: whether a
+    /// write found its shard full depended on the shard count, which differs by feature set, and a full
+    /// shard holds the receipt path's awaited send for good. A stopped shard refuses at once.)
     #[tokio::test]
     async fn an_applied_line_is_answered_with_its_receipt_not_as_unwritten() {
         let key = SigningKey::from_bytes(&[61u8; 32]);
         let trusted = key.verifying_key().to_bytes();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = mycelium::test_util::alloc_port();
-        cfg.gossip_channel_capacity = 1;
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
+        agent.start().await.unwrap();
+        agent.shutdown().await;
         let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![trusted], librarian_publisher: None });
         let publish = |name: &str| {
             let e = InstallableEntry::new(Capability::new("route", name), ArtifactId::of(name.as_bytes())).signed_by(&key);
             let body = PublishBody { entry_hex: hex(&e.encode()) };
             (e, gw_publish(State(Arc::clone(&gw)), Json(body)))
         };
-        // The plant: on this node `kv.set` — what the route read before — answers `false` for a write it applied.
+        // The plant: on this node `kv.set` — what the route read before — answers `false` for every write it applied.
         let plant: Vec<bool> = (0..3).map(|i| agent.kv().set(format!("plant/{i}"), b"x".to_vec())).collect();
-        assert!(plant.contains(&false), "the plant: a one-slot queue on an undrained node refuses a hand-off: {plant:?}");
+        assert_eq!(plant, vec![false; 3], "the plant: a stopped node's shards refuse every hand-off");
         assert!((0..3).all(|i| agent.kv().get(&format!("plant/{i}")).is_some()), "and applies every write");
         for name in ["first", "second", "third"] {
             let (entry, answer) = publish(name);
@@ -169,7 +173,7 @@ mod tests {
             assert_eq!(body["application"], "applied", "{body}");
             assert_eq!(body["local_durability"], "not_configured", "{body}");
             assert!(body["operation_id"].as_str().is_some_and(|s| !s.is_empty()), "{body}");
-            assert!(body["queued_for_gossip"].is_boolean(), "{body}");
+            assert_eq!(body["queued_for_gossip"], false, "{body}");
         }
     }
 }
