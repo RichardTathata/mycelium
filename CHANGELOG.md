@@ -158,6 +158,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **A node re-serving artifacts reads its source off the executor** (the engineering review's bucket C, beside ER25).
+  `serve_artifacts` answered `artifact.fetch`, `artifact.size` and `artifact.fetch_range` with the source's synchronous
+  read inline in its task — a file, a staged blob — holding a runtime worker for as long as the read took (on a
+  current-thread runtime, every other task). Each read now runs on the blocking pool; requests are still answered one
+  at a time, in arrival order. No answer changes.
 - **An install that finishes after its provisioner closed, or after its reservation was withdrawn, never serves**
   (engineering-review follow-up ER5-F1). The WASM runtime started serving — receiver, serve loop, MCP tool — inside
   `install`, before the completion hold had confirmed the reservation, so a late install answered for a moment beside

@@ -85,6 +85,10 @@ fn held_range(source: &(dyn ArtifactSource + Send + Sync), id: &ArtifactId, offs
 /// `artifact.size` and `artifact.fetch_range` (zero-gaps Z3: a blob past the frame cap crosses in
 /// ranges; a ranged `source` serves them from disk, any other from the whole object). Returns the
 /// serve task handle (drop/abort to stop serving; it also ends on shutdown).
+///
+/// Each read of `source` runs on the blocking pool, as an install's does (ER25): a source's reads are synchronous —
+/// a file, a staged blob, a blocking store — so read inline they held a runtime worker for as long as they took, and on
+/// a current-thread runtime every other task waited. Requests are still answered one at a time, in arrival order.
 pub fn serve_artifacts(
     agent: Arc<GossipAgent>,
     source: Arc<dyn ArtifactSource + Send + Sync>,
@@ -92,27 +96,34 @@ pub fn serve_artifacts(
     let mut fetch_rx = agent.service().rpc_rx(ARTIFACT_FETCH_KIND);
     let mut size_rx = agent.service().rpc_rx(ARTIFACT_SIZE_KIND);
     let mut range_rx = agent.service().rpc_rx(ARTIFACT_RANGE_KIND);
+    // A read off the executor (ER25's pattern); a read that panics answers empty, as a miss does.
+    async fn off_executor(source: &Arc<dyn ArtifactSource + Send + Sync>, read: impl FnOnce(&(dyn ArtifactSource + Send + Sync)) -> Bytes + Send + 'static) -> Bytes {
+        let source = Arc::clone(source);
+        tokio::task::spawn_blocking(move || read(source.as_ref())).await.unwrap_or_default()
+    }
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 req = fetch_rx.recv() => {
                     let Some(req) = req else { break };
-                    let bytes = parse_id(req.payload().as_ref()).and_then(|id| source.fetch(&id)).unwrap_or_default();
+                    let id = parse_id(req.payload().as_ref());
+                    let bytes = off_executor(&source, move |s| id.and_then(|id| s.fetch(&id)).unwrap_or_default()).await;
                     agent.service().rpc_respond(&req, bytes);
                 }
                 req = size_rx.recv() => {
                     let Some(req) = req else { break };
-                    let reply = parse_id(req.payload().as_ref())
-                        .and_then(|id| held_size(source.as_ref(), &id))
-                        .map(|n| Bytes::copy_from_slice(&n.to_be_bytes()))
-                        .unwrap_or_default();
+                    let id = parse_id(req.payload().as_ref());
+                    let reply = off_executor(&source, move |s| {
+                        id.and_then(|id| held_size(s, &id)).map(|n| Bytes::copy_from_slice(&n.to_be_bytes())).unwrap_or_default()
+                    }).await;
                     agent.service().rpc_respond(&req, reply);
                 }
                 req = range_rx.recv() => {
                     let Some(req) = req else { break };
-                    let reply = parse_range_request(req.payload().as_ref())
-                        .and_then(|(id, off, len)| held_range(source.as_ref(), &id, off, len))
-                        .unwrap_or_default();
+                    let asked = parse_range_request(req.payload().as_ref());
+                    let reply = off_executor(&source, move |s| {
+                        asked.and_then(|(id, off, len)| held_range(s, &id, off, len)).unwrap_or_default()
+                    }).await;
                     agent.service().rpc_respond(&req, reply);
                 }
             }
@@ -368,6 +379,55 @@ mod tests {
         a.shutdown().await;
         b.shutdown().await;
         let _ = std::fs::remove_dir_all(&lib_dir);
+    }
+
+    /// A source whose every read needs the executor free: it hands a task to the runtime and waits for it to run.
+    struct NeedsTheExecutor {
+        inner:  InMemorySource,
+        handle: tokio::runtime::Handle,
+    }
+    impl NeedsTheExecutor {
+        fn executor_free(&self) -> bool {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            self.handle.spawn(async move {
+                tx.send(()).ok();
+            });
+            rx.recv_timeout(Duration::from_secs(2)).is_ok()
+        }
+    }
+    impl ArtifactSource for NeedsTheExecutor {
+        fn fetch(&self, id: &ArtifactId) -> Option<Bytes> {
+            self.executor_free().then(|| self.inner.fetch(id)).flatten()
+        }
+    }
+
+    /// Bucket C (the engineering review's sibling of ER25): **`serve_artifacts` reads its source off the executor.** On a
+    /// current-thread runtime, a source read made inline in the serve task holds the only worker. Seen failing first:
+    /// the read could not run the task it handed the runtime, so the whole fetch, the size and the range all came back
+    /// empty.
+    #[tokio::test(flavor = "current_thread")]
+    async fn serving_reads_the_source_off_the_executor() {
+        let a = agent(alloc_port(), None).await;
+        let mut inner = InMemorySource::new();
+        let id = inner.insert(Bytes::from_static(b"served from a blocking source"));
+        let source = NeedsTheExecutor { inner, handle: tokio::runtime::Handle::current() };
+        let _serve = serve_artifacts(Arc::clone(&a), Arc::new(source));
+        let me = a.node_id().clone();
+        let ask = |kind: &'static str, payload: Vec<u8>| {
+            let a = Arc::clone(&a);
+            let me = me.clone();
+            async move { a.service().rpc_call(me, kind, payload, Duration::from_secs(5)).await.unwrap_or_default() }
+        };
+        let whole = ask(ARTIFACT_FETCH_KIND, id.as_bytes().to_vec()).await;
+        let size = ask(ARTIFACT_SIZE_KIND, id.as_bytes().to_vec()).await;
+        let mut range = id.as_bytes().to_vec();
+        range.extend_from_slice(&0u64.to_be_bytes());
+        range.extend_from_slice(&6u64.to_be_bytes());
+        let piece = ask(ARTIFACT_RANGE_KIND, range).await;
+        a.shutdown().await;
+        assert_eq!(whole.as_ref(), b"served from a blocking source", "the whole fetch");
+        assert_eq!(size.as_ref(), &29u64.to_be_bytes(), "the size");
+        assert_eq!(piece.as_ref(), b"served", "the range");
     }
 
     #[tokio::test]
