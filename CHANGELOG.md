@@ -65,7 +65,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `watch_demand` kept it until another provider wrote. Each loop now also wakes when the next entry it reads
   changes freshness: a quiet advertisement is `Removed` once its three-interval window passes, and an entry stamped
   ahead comes into view when its window opens. The timer goes through the sim seam (`*/watch-expiry`), one per watch,
-  re-armed at each re-read, at least 10 ms and at most a day. A timer wake publishes only a change.
+  re-armed at each re-read, at least 10 ms and at most a day. A timer wake publishes only a change. The two opacity
+  loops that judge satisfaction the same way — a requirement's (`declare_requirement`) and an emergent group's
+  `requires` — wake the same way, so a need whose last provider goes quiet turns opaque without another write.
   `RequirementStatus` gains `PartialEq`. [§TBD-ER15](docs/guide/deprecations.md).
 - **`mycelium declare` keeps track of what it declared** (engineering review ER13: R10-02, R10-05, R10-12). A skill
   template whose DELETE failed, or one written in a tick whose later PUT failed, was forgotten while the gateway kept

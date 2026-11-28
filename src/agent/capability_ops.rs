@@ -511,11 +511,22 @@ pub(super) async fn run_consolidated_opacity_watcher(
     // Initial pass: pick up any entries registered before the task started.
     adopt_newest(&ctx, &registry, &mut local);
 
+    // Satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` advertisement of a
+    // tracked name changes freshness — a requirement whose last provider goes quiet turns opaque once its window
+    // passes, with nothing written (ER15's sibling).
+    let next_change = |local: &[LocalEntry]| {
+        let needles: Vec<String> = local.iter().map(|l| format!("/{}/{}", l.filter.namespace, l.filter.name)).collect();
+        if needles.is_empty() { return None; }
+        next_freshness_change_ms(&ctx.kv_state, "cap/", |k| needles.iter().any(|n| k.ends_with(n.as_str())), now_ms())
+    };
+    let mut wake_at = next_change(&local);
     loop {
+        let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx)  => break,
             _ = registry.notify.notified()        => {},
             r = cap_rx.changed() => { if r.is_err() { break; } }
+            _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
         // Merge entries added since last wake.
@@ -554,6 +565,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             }
             i += 1;
         }
+        wake_at = next_change(&local);
     }
 
     // Shutdown: clear all remaining opacity keys so KV is left clean.

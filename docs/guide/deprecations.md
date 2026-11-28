@@ -6400,12 +6400,16 @@ as it does on a change. A quiet provider is `Removed` once, and the statuses fol
 nothing is reported for a provider that keeps refreshing. The wake goes through `mycelium_core::sim_seam::sleep_ms`
 (streams `capabilities/`, `requirement/`, `wiring/` and `demand/watch-expiry`). It is recomputed after every re-read,
 is at least 10 ms and at most a day, and costs one scan of the prefix the loop already reads. A timer wake publishes
-only a change; a key change publishes as before.
+only a change; a key change publishes as before. A requirement's opacity (`declare_requirement`'s watcher, stream
+`requirement/opacity-expiry`) and an emergent group's `requires` opacity (`group/requires-expiry`) wake the same way:
+a need whose last provider goes quiet is opaque once the window passes, where it stayed unwritten until another
+write.
 
 - ***Check:*** advertise with a 1 s interval from one node, watch from another, and stop the first ungracefully.
   About 3 s later the watch reports the provider removed, with nothing else written.
 - **Code:** `src/agent/capability_handle.rs` (the four `watch_*`), `src/agent/capability_ops.rs`
-  (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`). Tests: `src/agent/watch_expiry_tests.rs`.
+  (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`, `run_consolidated_opacity_watcher`),
+  `src/agent/emergent_groups.rs`. Tests: `src/agent/watch_expiry_tests.rs`.
 
 ## TBD-ER31. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
 

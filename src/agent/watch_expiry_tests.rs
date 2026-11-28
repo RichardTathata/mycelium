@@ -145,3 +145,45 @@ fn the_freshness_boundary_agrees_with_is_fresh() {
     assert_eq!(expiry_sleep_ms(written, written + 5), 10, "floored");
     assert_eq!(expiry_sleep_ms(u64::MAX, 0), 24 * 60 * 60 * 1000, "capped");
 }
+
+// ── ER15's siblings: the two opacity loops judge satisfaction at read too ─────────────────────────────────────────
+
+/// A requirement's opacity (`declare_requirement`'s consolidated watcher) follows its last provider's expiry: met by
+/// a quiet provider at declaration, so not opaque, then opaque once the provider's window passes — with nothing
+/// written. Seen failing first: the opacity key was never written, so the unmet need was invisible to demand.
+#[tokio::test]
+async fn a_requirements_opacity_follows_its_last_providers_expiry() {
+    let agent = node().await;
+    seed(&agent, &peer(7004), 200);
+    let filter = CapFilter::new("compute", "queue");
+    let _req = agent.capabilities().declare_requirement(filter, Duration::from_secs(30));
+    let key = format!("sys/load/{}/req/compute/queue", agent.node_id());
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(agent.kv().get(&key).is_none(), "met at declaration: not opaque");
+    assert!(until(|| agent.kv().get(&key).is_some(), Duration::from_millis(2_500)).await,
+        "the provider expired and the requirement went opaque");
+    agent.shutdown().await;
+}
+
+/// An emergent group's `requires` opacity follows its provider's expiry the same way. Seen failing first: the
+/// member stayed non-opaque after its only provider expired.
+#[tokio::test]
+async fn a_groups_requirement_opacity_follows_its_providers_expiry() {
+    use crate::capability::CapabilityGroupDef;
+    let agent = node().await;
+    let life = Duration::from_secs(30);
+    let _worker = agent.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    seed(&agent, &peer(7005), 400);
+    let def = CapabilityGroupDef {
+        filter: CapFilter::new("svc", "worker"), topology_policy: None,
+        provides: vec![], requires: vec![CapFilter::new("compute", "queue")],
+    };
+    let _g = agent.capabilities().define_capability_group("pool", def, life);
+    let member = crate::signal::grp_member_key("pool", agent.node_id());
+    assert!(until(|| agent.kv().get(&member).is_some(), Duration::from_secs(10)).await, "joined");
+    let key = format!("sys/load/{}/group-req/pool/0", agent.node_id());
+    assert!(agent.kv().get(&key).is_none(), "met when the member joined: not opaque");
+    assert!(until(|| agent.kv().get(&key).is_some(), Duration::from_millis(3_500)).await,
+        "the provider expired and the member went opaque");
+    agent.shutdown().await;
+}

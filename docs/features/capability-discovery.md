@@ -62,9 +62,10 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   `watch_demand` re-read on a key change and when the next entry they read changes freshness, so a provider that goes
   quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. One timer per
   watch, through the sim seam, at least 10 ms apart (`watch_expiry_tests`, in
-  [`src/agent/watch_expiry_tests.rs`](../../src/agent/watch_expiry_tests.rs)). Not changed: a requirement's opacity
-  (`declare_requirement`'s watcher) and an emergent group's `requires` opacity still re-read only on a key change, so
-  the last provider's expiry is noticed at the next write.
+  [`src/agent/watch_expiry_tests.rs`](../../src/agent/watch_expiry_tests.rs)). A requirement's opacity
+  (`declare_requirement`'s watcher) and an emergent group's `requires` opacity wake the same way, so a need whose last
+  provider goes quiet turns opaque once its window passes
+  (`a_requirements_opacity_follows_its_last_providers_expiry`, `a_groups_requirement_opacity_follows_its_providers_expiry`).
 - **Ranking** (ER14): a filter's ranking orders the matches totally — numbers by value, an `Integer` beside a
   `Float` included, in the requested direction; values of other types after them in a fixed order (versions, text,
   booleans); a `NaN` after every comparable value; a missing attribute last; ties in scan order. A constraint never
