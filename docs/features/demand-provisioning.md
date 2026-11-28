@@ -74,6 +74,11 @@ same way.
   filter. Before, a name-only filter stood in for every requirement, so the first line of the name was installed
   whatever edition was asked for (`the_demand_pass_installs_the_edition_that_was_asked_for`). One build per name still
   holds: while one edition is live here, a requirement for another edition of the name waits `capability_already_held`.
+- **An install task that panics releases what it held** (ER4-F2): its reservation leaves the map and its name is
+  freed, `prov.install` records `panicked`, and `mycelium_artifact_installs_failed_total{stage="panic"}` ticks
+  (`an_install_task_that_panics_releases_its_reservation_and_name`). A panic inside `spawn_blocking` was already an
+  install error (`host`). The provisioner reads its lock through a poison, so a panic in an install's completion hold
+  does not wedge later rounds.
 - **An install is bounded** (ER4-F1). Each install — pull, verify, placement, activation — runs against a deadline,
   **an hour by default**, set by `[hosts].install_deadline_secs` ([unit-file § hosts](../reference/unit-file.md#hosts))
   or [`Provisioner::set_install_deadline`](../../mycelium-wasm-host/src/provisioner.rs). An install still running at

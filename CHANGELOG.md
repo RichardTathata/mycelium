@@ -158,6 +158,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **A capability named `x.shadow` no longer blocks `x`'s shadow, and an install task that panics releases its name**
+  (engineering-review follow-up ER4-F2). A catalogue line whose name ends `.shadow` is refused at load and by
+  `provision_round` (`reserved_name`; `prov.demand_response` rev 3, `prov.presence_floor` rev 5), so it never holds the
+  name a proposal is shadowed under. An install task that panics outside `spawn_blocking` released nothing and held
+  its name until restart; it now releases its reservation and records `prov.install` `panicked`
+  (`installs_failed_total{stage="panic"}`). See `docs/guide/deprecations.md` §TBD-ER4-F2.
 - **An install is bounded: one still running at its deadline fails and frees its capability name** (engineering-review
   follow-up ER4-F1). Nothing bounded an install, and the HTTP object-store source's client had no timeout, so since
   ER4 a pull from a server that accepted the connection and never answered held `{ns}/{name}` on the node until

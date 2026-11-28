@@ -102,6 +102,7 @@ the notice.
 | 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 | 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
 | TBD-ER4-F1 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§TBD-ER4-F1](#tbd-er4-f1-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
+| TBD-ER4-F2 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 2 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§TBD-ER4-F2](#tbd-er4-f2-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6589,3 +6590,33 @@ more than 30 s mid-body needs `with_read_timeout`. A `HostsDecl` built as a stru
   `src/capability_config.rs` (`HostsDecl::install_deadline_secs`). Tests:
   `an_install_past_its_deadline_fails_and_frees_its_name`, `a_blob_pull_past_its_deadline_leaves_no_temporary_file`
   (`provisioner.rs`), `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs`).
+
+
+## TBD-ER4-F2. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (unreleased, engineering-review follow-up ER4-F2)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A catalogue line providing `x.shadow` was installed like any other, under the name the shadow lane serves a
+proposal of `x` under (`shadow_name`); since ER4 (§135) the two held one name and blocked each other. An install task
+that panicked outside `spawn_blocking` left its entry `Installing`, holding its resources, its install right and —
+since ER4 — its name until restart.
+
+**Now.**
+- `InstallableCatalog::from_kv` refuses a line whose capability name ends `.shadow`, counted
+  (`mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and logged at debug; `provision_round`
+  refuses one in a catalogue built in code, and a `[[presence]]` floor on such a name, as `reserved_name`
+  (`prov.demand_response` rev 3, `prov.presence_floor` rev 5). New: `catalog::SHADOW_SUFFIX`,
+  `catalog::names_the_shadow_lane`.
+- An install task releases its reservation however it ends: one that ends without finishing (a panic) records
+  `prov.install` `panicked` and ticks `mycelium_artifact_installs_failed_total{stage="panic"}`; its name is free for a
+  later round. The provisioner reads its lock through a poison.
+
+**What did not change.** No wire, key, value or unit-file format. A proposal's shadow name is still `{name}.shadow`.
+The publish routes still accept a `.shadow` line; it is refused where it would be installed.
+
+***Check:*** a capability you publish whose name ends `.shadow` is no longer installed anywhere: rename it. A trace
+consumer pinned to the earlier revisions of the two rules updates.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`from_kv`, `names_the_shadow_lane`),
+  `mycelium-wasm-host/src/provisioner.rs` (`provision_round`, `InstallTaskGuard`, `Provisioner::hosted`). Tests:
+  `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`,
+  `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs`).

@@ -97,6 +97,37 @@ fn release_reservation(hosted: &Mutex<Hosted>, artifact: &ArtifactId, token: u64
     removed.is_some()
 }
 
+/// Releases an install's reservation however its task ends (ER4-F2). On every ordinary path the task has already
+/// made the entry `Live`, handed it back, or released it, and this finds nothing of its own; on a panic outside
+/// `spawn_blocking` (where tokio catches it and drops the task's future) the entry would otherwise stay `Installing`
+/// and hold its name until restart. Dropping it stops the loading tier, releases the reservation (token-ours only),
+/// and — when the task did not reach its end — counts and records the failure as `panicked`.
+struct InstallTaskGuard {
+    hosted:   Arc<Mutex<Hosted>>,
+    artifact: ArtifactId,
+    token:    u64,
+    loading:  Loading,
+    trace:    Option<Arc<Trace>>,
+    trigger:  String,
+    target:   String,
+    finished: bool,
+}
+
+impl Drop for InstallTaskGuard {
+    fn drop(&mut self) {
+        stop_loading(&self.loading); // row 22 alone, before row 21
+        let released = release_reservation(&self.hosted, &self.artifact, self.token);
+        if !self.finished {
+            metrics::counter!("mycelium_artifact_installs_failed_total", "stage" => "panic").increment(1);
+            tracing::warn!(target = %self.target, token = self.token, released,
+                "provisioning failed: the install task ended without finishing (a panic) — its reservation and name are released");
+            if let Some(t) = &self.trace {
+                t.record("prov.install", self.trigger.clone(), OutcomeKind::Refusal, "panicked", self.target.clone(), Vec::new(), None);
+            }
+        }
+    }
+}
+
 /// An in-flight install's `{ns}/loading` tier (lock-order row 22): the last step advertised, its registration,
 /// and whether the tier has been stopped. Once stopped — by a shutdown or a withdraw of the install, or by its
 /// resolving — nothing is advertised again, so a pull that runs on after a stop says nothing.
@@ -477,7 +508,7 @@ impl Provisioner {
     /// republished). No rights attached = admitted, as before.
     fn admit_install(&self) -> bool {
         let Some(rights) = self.install_rights.as_ref() else { return true };
-        let consumed = self.hosted.lock().unwrap().map.len() as u64;
+        let consumed = self.hosted().map.len() as u64;
         let requested = consumed.saturating_add(1);
         let admitted = match rights.ledger.try_lock() {
             Ok(ledger) => ledger.may_admit(&rights.holder, &rights.resource, requested).is_ok(),
@@ -582,7 +613,7 @@ impl Provisioner {
 
     /// Requirements reserved by in-flight installs (the `Installing` states).
     fn reserved_requirements(&self) -> ResourceRequirements {
-        let map = &self.hosted.lock().unwrap().map;
+        let map = &self.hosted().map;
         let mut sum = ResourceRequirements::default();
         for state in map.values() {
             if let HostedState::Installing { reserved, .. } = state {
@@ -612,9 +643,7 @@ impl Provisioner {
 
     /// Number of capabilities live in the shadow lane (D20).
     pub fn shadow_count(&self) -> usize {
-        self.hosted
-            .lock()
-            .unwrap()
+        self.hosted()
             .map
             .values()
             .filter(|s| matches!(s, HostedState::Live(LiveHosted { shadow: true, .. })))
@@ -623,9 +652,7 @@ impl Provisioner {
 
     /// The artifacts live in the shadow lane (D20).
     fn shadow_artifacts(&self) -> Vec<ArtifactId> {
-        self.hosted
-            .lock()
-            .unwrap()
+        self.hosted()
             .map
             .iter()
             .filter(|(_, s)| matches!(s, HostedState::Live(LiveHosted { shadow: true, .. })))
@@ -802,9 +829,15 @@ impl Provisioner {
         self.shed_regs.clear();
     }
 
+    /// Row 21, taken once (ER4-F2): a panic in an install task's hold must not wedge every later round, so a
+    /// poisoned lock is read through — each hold leaves the map consistent before anything in it can panic.
+    fn hosted(&self) -> std::sync::MutexGuard<'_, Hosted> {
+        self.hosted.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Has [`shutdown`](Self::shutdown) run?
     fn is_closed(&self) -> bool {
-        self.hosted.lock().unwrap().closed
+        self.hosted().closed
     }
 
     /// Stop hosting `artifact`: tombstone its `cap/` advertisement and let the runtime tear down
@@ -813,7 +846,7 @@ impl Provisioner {
     /// finished result down on completion. Cooperative self-removal — the symmetric counterpart
     /// to [`try_start_install_as`](Self::try_start_install_as).
     pub(crate) fn withdraw(&mut self, artifact: &ArtifactId) -> bool {
-        let removed = self.hosted.lock().unwrap().map.remove(artifact);
+        let removed = self.hosted().map.remove(artifact);
         match removed {
             Some(HostedState::Live(live)) => {
                 live.installed.uninstall(); // dropping live._cap tombstones the cap/ entry
@@ -830,9 +863,7 @@ impl Provisioner {
     /// Number of capabilities this node is hosting **live** via provisioning. In-flight installs
     /// are not counted — see [`installing_count`](Self::installing_count).
     pub fn hosted_count(&self) -> usize {
-        self.hosted
-            .lock()
-            .unwrap()
+        self.hosted()
             .map
             .values()
             .filter(|s| matches!(s, HostedState::Live(_)))
@@ -841,9 +872,7 @@ impl Provisioner {
 
     /// Number of installs currently in flight (reserved, background task running).
     pub fn installing_count(&self) -> usize {
-        self.hosted
-            .lock()
-            .unwrap()
+        self.hosted()
             .map
             .values()
             .filter(|s| matches!(s, HostedState::Installing { .. }))
@@ -852,17 +881,17 @@ impl Provisioner {
 
     /// True if `artifact` is reserved or live on this node.
     fn is_hosted(&self, artifact: &ArtifactId) -> bool {
-        self.hosted.lock().unwrap().map.contains_key(artifact)
+        self.hosted().map.contains_key(artifact)
     }
 
     /// The artifact holding the capability name `(ns, name)` here, reserved or live (ER4, [`name_holder`]).
     fn name_held(&self, ns: &str, name: &str) -> Option<ArtifactId> {
-        name_holder(&self.hosted.lock().unwrap().map, ns, name)
+        name_holder(&self.hosted().map, ns, name)
     }
 
     /// What `artifact` is hosted as here — `{ns}/{name}` — if it is reserved or live (D4b, R17-01).
     fn hosted_as(&self, artifact: &ArtifactId) -> Option<String> {
-        let hosted = self.hosted.lock().unwrap();
+        let hosted = self.hosted();
         hosted.map.get(artifact).map(|state| {
             let (ns, name) = state.serves();
             format!("{ns}/{name}")
@@ -874,7 +903,7 @@ impl Provisioner {
     /// still counts; a shadow never matches (its name is the shadow name), and an `Installing` reservation
     /// is not a provider yet.
     fn hosted_artifact_for(&self, filter: &CapFilter) -> Option<ArtifactId> {
-        let hosted = self.hosted.lock().unwrap();
+        let hosted = self.hosted();
         hosted.map.iter().find_map(|(artifact, state)| match state {
             HostedState::Live(live) if filter.matches(&live.provides) => Some(*artifact),
             _ => None,
@@ -921,7 +950,7 @@ impl Provisioner {
         {
             // One hold (row 21): `closed`, the artifact, the name, then the insert — the lasting guard for every
             // caller (ER4: one capability name, one build; ER5: nothing reserved after a shutdown). No await here.
-            let mut hosted = self.hosted.lock().unwrap();
+            let mut hosted = self.hosted();
             if hosted.closed {
                 return StartOutcome::Closed;
             }
@@ -953,6 +982,10 @@ impl Provisioner {
             let artifact = entry.artifact;
             let provides = entry.provides.clone();
             let target = format!("{}/{}", provides.namespace, provides.name);
+            let mut guard = InstallTaskGuard {
+                hosted: Arc::clone(&hosted), artifact, token, loading: Arc::clone(&loading), trace: trace.clone(),
+                trigger: format!("round {round} · install token {token}"), target: target.clone(), finished: false,
+            };
             // `prov.install`'s record, after `hosted` is released (G7), from the outcome the task has.
             let record = |outcome: OutcomeKind, reason: &str, effect: Option<String>| {
                 if let Some(t) = &trace {
@@ -1004,6 +1037,7 @@ impl Provisioner {
                     "provisioning failed: the install did not resolve by its deadline — the name is released and a later round retries");
                 release_reservation(&hosted, &artifact, token);
                 record(OutcomeKind::Refusal, "deadline", None);
+                guard.finished = true;
                 return;
             };
 
@@ -1076,6 +1110,7 @@ impl Provisioner {
                     record(OutcomeKind::Refusal, e.stage(), None);
                 }
             }
+            guard.finished = true;
         });
         StartOutcome::Started
     }
@@ -1164,7 +1199,7 @@ impl Provisioner {
         // node's own observation; there is no fleet health protocol. Probes run under the
         // hosted lock — they must be cheap and non-blocking (see `Installed::probe`).
         let unhealthy: Vec<ArtifactId> = {
-            let map = &self.hosted.lock().unwrap().map;
+            let map = &self.hosted().map;
             map.iter()
                 .filter_map(|(artifact, state)| match state {
                     HostedState::Live(live) if !live.installed.probe() => Some(*artifact),
@@ -1223,6 +1258,15 @@ impl Provisioner {
         // sibling). The check here only says why and spends no draw; the reservation's hold is the guard.
         for entry in entries {
             let target = cap_target(&entry);
+            // ER4-F2: a name ending `.shadow` is the shadow lane's — a line providing `x.shadow` would hold the name a
+            // proposal of `x` is served under. `InstallableCatalog::from_kv` refuses it at load; a catalogue built in
+            // code is refused here, by name, before anything else is read.
+            if crate::catalog::names_the_shadow_lane(&entry.provides.name) {
+                if let Some(t) = self.round_trace() {
+                    t.record("prov.demand_response", OutcomeKind::Refusal, "reserved_name", target, Vec::new(), None);
+                }
+                continue;
+            }
             if let Some(hosted_as) = self.hosted_as(&entry.artifact) {
                 // D4b (R17-01): an artifact hosted as *another* capability is named, not reported `already_hosted`.
                 let own = [target.clone(), format!("{}/{}", entry.provides.namespace, shadow_name(&entry.provides.name))];
@@ -1338,8 +1382,16 @@ impl Provisioner {
         for policy in &policies {
             // Live provider count is freshness-aware: a crashed provider's cap/ entry ages out,
             // so `providers` reflects only currently-live providers (this is the self-heal trigger).
-            let live = self.agent.capabilities().demand(&policy.filter).providers.len();
             let target = format!("{}/{}", policy.filter.namespace, policy.filter.name);
+            // ER4-F2: a floor on a `.shadow` name could only be met by a line the catalogue refuses (a filter matches
+            // the name exactly), so it is refused by name and installs nothing.
+            if crate::catalog::names_the_shadow_lane(&policy.filter.name) {
+                if let Some(t) = self.round_trace() {
+                    t.record("prov.presence_floor", OutcomeKind::Refusal, "reserved_name", target, Vec::new(), None);
+                }
+                continue;
+            }
+            let live = self.agent.capabilities().demand(&policy.filter).providers.len();
             let inputs = || vec![
                 InputSnapshot::new("capabilities().demand(filter).providers — `cap/` as gossiped",
                     format!("live={live} min={}", policy.min_providers), Provenance::Gossiped),
@@ -2032,7 +2084,7 @@ mod tests {
             prov.supervise(CapFilter::new("text", "echo"), 1);
             if case == "untrusted, naming a hosted artifact" {
                 // This node already holds `bad`, as something else (a reservation stands in for it).
-                prov.hosted.lock().unwrap().map.insert(bad, HostedState::Installing { token: 0, reserved: Default::default(), loading: new_loading(), serves: (Arc::from("text"), Arc::from("other")) });
+                prov.hosted().map.insert(bad, HostedState::Installing { token: 0, reserved: Default::default(), loading: new_loading(), serves: (Arc::from("text"), Arc::from("other")) });
             }
             let sink = Arc::new(mycelium::decision::DecisionSink::default());
             prov.with_decision_trace(Arc::clone(&sink));
@@ -4041,6 +4093,91 @@ mod tests {
         assert_eq!(install().as_deref(), Some("superseded"), "the late blob install is not made live");
         assert!(!advertised, "the late blob install is advertised");
         assert_eq!(placed.as_deref(), Some(&payload[..]), "the late blob install kept its placed file");
+    }
+
+    /// ER4-F2: **a catalogue line named `x.shadow` is refused by name**, and never holds the name a proposal of `x` is
+    /// shadowed under. Seen failing first: the `x.shadow` line installed (round 1 started it), and the proposal of `x`
+    /// then deferred `capability_already_held` behind it.
+    #[tokio::test]
+    async fn a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name() {
+        let agent = live_agent().await;
+        let mut source = InMemorySource::new();
+        let squatter = source.insert(b"a line named for the shadow lane".to_vec());
+        let proposal = source.insert(b"a proposal of weights".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm", "weights.shadow", squatter));
+        catalog.add(blob_line("llm", "weights", proposal).as_proposed());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut prov = gated_blob_prov(&agent, catalog, source, &gate);
+        prov.supervise(CapFilter::new("llm", "weights.shadow"), 1);
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        let _shadowed = declare_and_await_demand(&agent, "llm", "weights.shadow").await;
+        let _wanted = declare_and_await_demand(&agent, "llm", "weights").await;
+        assert_eq!(prov.provision_round(), 1, "only the proposal starts");
+        assert!(prov.is_hosted(&proposal) && !prov.is_hosted(&squatter), "the line named for the shadow lane installed");
+        let refused: Vec<(String, String)> = sink.snapshot().into_iter()
+            .filter(|r| r.reason == "reserved_name").map(|r| (r.rule, r.target.unwrap_or_default())).collect();
+        assert_eq!(refused, vec![("prov.demand_response".to_string(), "llm/weights.shadow".to_string()),
+            ("prov.presence_floor".to_string(), "llm/weights.shadow".to_string())], "refused by name, on both passes");
+
+        // And at load: a gossiped line named for the shadow lane does not enter the catalogue.
+        assert!(crate::catalog::publish_installable(&agent.kv(), &blob_line("llm", "weights.shadow", squatter)));
+        assert!(crate::catalog::publish_installable(&agent.kv(), &blob_line("llm", "weights", proposal)));
+        let loaded = InstallableCatalog::from_kv(&agent.kv());
+        let names: Vec<String> = loaded.entries().iter().map(|e| e.provides.name.to_string()).collect();
+        assert_eq!(names, vec!["weights".to_string()], "the load kept a line named for the shadow lane");
+        agent.shutdown().await;
+    }
+
+    /// An install whose runtime panics in its async body — outside any `spawn_blocking`, where a panic is caught and
+    /// answered as `InstallError::Host`.
+    struct PanickingRuntime;
+    #[async_trait::async_trait]
+    impl ArtifactRuntime for PanickingRuntime {
+        fn kind(&self) -> ArtifactKind {
+            ArtifactKind::Blob
+        }
+        async fn install(
+            &self,
+            _entry: InstallableEntry,
+            _source: Arc<dyn ArtifactSource + Send + Sync>,
+            _ctx: RuntimeCtx,
+            _progress: ProgressFn,
+        ) -> Result<Box<dyn Installed>, crate::runtime::InstallError> {
+            tokio::task::yield_now().await;
+            panic!("a runtime bug in the install's async body");
+        }
+    }
+
+    /// ER4-F2: **an install task that panics releases its reservation and its name**, and says so. Seen failing first:
+    /// the entry stayed `Installing` (`builds == 1` after 5 s), so the name was held until restart and no round could
+    /// start a build of it.
+    #[tokio::test]
+    async fn an_install_task_that_panics_releases_its_reservation_and_name() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let a = source.insert(b"weights, build a".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm", "weights", a));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(PanickingRuntime));
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        for _ in 0..200 {
+            if builds(&prov) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(builds(&prov), 0, "the panicked install still holds its reservation");
+        let reasons: Vec<String> = sink.snapshot().into_iter().filter(|r| r.rule == "prov.install").map(|r| r.reason).collect();
+        assert_eq!(reasons, vec!["panicked".to_string()], "its record names the panic");
+        assert_eq!(prov.provision_round(), 1, "the name is free: a round starts it again");
+        agent.shutdown().await;
     }
 
     /// ER4-F1: **an install that does not resolve by its deadline fails and frees its name.** The install waits on a
