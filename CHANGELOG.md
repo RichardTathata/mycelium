@@ -89,6 +89,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **A blob's path-only activation hook and a component's source read run off the async workers** (ER25, R21 and
+  R12-06). `BlobRuntime::with_activation`'s hook ran inline on a runtime worker, where the entry hook already used the
+  blocking pool; `WasmComponentRuntime`'s `source.fetch` and content check ran inline too. A hook loading a model, or
+  a source reading a file or a blocking HTTP fetch, stalled the worker (and, on a current-thread runtime, the node).
+  Both now run on `spawn_blocking`.
+
 - **The WASM host's artifact publish route answers with the write's receipt** (ER12, R15-01). `POST
   /gateway/artifacts/publish` read `kv.set`'s `false` as *not written* and answered `503`, but that `false` also means
   *applied here, the gossip hand-off refused*, so a line the catalogue held was reported unwritten. It now writes through

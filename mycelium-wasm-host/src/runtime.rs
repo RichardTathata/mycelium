@@ -631,11 +631,19 @@ impl ArtifactRuntime for WasmComponentRuntime {
         // Components are small (well under the mesh frame cap): pull + verify + instantiate in
         // one step. Chunked/ranged pulls with incremental progress are the blob runtime's job.
         // The compiled component is kept so a trapped instance can be replaced without recompiling
-        // (see `Reinstantiate`).
-        let bytes = source
-            .fetch(&entry.artifact)
-            .ok_or_else(|| WasmHostError::Fetch(format!("no source holds artifact {}", entry.artifact)))?;
-        crate::artifact::verify_artifact(&bytes, &entry.artifact).map_err(|e| WasmHostError::Verify(e.to_string()))?;
+        // (see `Reinstantiate`). ER25 (R12-06): the source's read is synchronous (a file, a cache, a
+        // blocking HTTP fetch) and the hash is a pass over every byte, so both run on the blocking
+        // pool, never on a runtime worker.
+        let artifact = entry.artifact;
+        let bytes = tokio::task::spawn_blocking(move || {
+            let bytes = source
+                .fetch(&artifact)
+                .ok_or_else(|| WasmHostError::Fetch(format!("no source holds artifact {artifact}")))?;
+            crate::artifact::verify_artifact(&bytes, &artifact).map_err(|e| WasmHostError::Verify(e.to_string()))?;
+            Ok::<_, WasmHostError>(bytes)
+        })
+        .await
+        .map_err(|e| InstallError::Host(format!("read thread: {e}")))??;
         let budget = match &self.policy {
             Some(p) => p.budget_for(&entry.signer),
             None => self.host.fuel_per_call(),
@@ -1015,8 +1023,14 @@ impl ArtifactRuntime for BlobRuntime {
                 .map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
         }
 
+        // ER25 (R21): the path-only hook runs on the blocking pool, as the entry hook below does — it
+        // hands a file to a local runtime (a model load), which may take as long as it takes.
         if let Some(activate) = &self.activate {
-            activate(&dest).map_err(InstallError::Activation)?;
+            let (activate, dest) = (Arc::clone(activate), dest.clone());
+            tokio::task::spawn_blocking(move || activate(&dest))
+                .await
+                .map_err(|e| InstallError::Host(format!("activation task: {e}")))?
+                .map_err(InstallError::Activation)?;
         }
         let health = match &self.entry_activate {
             Some(activate) => {
@@ -1239,6 +1253,64 @@ mod tests {
         }
         assert!(gone, "the last retirement removes the tool");
         agent.shutdown().await;
+    }
+
+    /// A blocking call that needs the executor to make progress: it spawns a task on `handle` and waits
+    /// (up to five seconds) for that task to signal it. On a current-thread runtime the task can run only
+    /// if the call is **off** the executor; inline, the executor is blocked under it and the wait times out.
+    fn needs_the_executor(handle: &tokio::runtime::Handle) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        handle.spawn(async move {
+            tx.send(()).ok();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+    }
+
+    /// ER25 (R21): **the path-only activation hook runs off the executor**, as the entry hook does.
+    /// Seen failing first: inline, the hook blocked the only worker for its five seconds and the
+    /// install failed with "the executor was blocked under the hook".
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_path_only_activation_hook_runs_off_the_executor() {
+        let lib_dir = scratch_dir("lib-hook");
+        let place_dir = scratch_dir("place-hook");
+        let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+        let id = lib.store(b"weights the hook loads").unwrap();
+        let entry = InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob);
+        let handle = tokio::runtime::Handle::current();
+        let runtime = BlobRuntime::new(&place_dir).with_activation(move |_| {
+            if needs_the_executor(&handle) { Ok(()) } else { Err("the executor was blocked under the hook".into()) }
+        });
+        let installed = runtime.install(entry, lib as Arc<_>, idle_ctx(), Arc::new(|_, _| {})).await;
+        assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
+        std::fs::remove_dir_all(&lib_dir).ok();
+        std::fs::remove_dir_all(&place_dir).ok();
+    }
+
+    /// A component source whose read needs the executor (`needs_the_executor`) — a source that blocks.
+    struct BlockingSource {
+        inner:  crate::InMemorySource,
+        handle: tokio::runtime::Handle,
+    }
+
+    impl ArtifactSource for BlockingSource {
+        fn fetch(&self, id: &crate::artifact::ArtifactId) -> Option<Bytes> {
+            needs_the_executor(&self.handle).then(|| self.inner.fetch(id)).flatten()
+        }
+    }
+
+    /// ER25 (R12-06): **a component source's read and verify run off the executor.** Seen failing first:
+    /// inline, the read blocked the only worker, timed out and the install failed `no source holds artifact`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_component_sources_read_runs_off_the_executor() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let runtime = WasmComponentRuntime::new(Arc::clone(&host));
+        let mut inner = crate::InMemorySource::new();
+        let id = inner.insert(ECHO_COMPONENT.to_vec());
+        let source = Arc::new(BlockingSource { inner, handle: tokio::runtime::Handle::current() });
+        let entry = InstallableEntry::new(Capability::new("text", "echo"), id);
+        let installed = runtime.install(entry, source as Arc<_>, idle_ctx(), Arc::new(|_, _| {})).await;
+        assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
     }
 
     #[tokio::test]
