@@ -80,11 +80,13 @@ substrate wants (`docs/plans/mycelium-reason.md`):
   rebuild a different value from the run's. `list()` yields newest first within each
   (thread, namespace), threads and namespaces in descending key order, and `before` is a
   cursor in that order: pass the config of the last tuple a page yielded, and the next
-  page starts after it. A `before` that names no thread compares checkpoint ids only, as
-  before. (Before this release the cursor always compared ids, so listing a thread across
+  page starts after it. That holds for a `before` naming the thread and namespace of
+  a group the listing covers (every config this saver hands out names both). Any other
+  `before` — one naming no namespace, another thread, or another namespace than the one
+  listed — compares checkpoint ids only, as before and as `InMemorySaver` does. (Before this release the cursor always compared ids, so listing a thread across
   namespaces skipped, after a page ending in one namespace, every newer checkpoint of the
-  next. LangGraph's `InMemorySaver` compares ids too; its `get_state_history` passes a
-  namespace, where the two agree.)
+  next. LangGraph's `InMemorySaver` compares ids only, so the two differ only when a
+  cursor from one group pages a listing across several.)
 - **Payloads → the content-addressed blob tier** (`PUT/GET /gateway/reason/blob`):
   the checkpoint skeleton is one blob and **each channel value is its own blob**.
   A blob's id is its SHA-256, so an unchanged channel value across super-steps

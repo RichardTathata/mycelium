@@ -357,3 +357,76 @@ def test_a_read_needs_no_consensus_write_scope():
 
     repo = MyceliumSessionRepository(NoConsensusWrite(), writer="reader")
     assert repo.read_agent("s1", "planner") is None
+
+
+# ── review round 1 (ER28) ─────────────────────────────────────────────────────
+
+
+def test_a_late_retry_does_not_bury_another_writers_newer_version():
+    """The reviewer's case: A's claim of version 1 was decided and its row did not land; B served version 1 from
+    A's pending copy and wrote version 2. A's retry of version 1 is recognised by its token — and, written, would
+    put version 1 over B's version 2. A recognised retry is refused when the record has moved past it."""
+    from strands.types.session import Session, SessionType
+
+    a, b = fleet()
+    ra = MyceliumSessionRepository(a, writer="node-a")
+    ra.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    rec = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    ra.create_agent("s1", rec)
+    rec.state = {"v": 1}
+    a.fail_once.add(AGENT)
+    with pytest.raises(SessionException):
+        ra.update_agent("s1", rec)          # A holds the claim of v1; its row did not land
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="node-b")
+    got = rb.read_agent("s1", "planner")    # B serves v1 from A's pending copy
+    assert got.state == {"v": 1}
+    got.state = {"v": 2, "by": "b"}
+    rb.update_agent("s1", got)              # B writes v2
+    assert json.loads(b.rows[AGENT])["mycelium_version"] == 2
+    arrive(b, a)                            # B's row reaches A
+    with pytest.raises(StaleWriter):
+        ra.update_agent("s1", rec)          # A's late retry of v1: refused, and fenced
+    fresh = MyceliumSessionRepository(a, writer="reader")
+    assert fresh.read_agent("s1", "planner").state == {"v": 2, "by": "b"}
+
+
+def test_a_late_retry_writes_nothing_when_only_the_next_claim_has_arrived():
+    """The same, with B's version 2 claim on A but not its row: the claim alone says the record moved on."""
+    from strands.types.session import Session, SessionType
+
+    a, b = fleet()
+    ra = MyceliumSessionRepository(a, writer="node-a")
+    ra.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    rec = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    ra.create_agent("s1", rec)
+    rec.state = {"v": 1}
+    a.fail_once.add(AGENT)
+    with pytest.raises(SessionException):
+        ra.update_agent("s1", rec)
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="node-b")
+    got = rb.read_agent("s1", "planner")
+    got.state = {"v": 2}
+    rb.update_agent("s1", got)
+    arrive(b, a, keep=lambda k: "/claim/" in k)  # the v2 claim, not B's row (nor its pending copy, removed)
+    # update_agent reads first, and a claim with neither row nor pending copy here is incomplete: either answer
+    # refuses, and neither writes (a pin: it held before review round 1 too).
+    with pytest.raises((StaleWriter, IncompleteSession)):
+        ra.update_agent("s1", rec)
+    assert json.loads(a.rows[AGENT])["mycelium_version"] == 0  # A wrote nothing over it
+
+
+def test_a_read_whose_view_has_claims_but_not_the_session_claim_is_incomplete():
+    """A read that looks the generation up and finds none, while claims under some generation have arrived, has a
+    view missing the session's claim: the rows here may be older than what those claims name. It says so
+    (IncompleteSession, retriable) instead of answering short."""
+    a, b = fleet()
+    agent(a, ["r1"], writer="node-a")("one")
+    agent(a, ["r2"], writer="node-a")("two")
+    arrive(a, b, keep=lambda k: not k.endswith("/claim/session"))
+    repo = MyceliumSessionRepository(b, writer="reader")
+    with pytest.raises(IncompleteSession):
+        repo.read_agent("s1", "planner")
+    with pytest.raises(IncompleteSession):
+        repo.list_messages("s1", "planner")

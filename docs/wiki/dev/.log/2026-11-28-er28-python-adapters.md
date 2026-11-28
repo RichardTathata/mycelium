@@ -12,15 +12,23 @@ failing first.
   itself in `tests/test_write_order_and_cursor.py`.
 - **The list cursor.** The scan sorts the encoded keys `ckpt/{thread}/{ns}/{id}` descending; `before` compared the
   id alone, so a page ending in one namespace (or thread) skipped every newer checkpoint of the next. A `before`
-  naming its thread is now compared as the encoded key it names. `InMemorySaver` has the id-only comparison too; the
-  two agree where a namespace is given, which is what `get_state_history` passes. A `before` with no thread keeps
-  the id comparison.
+  naming its thread and namespace, where that (thread, namespace) is a group the listing covers, is now compared as
+  the encoded key it names. Any other `before` — no namespace, another thread, or another namespace than the one
+  listed — is compared by id, as `InMemorySaver` does. (As first written the key rule applied to any `before`
+  naming a thread; review round 1 found it emptied a subgraph listing given `before={thread_id, checkpoint_id}`
+  and misread a cursor from another thread.)
 - **Strands.** A versioned write drew a fresh token per attempt, so a retry after a decided claim (a lost answer, a
   failed row write) found the claim holding another value and fenced its own writer; it now keeps the token per
   `(record, version)` until the write lands, as messages already did. A read (`read_agent`, `read_multi_agent`,
   `read_message`, `list_messages`) established the session's generation by consensus, a permanent claim that then
   refused `create_session` of that id for good; `_generation(..., establish=False)` on every read path looks it up
-  and claims nothing. A view with no generation reads its rows as with claims off; writes still establish and are
-  fenced from behind.
+  and claims nothing. A view with no generation and no claim of the session reads its rows as with claims off; a
+  view holding claims but not the session's claim raises `IncompleteSession` (review round 1: else a short read).
+  Writes still establish and are fenced from behind.
+- **Review round 1: a late retry.** Reusing the token per (record, version) let a late retry bury another writer's
+  newer version: A's claim of v1 decided, its row lost; B serves v1 from A's pending copy and writes v2; A's retry
+  is recognised by its token and wrote v1 over v2. A recognised retry now reads the row and the next version's claim
+  first and is refused (`StaleWriter`, fenced) when the record has moved past it. A row *at* the retried version is
+  the retry's own (no reader writes, and the claim names its token).
 
 Pages: `dev/companions/companions.md`; the adapters' READMEs.

@@ -28,9 +28,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cursor). `langgraph-checkpoint-mycelium` returned `pending_writes` sorted by `(task_id, idx)` and never read the
   `task_path` it stored; it now uses LangGraph's `writes_sort_key(task_path, task_id, idx)`, the order its
   `InMemorySaver` returns and a super-step applies. Its `list` cursor compared only the checkpoint id while the scan
-  sorts full keys, so paging a thread across namespaces skipped rows; a `before` that names its thread is compared
-  as its key. `strands-session-mycelium` drew a fresh token for every versioned write, so a retry after a decided
-  claim fenced its own writer; the token is now kept until the write lands. A read of an id no session had used
+  sorts full keys, so paging a thread across namespaces skipped rows; a `before` naming the thread and namespace of
+  a listed group is compared as its key, any other by id as before. `strands-session-mycelium` drew a fresh token for every versioned write, so a retry after a decided
+  claim fenced its own writer; the token is now kept until the write lands, and a retry the record has moved past
+  (a later version written, or the next version claimed) is refused rather than written over it. A read of an id no session had used
   established its generation by consensus, a permanent claim that refused a later `create_session`; reads now
   only look the generation up. Upgrade note: `deprecations.md` §TBD-ER28.
 - **Every TypeScript request has a deadline, and a stream honours a signal aborted before it starts** (engineering

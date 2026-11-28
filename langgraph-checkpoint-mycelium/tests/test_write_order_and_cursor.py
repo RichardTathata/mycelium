@@ -145,3 +145,31 @@ def test_a_cursor_naming_only_a_checkpoint_id_still_compares_ids():
     cut = rows[2][2]
     after = [r[:3] for r in saver._list_rows(config, None, {"configurable": {"checkpoint_id": cut}}, None)]
     assert after == [r for r in rows if r[2] < cut]
+
+
+# ── review round 1 (ER28): a cursor from outside the listed group compares ids, as the reference saver ──────
+
+
+def test_a_before_naming_no_namespace_compares_ids_in_a_subgraph_listing():
+    """LangGraph's `get_state_history(subgraph_config, before={thread_id, checkpoint_id})`: the reference compares
+    ids. Read as the key `ckpt/t-x/__root__/…`, the cursor sorted below every `sub` key and the listing came back
+    empty."""
+    saver = FakeSaver(newer_later_store())
+    config = {"configurable": {"thread_id": "t-x", "checkpoint_ns": "sub"}}
+    before = {"configurable": {"thread_id": "t-x", "checkpoint_id": cid(42)}}
+    assert [r[2] for r in saver._list_rows(config, None, before, None)] == [cid(41), cid(40)]
+
+
+def test_a_before_from_another_thread_compares_ids():
+    saver = FakeSaver(newer_later_store())
+    config = {"configurable": {"thread_id": "t-x", "checkpoint_ns": ""}}
+    before = {"configurable": {"thread_id": "t-w", "checkpoint_ns": "", "checkpoint_id": cid(52)}}
+    assert [r[2] for r in saver._list_rows(config, None, before, None)] == [cid(51), cid(50)]
+
+
+def test_a_before_from_another_namespace_than_the_listed_one_compares_ids():
+    saver = FakeSaver(newer_later_store())
+    config = {"configurable": {"thread_id": "t-x", "checkpoint_ns": ""}}
+    before = {"configurable": {"thread_id": "t-x", "checkpoint_ns": "sub", "checkpoint_id": cid(52)}}
+    assert [r[2] for r in saver._list_rows(config, None, before, None)] == [cid(51), cid(50)]
+

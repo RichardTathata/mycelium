@@ -742,14 +742,19 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         config_ns = config["configurable"].get("checkpoint_ns") if config else None
         config_id = get_checkpoint_id(config) if config else None
         before_id = get_checkpoint_id(before) if before else None
-        # The cursor is a position in the scan's order, which is the full key's (ER28, R21 checkpoint cursor): a
-        # `before` that names its thread — every config this saver hands out names thread, namespace and id — is
-        # compared as the key it names. Comparing the id alone skipped, across namespaces or threads, every row of
-        # the next group newer than the cursor. A `before` with no thread keeps the id comparison.
+        # The cursor is a position in the scan's order, which is the full key's (ER28, R21 checkpoint cursor), when
+        # it is a position *in the listing*: a `before` naming its thread and namespace — as every config this
+        # saver hands out does — where that (thread, namespace) is one the listing covers. It is then compared as
+        # the key it names; comparing the id alone skipped, across namespaces or threads, every row of the next
+        # group newer than the cursor. Any other `before` — no namespace, or another thread or namespace than the
+        # one listed — is compared by id, as LangGraph's reference saver does (review round 1).
         before_key = None
-        if before_id and "thread_id" in before.get("configurable", {}):
-            bc = before["configurable"]
-            before_key = MyceliumCheckpointSaver._ckpt_key(bc["thread_id"], bc.get("checkpoint_ns", ""), before_id)
+        bc = before.get("configurable", {}) if before else {}
+        if before_id and "thread_id" in bc and "checkpoint_ns" in bc:
+            same_thread = config is None or bc["thread_id"] == config["configurable"]["thread_id"]
+            same_ns = config_ns is None or bc["checkpoint_ns"] == config_ns
+            if same_thread and same_ns:
+                before_key = MyceliumCheckpointSaver._ckpt_key(bc["thread_id"], bc["checkpoint_ns"], before_id)
         if config:
             prefix = f"{CKPT_PREFIX}/{_seg(config['configurable']['thread_id'])}/"
         else:

@@ -6256,14 +6256,17 @@ dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it sho
 **LangGraph.** A tuple's `pending_writes` are sorted by `writes_sort_key(task_path, task_id, idx)`, LangGraph's own
 order (`langgraph.checkpoint.base`), which its `InMemorySaver` returns and a super-step applies; before, by
 `(task_id, idx)`. Where two tasks' ids and paths order differently the order changes, to the one the run applied.
-`list(config, before=…)`: a `before` that names its thread is compared as the key `ckpt/{thread}/{ns}/{id}` the
-scan sorts by, so the next page starts after it in that order; before, only the ids were compared, and listing a
-thread across namespaces (or every thread) left out every row of a later group newer than the cursor. A `before`
-naming only a checkpoint id is compared as before. Listing within one namespace is unchanged.
+`list(config, before=…)`: a `before` that names its thread and namespace, where that (thread, namespace) is one the
+listing covers, is compared as the key `ckpt/{thread}/{ns}/{id}` the scan sorts by, so the next page starts after it
+in that order; before, only the ids were compared, and listing a thread across namespaces (or every thread) left out
+every row of a later group newer than the cursor. Any other `before` (no namespace, another thread or namespace) is
+compared by id, as before and as LangGraph's `InMemorySaver`. Listing within one namespace is unchanged.
 
 **Strands.** Reads (`read_agent`, `read_multi_agent`, `read_message`, `list_messages`) no longer establish a
 session's generation; they look it up. An id that was only read can be created; a read needs no `consensus:write`.
-A versioned write's retry reuses its token. No key, row or API changes.
+A versioned write's retry reuses its token, and is refused (`StaleWriter`) when the record has moved past the
+version it retries (a later row, or the next version's claim, here). A read whose view holds claims of the session but
+not its generation raises `IncompleteSession` instead of returning the rows it has. No key, row or API changes.
 
 ## TBD-ER30. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (unreleased, engineering review ER30)
 

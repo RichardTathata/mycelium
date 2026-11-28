@@ -371,6 +371,13 @@ class MyceliumSessionRepository(SessionRepository):
         key = self._session_claim_key(session_id)
         decided = self._decided(key)
         if decided is None and not establish:
+            # No generation in this view. If no claim of the session is here either, the rows here are the whole
+            # answer. If claims under some generation are here, this view is missing the session's own claim,
+            # and what those claims name may be newer than the rows: incomplete, never a short answer (review
+            # round 1 of ER28).
+            claim_root = self._session_root(session_id) + "claim/"
+            if any(k != key for k in self._keys(claim_root)):
+                raise IncompleteSession(f"session {session_id!r}'s generation", [key])
             return None
         if decided is None:
             fresh = uuid.uuid4().hex
@@ -470,7 +477,10 @@ class MyceliumSessionRepository(SessionRepository):
                 self._read_versioned(session_id, key, record, track=True)
             version = self._versions.get(record, -1) + 1
         row = {**row, VERSION_FIELD: version}
+        retry = (record, version) in self._version_tokens
         token = self._version_tokens.setdefault((record, version), uuid.uuid4().hex)
+        if retry:
+            self._check_retry_still_current(session_id, generation, key, record, version, what)
         try:
             self._claimed_write(
                 session_id, self._claim_key(session_id, generation, key, f"/v/{version}"), key, row,
@@ -486,6 +496,29 @@ class MyceliumSessionRepository(SessionRepository):
             raise IncompleteSession(f"{what} (created by another writer)", [key]) from None
         self._version_tokens.pop((record, version), None)
         self._versions[record] = version
+
+    def _check_retry_still_current(
+        self, session_id: str, generation: str, key: str, record: tuple[str, ...], version: int, what: str,
+    ) -> None:
+        """A retry of version ``version`` reuses its token, so its claim is recognised as its own — and so the
+        claim no longer protects it. Between the attempts another writer may have served this version from its
+        pending copy and written the next: the retry, written, would bury it (review round 1 of ER28). So a
+        retry is refused (and the record fenced) when the record has moved past it here — a row at a later
+        version, or the next version's claim decided. A row *at* ``version`` is this claim's own: no reader
+        writes, and the claim names this writer's token."""
+        current = self._read(key)
+        stored = current.get(VERSION_FIELD) if current is not None else None
+        moved = isinstance(stored, int) and not isinstance(stored, bool) and stored > version
+        if not moved:
+            moved = self._decided(self._claim_key(session_id, generation, key, f"/v/{version + 1}")) is not None
+        if moved:
+            self._version_tokens.pop((record, version), None)
+            self._fenced.add(record)
+            raise StaleWriter(
+                f"the retry of version {version} of {what} was overtaken: another writer has written the version "
+                f"after it, so the retry is refused rather than written over it. Re-create it where the session "
+                f"has arrived."
+            )
 
     # ── sessions ────────────────────────────────────────────────────────────
 

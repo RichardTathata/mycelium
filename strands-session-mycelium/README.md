@@ -127,8 +127,10 @@ however far behind either node is.
   refused by name rather than reused. The first **write** establishes it; a read only looks it up, so
   reading an agent, a message or a swarm under an id no session has used claims nothing and the
   session can still be created (and a read needs no `consensus:write`). A reader whose view holds no
-  generation yet reads the rows it has, as with claims off; a write from that view is fenced as any
-  write from behind is.
+  generation and no claim of the session reads the rows it has, as with claims off; one that holds
+  claims of the session but not its generation is missing that claim, and its read raises
+  `IncompleteSession` (retriable) rather than answering short. A write from either view is fenced as
+  any write from behind is.
 
 **A claim names its write.** Before claiming, the writer puts the row under `pending/{token}`, and
 the claim's value is the writer's id and that token; the row follows the claim and the pending copy
@@ -137,7 +139,9 @@ pending copy, and writes nothing: a write from its view would carry a newer cloc
 claimant wrote since (a newer version, a redaction) and bury it. So a writer that claims and then dies before writing leaves no hole
 and blocks no one: whoever resumes the agent next reads that message. A retry reuses its token and is
 recognised as the same write — a message's, and (since this release) a record version's, whose retry
-a fresh token had fenced as another writer's; any other write to a claimed index or version is refused, whoever
+a fresh token had fenced as another writer's. A recognised retry of a version is refused (`StaleWriter`)
+when the record has moved past it — a later version's row here, or the next version's claim — since another
+writer may have served it from its pending copy and written on; written, the retry would bury that. Any other write to a claimed index or version is refused, whoever
 makes it. One read-side window follows from writing nothing: a node that holds a message's pending copy
 but neither its row nor the copy's removal serves the message as first written, without a redaction
 made since, until the row arrives. `writer` (the host's name by default; no newline) says who claimed what.
