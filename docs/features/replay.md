@@ -44,9 +44,9 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
 
 - **A bundle written over a used directory replaces it; a trace that cannot be written as lines is refused at write**
   (engineering review ER33).
-- **Not built:** under the core adapter a named random stream yields one value per seed — every draw of a stream in a
-  recording is its first (engineering review R10-06; making draws differ breaks the `replay` fault class, which waits
-  on that).
+- **A named random stream draws a new value per call** (engineering review R10-06; before, every draw of a stream in a
+  recording was its first). Each caller that draws while another task may draw draws from its own stream: a replay
+  hands a stream's recorded values out in arrival order, so two tasks sharing one could swap theirs.
 
 - No guarantee or rule id: replay is the repository's harness, not a node's runtime behaviour, so nothing in the
   [guarantee catalogue](../reference/guarantee-catalogue.md) describes it.

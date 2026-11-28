@@ -471,8 +471,11 @@ impl GossipAgent {
             let mut groups: HashMap<String, GroupState> = HashMap::new();
             loop {
                 // Jitter each pass so nodes don't all roll against the same instantaneous view —
-                // from the `jitter` stream and through the timer seam, so a replay jitters the same.
-                let jitter_ms = mycelium_core::sim_seam::rng_u64_below("jitter", 250);
+                // from its own `membership/jitter` stream and through the timer seam, so a replay jitters the same.
+                // Its own stream (ER33, R10-06): the health monitor draws from `jitter` too, and a replay hands a
+                // stream's recorded values out in arrival order, so two tasks on one stream could swap theirs — and
+                // since draws now differ, a swapped jitter reorders the timers (the replay fault class diverged).
+                let jitter_ms = mycelium_core::sim_seam::rng_u64_below("membership/jitter", 250);
                 mycelium_core::sim_seam::sleep_ms("membership/jitter", jitter_ms).await;
                 converge(&ctx, &kv, &spec, &mut groups);
                 tokio::select! {

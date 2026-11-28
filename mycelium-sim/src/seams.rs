@@ -41,6 +41,10 @@ pub struct Sources {
     pub wall_step_ms: u64,
     /// How far the monotonic clock advances per read.
     pub mono_step_ns: u64,
+    /// The next draw's index, per named RNG stream. Held here, with the seed, so it lasts as long as the sources do
+    /// (ER33, R10-06): it lived in [`Seams`], which the core adapter builds afresh for every call, so every draw of a
+    /// stream was its first and a stream yielded one value per seed.
+    rng_seq: std::collections::HashMap<String, u64>,
 }
 
 impl Sources {
@@ -60,7 +64,16 @@ impl Sources {
             seed,
             wall_step_ms: 1,
             mono_step_ns: 1_000_000,
+            rng_seq: Default::default(),
         }
+    }
+
+    /// The index of `stream`'s next draw, counted.
+    fn next_rng_index(&mut self, stream: &str) -> u64 {
+        let counter = self.rng_seq.entry(stream.to_string()).or_insert(0);
+        let n = *counter;
+        *counter += 1;
+        n
     }
 
     /// Advance and read the wall clock.
@@ -192,13 +205,12 @@ pub struct Seams<'k> {
     kernel:   &'k mut Kernel,
     sources:  &'k mut Sources,
     node:     String,
-    rng_seq:  std::collections::HashMap<String, u64>,
 }
 
 impl<'k> Seams<'k> {
     /// The seams for `node`.
     pub fn new(kernel: &'k mut Kernel, sources: &'k mut Sources, node: &str) -> Self {
-        Self { kernel, sources, node: node.to_string(), rng_seq: Default::default() }
+        Self { kernel, sources, node: node.to_string() }
     }
 
     /// Read the wall clock, in epoch milliseconds.
@@ -229,9 +241,7 @@ impl<'k> Seams<'k> {
 
     /// Draw from a named RNG stream.
     pub fn rng_u64(&mut self, stream: &str) -> Result<u64, Divergence> {
-        let counter = self.rng_seq.entry(stream.to_string()).or_insert(0);
-        let n = *counter;
-        *counter += 1;
+        let n = self.sources.next_rng_index(stream);
         let sources = &mut *self.sources;
         let out = self.kernel.decide(
             Some(&self.node),

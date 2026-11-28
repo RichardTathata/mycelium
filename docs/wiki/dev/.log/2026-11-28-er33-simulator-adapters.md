@@ -26,3 +26,13 @@ R10-08, R10-09 built; R10-06 not built.
 Tests (seen failing first): `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it`,
 `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write`. The R10-06 test
 (`a named stream draws a new value each call`) failed first (four equal draws) and is not committed with the row.
+
+**Update, same day — R10-06 built (the maintainer's decision).** The divergence was not a corpus to re-record:
+`faults_replay` records and replays in one process. Cause, confirmed: the health monitor (`tasks.rs`, `JITTER_STREAM`)
+and the membership governor both drew from stream `jitter` with the identical request `draw(u64)`, and a replay hands
+a stream's recorded values out in the order tasks ask, so with distinct values the two tasks could swap theirs and the
+paused-clock timers then fired in another order (recorded `membership/tick`, replayed `ae/tally-heartbeat-grace`). With
+the counter fix alone the replay diverged at seq 37; with the governor on its own `membership/jitter` stream it passes.
+Corpora: none re-recorded — no checked-in trace contains `membership/jitter`, and the one recorded draw (`y2-schedule-run`
+seq 8, the health monitor's) is its stream's first, unchanged. Other streams shared by more than one caller remain
+(`nonce`: `mcp.rs`, `http/mesh.rs`, `federation/client.rs`); a swap there changes an id, not a timer — listed, not fixed.

@@ -197,6 +197,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A simulated random stream draws a new value per call** (engineering review ER33, R10-06; `--features sim`, test
+  builds only). The draw counter lived in the `Seams` the core adapter rebuilds for every call, so every draw of a named
+  stream was its first: a recording's nonces were one value, a shuffle's steps one draw, a two-draw `u128` id had equal
+  halves. It lives in `Sources` now. The membership governor's jitter draws from its own `membership/jitter` stream, so
+  a replay cannot hand it the health monitor's `jitter` value. No checked-in corpus is re-recorded (none changes).
 - **A restarted node does not inherit its own opacity marks** (F1 of the ER11 enumeration, the maintainer's decision of
   2026-11-28). A requirement's or the governor's `sys/load/{self}/…` mark caught raised by a snapshot was replayed
   after an abrupt exit and read unaged by `is_self_opaque` (`is_overloaded`, `SelfDegraded`, consensus abstention),

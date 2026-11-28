@@ -1861,6 +1861,23 @@ mod tests {
         installed::take();
     }
 
+    /// ER33 (R10-06): a named stream yields a new value on each call. The draw counter lived in the `Seams` the
+    /// adapter builds per call, so it was 0 every time and a stream repeated one value per seed — every nonce of a
+    /// recorded run alike, every shuffle step the same draw.
+    #[test]
+    fn a_named_stream_draws_a_new_value_each_call() {
+        installed::install(SimContext {
+            kernel:  Kernel::recording(),
+            sources: Sources::seeded(3, 0),
+            node:    "n1".into(),
+            offsets: Default::default(),
+        });
+        let draws: Vec<u64> = (0..4).map(|_| rng_u64_from("nonce", 1)).collect();
+        installed::take();
+        let distinct: std::collections::HashSet<u64> = draws.iter().copied().collect();
+        assert_eq!(distinct.len(), 4, "one stream, four calls, four values: {draws:?}");
+    }
+
     /// And the draws replay: a recorded nonce comes back as itself, not as a fresh number.
     #[test]
     fn recorded_draws_replay_as_themselves() {

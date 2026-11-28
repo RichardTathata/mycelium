@@ -111,7 +111,7 @@ the notice.
 | TBD-ER29a | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§TBD-ER29a](#tbd-er29a)) |
 | TBD-ER29b | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§TBD-ER29b](#tbd-er29b)) |
 | TBD-ER32 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§TBD-ER32](#tbd-er32)) |
-| TBD-ER33 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§TBD-ER33](#tbd-er33)) |
+| TBD-ER33 | an exhaustive `match` on `mycelium_sim::TraceError`; a test that expects a seeded recording's later draws of a stream to repeat its first; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§TBD-ER33](#tbd-er33)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6803,7 +6803,7 @@ asks.
   `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
   `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.
 
-## TBD-ER33. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
+## TBD-ER33. The simulator: a named stream draws a new value each call; a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
 
 **What changes** (`mycelium-sim` only; no shipped build uses it).
 - **R10-08.** `Bundle::write` into a used directory removes what the format owns first — `witness.json`, the known
@@ -6811,10 +6811,13 @@ asks.
 - **R10-09.** `Trace::try_to_text` refuses a choice whose node, stream, request or result holds `\n`, `\r` or `\t`
   (`TraceError::Unwritable { seq, field }`), and `Bundle::write` writes through it. `to_text` is unchanged.
 
-**Not changed: R10-06.** A named random stream still yields one value per seed under the core adapter (the draw
-counter lives in the `Seams` built for each call). Moving the counter so draws differ makes the `replay` class of
-`mycelium test --faults` diverge (`tests/faults_replay.rs`, seed 11, at choice 36, every run), so it waits for that to
-be understood (the ER33 wiki entry).
+- **R10-06.** `Sources` keeps each named RNG stream's draw index, so every draw of a stream is the next value; it was
+  kept in the `Seams` the core adapter builds per call, so every draw was the stream's first. A **recording** made from
+  a seed draws different values from the second draw of a stream on; a **replay** of a recorded trace returns the
+  recorded values. The membership governor's jitter draws from its own stream, `membership/jitter` (it shared
+  `jitter` with the health monitor, and with distinct values a replay could hand one task the other's). No checked-in
+  corpus changes: the only recorded draw in one (`y2-schedule-run`, the health monitor's `jitter`) is its stream's
+  first, the same value as before.
 
 **Will the compiler tell me?** For an exhaustive `match` on `TraceError`, yes.
 
