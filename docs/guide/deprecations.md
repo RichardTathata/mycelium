@@ -99,6 +99,7 @@ the notice.
 | TBD-ER12 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied, or a newer value kept the key | **No** — additive fields, and a `503` that was wrong is a `200` ([§TBD-ER12](#tbd-er12-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
 | TBD-ER23 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§TBD-ER23](#tbd-er23-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
 | TBD-ER24 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§TBD-ER24](#tbd-er24-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
+| TBD-ER20 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§TBD-ER20](#tbd-er20-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6504,3 +6505,19 @@ beside the content, is D7's second PR, decided with the SDKs.
 
 **Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
 `neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).
+
+## TBD-ER20. The demand pass installs the line a requirement asks for (unreleased, ER20)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** The provisioner's demand pass read demand through a filter of the line's name alone, so every requirement
+of the name counted as wanting every line of it: the first catalogue line was installed whatever edition or attribute
+was asked for, and its advertisement then counted as the provider, so the matching line was never installed (R12-02).
+
+**Now.** The pass reads each fresh requirement's own filter (`CapabilitiesHandle::requirement_filters(ns, name)`) and
+considers a line only for the requirements it satisfies; it is unmet when one of them has no provider that satisfies
+it. A line no requirement of its name asks for is traced `no_matching_demand` (`prov.demand_response` rev 3). One build
+per name (ER4) still holds, so two editions of one name are not live on one node at once; one artifact is still not
+served under two names (aliasing, not built).
+
+**Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.

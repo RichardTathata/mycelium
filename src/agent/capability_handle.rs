@@ -583,6 +583,14 @@ impl CapabilitiesHandle {
         demand_snapshot(&self.ctx.kv_state, filter)
     }
 
+    /// The distinct filters of the fresh requirements declared for `(ns, name)`, from every node — what is asked
+    /// for, attributes included, where [`demand`](Self::demand) counts only that the name is wanted. A provisioner
+    /// reads it to install the catalogue line that satisfies a requirement rather than the first line of that name
+    /// (ER20). A snapshot of the KV as gossiped, as `demand` is.
+    pub fn requirement_filters(&self, ns: &str, name: &str) -> Vec<CapFilter> {
+        super::demand::requirement_filters(&self.ctx.kv_state, ns, name)
+    }
+
     /// Push-based view of demand pressure for `filter`.
     pub fn watch_demand(&self, filter: CapFilter) -> watch::Receiver<DemandStatus> {
         let initial  = demand_snapshot(&self.ctx.kv_state, &filter);

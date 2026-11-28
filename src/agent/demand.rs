@@ -13,6 +13,26 @@ use tracing::warn;
 use super::capability_ops::{is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
 use super::wiring::parse_gcap_key;
 
+/// The distinct filters of the fresh requirements declared for `(ns, name)` — `req/*/{ns}/{name}`, read as
+/// [`demand_snapshot`] reads them (the same freshness, the same legacy decoding) — so a reader can ask which
+/// *editions* are wanted, not only whether the name is (ER20, R12-02: the provisioner's demand pass chooses the
+/// catalogue line that satisfies what was asked for). In no particular order.
+pub(super) fn requirement_filters(kv_state: &crate::store::KvState, ns: &str, name: &str) -> Vec<CapFilter> {
+    let now = now_ms();
+    let mut out: Vec<CapFilter> = Vec::new();
+    for (key, bytes, hlc_ts) in scan_cap_by_ns_name(kv_state, "req", ns, name) {
+        if parse_cap_key_or_warn("req/", &key).is_none() { continue }
+        let Some(req_entry) = ReqEntry::decode(&bytes)
+            .or_else(|| CapFilter::decode(&bytes).map(|f| ReqEntry { filter: f, refresh_interval_ms: 60_000 }))
+        else { continue };
+        if !req_entry.is_fresh(hlc_ts, now) { continue; }
+        if !out.contains(&req_entry.filter) {
+            out.push(req_entry.filter);
+        }
+    }
+    out
+}
+
 /// Computes the current [`DemandStatus`] for `filter`. Deduplicates both
 /// demanding nodes and providers — a node contributing to multiple matching
 /// groups still counts once, and a node with both a direct match and a group

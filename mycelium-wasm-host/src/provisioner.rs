@@ -1209,6 +1209,23 @@ impl Provisioner {
                 CapFilter::new(entry.provides.namespace.clone(), entry.provides.name.clone());
             let demand = self.agent.capabilities().demand(&filter);
             let inputs = || demand_inputs(&demand, hosted_now);
+            // ER20 (R12-02): the requirements this line satisfies, attributes included — the presence path's
+            // reading (`policy.filter.matches`). Until ER20 a name-only filter stood in for every requirement of
+            // the name, so the first line of the name was installed whatever edition was asked for, and then
+            // counted as the provider that kept the matching line out.
+            let asked: Vec<CapFilter> = self
+                .agent
+                .capabilities()
+                .requirement_filters(&entry.provides.namespace, &entry.provides.name)
+                .into_iter()
+                .filter(|f| f.matches(&entry.provides))
+                .collect();
+            if asked.is_empty() && !demand.demanding_nodes.is_empty() {
+                if let Some(t) = self.round_trace() {
+                    t.record("prov.demand_response", OutcomeKind::NoAction, "no_matching_demand", target, inputs(), None);
+                }
+                continue;
+            }
             if !loadable {
                 // D20: a proposal without acceptance loads only into the shadow lane, and only
                 // where the capability is wanted at all — beside the incumbent, taking none of
@@ -1239,7 +1256,8 @@ impl Provisioner {
                 self.record_start(&target, "prov.demand_response", "unmet_demand_shadow", outcome, inputs());
                 continue;
             }
-            let unmet = demand.providers.is_empty() && !demand.demanding_nodes.is_empty();
+            // Unmet when some requirement this line satisfies has no provider that satisfies it.
+            let unmet = asked.iter().any(|f| self.agent.capabilities().demand(f).providers.is_empty());
             if !unmet {
                 if let Some(t) = self.round_trace() {
                     let reason = if demand.demanding_nodes.is_empty() { "no_demand" } else { "provider_present" };
@@ -2229,6 +2247,36 @@ mod tests {
             .expect("served capability replies");
         assert_eq!(reply.as_ref(), b"call me", "the hosted component echoed the invocation");
 
+        agent.shutdown().await;
+    }
+
+    /// ER20 (R12-02): **the demand pass installs the line that satisfies what was asked for.** Two editions of
+    /// `text/echo` in the catalogue, the first `edition = 1`; the requirement asks for `edition = 2`. Seen failing
+    /// first: the round installed edition 1 — the first line of the name — which satisfies nobody, and then held the
+    /// name. The edition-1 line is now answered `no_matching_demand` and edition 2 goes live.
+    #[tokio::test]
+    async fn the_demand_pass_installs_the_edition_that_was_asked_for() {
+        use mycelium::{CapConstraint, CapValue};
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let v1 = source.insert(ECHO_COMPONENT.to_vec());
+        let v2 = source.insert(include_bytes!("../tests/fixtures/unit_convert_component.wasm").to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo").with("edition", CapValue::Integer(1)), v1));
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo").with("edition", CapValue::Integer(2)), v2));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        let wanted = CapFilter::new("text", "echo").with("edition", CapConstraint::Eq(CapValue::Integer(2)));
+        let _req = agent.capabilities().declare_requirement(wanted.clone(), Duration::from_secs(30));
+        for _ in 0..40 {
+            if !agent.capabilities().demand(&wanted).demanding_nodes.is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(prov.provision_round(), 1, "one install starts");
+        wait_live(&prov, 1).await;
+        assert_eq!(prov.hosted_artifact_for(&wanted), Some(v2), "the edition asked for is the one installed");
+        assert_eq!(prov.hosted_count(), 1, "and nothing else");
+        assert_eq!(prov.provision_round(), 0, "satisfied: nothing more starts");
         agent.shutdown().await;
     }
 

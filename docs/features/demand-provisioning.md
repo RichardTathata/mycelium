@@ -67,7 +67,16 @@ same way.
   A line whose artifact this node hosts as another capability is refused `artifact_hosted_as` and never served under a
   second name. A pull holds its name for as long as it runs: a first line that fails delays its sibling until it
   fails, and one that never resolves holds the name for good (below).
-- **Not built:** an upgrade — a live build stays live whether or not its line is still in the catalogue, and a
+- **The line installed is one that satisfies what was asked for** (ER20, R12-02). The demand pass reads each fresh
+  requirement of the name with its attributes (`CapabilitiesHandle::requirement_filters`) and considers a line only
+  for the requirements it satisfies, unmet when one of them has no provider that satisfies it; a line no requirement
+  asks for is `no_matching_demand` (`prov.demand_response` rev 3), as the presence pass already read its floor's
+  filter. Before, a name-only filter stood in for every requirement, so the first line of the name was installed
+  whatever edition was asked for (`the_demand_pass_installs_the_edition_that_was_asked_for`). One build per name still
+  holds: while one edition is live here, a requirement for another edition of the name waits `capability_already_held`.
+- **Not built:** serving one artifact under two names — hosted state is keyed by content address, so a second signed
+  name for the same bytes is refused `artifact_hosted_as`, by name, rather than served (aliasing, a later decision; ER4,
+  ER20); two editions of one name live on one node (above); an upgrade — a live build stays live whether or not its line is still in the catalogue, and a
   replacement line waits until something withdraws the old build (retire-then-replace is a separate change, D4a of the
   engineering review); one build per name across provisioners — two provisioners on one node (two stems) hold names
   separately; an install deadline — nothing bounds an install, and the HTTP source sets no timeout, so a pull from a

@@ -89,6 +89,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **The provisioner installs the catalogue line a requirement asks for** (ER20, R12-02). The demand pass read demand
+  by name alone, so the first line of a name was installed whatever edition was asked for, and then kept the matching
+  line out. It now reads each requirement's filter, attributes included (`CapabilitiesHandle::requirement_filters`,
+  new), as the presence pass already read its floor; a line nobody asks for is `no_matching_demand`
+  (`prov.demand_response` rev 3). Serving one artifact under two names stays not built
+  ([deprecations §TBD-ER20](docs/guide/deprecations.md)).
+
 - **The LLM bridge no longer invents an answer** (ER24's first PR, decision D7; R20 missing completion). A completion
   with no choice, or whose first choice has no `content` (a provider's refusal reads this way), was `Ok("")` from
   `OpenAiBackend`; it is now `LlmError::Api`, as `skillrunner`'s `NoChoices` already was. A provider reply with no

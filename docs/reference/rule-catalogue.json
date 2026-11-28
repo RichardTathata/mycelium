@@ -855,7 +855,7 @@
     },
     {
       "id": "prov.demand_response",
-      "revision": 2,
+      "revision": 3,
       "subsystem": "mycelium-wasm-host::provisioner",
       "responsibilities": [
         "response"
@@ -912,6 +912,7 @@
           "kind": "no_action",
           "reasons": [
             "no_demand",
+            "no_matching_demand",
             "provider_present"
           ]
         }
@@ -943,10 +944,11 @@
         "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it",
         "a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs",
         "the_trace_names_the_holder_when_a_name_is_held",
-        "the_demand_pass_names_an_artifact_hosted_as_another_capability"
+        "the_demand_pass_names_an_artifact_hosted_as_another_capability",
+        "the_demand_pass_installs_the_edition_that_was_asked_for"
       ],
       "trace": "instrumented",
-      "summary": "A requirement with demanding nodes and no provider, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only, so the next round started a sibling build while the first installed)."
+      "summary": "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only)."
     },
     {
       "id": "prov.eligible",

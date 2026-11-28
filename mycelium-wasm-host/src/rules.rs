@@ -42,14 +42,14 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "A shadow install whose entry a listed reviewer has since accepted, or whose entry has left the catalogue, is withdrawn from the shadow lane (D20); it does not replace a live provider.",
     },
     RuleDescriptor {
-        id: "prov.demand_response", revision: 2, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
+        id: "prov.demand_response", revision: 3, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
         trigger: "every provisioning round, per catalogue entry this node could host",
         inputs: &[DEMAND, HOSTED, CATALOG, UNIT],
         outcomes: &[
             Outcome { kind: Action, reasons: &["unmet_demand_live", "unmet_demand_shadow"] },
             Outcome { kind: Deferral, reasons: &["self_election_declined", "capability_already_held"] },
             Outcome { kind: Refusal, reasons: &["already_hosted", "artifact_hosted_as", "provenance_rejected", "ineligible", "rights_refused"] },
-            Outcome { kind: NoAction, reasons: &["no_demand", "provider_present"] },
+            Outcome { kind: NoAction, reasons: &["no_demand", "no_matching_demand", "provider_present"] },
         ],
         effects: &["start_install (live) or the shadow lane", "`mycelium_artifact_shadow_installs_total`"],
         guards: &[Guard::Provenance, Guard::ResourceBudget, Guard::Authority],
@@ -57,9 +57,9 @@ pub static RULES: &[RuleDescriptor] = &[
         symbol: "provisioner::Provisioner::provision_round", docs: "docs/operations/capability-lifecycle.md",
         tests: &["a_hosting_stem_re_serves_its_verified_cache_to_a_late_joiner", "a_proposed_entry_loads_only_into_the_shadow_lane_until_a_listed_reviewer_accepts_it",
             "a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs", "the_trace_names_the_holder_when_a_name_is_held",
-            "the_demand_pass_names_an_artifact_hosted_as_another_capability"],
+            "the_demand_pass_names_an_artifact_hosted_as_another_capability", "the_demand_pass_installs_the_edition_that_was_asked_for"],
         trace: Instrumented,
-        summary: "A requirement with demanding nodes and no provider, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only, so the next round started a sibling build while the first installed).",
+        summary: "A requirement this line satisfies, attributes included, with no provider that satisfies it, as this node sees it, makes this node a candidate installer; an observed unmet requirement is not an instruction to install. A line no requirement of its name asks for is `no_matching_demand` (rev 3; rev 2 read every requirement of the name as wanting any line of it, so the first line was installed whatever edition was asked for). One build per capability name: a line whose name another build here holds, reserved or live, waits (rev 2; rev 1 held the name for one round only).",
     },
     RuleDescriptor {
         id: "prov.presence_floor", revision: 4, subsystem: "mycelium-wasm-host::provisioner", responsibilities: &[Response],
