@@ -6246,13 +6246,15 @@ iteration instead; code that ignored it is unaffected.
 `Blackboard`, `TupleSpace` and `Wiki` requests carry `AbortSignal.timeout(timeoutMs)`, a new constructor option
 (`ClientOptions`, default `DEFAULT_TIMEOUT_MS`, 30 s); `take` and `takeByKey` keep their own `timeoutSecs` plus 5 s,
 and `Wiki.ingest` waits its `timeoutSecs` plus 15 s, as the Python SDK does. `PromptSkillClient` requests carry its
-own `timeoutMs` (the constructor's third argument, default 30 s) unless a call sets a signal; through it,
+own `timeoutMs` (the constructor's third argument, default 30 s), except `call`, whose deadline is its own
+`timeoutMs` (sent to the gateway) plus 5 s; through it,
 `declareEveAgent` no longer hangs on a stalled gateway. Before, these requests had no deadline.
 
 **Eve.** A tool whose `execute` returns nothing answers `{"type":"text","text":""}`; before, the block had no `text`,
 which is not a valid MCP `TextContent`. A BigInt in a tool's result is written as its decimal string (a bare one as
 `"42"` text), in the text and in `structuredContent`; before, `JSON.stringify` threw and the call was answered as a
-failure. `structuredContent` is now the JSON the text carries (so a `Date` is its ISO string there, as on the wire). A `declareEveAgent` whose skill write fails after the unit is declared throws
+failure. `structuredContent` is now the JSON the text carries (so a `Date` is its ISO string there, as on the wire). A
+result whose `toJSON` answers `undefined` is a void result (empty text, no `structuredContent`). A `declareEveAgent` whose skill write fails after the unit is declared throws
 `EveDeclareError` with `unit` (the handle), `skills` (those written), `failedSkill` and `cause`. The unit is not
 dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it should not stay.
 

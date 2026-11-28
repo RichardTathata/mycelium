@@ -39,7 +39,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   review ER27: R8-03, R8-05, R22 Eve void result, R22 Eve partial unit; `mycelium-ts`). `shardFor` and every
   `Blackboard`, `TupleSpace` and `Wiki` request were sent with no `AbortSignal`, so a stalled gateway held the caller
   for ever; they now carry the agent's timeout, and the companion clients take `timeoutMs` (default 30 s);
-  `PromptSkillClient`, which `declareEveAgent` writes through, sends its own timeout too. The grant, signal, mailbox
+  `PromptSkillClient`, which `declareEveAgent` writes through, sends its own timeout too (`call` its own `timeoutMs`
+  plus 5 s). The grant, signal, mailbox
   and log streams take a caller `signal`. `sseStream`
   never saw a signal aborted before it started — the request went ahead, so a retired schedule worker was made a
   candidate — and handed out every event of a chunk after an abort; it now reads the signal before the request and

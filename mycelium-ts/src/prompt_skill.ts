@@ -190,7 +190,8 @@ export class PromptSkillClient {
    * @param name       Capability name (e.g. `"chat"`).
    * @param input      The `{{input}}` value rendered into the template.
    * @param context    Optional extra `{{variable}}` substitutions.
-   * @param timeoutMs  RPC timeout in milliseconds.
+   * @param timeoutMs  RPC timeout in milliseconds: sent to the gateway, and the request's own deadline is this
+   *                   plus 5 s (the client's default timeout does not cut it short).
    * @param causal     The run's `correlation` and the `parent` record's hash, sent as the body's `_meta` and
    *                   carried onto the gateway's evidence records (X4).
    */
@@ -211,6 +212,9 @@ export class PromptSkillClient {
       method: "POST",
       body: JSON.stringify(body),
       headers: { "Content-Type": "application/json" },
+      // The call's own timeout, sent to the gateway, plus a margin for the answer to travel back — not the
+      // client's default, which cut a long call short (review round 2 of ER27).
+      signal: AbortSignal.timeout(timeoutMs + 5_000),
     });
     const data = (await resp.json()) as {
       error?: string;

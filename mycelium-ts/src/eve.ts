@@ -721,7 +721,8 @@ export async function answer(agent: EveAgent, body: string): Promise<Record<stri
           result: {
             content: [{ type: "text", text }],
             // The same JSON the text carries, so the reply serialises whatever the tool returned.
-            ...(structured ? { structuredContent: JSON.parse(text) } : {}),
+            // A `toJSON` that answers `undefined` writes nothing: a void result, with no structured content.
+            ...(structured && text !== "" ? { structuredContent: JSON.parse(text) } : {}),
           },
         };
       } catch (e) {

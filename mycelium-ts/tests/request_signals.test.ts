@@ -233,3 +233,24 @@ test.each(Object.keys(CALLER_SIGNAL_STREAMS))("%s takes the caller's signal: abo
   expect(got).toEqual([]);
   expect(f.fetched()).toBe(0);
 });
+
+// ── review round 2 (ER27) ──────────────────────────────────────────────────────
+
+test("call() with a timeoutMs above the client's default is not cut at the default", async () => {
+  // The gateway answers the LLM call after 300 ms; the client's default is 100 ms, the call's own 2 s. Round 1 put
+  // the client's default on every request, so the call's own timeout never reached the HTTP deadline.
+  globalThis.fetch = ((_i: unknown, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+    const t = setTimeout(() => resolve(new Response(JSON.stringify({ output: "ok", provider: "p" }), { status: 200 })), 300);
+    init?.signal?.addEventListener("abort", () => { clearTimeout(t); reject(init.signal!.reason); }, { once: true });
+  })) as typeof fetch;
+  const c = new PromptSkillClient("127.0.0.1", 1, 100);
+  await expect(c.call("a", "b", "in", {}, 2_000)).resolves.toMatchObject({ output: "ok" });
+});
+
+test("call() against a stalled gateway still rejects, at its own timeout and the margin", async () => {
+  stall();
+  const c = new PromptSkillClient("127.0.0.1", 1, 60_000);
+  const t0 = Date.now();
+  await expect(c.call("a", "b", "in", {}, 10)).rejects.toThrow();
+  expect(Date.now() - t0).toBeLessThan(10_000);
+}, 15_000);

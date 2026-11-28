@@ -513,6 +513,22 @@ describe("the MCP answers", () => {
     expect(r2.result.content[0].text).toBe("42");
   });
 
+  // Review round 2 (ER27): a result whose `toJSON` answers `undefined` stringifies to nothing, like a void result.
+  test("a result whose toJSON returns undefined is answered as a void result, not a failure", async () => {
+    const odd = await loadEveAgent(
+      agentDir({
+        ...WEATHER,
+        "tools/get_weather.ts": `export default { description: "d", inputSchema: ${SCHEMA}, async execute() { return { toJSON() { return undefined; } }; } };`,
+      }),
+      opts(),
+    );
+    const reply = await answer(odd, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_weather", arguments: { city: "x" } } }));
+    const wire = JSON.parse(JSON.stringify(reply)) as { result: { content: { text?: unknown }[]; isError?: boolean; structuredContent?: unknown } };
+    expect(wire.result.isError).toBeUndefined();
+    expect(wire.result.content).toEqual([{ type: "text", text: "" }]);
+    expect(wire.result.structuredContent).toBeUndefined();
+  });
+
   test("a void tool's result is a text block that has its text", async () => {
     const voidAgent = await loadEveAgent(
       agentDir({
