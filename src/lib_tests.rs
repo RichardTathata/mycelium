@@ -20589,3 +20589,59 @@ async fn rev787c_a_lower_forgotten_copy_does_not_lower_the_repaired_record() {
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
     assert_eq!((after.promised, after.accepted.as_ref().map(|(b, _)| *b)), (p + 4, Some(p + 4)), "it now reads {after:?}");
 }
+
+/// **A definition rebuild keeps the projection and the opacity the new task wrote** (ER9-F2). A changed definition
+/// cancels the group's membership task and spawns another; the old task, sitting out its debounce window (a `cap/`
+/// write had woken it), did not see the cancel until the window ended, and then tombstoned the `gcap/` key and
+/// cleared the opacity key the new task had just written — the projection gone until the next re-assert (60 s), the
+/// opacity for good. `cap/` writes every 10 ms keep the old task in its window whenever the cancel lands. Seen
+/// failing first: both keys absent after the rebuild.
+#[tokio::test]
+async fn a_definition_rebuild_keeps_the_new_tasks_projection_and_opacity() {
+    use crate::capability::{CapEntry, Capability};
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let _worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _first = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &["thing"]), life);
+    assert!(er9_until(|| er9_projects(&a, "pool", "pool-sort") && er9_opaque(&a, "pool"), 10_000).await,
+        "projected and opaque before the rebuild");
+    let spam = {
+        let kv = a.kv().clone();
+        tokio::spawn(async move {
+            let entry = CapEntry { capability: Capability::new("noise", "n"), refresh_interval_ms: 60_000 }.encode();
+            for i in 0..60u32 {
+                let _ = kv.set(format!("cap/127.0.0.1:1/noise/n{}", i % 4), entry.clone());
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    time::sleep(Duration::from_millis(100)).await;
+    // The same `provides`, one more requirement: the task is rebuilt.
+    let _second = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &["thing", "other"]), life);
+    spam.await.unwrap();
+    time::sleep(Duration::from_millis(300)).await;
+    let (projects, opaque) = (er9_projects(&a, "pool", "pool-sort"), er9_opaque(&a, "pool"));
+    a.shutdown().await;
+    assert!(projects, "the rebuilt task's gcap/ projection must survive the old task's exit");
+    assert!(opaque, "the rebuilt task's opacity must survive the old task's exit");
+}
+
+/// **An own capability that ages out ends the projection it made** (ER9-F2). An own `cap/` entry this node stops
+/// refreshing is not written when it ages out, so nothing woke the watcher: the node kept projecting into a group its
+/// capabilities no longer matched until some other write. Seen failing first: still projecting 3 s after the entry
+/// aged out (300 ms).
+#[tokio::test]
+async fn an_own_capability_that_ages_out_ends_its_projection() {
+    use crate::capability::{CapEntry, Capability};
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    // Written once, never refreshed: fresh for 3 × 100 ms.
+    let entry = CapEntry { capability: Capability::new("svc", "worker"), refresh_interval_ms: 100 }.encode();
+    let _ = a.kv().set(format!("cap/{}/svc/worker", a.node_id()), entry);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_projects(&a, "pool", "pool-sort"), 2_000).await, "projected while the entry is fresh");
+    let ended = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 3_000).await;
+    a.shutdown().await;
+    assert!(ended, "a projection must end once the own capability it rests on has aged out");
+}
+

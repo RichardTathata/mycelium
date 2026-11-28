@@ -52,6 +52,7 @@ use tokio::{sync::{oneshot, watch}, time};
 use tracing::warn;
 
 use super::TaskCtx;
+use mycelium_core::kv_persist::HeldKey;
 use super::capability_ops::{
     await_shutdown, now_ms, scan_prefix_kv,
     subscribe_prefix_on_kv, WATCHER_DEBOUNCE_WINDOW,
@@ -122,11 +123,14 @@ pub(crate) async fn watch_capability_group_definitions(
     let mut left: AHashSet<Arc<str>> = AHashSet::new();
 
     // Initial reconciliation in case definitions or own caps already exist.
-    reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
+    let mut age_out = reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
 
     'outer: loop {
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx) => break 'outer,
+            // An own capability that ages out is not written, so no wake reports it (ER9-F2): look again when the
+            // first one does, while there is a projection it could end.
+            _ = mycelium_core::sim_seam::sleep_ms("emergent/own-age-out", age_out.unwrap_or(0)), if age_out.is_some() => {}
             r = def_rx.changed()    => { if r.is_err() { break 'outer; } }
             r = own_rx.changed()    => { if r.is_err() { break 'outer; } }
             r = grp_rx.changed()    => { if r.is_err() { break 'outer; } }
@@ -145,7 +149,7 @@ pub(crate) async fn watch_capability_group_definitions(
                 r = intent_rx.changed() => { if r.is_err() { break 'outer; } }
             }
         }
-        reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
+        age_out = reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
     }
 
     // Best-effort: tombstone the emergent memberships we hold so peers see us leave
@@ -190,6 +194,9 @@ fn own_capabilities(kv_state: &crate::store::KvState, own: &NodeId, now_ms: u64)
 /// from "do I project" (ER9): an emergent group is joined and projected on a filter match; a
 /// governed group is projected while this node is a live member of it and matches the filter,
 /// and its membership is left to whoever governs it.
+///
+/// Returns how long, in ms, until the first of this node's own live capabilities ages out — while
+/// it projects any group — so the watcher looks again then (ER9-F2); `None` otherwise.
 fn reconcile_emergent_groups(
     ctx:          &Arc<TaskCtx>,
     own:          &NodeId,
@@ -197,7 +204,7 @@ fn reconcile_emergent_groups(
     joined:       &mut AHashMap<Arc<str>, GroupProjection>,
     was_governed: &mut AHashSet<Arc<str>>,
     left:         &mut AHashSet<Arc<str>>,
-) {
+) -> Option<u64> {
     // Own capabilities snapshot (used both for filter matching and for the
     // provides decision; we project everything the def specifies, regardless
     // of whether we hold the same direct capability ourselves — the def is
@@ -306,15 +313,17 @@ fn reconcile_emergent_groups(
             (current.provides.clone(), current.requires.clone())
         };
         if current_provides == provides && current_requires == requires { continue; }
-        // Drop old projection (cancels old membership task → tombstones
-        // its keys) then spawn a fresh one with the new def.
-        let _ = joined.remove(group.as_ref());
+        // Spawn a fresh projection with the new def, then drop the old one (cancelling its task): the new
+        // registrations are made first, so the old task's withdrawal writes nothing over them (ER9-F2) — dropped
+        // first, the old task could tombstone a key before the new one held it.
+        let old = joined.remove(group.as_ref());
         let _cancel = spawn_group_membership(
             ctx, own, group, &provides, &requires, shutdown_rx,
         );
         joined.insert(Arc::clone(group), GroupProjection {
             provides, requires, _cancel,
         });
+        drop(old);
     }
 
     // Stop projecting groups we no longer want — the def disappeared, our caps stopped matching,
@@ -335,6 +344,10 @@ fn reconcile_emergent_groups(
         joined.remove(&g);
     }
     *was_governed = governed;
+    if joined.is_empty() {
+        return None;
+    }
+    super::capability_ops::own_caps_age_out_in_ms(&ctx.kv_state, own, now)
 }
 
 /// Spawns the single consolidated membership task for `group` and returns its
@@ -351,16 +364,30 @@ fn spawn_group_membership(
     shutdown_rx: &watch::Receiver<bool>,
 ) -> oneshot::Sender<()> {
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    // Registered here, when the projection is made — not when the task is first polled — so a rebuild's new
+    // registrations are newer than the old task's, and the old task's withdrawal writes nothing over them (ER9-F2).
+    let gcap_keys: Vec<HeldKey> = provides.iter().map(|c| HeldKey::register(
+        &ctx.core, Arc::from(format!("gcap/{}/{}/{}/{}", group, c.namespace, c.name, own).as_str()),
+    )).collect();
+    let opacity_keys: Vec<HeldKey> = (0..requires.len()).map(|i| HeldKey::register(
+        &ctx.core, Arc::from(format!("sys/load/{}/group-req/{}/{}", own, group, i).as_str()),
+    )).collect();
     tokio::spawn(run_group_membership_task(
         Arc::clone(ctx),
-        own.clone(),
-        Arc::clone(group),
         provides.to_vec(),
         requires.to_vec(),
+        MembershipKeys { gcap: gcap_keys, opacity: opacity_keys },
         cancel_rx,
         shutdown_rx.clone(),
     ));
     cancel_tx
+}
+
+/// A membership task's registrations of the keys it writes ([`HeldKey`], ER10): one `gcap/` key per `provides`
+/// entry and one opacity key per `requires` filter, in the definition's order.
+struct MembershipKeys {
+    gcap:    Vec<HeldKey>,
+    opacity: Vec<HeldKey>,
 }
 
 /// Consolidated per-group membership task. Owns:
@@ -370,75 +397,41 @@ fn spawn_group_membership(
 ///   for every requirement filter as wiring status changes.
 ///
 /// Wakes on cancel, shutdown, the reassert ticker, or any `cap/`/`gcap/`
-/// change (debounced by [`WATCHER_DEBOUNCE_WINDOW`]). On exit, tombstones
-/// every `gcap/` and any opacity key it had written.
+/// change (debounced by [`WATCHER_DEBOUNCE_WINDOW`]; cancel and shutdown end the
+/// debounce too). On exit it withdraws its registrations, which writes only what
+/// that leaves: nothing under a newer registration of the key — a rebuild's new
+/// task (ER9-F2) — and a tombstone when it was the last.
 async fn run_group_membership_task(
     ctx:             Arc<TaskCtx>,
-    own:             NodeId,
-    group:           Arc<str>,
     provides:        Vec<Capability>,
     requires:        Vec<CapFilter>,
+    keys:            MembershipKeys,
     mut cancel_rx:   oneshot::Receiver<()>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    use crate::framing::{
-        dispatch_gossip_send, dispatch_gossip_try_send, ForwardHint,
-        make_gossip_update,
-    };
-    use crate::store::apply_and_notify;
-
-    let gcap_keys: Vec<Arc<str>> = provides.iter().map(|c| {
-        Arc::from(format!("gcap/{}/{}/{}/{}", group, c.namespace, c.name, own).as_str())
+    let MembershipKeys { gcap: gcap_keys, opacity: opacity_keys } = keys;
+    // A requirement's key live in the store is this node's own (`sys/load/{self}/…`): a rebuild's old task's
+    // opacity, which this one now holds and clears if its requirement is satisfied.
+    let mut opaque_written: Vec<bool> = opacity_keys.iter().map(|k| {
+        ctx.kv_state.store.pin().get(k.key().as_ref()).is_some_and(|e| e.data.is_some())
     }).collect();
-    let opacity_keys: Vec<Arc<str>> = (0..requires.len()).map(|i| {
-        Arc::from(format!("sys/load/{}/group-req/{}/{}", own, group, i).as_str())
-    }).collect();
-    let mut opaque_written = vec![false; requires.len()];
 
-    let write_provide = |key: &Arc<str>, cap: &Capability| {
+    let write_provide = |key: &HeldKey, cap: &Capability| {
         let payload = CapEntry {
             capability:          cap.clone(),
             refresh_interval_ms: GCAP_REASSERT_INTERVAL.as_millis() as u64,
         }.encode();
         // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-        ctx.soft_state_gate.write(|| {
-            let upd = make_gossip_update(
-                &ctx.node_id, ctx.default_ttl, Arc::clone(key), payload, false, &ctx.hlc,
-            );
-            apply_and_notify(&ctx.kv_state, &upd);
-            dispatch_gossip_try_send(
-                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-            );
-        });
+        key.reassert(payload);
     };
-    let write_opaque = |key: &Arc<str>| {
+    let write_opaque = |key: &HeldKey| {
         let payload = encode_load_state(&LoadState {
             fill_ratio:    1.0,
             is_opaque:     true,
             written_at_ms: now_ms(),
         });
         // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-        ctx.soft_state_gate.write(|| {
-            let upd = make_gossip_update(
-                &ctx.node_id, ctx.default_ttl, Arc::clone(key), payload, false, &ctx.hlc,
-            );
-            apply_and_notify(&ctx.kv_state, &upd);
-            dispatch_gossip_try_send(
-                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-            );
-        });
-    };
-    let clear_opaque = |key: &Arc<str>| {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
+        key.reassert(payload);
     };
     let is_satisfied = |filter: &CapFilter| -> bool {
         !matches!(wiring_snapshot(&ctx.kv_state, filter), WiringStatus::Unwired { .. })
@@ -449,9 +442,10 @@ async fn run_group_membership_task(
         write_provide(key, cap);
     }
     for (i, filter) in requires.iter().enumerate() {
-        if !is_satisfied(filter) {
-            write_opaque(&opacity_keys[i]);
-            opaque_written[i] = true;
+        match (opaque_written[i], is_satisfied(filter)) {
+            (_, false) => { write_opaque(&opacity_keys[i]); opaque_written[i] = true; }
+            (true, true) => { opacity_keys[i].clear(); opaque_written[i] = false; }
+            (false, true) => {}
         }
     }
 
@@ -500,7 +494,11 @@ async fn run_group_membership_task(
         // before recomputing every requirement's satisfaction once.
         let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
         loop {
+            // Cancel and shutdown end the window too (ER9-F2): a cancelled task that sat out the window wrote
+            // its opacity, and withdrew, after its replacement had started.
             tokio::select! { biased;
+                _ = &mut cancel_rx                   => break 'main,
+                _ = await_shutdown(&mut shutdown_rx) => break 'main,
                 _ = time::sleep_until(deadline) => break,
                 r = cap_rx.changed()  => { if r.is_err() { break 'main; } }
                 r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
@@ -510,30 +508,18 @@ async fn run_group_membership_task(
             let satisfied = is_satisfied(filter);
             match (opaque_written[i], satisfied) {
                 (false, false) => { write_opaque(&opacity_keys[i]); opaque_written[i] = true; }
-                (true,  true)  => { clear_opaque(&opacity_keys[i]); opaque_written[i] = false; }
+                (true,  true)  => { opacity_keys[i].clear(); opaque_written[i] = false; }
                 _ => {}
             }
         }
         wake_at = next_change();
     }
 
-    // Tombstone every gcap projection (use ordered send so the final
-    // tombstones actually leave the agent before the task is dropped),
-    // and clear any still-opaque requirement entries.
-    for key in &gcap_keys {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        dispatch_gossip_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All,
-        ).await;
-    }
-    for (i, key) in opacity_keys.iter().enumerate() {
-        if opaque_written[i] {
-            clear_opaque(key);
-        }
+    // Withdraw every registration (an ordered send for what that leaves, so the final tombstones leave the agent
+    // before the task is dropped): a key a newer registration holds — a rebuild's — is not written; the last
+    // registration of a key tombstones it.
+    for key in gcap_keys.into_iter().chain(opacity_keys) {
+        key.withdraw().await;
     }
 }
 

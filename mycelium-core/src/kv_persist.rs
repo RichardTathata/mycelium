@@ -249,6 +249,40 @@ impl HeldKey {
         self.id != 0 && self.ctx.soft_state_holders.holds(&self.key, self.id)
     }
 
+    /// Re-assert `value` through the soft-state gate: record it as this registration's newest and, if it holds the
+    /// key, apply it and gossip it (try-send) — a refresher's tick outside [`run_kv_persist_task`], such as a group
+    /// projection's (ER9-F2). Returns whether it wrote. Once shutdown has closed the gate, nothing is recorded or
+    /// written.
+    pub fn reassert(&self, value: Bytes) -> bool {
+        let ctx = &self.ctx;
+        let mut wrote = false;
+        ctx.soft_state_gate.write(|| {
+            let Some(update) = self.refresh(value) else { return };
+            apply_and_notify(&ctx.kv_state, &update);
+            dispatch_gossip_try_send(
+                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+            );
+            wrote = true;
+        });
+        wrote
+    }
+
+    /// Clear the key while keeping the registration: record no value and, if this registration holds the key,
+    /// tombstone it (applied, gossiped with a try-send). A tombstone, so not gated. Returns whether it wrote.
+    pub fn clear(&self) -> bool {
+        let ctx = &self.ctx;
+        let Some(update) = ctx.soft_state_holders.update(&self.key, self.id, None, |_| {
+            crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&self.key), Bytes::new(), true, &ctx.hlc)
+        }) else { return false };
+        apply_and_notify(&ctx.kv_state, &update);
+        dispatch_gossip_try_send(
+            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+        );
+        true
+    }
+
     /// Record `value` as this registration's newest, and, if it holds the key, the update that writes it (stamped
     /// under the table's lock). A refresher's tick.
     fn refresh(&self, value: Bytes) -> Option<crate::framing::GossipUpdate> {
