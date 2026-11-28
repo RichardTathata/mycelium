@@ -2605,7 +2605,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         let schema = schema.expect("the bridged tool is in KV");
-        assert_eq!(schema["inputSchema"]["properties"]["expression"]["type"], "string", "the component's own schema: {schema}");
+        // ER23 (R22): the value is the arguments' JSON Schema itself, the description at its top level — the pin
+        // changed in the open: it read `schema["inputSchema"]["properties"]` of the envelope the gateway wrapped again.
+        assert_eq!(schema["properties"]["expression"]["type"], "string", "the component's own schema: {schema}");
+        assert!(schema.get("inputSchema").is_none(), "no envelope: {schema}");
         assert!(schema["description"].as_str().unwrap_or("").contains("arithmetic"), "the component's own description: {schema}");
 
         // And the bridge still answers a call with the component's arithmetic.

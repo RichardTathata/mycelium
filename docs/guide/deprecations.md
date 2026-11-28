@@ -97,6 +97,7 @@ the notice.
 | 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
 | 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 | TBD-ER12 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied, or a newer value kept the key | **No** — additive fields, and a `503` that was wrong is a `200` ([§TBD-ER12](#tbd-er12-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
+| TBD-ER23 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§TBD-ER23](#tbd-er23-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6466,3 +6467,21 @@ not written` names why: refused before anything was applied (an oversized line),
 superseded by a newer value at the key. It claims no rung above local application.
 
 **Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.
+
+## TBD-ER23. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (unreleased, ER23)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A `tool/{name}` WASM component was registered with a `{description, inputSchema}` envelope as its schema,
+against `src/lib.rs`'s namespace table (`tools/{name}/{node}`: JSON Schema bytes); the gateway's `tools/list` wrapped
+it again, so an MCP client saw the arguments one level too deep (R22). A completed call whose output began
+`component-error:` or `host-error:` was answered as an MCP error (R12-04).
+
+**Now.** The host registers the component's `inputSchema` itself, with the tool's description as its top-level
+`description` (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
+mixed fleet lists both right. A bridged call is an error only when its call did not complete (a component error, a
+trap, a host failure); a completed output is the result whatever it begins with. The mesh's `cap.invoke` answer is
+unchanged: its prefixes are that wire's convention.
+
+**Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
+`provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).

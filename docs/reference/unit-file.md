@@ -713,6 +713,10 @@ A component whose description provides `ns = "tool"` (kind `wasm-component`) is 
 on the node that hosts it: a stem built with `gateway` registers `{name}` under `tools/{name}/{node}`
 in KV and forwards `tools/call` to the component over `mcp.invoke`, and the tool disappears with the
 install. A component that answers kind `describe` with `{"description": …, "inputSchema": …}`
-publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. There is no
+publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. What
+`tools/{name}/{node}` carries is the `inputSchema` itself, with the `description` as its top-level
+`description` (ER23; a host before ER23 wrote the pair as an envelope, which the gateway's `tools/list`
+unwraps). A completed call's output is the tool's result whatever text it begins with; only a
+component error, a trap or a host failure is an MCP error. There is no
 tool section in the unit file — the artifact description is the declaration (zero-gaps Z4;
 `examples/units/llm_agent/artifacts/tool-*.toml`, `mycelium-wasm-host/tests/fixtures/*-tool-component/`).

@@ -1163,6 +1163,41 @@ async fn test_mcp_tools_list() {
     agent.shutdown().await;
 }
 
+/// ER23 (R22): **a tool registered by a pre-ER23 WASM host is listed with its arguments' schema, not the envelope.**
+/// Such a host wrote `{description, inputSchema}` as the `tools/` value; the gateway listed that whole object as the
+/// tool's `inputSchema`, one level too deep. The gateway unwraps it, so a mixed fleet lists both kinds right; a flat
+/// schema (the documented shape) is listed as it is. Seen failing first: `inputSchema.properties` was absent for the
+/// enveloped tool.
+#[tokio::test]
+async fn test_mcp_tools_list_unwraps_an_older_hosts_envelope() {
+    let http_port = alloc_port();
+    let agent = mcp_agent(http_port);
+    agent.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let schema = serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]});
+    let _old = agent.mcp().register_mcp_tool(
+        "weather",
+        serde_json::json!({"description": "Current weather for a city", "inputSchema": schema}),
+        |_| async move { Ok(serde_json::json!("sunny")) },
+    );
+    let mut flat = schema.clone();
+    flat["description"] = serde_json::json!("Ping a host");
+    let _new = agent.mcp().register_mcp_tool("ping", flat, |_| async move { Ok(serde_json::json!("pong")) });
+    let body: serde_json::Value = reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{http_port}/mcp"))
+        .json(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+        .send().await.expect("tools/list").json().await.unwrap();
+    agent.shutdown().await;
+    let tools = body["result"]["tools"].as_array().unwrap();
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).cloned().unwrap_or_default();
+    for (name, description) in [("weather", "Current weather for a city"), ("ping", "Ping a host")] {
+        let t = tool(name);
+        assert_eq!(t["inputSchema"]["properties"]["city"]["type"], "string", "{name}: the arguments' schema: {t}");
+        assert!(t["inputSchema"].get("inputSchema").is_none(), "{name}: no envelope: {t}");
+        assert_eq!(t["description"], description, "{name}: {t}");
+    }
+}
+
 #[tokio::test]
 async fn test_mcp_tools_call_round_trip() {
     let http_port = alloc_port();

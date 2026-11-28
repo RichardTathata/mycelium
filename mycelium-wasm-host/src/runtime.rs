@@ -382,7 +382,38 @@ fn outcome_label(outcome: &InvocationOutcome) -> &'static str {
 #[cfg(feature = "gateway")]
 struct BridgedCall {
     payload: Vec<u8>,
-    reply:   tokio::sync::oneshot::Sender<Vec<u8>>,
+    /// The component's answer: `Ok` its output when the call completed, `Err` the error text otherwise. Classed by
+    /// the call's outcome, never by the bytes (ER23, R12-04): a completed output may begin with any text.
+    reply:   tokio::sync::oneshot::Sender<Result<Vec<u8>, Vec<u8>>>,
+}
+
+/// The value a bridged tool registers under `tools/{name}/{node}` (ER23, R22): **the JSON Schema of its arguments**
+/// itself, as `src/lib.rs`'s namespace table and `register_mcp_tool` say, with the tool's description as the
+/// schema's own top-level `description` — where the gateway's `tools/list` reads it. Until ER23 this was a
+/// `{description, inputSchema}` envelope, which the gateway then wrapped again, so a client saw the arguments one
+/// level too deep. Flat here, so a gateway of any version lists it right. A component that describes no schema
+/// gets `{"type": "object"}`; one whose `inputSchema` is not an object keeps the generic schema.
+#[cfg(feature = "gateway")]
+fn tool_schema(described: Option<&serde_json::Value>, generic: String) -> serde_json::Value {
+    let mut schema = match described.map(|d| &d["inputSchema"]) {
+        Some(s @ serde_json::Value::Object(_)) => s.clone(),
+        _ => serde_json::json!({"type": "object"}),
+    };
+    let description = described.and_then(|d| d.get("description")).and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic);
+    schema["description"] = serde_json::Value::String(description);
+    schema
+}
+
+/// A bridged call's answer as the MCP tool's result (ER23, R12-04): classed by the call's outcome, never by its
+/// first bytes — a completed output is the tool's result whatever text it begins with. JSON when it parses, the
+/// text otherwise.
+#[cfg(feature = "gateway")]
+fn bridged_result(out: Result<Vec<u8>, Vec<u8>>) -> Result<serde_json::Value, String> {
+    match out {
+        Ok(out) => Ok(serde_json::from_slice::<serde_json::Value>(&out)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&out).into_owned()))),
+        Err(e) => Err(String::from_utf8_lossy(&e).into_owned()),
+    }
 }
 
 /// The receiving end of an install's bridge, when the install is bridged as an MCP tool.
@@ -420,17 +451,19 @@ enum Asked {
     Mesh(mycelium::RpcRequest),
     /// The MCP bridge, in process.
     #[cfg(feature = "gateway")]
-    Bridge(tokio::sync::oneshot::Sender<Vec<u8>>),
+    Bridge(tokio::sync::oneshot::Sender<Result<Vec<u8>, Vec<u8>>>),
 }
 
 impl Asked {
-    fn answer(self, agent: &GossipAgent, result: Vec<u8>) {
+    /// `completed`: the guest call returned its output. The mesh's answer is the bytes alone, its `component-error:`
+    /// and `host-error:` prefixes the `cap.invoke` wire convention; the bridge is told which it is.
+    fn answer(self, agent: &GossipAgent, result: Vec<u8>, #[allow(unused_variables)] completed: bool) {
         match self {
             Asked::Mesh(req) => agent.service().rpc_respond(&req, result),
             // The tool's handler was dropped (its call cancelled, or timed out): nobody is waiting.
             #[cfg(feature = "gateway")]
             Asked::Bridge(reply) => {
-                let _ = reply.send(result);
+                let _ = reply.send(if completed { Ok(result) } else { Err(result) });
             }
         }
     }
@@ -467,7 +500,7 @@ async fn serve_one(agent: &Arc<GossipAgent>, served: &Arc<Served>, slot: &mut Op
                     "the guest call's thread failed — the serve task stops; the probe will withdraw the install");
             }
             let outcome = InvocationOutcome::HostError(format!("guest call thread: {e}"));
-            asked.answer(agent, format!("host-error: guest call thread: {e}").into_bytes());
+            asked.answer(agent, format!("host-error: guest call thread: {e}").into_bytes(), false);
             record_invocation(&served.log, served.record(outcome));
             return false;
         }
@@ -482,8 +515,9 @@ async fn serve_one(agent: &Arc<GossipAgent>, served: &Arc<Served>, slot: &mut Op
         }
         _ => {}
     }
+    let completed = matches!(outcome, InvocationOutcome::Completed);
     record_invocation(&served.log, served.record(outcome));
-    asked.answer(agent, result);
+    asked.answer(agent, result, completed);
     *slot = next;
     slot.is_some()
 }
@@ -719,13 +753,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
         #[cfg(feature = "gateway")]
         let mcp_tool = if let Some(bridge_tx) = bridge_tx {
             let generic = format!("{} — an installed WASM component, bridged over mcp.invoke", entry.provides.name);
-            let schema = match described {
-                Some(d) => serde_json::json!({
-                    "description": d.get("description").and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic),
-                    "inputSchema": d["inputSchema"].clone(),
-                }),
-                None => serde_json::json!({ "description": generic, "inputSchema": {"type": "object"} }),
-            };
+            let schema = tool_schema(described.as_ref(), generic);
             // The tool's handler runs only after the MCP tool loop has verified the caller and — at an enforcing
             // provider — decided the call as that caller (`run_mcp_tool_task`). It hands the admitted arguments to
             // this install's serve loop in process (see `serve_loop`): the call is decided once, as the client.
@@ -749,11 +777,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
                             return Err(format!("bridge: {}", mycelium::RpcError::Timeout));
                         }
                     };
-                    if out.starts_with(b"component-error:") || out.starts_with(b"host-error:") {
-                        return Err(String::from_utf8_lossy(&out).into_owned());
-                    }
-                    Ok(serde_json::from_slice::<serde_json::Value>(&out)
-                        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&out).into_owned())))
+                    bridged_result(out)
                 }
             }))
         } else {
@@ -1284,6 +1308,33 @@ mod tests {
         assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
         std::fs::remove_dir_all(&lib_dir).ok();
         std::fs::remove_dir_all(&place_dir).ok();
+    }
+
+    /// ER23 (R22): a described tool registers its arguments' JSON Schema itself, the description at its top level —
+    /// not the `{description, inputSchema}` envelope the gateway then wrapped again. A pin over the value; the end to
+    /// end check is `provisioner::tests` (the bridged `calculate` tool's `tools/` value), changed in the open.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_tools_registration_is_its_arguments_schema() {
+        let d = serde_json::json!({"description": "Add", "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}}}});
+        let s = tool_schema(Some(&d), "generic".into());
+        assert_eq!((s["type"].as_str(), s["properties"]["a"]["type"].as_str(), s["description"].as_str()), (Some("object"), Some("number"), Some("Add")), "{s}");
+        assert!(s.get("inputSchema").is_none(), "{s}");
+        let g = tool_schema(None, "generic".into());
+        assert_eq!(g, serde_json::json!({"type": "object", "description": "generic"}));
+        let bad = tool_schema(Some(&serde_json::json!({"inputSchema": "not an object"})), "generic".into());
+        assert_eq!(bad, g, "a schema that is not an object keeps the generic one");
+    }
+
+    /// ER23 (R12-04): a bridged call's answer is classed by how the call ended, never by its first bytes. A pin over
+    /// the classifier: no fixture component returns non-JSON text, and JSON cannot begin with a prefix, so the old
+    /// inline check could not be driven to fail through a shipped fixture.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_completed_output_is_a_result_whatever_it_begins_with() {
+        assert_eq!(bridged_result(Ok(b"component-error: none found".to_vec())), Ok(serde_json::json!("component-error: none found")));
+        assert_eq!(bridged_result(Ok(b"{\"x\":1}".to_vec())), Ok(serde_json::json!({"x": 1})));
+        assert_eq!(bridged_result(Err(b"component-error: bad json".to_vec())), Err("component-error: bad json".to_string()));
     }
 
     /// A component source whose read needs the executor (`needs_the_executor`) — a source that blocks.

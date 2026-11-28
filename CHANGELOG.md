@@ -89,6 +89,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **A hosted WASM tool is listed with its arguments' schema, and its result is classed by how its call ended** (ER23,
+  R22 and R12-04). The host registered a `{description, inputSchema}` envelope under `tools/{name}/{node}` and the
+  gateway's `tools/list` wrapped it again, so a client saw the arguments one level too deep; the host now registers the
+  schema itself, its description at the top level, and the gateway unwraps an older host's envelope so a mixed fleet
+  lists both right. A completed output that began `component-error:` or `host-error:` was an MCP error; only a call
+  that did not complete is one now ([deprecations §TBD-ER23](docs/guide/deprecations.md)).
+
 - **A blob's path-only activation hook and a component's source read run off the async workers** (ER25, R21 and
   R12-06). `BlobRuntime::with_activation`'s hook ran inline on a runtime worker, where the entry hook already used the
   blocking pool; `WasmComponentRuntime`'s `source.fetch` and content check ran inline too. A hook loading a model, or
