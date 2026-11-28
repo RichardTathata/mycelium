@@ -54,7 +54,9 @@ via wasm-host).
   holding none of a record, or an older version, cannot tell either from the real thing — is closed for **writes** by
   **claims**: each record and message index is decided once by a consensus write before it is written, so a stale
   node or a second writer is refused (`IncompleteSession`, `StaleWriter` + a fence), never overwrites. The cost is a
-  quorum per write; `claims=False` restores last-writer-wins. A row is at most about 1.5 MiB — the gateway's 2 MiB
+  quorum per write; `claims=False` restores last-writer-wins. A read claims nothing — it only looks the session's
+  generation up — and a versioned write's retry reuses its token, as a message's did (ER28, 2026-11-28,
+  `../.log/2026-11-28-er28-python-adapters.md`). A row is at most about 1.5 MiB — the gateway's 2 MiB
   request body, base64 — not `MAX_KV_WRITE_BYTES`. Building it found that the `mycelium` binary never voted, so a
   fleet of binaries timed out on every consensus write; it starts a listener now. Pinned to
   `strands-agents` 1.65.0 (1.61.1 until 0.1.1, unreleased, moved it for `mcp`'s advisories), the interface recorded in `tests/test_interface.py`; live suite in CI on three voting `mycelium`
@@ -119,7 +121,8 @@ via wasm-host).
   **`langgraph-checkpoint-mycelium`** `BaseCheckpointSaver` (index rows in KV `ckpt/`/`ckptw/`,
   payloads in the blob tier, cross-node `StateGraph` resume proven in CI; **0.1.1, 2026-09-05:**
   `alist` selects rows on the async client — a pure window/filter core with sync + async drivers,
-  parity-gated without a node, `.log/2026-09-05-checkpointer-async-rows.md`) and `mycelium.call_typed`.
+  parity-gated without a node, `.log/2026-09-05-checkpointer-async-rows.md`; pending writes in LangGraph's
+  `writes_sort_key` order and a `list` cursor on the scan's full key since ER28, 2026-11-28) and `mycelium.call_typed`.
   **Gateway bearer (2026-09-05):** `mycelium-py` 0.2.4 / `mycelium-ts` 0.1.1 take `token=` /
   `{ token }` on every handle (fallback `MYCELIUM_GATEWAY_TOKEN`), riding the pooled *and* SSE
   clients — before this neither SDK could reach a token-protected node at all (doc-coverage run 16;

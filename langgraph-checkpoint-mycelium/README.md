@@ -73,6 +73,18 @@ substrate wants (`docs/plans/mycelium-reason.md`):
   metadata (source / step / parents) stays inline in the row, so `list()`
   filtering never fetches a payload. The empty namespace (LangGraph's default
   `checkpoint_ns=""`) is encoded as the sentinel segment `__root__`.
+- **Order.** A tuple's `pending_writes` come back in LangGraph's own order,
+  `writes_sort_key(task_path, task_id, idx)` — the order a super-step applies them and
+  `InMemorySaver` returns them in; each write row keeps its `task_path` for it. Before
+  this release they were sorted by `(task_id, idx)`, so an order-sensitive reducer could
+  rebuild a different value from the run's. `list()` yields newest first within each
+  (thread, namespace), threads and namespaces in descending key order, and `before` is a
+  cursor in that order: pass the config of the last tuple a page yielded, and the next
+  page starts after it. A `before` that names no thread compares checkpoint ids only, as
+  before. (Before this release the cursor always compared ids, so listing a thread across
+  namespaces skipped, after a page ending in one namespace, every newer checkpoint of the
+  next. LangGraph's `InMemorySaver` compares ids too; its `get_state_history` passes a
+  namespace, where the two agree.)
 - **Payloads → the content-addressed blob tier** (`PUT/GET /gateway/reason/blob`):
   the checkpoint skeleton is one blob and **each channel value is its own blob**.
   A blob's id is its SHA-256, so an unchanged channel value across super-steps

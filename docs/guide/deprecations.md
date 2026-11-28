@@ -90,6 +90,7 @@ the notice.
 | 136 | code that calls `BoardStore::discard` or `post_with_id` directly and relies on an absent id being forgotten, on a re-post of a held id being logged again, or on a post of an acked id being applied | unreleased (engineering review ER6) | read `remembers_acked` / `refused_acked`; a board that must take an id again needs a new id, which is the rule | **No** — a behaviour change only ([§136](#136-a-blackboard-remembers-the-ids-it-acked-and-a-mirror-acts-on-them-unreleased-engineering-review-er6-r11-01-r11-04)) |
 | 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | unreleased (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10)) |
 | TBD-ER27 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, `rpcServe`, a signal, mailbox, grant or log stream) to learn it was aborted; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§TBD-ER27](#tbd-er27-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
+| TBD-ER28 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§TBD-ER28](#tbd-er28-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6248,4 +6249,18 @@ which is not a valid MCP `TextContent`. A `declareEveAgent` whose skill write fa
 dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it should not stay.
 
 **What did not change.** No route, wire or key format; `AuthOptions` is unchanged, and `ClientOptions` extends it.
+
+## TBD-ER28. The Python adapters: LangGraph pending writes in `writes_sort_key` order and a `before` cursor on the full key; a Strands read claims nothing (unreleased, engineering review ER28)
+
+**LangGraph.** A tuple's `pending_writes` are sorted by `writes_sort_key(task_path, task_id, idx)`, LangGraph's own
+order (`langgraph.checkpoint.base`), which its `InMemorySaver` returns and a super-step applies; before, by
+`(task_id, idx)`. Where two tasks' ids and paths order differently the order changes, to the one the run applied.
+`list(config, before=…)`: a `before` that names its thread is compared as the key `ckpt/{thread}/{ns}/{id}` the
+scan sorts by, so the next page starts after it in that order; before, only the ids were compared, and listing a
+thread across namespaces (or every thread) left out every row of a later group newer than the cursor. A `before`
+naming only a checkpoint id is compared as before. Listing within one namespace is unchanged.
+
+**Strands.** Reads (`read_agent`, `read_multi_agent`, `read_message`, `list_messages`) no longer establish a
+session's generation; they look it up. An id that was only read can be created; a read needs no `consensus:write`.
+A versioned write's retry reuses its token. No key, row or API changes.
 

@@ -124,7 +124,11 @@ however far behind either node is.
   writing over the newer state.
 - **A session** has a generation, the decided value of its own claim; every other claim is scoped by
   it. Two nodes creating one session agree on it. A deleted session's claim stays, so its id is
-  refused by name rather than reused.
+  refused by name rather than reused. The first **write** establishes it; a read only looks it up, so
+  reading an agent, a message or a swarm under an id no session has used claims nothing and the
+  session can still be created (and a read needs no `consensus:write`). A reader whose view holds no
+  generation yet reads the rows it has, as with claims off; a write from that view is fenced as any
+  write from behind is.
 
 **A claim names its write.** Before claiming, the writer puts the row under `pending/{token}`, and
 the claim's value is the writer's id and that token; the row follows the claim and the pending copy
@@ -132,7 +136,8 @@ is removed. A reader that finds a claimed index or version whose row has not arr
 pending copy, and writes nothing: a write from its view would carry a newer clock than whatever the
 claimant wrote since (a newer version, a redaction) and bury it. So a writer that claims and then dies before writing leaves no hole
 and blocks no one: whoever resumes the agent next reads that message. A retry reuses its token and is
-recognised as the same write; any other write to a claimed index or version is refused, whoever
+recognised as the same write — a message's, and (since this release) a record version's, whose retry
+a fresh token had fenced as another writer's; any other write to a claimed index or version is refused, whoever
 makes it. One read-side window follows from writing nothing: a node that holds a message's pending copy
 but neither its row nor the copy's removal serves the message as first written, without a redaction
 made since, until the row arrives. `writer` (the host's name by default; no newline) says who claimed what.

@@ -188,6 +188,10 @@ class MyceliumSessionRepository(SessionRepository):
         # (session, agent, index) -> the token of the message write held for it, so a retry claims
         # with the same value and is recognised as the same write.
         self._tokens: dict[tuple[str, str, int], str] = {}
+        # (record, version) -> the token of the versioned write held for it, the same rule as a message's: a retry
+        # of a write whose claim was decided (and whose answer, or row, was lost) claims with the same value and is
+        # recognised, instead of a fresh token fencing the writer's own retry (ER28, R5-02).
+        self._version_tokens: dict[tuple[tuple[str, ...], int], str] = {}
         # (session, agent) -> where its messages continue after this store answered Strands an empty
         # tail (a removed count equal to the messages stored, as a sliding window of 0 leaves): Strands
         # then numbers the next message 0, and the store moves it here instead.
@@ -350,8 +354,15 @@ class MyceliumSessionRepository(SessionRepository):
         except httpx.HTTPError as e:
             raise SessionException(f"claiming {key!r} through the gateway failed ({e}); retry") from e
 
-    def _generation(self, session_id: str) -> Optional[str]:
-        """The session's generation: its claim's decided value, established by whoever needs it first."""
+    def _generation(self, session_id: str, *, establish: bool = True) -> Optional[str]:
+        """The session's generation: its claim's decided value, established by the first writer that needs it.
+
+        A reader passes ``establish=False``: it looks the decision up and claims nothing, so a read of an id no
+        session has used writes no permanent claim that would refuse its later ``create_session`` (ER28, R21
+        Strands read), and needs no ``consensus:write``. ``None`` then means no generation is decided in this
+        node's view: no claim names a version or index under it here, so the rows here are the whole answer, as
+        with claims off; a write establishes it, and is fenced if this view was behind.
+        """
         if not self._claims:
             return None
         known = self._generations.get(session_id)
@@ -359,6 +370,8 @@ class MyceliumSessionRepository(SessionRepository):
             return known
         key = self._session_claim_key(session_id)
         decided = self._decided(key)
+        if decided is None and not establish:
+            return None
         if decided is None:
             fresh = uuid.uuid4().hex
             decided = fresh.encode() if self._claim(key, fresh) else self._decided(key)
@@ -422,7 +435,7 @@ class MyceliumSessionRepository(SessionRepository):
         claimed here served from its pending copy (never written). ``track`` records it as the version this
         writer's object stands on."""
         row = self._read(key)
-        generation = self._generation(session_id) if self._claims else None
+        generation = self._generation(session_id, establish=False) if self._claims else None
         if generation is None:
             return row
         version = row.get(VERSION_FIELD, 0) if row is not None else -1
@@ -457,18 +470,21 @@ class MyceliumSessionRepository(SessionRepository):
                 self._read_versioned(session_id, key, record, track=True)
             version = self._versions.get(record, -1) + 1
         row = {**row, VERSION_FIELD: version}
+        token = self._version_tokens.setdefault((record, version), uuid.uuid4().hex)
         try:
             self._claimed_write(
                 session_id, self._claim_key(session_id, generation, key, f"/v/{version}"), key, row,
-                uuid.uuid4().hex, record, f"version {version} of {what}", before_row=before_row,
+                token, record, f"version {version} of {what}", before_row=before_row,
             )
         except StaleWriter:
+            self._version_tokens.pop((record, version), None)
             if not create:
                 raise
             # Created by another writer, and not arrived here when Strands read it as new. Not this
             # writer's fault and not final: the next read takes it from its claim.
             self._fenced.discard(record)
             raise IncompleteSession(f"{what} (created by another writer)", [key]) from None
+        self._version_tokens.pop((record, version), None)
         self._versions[record] = version
 
     # ── sessions ────────────────────────────────────────────────────────────
@@ -519,6 +535,8 @@ class MyceliumSessionRepository(SessionRepository):
             del self._versions[k]
         for k in [k for k in self._tokens if k[0] == session_id]:
             del self._tokens[k]
+        for k in [k for k in self._version_tokens if k[0][0] == session_id]:
+            del self._version_tokens[k]
         self._fenced = {k for k in self._fenced if k[0] != session_id}
 
     # ── agents ──────────────────────────────────────────────────────────────
@@ -646,7 +664,7 @@ class MyceliumSessionRepository(SessionRepository):
         key = self._message_key(session_id, agent_id, message_id)
         row = self._read(key)
         if row is None:
-            generation = self._generation(session_id)
+            generation = self._generation(session_id, establish=False)
             claimed = self._from_claim(session_id, self._claim_key(session_id, generation, key), key) if generation else None
             if claimed is None:
                 return None
@@ -688,7 +706,7 @@ class MyceliumSessionRepository(SessionRepository):
             tail = unquote(key[len(prefix):])
             if tail.isdigit():
                 present.add(int(tail))
-        generation = self._generation(session_id)
+        generation = self._generation(session_id, establish=False)
         claimed: set[int] = set()
         if generation is not None:
             claim_prefix = self._claim_key(session_id, generation, prefix)

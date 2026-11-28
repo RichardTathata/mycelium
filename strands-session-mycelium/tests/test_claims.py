@@ -254,3 +254,106 @@ def test_a_reader_serving_a_claimed_message_writes_nothing_over_its_redaction():
     before = list(b.writes)
     MyceliumSessionRepository(b, writer="node-b").list_messages("s1", "planner")
     assert b.writes == before  # no unredacted copy written back over the fleet's rows
+
+
+# ── a writer's retry, and a read of an id no session has used (engineering review ER28) ─────
+
+
+def test_a_versioned_write_whose_row_failed_is_retried_under_its_own_claim():
+    """R5-02: the claim was decided and the row's write failed. Strands retries the update; the retry must be
+    recognised as this writer's write, not fenced as another's — a fresh token on every attempt made the claim's
+    decided value someone else's, so the writer fenced itself."""
+    from strands.types.session import Session, SessionType
+
+    gw = FakeGateway()
+    repo = MyceliumSessionRepository(gw, writer="node-a")
+    repo.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    record = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    repo.create_agent("s1", record)
+    record.state = {"v": 1}
+    gw.fail_once.add(AGENT)
+    with pytest.raises(SessionException):
+        repo.update_agent("s1", record)  # version 1 claimed; its row not written
+    repo.update_agent("s1", record)      # the retry: the same write, under the same claim
+    assert json.loads(gw.rows[AGENT])["state"] == {"v": 1}
+    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 1
+    record.state = {"v": 2}
+    repo.update_agent("s1", record)      # and the writer is not fenced after it
+    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 2
+
+
+def test_a_versioned_retry_under_a_lost_answer_is_the_same_write():
+    """The other half of R5-02: the claim was decided and its answer lost (a timeout), so the writer does not know
+    it holds it. The retry's claim is superseded by its own value and goes on."""
+    from strands.types.session import Session, SessionType
+
+    class LosesOneAnswer(FakeGateway):
+        lose: str | None = None
+
+        def consistent_set(self, key, value):
+            super().consistent_set(key, value)
+            if self.lose is not None and key.endswith(self.lose):
+                self.lose = None
+                raise httpx.ConnectError("the answer was lost")
+
+    import httpx
+
+    gw = LosesOneAnswer()
+    repo = MyceliumSessionRepository(gw, writer="node-a")
+    repo.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    record = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    repo.create_agent("s1", record)
+    record.state = {"v": 1}
+    gw.lose = "/agent/planner/v/1"
+    with pytest.raises(SessionException, match="retry"):
+        repo.update_agent("s1", record)
+    repo.update_agent("s1", record)
+    assert json.loads(gw.rows[AGENT])["mycelium_version"] == 1
+
+
+@pytest.mark.parametrize("read", [
+    lambda r: r.read_agent("s1", "planner"),
+    lambda r: r.read_message("s1", "planner", 0),
+    lambda r: r.read_multi_agent("s1", "redistribution"),
+], ids=["read_agent", "read_message", "read_multi_agent"])
+def test_a_read_of_an_unused_id_claims_nothing_and_the_session_can_still_be_created(read):
+    """R21 Strands read: a read used to establish the session's generation by consensus — a permanent claim — so a
+    later `create_session` of the id was refused for good, as if the session had been deleted."""
+    from strands.types.session import Session, SessionType
+
+    class Counting(FakeGateway):
+        proposals: list[str] = []
+
+        def consistent_set(self, key, value):
+            self.proposals.append(key)
+            super().consistent_set(key, value)
+
+    gw = Counting()
+    gw.proposals = []
+    repo = MyceliumSessionRepository(gw, writer="node-a")
+    assert read(repo) is None
+    assert gw.proposals == []  # a reader proposes nothing
+    repo.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    assert repo._generation("s1") is not None
+
+
+def test_list_messages_of_an_unused_id_claims_nothing():
+    gw = FakeGateway()
+    repo = MyceliumSessionRepository(gw, writer="node-a")
+    with pytest.raises(IncompleteSession):
+        repo.list_messages("s1", "planner")  # no count: as before, never an empty conversation
+    assert gw.decided == {}
+
+
+def test_a_read_needs_no_consensus_write_scope():
+    """The sibling: under a token without `consensus:write` the read's claim was refused, and the read raised the
+    non-transient refusal instead of answering absent."""
+    import httpx
+
+    class NoConsensusWrite(FakeGateway):
+        def consistent_set(self, key, value):
+            req = httpx.Request("POST", "http://gw/gateway/overlay/consistent/set")
+            raise httpx.HTTPStatusError("403", request=req, response=httpx.Response(403, request=req, text="scope"))
+
+    repo = MyceliumSessionRepository(NoConsensusWrite(), writer="reader")
+    assert repo.read_agent("s1", "planner") is None
