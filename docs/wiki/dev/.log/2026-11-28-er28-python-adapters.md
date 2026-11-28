@@ -35,5 +35,11 @@ failing first.
   claimed past it. The check was removed. The same rule now covers a message's held retry, whose row could bury a
   redaction another writer made of the message it served from the copy. A stray key under `claim/` makes reads of
   a never-created id raise `IncompleteSession` for good: detection, documented in the README.
+- **Review round 3: pending copies.** Each retried version left its `pending/{token}` (up to ~1.5 MiB, gossiped and
+  persisted) until `delete_session`. After an ordinary row write at version V, `_remove_superseded_pending` walks
+  down from V-1 removing each earlier version's pending copy still present (the claim names its token), stopping
+  at the first absent one; same lag window as any pending removal. Message copies are kept: a retried message's
+  copy is the message — so its first-written text stays readable through the raw KV under `pending/` until
+  `delete_session`, after a redaction too (pre-existing, stated in the README).
 
 Pages: `dev/companions/companions.md`; the adapters' READMEs.

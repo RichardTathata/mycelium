@@ -497,3 +497,86 @@ def test_a_late_message_retry_does_not_bury_a_redaction_made_from_its_pending_co
     assert MSG.format(2) not in a.writes[n:], "the retry wrote the shared row over the redaction"
     assert "[redacted]" in a.rows[MSG.format(2)].decode()
 
+
+# ── review round 3 (ER28): pending copies a version's retry leaves ─────────────────────────────
+
+from strands.types.content import Message  # noqa: E402
+from strands.types.session import Session, SessionMessage, SessionType  # noqa: E402
+
+
+def _r3_setup():
+    decided: dict[str, bytes] = {}
+    a, b = FakeGateway(decided=decided), FakeGateway(decided=decided)
+    ra = MyceliumSessionRepository(a, writer="node-a")
+    ra.create_session(Session(session_id="s1", session_type=SessionType.AGENT))
+    rec = SessionAgent(agent_id="planner", state={"v": 0}, conversation_manager_state={})
+    ra.create_agent("s1", rec)
+    return a, b, ra, rec
+
+
+def _pendings(gw):
+    return sorted(k for k in gw.rows if "/pending/" in k)
+
+
+def _msg(text, i=0):
+    return SessionMessage(message=Message(role="user", content=[{"text": text}]), message_id=i)
+
+
+def test_the_next_write_removes_the_pending_copies_its_earlier_retries_left():
+    a, _b, ra, rec = _r3_setup()
+    for v in range(1, 6):
+        rec.state = {"v": v}
+        a.fail_once.add(AGENT)
+        with pytest.raises(SessionException):
+            ra.update_agent("s1", rec)
+        ra.update_agent("s1", rec)      # recognised retry: pending only
+    rec.state = {"v": 99}
+    ra.update_agent("s1", rec)          # an ordinary write moves the row on
+    fresh = MyceliumSessionRepository(a, writer="r")
+    assert fresh.read_agent("s1", "planner").state == {"v": 99}
+    assert len(_pendings(a)) == 0, f"{len(_pendings(a))} pending copies remain after the row moved on"
+
+
+def test_every_reader_serves_a_retried_message_and_version_on_another_node():
+    a, b, ra, rec = _r3_setup()
+    a.fail_once.add(MSG.format(0))
+    with pytest.raises(SessionException):
+        ra.create_message("s1", "planner", _msg("hello"))
+    ra.create_message("s1", "planner", _msg("next", 1))   # re-sends 0 (retry, pending only), then 1
+    assert MSG.format(0) not in a.rows
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="r")
+    assert rb.read_message("s1", "planner", 0).message["content"][0]["text"] == "hello"
+    assert [m.message["content"][0]["text"] for m in rb.list_messages("s1", "planner")] == ["hello", "next"]
+    assert rb.read_agent("s1", "planner").state == {"v": 0}
+
+
+def test_a_redaction_after_the_retry_wins_and_survives_on_both_nodes():
+    a, b, ra, rec = _r3_setup()
+    a.fail_once.add(MSG.format(0))
+    with pytest.raises(SessionException):
+        ra.create_message("s1", "planner", _msg("secret"))
+    ra.create_message("s1", "planner", _msg("next", 1))   # retry of 0: pending only
+    arrive(a, b)
+    rb = MyceliumSessionRepository(b, writer="node-b")
+    rb.update_message("s1", "planner", _msg("[redacted]"))
+    arrive(b, a)
+    for gw in (a, b):
+        r = MyceliumSessionRepository(gw, writer="r")
+        assert r.read_message("s1", "planner", 0).message["content"][0]["text"] == "[redacted]"
+        assert r.list_messages("s1", "planner")[0].message["content"][0]["text"] == "[redacted]"
+    # The unredacted copy is still stored, readable by any member through the raw KV until delete_session — stated
+    # in the README (pre-existing; a retried message's pending copy is the message, so it is not removed).
+    assert [k for k in _pendings(a) if b"secret" in a.rows[k]]
+
+
+def test_delete_session_removes_lingering_pending_copies():
+    a, _b, ra, rec = _r3_setup()
+    rec.state = {"v": 1}
+    a.fail_once.add(AGENT)
+    with pytest.raises(SessionException):
+        ra.update_agent("s1", rec)
+    ra.update_agent("s1", rec)
+    assert _pendings(a)
+    ra.delete_session("s1")
+    assert _pendings(a) == []

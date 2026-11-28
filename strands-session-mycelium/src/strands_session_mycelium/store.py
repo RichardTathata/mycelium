@@ -506,6 +506,27 @@ class MyceliumSessionRepository(SessionRepository):
             raise IncompleteSession(f"{what} (created by another writer)", [key]) from None
         self._version_tokens.pop((record, version), None)
         self._versions[record] = version
+        if not retry:
+            self._remove_superseded_pending(session_id, generation, key, version)
+
+    def _remove_superseded_pending(self, session_id: str, generation: str, key: str, version: int) -> None:
+        """The row is now at ``version``: remove the pending copies of the versions below it that a retry wrote
+        pending-only (review round 3 of ER28). A reader walks the claim chain up from the row's version, so a copy
+        below it is read only by a node whose row lags — the same window as removing any pending copy today.
+        Walks down while each earlier version's copy is still here (an ordinary write removes its own, so the
+        walk stops at the first). Best effort: a copy left is clutter, removed by `delete_session`. Message
+        copies are not touched: a retried message's pending copy is the message."""
+        for earlier in range(version - 1, -1, -1):
+            decided = self._decided(self._claim_key(session_id, generation, key, f"/v/{earlier}"))
+            _, _, token = (decided or b"").decode(errors="replace").partition("\n")
+            pending = self._pending_key(session_id, token) if token else None
+            if pending is None or self._read(pending) is None:
+                return
+            try:
+                self._delete(pending)
+            except SessionException as e:
+                logger.warning("key=<%s> | a superseded pending copy was not removed: %s", pending, e)
+                return
 
     # ── sessions ────────────────────────────────────────────────────────────
 

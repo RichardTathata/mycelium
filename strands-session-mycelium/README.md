@@ -146,7 +146,12 @@ a fresh token had fenced as another writer's. A recognised retry — of a messag
 copy's removal: between the attempts another writer may have served that write from the pending copy and moved
 the row on (a newer version, a redaction), and a row written now would carry the later clock and bury it on every
 node, whatever this node's own view says. Readers serve the claimed write from its pending copy; the writer's
-next write moves the row on (and is fenced if the record has moved past it). Any other write to a claimed index or version is refused, whoever
+next write moves the row on (and is fenced if the record has moved past it), and then removes the
+pending copies the retries below it left. A retried message's pending copy is never removed before
+`delete_session`: it is the message. **So the text of a message as first written stays readable through
+the raw KV, under `pending/`, until `delete_session`** — after a redaction too, for a message whose write
+was retried or whose claimant died before writing its row (pre-existing; a reader of the session's rows sees
+the redaction). Any other write to a claimed index or version is refused, whoever
 makes it. One read-side window follows from writing nothing: a node that holds a message's pending copy
 but neither its row nor the copy's removal serves the message as first written, without a redaction
 made since, until the row arrives. `writer` (the host's name by default; no newline) says who claimed what.
@@ -189,7 +194,11 @@ strands/{session}/agent/{agent}/msg/{index}   one SessionMessage (index zero-pad
 strands/{session}/multi/{id}                  a Swarm's or Graph's serialized state
 strands/{session}/claim/session               the session's claim: its generation
 strands/{session}/claim/{generation}/…        a message index's or a record version's claim
-strands/{session}/pending/{token}             a claimed write's row, until the row itself is written
+strands/{session}/pending/{token}             a claimed write's row: removed by its claimant once the row is
+                                              written; a record version's whose row was not written (a retry,
+                                              a claimant that died) stays until a later version's row is
+                                              written; such a message's stays, being the message, until
+                                              delete_session
 ```
 
 A row is at most about **1.5 MiB**. The limit is the gateway's request body (axum's default 2 MiB),
