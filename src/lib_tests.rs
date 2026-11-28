@@ -4782,8 +4782,7 @@ async fn test_two_node_propagation() {
 async fn test_subscribe_notified_via_gossip() {
     let (mut writer, reader) = loopback_pair().await;
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
-    let subs: Arc<papaya::HashMap<Arc<str>, watch::Sender<Option<Bytes>>>> =
-        Arc::new(papaya::HashMap::new());
+    let subs: crate::store::KvSubscriptions = Arc::new(papaya::HashMap::new());
     let (gossip_tx, _) = mpsc::channel::<(Bytes, u64, crate::framing::ForwardHint)>(10);
     let (shutdown_tx, _sd) = watch::channel(false);
     let shutdown_tx = Arc::new(shutdown_tx);
@@ -4791,7 +4790,7 @@ async fn test_subscribe_notified_via_gossip() {
     let (sub_tx, _) = watch::channel(None::<Bytes>);
     let mut sub_rx = sub_tx.subscribe();
     sub_rx.borrow_and_update();
-    subs.pin().insert(Arc::from("gossip_key"), sub_tx);
+    subs.pin().insert(Arc::from("gossip_key"), Arc::new(sub_tx));
 
     let gossip_txs = mycelium_core::outbound::GossipTxs::new(
         (0..N_GOSSIP_SHARDS).map(|_| gossip_tx.clone()).collect::<Vec<_>>(), Default::default());

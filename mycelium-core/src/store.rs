@@ -49,7 +49,11 @@ pub type QuorumTrackerList = Arc<Vec<Arc<dyn QuorumObserver>>>;
 /// and notified by `apply_and_notify` (Layer I/II bridge). Co-located in `KvState`
 /// because subscriptions share KvState's lifetime and are always distributed together —
 /// separating them would require threading a second Arc through every context struct.
-pub type KvSubscriptions = Arc<papaya::HashMap<Arc<str>, watch::Sender<Option<Bytes>>>>;
+///
+/// The sender is `Arc`-wrapped so a subscriber can confirm, after subscribing, that the sender it
+/// took is still the registered one ([`subscribe_key_watch`], ER8-F1) — the same `ptr_eq` confirm
+/// the prefix map's [`subscribe_prefix_watch`] makes.
+pub type KvSubscriptions = Arc<papaya::HashMap<Arc<str>, Arc<watch::Sender<Option<Bytes>>>>>;
 
 /// Pure Layer I storage bundle — everything the gossip KV store needs without
 /// any Layer II signalling concerns.
@@ -618,6 +622,64 @@ thread_local! {
     /// Test hook: run once between reading a live prefix sender and subscribing to it, to force the
     /// interleaving [`subscribe_prefix_watch`] must survive.
     static BEFORE_PREFIX_SUBSCRIBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Test hook: run once between reading a live per-key sender and subscribing to it ([`subscribe_key_watch`]).
+    static BEFORE_KEY_SUBSCRIBE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Test hook: run once between reading the store for a new per-key sender's first value and registering it.
+    static BEFORE_KEY_INSERT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A receiver on the per-key watcher for `key` — the one sender per key that [`apply_and_notify`] sends each
+/// write of the key to, created when absent or closed. The one implementation behind `KvHandle::subscribe` and
+/// `ops::kv_subscribe` (ER8-F1).
+///
+/// **The check-then-subscribe window**, as [`subscribe_prefix_watch`] closes it for prefixes: between reading a
+/// live sender and subscribing to it, its last other receiver can drop and an evictor can remove it
+/// ([`apply_and_notify`]'s conditional `Remove`, the GC tick's in `src/agent/tasks.rs`), and a receiver taken on
+/// the evicted sender is never sent to again. So after subscribing, the subscriber re-inserts the same `Arc` in a
+/// `compute` that succeeds only while it is still the registered sender, and otherwise drops the receiver and looks
+/// again; the evictors' `compute`s re-check `is_closed` at their CAS, so whichever lands second sees the other.
+///
+/// **The first value's window.** A new sender starts with the store's value, read before the sender is registered;
+/// a write that lands in between is applied to the store and finds no sender to tell. So once its sender is
+/// registered, the subscriber reads the store again **inside** `send_if_modified` — under the channel's write
+/// lock, which a writer's `send` also takes, after its store write — and replaces the value if it changed: a
+/// writer that sends later sends its own, newer value; one that sent earlier wrote the store first, so the
+/// re-read sees it. Both closures clone per invocation (papaya rule 1).
+pub fn subscribe_key_watch(kv: &KvState, key: Arc<str>) -> watch::Receiver<Option<Bytes>> {
+    loop {
+        let guard = kv.subscriptions.pin();
+        if let Some(tx) = guard.get(&key).filter(|tx| !tx.is_closed()).map(Arc::clone) {
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_KEY_SUBSCRIBE.with(|h| h.borrow_mut().take()) { hook(); }
+            let rx = tx.subscribe();
+            let confirmed = guard.compute(Arc::clone(&key), |existing| match existing {
+                Some((_, current)) if Arc::ptr_eq(current, &tx) => Operation::Insert(Arc::clone(&tx)),
+                _ => Operation::Abort(()),
+            });
+            if matches!(confirmed, papaya::Compute::Updated { .. }) {
+                return rx;
+            }
+            continue; // evicted under us: `rx` is on an orphan, drop it and look again
+        }
+        let current = kv.store.pin().get(&*key).and_then(|e| e.data.clone());
+        let (new_tx, rx) = watch::channel(current);
+        let new_tx = Arc::new(new_tx);
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_KEY_INSERT.with(|h| h.borrow_mut().take()) { hook(); }
+        let result = guard.compute(Arc::clone(&key), |existing| match existing {
+            Some((_, tx)) if !tx.is_closed() => Operation::Abort(()),
+            _ => Operation::Insert(Arc::clone(&new_tx)),
+        });
+        if matches!(result, papaya::Compute::Inserted(..) | papaya::Compute::Updated { .. }) {
+            new_tx.send_if_modified(|held| {
+                let now = kv.store.pin().get(&*key).and_then(|e| e.data.clone());
+                if *held == now { return false; }
+                *held = now;
+                true
+            });
+            return rx;
+        }
+    }
 }
 
 /// A receiver on the prefix watcher for `prefix` — the one sender per prefix that
@@ -1132,6 +1194,51 @@ mod tests {
         // The store-level rule the WAL merge and replay share (`persistence::sync_entry_wins`).
         let held = StoreEntry { data: None, timestamp: 11 };
         assert!(!lww_wins(11, true, &None, &held), "an identical tombstone does not replace the held one");
+    }
+
+    /// ER8-F1: the per-key form of the window above. A subscriber reads the live sender for `k`, the last other
+    /// receiver drops, a write of `k` evicts the now-closed sender (`apply_and_notify`'s conditional remove), and
+    /// the subscriber then subscribes to the evicted sender — which no later write of `k` reaches.
+    #[test]
+    fn a_key_subscriber_racing_an_eviction_is_still_notified() {
+        let kv: &'static KvState = Box::leak(Box::new(KvState::new(0)));
+        let hlc: &'static crate::hlc::Hlc = Box::leak(Box::new(crate::hlc::Hlc::new()));
+        let id = crate::node_id::NodeId::new("127.0.0.1", 1).unwrap();
+        let write = move |key: &str, v: &'static [u8]| {
+            apply_and_notify(kv, &crate::framing::make_gossip_update(&id, 60, Arc::from(key), Bytes::from_static(v), false, hlc));
+        };
+        let other = subscribe_key_watch(kv, Arc::from("app/k"));
+        let write_in_hook = write.clone();
+        BEFORE_KEY_SUBSCRIBE.with(|h| *h.borrow_mut() = Some(Box::new(move || {
+            drop(other);                     // the last other receiver goes: the sender is closed
+            write_in_hook("app/k", b"evict"); // and a write of the key evicts it
+        })));
+        let mut rx = subscribe_key_watch(kv, Arc::from("app/k"));
+        assert!(BEFORE_KEY_SUBSCRIBE.with(|h| h.borrow().is_none()), "the hook ran: the interleaving was forced");
+        rx.mark_unchanged();
+        write("app/k", b"next");
+        assert!(rx.has_changed().unwrap_or(false), "a write of the key after the subscribe must notify it");
+        assert_eq!(rx.borrow().as_deref(), Some(&b"next"[..]));
+        let registered = kv.subscriptions.pin().get("app/k").map(|tx| tx.receiver_count());
+        assert_eq!(registered, Some(1), "the subscriber's receiver is on the registered sender");
+    }
+
+    /// ER8-F1, the first value's window: a new sender's value is read from the store before the sender is
+    /// registered, and a write landing in between finds no sender to tell — the receiver held the older value, with
+    /// no change to wake it, until the key's next write.
+    #[test]
+    fn a_write_before_a_new_key_sender_is_registered_is_its_value() {
+        let kv: &'static KvState = Box::leak(Box::new(KvState::new(0)));
+        let hlc: &'static crate::hlc::Hlc = Box::leak(Box::new(crate::hlc::Hlc::new()));
+        let id = crate::node_id::NodeId::new("127.0.0.1", 1).unwrap();
+        let write = move |key: &str, v: &'static [u8]| {
+            apply_and_notify(kv, &crate::framing::make_gossip_update(&id, 60, Arc::from(key), Bytes::from_static(v), false, hlc));
+        };
+        write("app/k", b"old");
+        BEFORE_KEY_INSERT.with(|h| *h.borrow_mut() = Some(Box::new(move || write("app/k", b"new"))));
+        let rx = subscribe_key_watch(kv, Arc::from("app/k"));
+        assert!(BEFORE_KEY_INSERT.with(|h| h.borrow().is_none()), "the hook ran: the interleaving was forced");
+        assert_eq!(rx.borrow().as_deref(), Some(&b"new"[..]), "the receiver holds the store's value, not the one read before");
     }
 
     #[test]
