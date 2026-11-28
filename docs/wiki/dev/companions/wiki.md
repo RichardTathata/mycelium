@@ -23,7 +23,8 @@ intends — and the worked example demonstrates both:
   manifest-authoritative (a stray unreferenced section is invisible), but on `FsStore` it reads each
   member section at its newest version, so a page read is **not a snapshot across sections** — a
   multi-section write in progress or interrupted is read half-applied (decision D6, ER30; a
-  revision-consistent read is not built). An identical rewrite publishes nothing. **Readers go direct to the store,
+  revision-consistent read is not built). `GitStore` is atomic per commit — a whole `write_page` or
+  `write_pages` — but a curator's multi-section edit is a commit per section, half-visible the same way. An identical rewrite publishes nothing. **Readers go direct to the store,
   in parallel — no node, no curator.** That node-independence is what makes the wiki a *store, not a
   service*.
 - **Control plane** (feature `control-plane`, the Mycelium side): a single elected **curator**

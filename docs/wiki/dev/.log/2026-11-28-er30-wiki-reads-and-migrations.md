@@ -5,7 +5,10 @@ Engineering review row ER30 (R6-01, R6-03, R6-04, R6-08, R6-09).
 - **R6-01, decision D6: the sentence, not the format.** `FsStore`'s manifest names section ids, not versions, so a
   read resolves each to its newest committed object; a replaced section is visible before the manifest, and a page
   read can join two revisions. The claims that said otherwise (`fs.rs` module doc, `store.rs` module doc, `read`,
-  `write_page`, `write_pages`, `model.rs` `Manifest`) now say so; `GitStore` reads one commit. Pinned by
+  `write_page`, `write_pages`, `model.rs` `Manifest`) now say so. `GitStore` reads one commit, and is atomic only for `write_page` /
+  `write_pages`: a curator's multi-section edit is a commit per section (review round 1 corrected "reads one commit"
+  as if that made it a snapshot; pinned by `a_page_read_between_two_curator_section_writes_is_half_applied` in
+  `tests/git_store.rs`). Pinned by
   `a_page_read_returns_each_section_at_its_newest_version_not_a_snapshot_across_sections` (a pin: passes on the old
   code). A revision-consistent read is *Not built* on the feature page; it needs an on-disk format change.
 - **R6-09.** `force_write` compares the head's bytes and returns its version when they match, so an identical

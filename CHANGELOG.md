@@ -16,8 +16,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   could not be set removed the source and returned `Ok`, and one onto a set destination overwrote it; both are now a
   `RuleConflict` (`MigrationError::RuleConflict` from `migrate_value` / `migrate_payload`, which trips
   `schema_mismatch`; `try_apply_rules` is new), the value is left as it was, and `apply_rules` skips such a rule
-  instead of losing data. A `Default` under a scalar is reported the same way. `Coerce` to `number` turns an integer
-  string into that integer exactly (`"42"` → `42`, was `42.0`; `"9007199254740993"` was rounded). `list_schemas`
+  instead of losing data. A `Default` whose path cannot be set (under a scalar or an array, or a non-object payload) is reported
+  the same way, and `MigrationError` is now `#[non_exhaustive]`. `Coerce` to `number` turns an integer
+  string into that integer exactly (`"42"` and `"+42"` → `42`, was `42.0`; `"9007199254740993"` was rounded). `list_schemas`
   no longer lists the migration registry's records, and an id under `migrations/` is refused at publish and not read
   by `get_schema`. `mycelium-wiki`: the claim that a reader never sees a half-applied multi-section edit is corrected
   (decision D6) — on `FsStore` a page read returns each section at its newest version and is not a snapshot across

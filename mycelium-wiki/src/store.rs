@@ -27,6 +27,9 @@
 //! half-applied *multi-section* edit: a [`read`](WikiStore::read) joins the manifest with each section
 //! at its newest committed version, so on a store whose manifest names ids, not versions (`FsStore`), a
 //! page read is not a snapshot across sections (decision D6; a revision-consistent read is not built).
+//! `GitStore` reads one commit: atomic for a [`write_page`](WikiStore::write_page) or a
+//! [`write_pages`](WikiStore::write_pages) batch, but the CAS pair is a commit per section, so a
+//! multi-section edit through it is half-visible there as well.
 //! [`write_page`](WikiStore::write_page) remains as a non-CAS full-replace convenience (page bootstrap /
 //! tests); the concurrent write path is the CAS pair.
 

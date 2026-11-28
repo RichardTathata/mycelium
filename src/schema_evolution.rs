@@ -34,8 +34,9 @@ pub enum MigrationRule {
     /// [`RuleConflict`] — the source is kept and nothing is overwritten (before ER30 the source was removed
     /// and the value lost, or the destination silently overwritten, and the migration returned `Ok`).
     Rename { from: String, to: String },
-    /// Set `path` to `value` **only if absent** (fill a newly-required field). A path whose parent is
-    /// not an object is a [`RuleConflict`].
+    /// Set `path` to `value` **only if absent** (fill a newly-required field). A path that cannot be
+    /// set — a parent that is a scalar or an array, or a payload whose root is not an object — is a
+    /// [`RuleConflict`] (before ER30, `Ok` and nothing set).
     Default { path: String, value: Value },
     /// Remove `path` (drop a field a newer schema no longer has).
     Drop { path: String },
@@ -141,7 +142,8 @@ fn coerce(value: &Value, to_type: &str) -> Option<Value> {
 /// A number from a string, exactly: an integer string as that integer, anything else through `f64`.
 /// `None` for an integer string no JSON integer holds (it would be rounded) and for a non-finite `f64`.
 fn coerce_number(s: &str) -> Option<Value> {
-    let digits = s.strip_prefix('-').unwrap_or(s);
+    // An optional sign, as `parse` takes it: `"+42"` is the integer `42` too (review round 1; it went through f64).
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
     if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
         return s
             .parse::<i64>()
@@ -253,8 +255,10 @@ pub fn list_migrations(kv: &KvHandle) -> Vec<SchemaMigration> {
 
 // ── Path resolution + composition (E3b) ────────────────────────────────────────
 
-/// Why a migration could not be performed.
+/// Why a migration could not be performed. `#[non_exhaustive]` since ER30 (which added `RuleConflict`): a
+/// `match` on it needs a `_` arm, so a later variant does not break it again.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum MigrationError {
     /// No registered migration chain connects `from` to `to`. **Detect, don't guess** — the caller
     /// surfaces this (e.g. the `schema_mismatch` tripwire), never a partial/coerced result.
@@ -533,6 +537,48 @@ mod migration_tests {
         // A decimal still goes through f64, as before; a non-finite one is left unchanged.
         assert_eq!(coerced("2.5"), json!(2.5));
         assert_eq!(coerced("1e400"), json!("1e400"));
+    }
+
+    // ── ER30 review round 1 ─────────────────────────────────────────────────
+
+    fn as_number(s: &str) -> Value {
+        let mut v = json!({ "n": s });
+        apply_rules(&mut v, &[MigrationRule::Coerce { path: "n".into(), to_type: "number".into() }]);
+        v["n"].clone()
+    }
+
+    #[test]
+    fn a_plus_signed_integer_string_is_an_integer_too() {
+        assert_eq!(as_number("+42"), json!(42), "as \"42\" is (it went through f64: 42.0)");
+        assert_eq!(as_number("+18446744073709551615"), json!(u64::MAX));
+    }
+
+    #[test]
+    fn number_coercion_edges_are_pinned() {
+        assert_eq!(as_number("-0"), json!(0));
+        assert_eq!(as_number(" 42"), json!(" 42"), "not trimmed: left as it is");
+        assert_eq!(as_number("1e3"), json!(1000.0), "not integer syntax: through f64");
+        assert_eq!(as_number("-18446744073709551615"), json!("-18446744073709551615"));
+        assert_eq!(as_number("-"), json!("-"));
+        assert_eq!(as_number("+"), json!("+"));
+        assert_eq!(as_number(""), json!(""));
+    }
+
+    #[test]
+    fn a_default_on_a_non_object_root_or_under_an_array_is_a_conflict() {
+        // Before ER30 these were `Ok` and changed nothing: the field the newer schema requires stayed absent.
+        // Detected now, not guessed (the reviewer's `review_default_on_a_non_object_root_was_ok`, inverted).
+        let m = SchemaMigration { from: "a".into(), to: "b".into(), rules: vec![MigrationRule::Default { path: "x".into(), value: json!(1) }] };
+        assert!(matches!(migrate_value(std::slice::from_ref(&m), "a", "b", json!([1, 2])), Err(MigrationError::RuleConflict { .. })));
+        let m = SchemaMigration { from: "a".into(), to: "b".into(), rules: vec![MigrationRule::Default { path: "list.x".into(), value: json!(1) }] };
+        assert!(matches!(migrate_value(&[m], "a", "b", json!({ "list": [1] })), Err(MigrationError::RuleConflict { .. })));
+    }
+
+    #[test]
+    fn a_rename_into_its_own_child_moves_it_there() {
+        let mut v = json!({ "a": 1 });
+        try_apply_rules(&mut v, &[MigrationRule::Rename { from: "a".into(), to: "a.b".into() }]).unwrap();
+        assert_eq!(v, json!({ "a": { "b": 1 } }));
     }
 
     #[test]

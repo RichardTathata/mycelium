@@ -1020,3 +1020,22 @@ fn the_remote_hook_refuses_a_push_after_the_appointment_expired() {
     store.publish().expect("a current appointment admits the same push");
     assert!(!git(&origin, &["for-each-ref", "refs/heads"]).trim().is_empty());
 }
+
+// ER30 review round 1 (D6): a curator's multi-section edit is one `write_section` commit per section (plus
+// `update_manifest`), so a page read between two of them joins sections from different revisions, as on FsStore.
+// GitStore is atomic per commit: a whole page for `write_page`, a whole batch for `write_pages`, one section for
+// `write_section`. A pin of that behaviour (the reviewer's test, its assertion stating what happens).
+#[test]
+fn a_page_read_between_two_curator_section_writes_is_half_applied() {
+    let (_d, s) = store();
+    let a1 = sec("s-a", "A", "first", &[]);
+    let b1 = sec("s-b", "B", "first", &[]);
+    s.write_page("p", &[a1, b1.clone()], &BTreeMap::new()).unwrap();
+    let vp = s.read_versioned("p").unwrap().unwrap();
+    let a2 = sec("s-a", "A", "second", &[]);
+    s.write_section("p", &a2, Some(vp.sections[&SectionId::from("s-a")].0)).unwrap();
+    // The second section's write of the same edit has not landed yet.
+    let page = s.read("p").unwrap().unwrap();
+    assert_eq!(page.sections, vec![a2, b1], "s-a from the edit, s-b from before it: half-applied");
+}
+

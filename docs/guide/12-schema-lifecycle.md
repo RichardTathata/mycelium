@@ -324,9 +324,10 @@ let parsed: DonationV3 = serde_json::from_value(value)?;   // cross-version inte
 ```
 
 A migration is applied all or none: a `Rename` never overwrites a destination that is
-set and never drops its source when the destination cannot be set, and a `Coerce` to
-`number` turns an integer string into that integer exactly (`"42"` → `42`; one beyond
-`u64` is left as it is). The rule: **explicit, registered, detect-don't-guess.** This is the same
+set and never drops its source when the destination cannot be set; a `Default` whose
+path cannot be set (a parent that is a scalar or an array, or a payload that is not an
+object) is reported, not skipped; and a `Coerce` to `number` turns an integer string into
+that integer exactly (`"42"` and `"+42"` → `42`; one beyond `u64` is left as it is). The rule: **explicit, registered, detect-don't-guess.** This is the same
 machinery M16's evolvable JSON-LD AgentFacts use to migrate a nested
 `certification` field across versions. See the
 [delivery plan](../plans/v2-wsf-schema-evolution.md).

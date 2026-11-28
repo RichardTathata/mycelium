@@ -22,7 +22,8 @@
 //! Entering via the manifest hides only sections no manifest names yet — a new section of an
 //! in-flight membership add. A revision-consistent read would need the manifest to pin versions, an
 //! on-disk format change; it is not built (`docs/features/wiki-substrate.md`). `GitStore` reads one
-//! commit, so its reads are consistent per commit.
+//! commit and is atomic per commit — a whole page for `write_page`, a batch for `write_pages` — but a
+//! curator's multi-section edit is one `write_section` commit per section, so it is half-visible there too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -209,7 +210,9 @@ impl FsStore {
     /// the single-writer convenience paths ([`write_page`](WikiStore::write_page)); not the curator.
     /// **A head that already holds `bytes` is left as it is** and its version returned: an unchanged
     /// rewrite records nothing, as `GitStore`'s does and as `write_pages` promises (ER30, R6-09 — before
-    /// it every rewrite published head+1, moving every CAS token a curator held).
+    /// it every rewrite published head+1, moving every CAS token a curator held). **Unguarded, as
+    /// `write_page` is:** if another process publishes different bytes between the comparison and the
+    /// return, its write is the head and this call's identical content is not republished over it.
     fn force_write(&self, dir: &Path, base: &str, bytes: &[u8]) -> Result<u64, WikiError> {
         for _ in 0..32 {
             let head = self.highest(dir, base)?;

@@ -60,7 +60,10 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   engineering review of 2026-11-26): on `FsStore` the manifest names section ids, not versions,
   so a read returns each section at its newest committed version, and a multi-section write in progress — or one that
   failed partway — can be read half-applied. A section being added is not seen before its manifest commits.
-  `GitStore` reads one commit. An identical rewrite publishes nothing on either store.
+  `GitStore` reads one commit, and is atomic per commit: a whole page for `write_page`, a whole batch for
+  `write_pages`, but one section for a curator's `write_section` — a multi-section proposal round is one commit per
+  section, plus `update_manifest`, so it too can be read half-applied. An identical rewrite publishes nothing on
+  either store.
 - **Not built:** a revision-consistent read on `FsStore` (the manifest pinning section versions, an on-disk format
   change that would need its own plan); an object-store `WikiStore` — the trait admits one and none ships; a node-independent store of its own —
   provisioning one is yours; garbage collection of orphaned
