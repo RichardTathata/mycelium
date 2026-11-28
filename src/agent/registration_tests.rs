@@ -380,3 +380,22 @@ async fn an_unwritable_replacement_does_not_take_the_name() {
         "the refused registration's drop withdrew nothing");
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
+
+/// **An MCP tool registered after shutdown has closed the soft-state gate writes nothing** (ER10-F1). Every other
+/// soft-state write passes the gate, so the shutdown sweep's tombstone is the newest write of the key; a tool's
+/// schema did not, and one registered between the sweep and the stop was written live, newer than the tombstone.
+/// Seen failing first: `tools/late/{node}` live after the gate closed.
+#[tokio::test]
+async fn an_mcp_tool_registered_after_the_gate_closes_writes_nothing() {
+    let agent = node().await;
+    let key = format!("tools/late/{}", agent.node_id());
+    agent.task_ctx.soft_state_gate.close();
+    let handle = register(&agent, "late", schema("x"), "late");
+    let written = live(&agent, &key);
+    drop(handle);
+    tokio::time::sleep(SETTLE).await;
+    let after_drop = agent.kv().core().kv_state.store.pin().get(key.as_str()).is_some();
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    assert!(!written, "a closed gate must keep the tool's schema unwritten");
+    assert!(!after_drop, "and its handle, never registered, writes nothing when dropped");
+}

@@ -216,25 +216,34 @@ impl HeldKey {
     /// registered** either (ER10 review round 1): the returned registration never holds the key and withdraws
     /// nothing, so an older registration keeps the key, its value and the name. Registering it anyway made the
     /// newest registration one whose value no key carried, and its loop the only one serving the name.
+    ///
+    /// **Through the soft-state gate** (ER10-F1): once shutdown has closed it to sweep, nothing is written and nothing
+    /// is registered, as for a refused value — a tool registered after the sweep was written live under a newer stamp
+    /// than the sweep's tombstone, and the flush delivered it.
     pub fn register_written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes) -> Self {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
                 "kv write rejected: key + value cannot fit a gossip frame; nothing is registered for this name");
             return Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true };
         }
-        let (id, update) = ctx.soft_state_holders.register(&key, Some(value), |v| {
-            let v = v.clone().unwrap_or_default();
-            crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
+        let mut id = 0;
+        ctx.soft_state_gate.write(|| {
+            let (registered, update) = ctx.soft_state_holders.register(&key, Some(value), |v| {
+                let v = v.clone().unwrap_or_default();
+                crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
+            });
+            id = registered;
+            apply_and_notify(&ctx.kv_state, &update);
+            if let Some(wal) = ctx.wal.get() {
+                wal.append_try(crate::framing::sync_entry_from(&update));
+            }
+            dispatch_gossip_try_send(
+                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+            );
         });
-        apply_and_notify(&ctx.kv_state, &update);
-        if let Some(wal) = ctx.wal.get() {
-            wal.append_try(crate::framing::sync_entry_from(&update));
-        }
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
-        Self { ctx: Arc::clone(ctx), key, id, withdrawn: false }
+        // Id 0: the gate was closed, so nothing was registered (ids start at 1).
+        Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 }
     }
 
     /// The key this registration is of.
