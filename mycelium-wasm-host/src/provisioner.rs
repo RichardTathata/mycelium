@@ -1052,9 +1052,9 @@ impl Provisioner {
                         Closed(Box<dyn Installed>),
                     }
                     // One hold decides it (ER5, lock-order row 21): when the reservation is still ours and
-                    // the provisioner open, advertise and go live here — advertising only after a successful
-                    // install, so a resolvable `cap/` entry always has a live receiver behind it (the
-                    // runtime registered its serve path before returning). A shutdown takes the map under
+                    // the provisioner open, activate, advertise and go live here — advertising only after a successful
+                    // install, so a resolvable `cap/` entry always has a live receiver behind it (activation registers
+                    // the serve path first; ER5-F1). A shutdown takes the map under
                     // this same lock, so it either retires this install `Live` or this sees `closed` and
                     // never advertises. Otherwise ownership comes back out, and the teardown runs below,
                     // *outside* the lock.
@@ -1065,6 +1065,10 @@ impl Provisioner {
                         if hosted.closed {
                             Landed::Closed(installed)
                         } else if ours {
+                            // ER5-F1: start serving only now, the reservation confirmed — a stale install (closed, or
+                            // another token's) is never activated, so it never serves. Then advertise, in this hold.
+                            let mut installed = installed;
+                            installed.activate();
                             let cap = agent.capabilities().advertise_capability(provides.clone(), ADVERTISE_INTERVAL);
                             hosted.map.insert(
                                 artifact,
@@ -4271,6 +4275,69 @@ mod tests {
         std::fs::remove_dir_all(&place).ok();
         assert!(was_superseded, "the first install never finished");
         assert!(still_placed, "the stale install's uninstall removed the live install's file");
+    }
+
+    /// The WASM runtime behind a gate, which also asks — once the inner install has returned, before the provisioner's
+    /// completion hold has seen it — whether `text/echo` is answered on this node.
+    struct AskingWasm {
+        inner:    crate::runtime::WasmComponentRuntime,
+        gate:     Arc<tokio::sync::Semaphore>,
+        answered: Arc<Mutex<Option<bool>>>,
+    }
+    #[async_trait::async_trait]
+    impl ArtifactRuntime for AskingWasm {
+        fn kind(&self) -> ArtifactKind {
+            ArtifactKind::WasmComponent
+        }
+        async fn install(
+            &self,
+            entry: InstallableEntry,
+            source: Arc<dyn ArtifactSource + Send + Sync>,
+            ctx: RuntimeCtx,
+            progress: ProgressFn,
+        ) -> Result<Box<dyn Installed>, crate::runtime::InstallError> {
+            self.gate.acquire().await.map_err(|e| crate::runtime::InstallError::Host(e.to_string()))?.forget();
+            let agent = Arc::clone(&ctx.agent);
+            let installed = self.inner.install(entry, source, ctx, progress).await?;
+            let answered = call_echo(&agent, b"before the hold", Duration::from_millis(500)).await.is_ok();
+            *self.answered.lock().unwrap() = Some(answered);
+            Ok(installed)
+        }
+    }
+
+    /// ER5-F1: **an install serves only once its completion hold has confirmed its reservation**, so one that finishes
+    /// after its provisioner closed is never served, not even for a moment. The install finishes after the shutdown;
+    /// between its runtime's return and the hold, a call of the capability is made. Seen failing first: it was
+    /// answered — the runtime had registered the receiver and spawned the serve loop before returning.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn a_stale_install_never_serves_before_its_hold_retires_it() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let id = source.insert(ECHO_COMPONENT.to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("text", "echo"), id));
+        let mut prov = Provisioner::new(Arc::clone(&agent), Arc::clone(&host), catalog, Arc::new(source), 1.0);
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let answered = Arc::new(Mutex::new(None));
+        prov.register_runtime(Arc::new(AskingWasm {
+            inner: crate::runtime::WasmComponentRuntime::new(host), gate: Arc::clone(&gate), answered: Arc::clone(&answered),
+        }));
+        prov.supervise(CapFilter::new("text", "echo"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        prov.shutdown(); // the install is in flight: when it finishes it finds the provisioner closed
+        gate.add_permits(1);
+        for _ in 0..200 {
+            if answered.lock().unwrap().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let before_hold = *answered.lock().unwrap();
+        let after = call_echo(&agent, b"after", Duration::from_secs(1)).await;
+        agent.shutdown().await;
+        assert_eq!(before_hold, Some(false), "the stale install served before its hold retired it");
+        assert!(after.is_err(), "the stale install serves after its hold: {after:?}");
     }
 
     /// ER4-F1: **an install that does not resolve by its deadline fails and frees its name.** The install waits on a

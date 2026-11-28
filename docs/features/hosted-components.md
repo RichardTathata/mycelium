@@ -78,11 +78,14 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   to every receiver on the kind, so the provisioner runs one build per name — a second line for the name waits until
   the first build's entry leaves its map — and one call runs on one component. A `tool/{name}` build is bridged as
   one MCP tool for the same reason. **Not built:** the guard is per provisioner; a receiver on the same kind
-  registered by other code, or by a second provisioner on the node, still receives the call. A stem stopped with an
-  install in flight and replaced by a new stem on the node: the old install, finishing late, registers its receiver
-  and MCP tool before it sees its provisioner closed, answers for that moment beside the new stem's build, and its
-  retire tombstones `tools/{name}/{node}`, so the new stem's `tool/{name}` is no longer discoverable until something
-  re-writes the key (ER5-F1).
+  registered by other code, or by a second provisioner on the node, still receives the call.
+- **An install serves only once its reservation is confirmed** (ER5-F1): the WASM runtime's `install` returns an
+  install that serves nothing; the provisioner's completion hold calls `Installed::activate` — the receiver, the serve
+  loop and a `tool/{name}` build's MCP tool — and advertises, in one hold, only when the reservation is still the
+  install's own and the provisioner open. A stem stopped with an install in flight and replaced by a new stem: the old
+  install, finishing late, is retired without ever being activated, so it never answers beside the new build and
+  writes no `tools/{name}/{node}` (`a_stale_install_never_serves_before_its_hold_retires_it`). Code that calls
+  `ArtifactRuntime::install` itself calls `activate` to start serving.
 - **Not built:** a component's resource use beyond memory, fuel and the deadline; a guest-to-guest boundary beyond the
   per-component namespace; anything but what the world imports — the host is only as safe as wasmtime, which is why
   its advisories are releases here. A call past its deadline or fuel is stopped and recorded by name.

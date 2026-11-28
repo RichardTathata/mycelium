@@ -253,6 +253,14 @@ pub trait Installed: Send {
     /// construction — its serve loop ends when the install's retire channel closes — and a call it is
     /// running is still answered.
     fn retire(self: Box<Self>) {}
+
+    /// **Start serving** (ER5-F1): called once, by the provisioner's completion hold, only when the reservation this
+    /// install was made for is still its own and the provisioner open — so an install that finishes after a withdraw,
+    /// a supersession or a shutdown is never activated and never serves, not even for a moment. Called under the
+    /// provisioner's lock (lock-order row 21): register and spawn, never block or await. The default does nothing,
+    /// for an install that serves through what [`install`](ArtifactRuntime::install) already did (a placed blob is
+    /// served by its advertisement, which the same hold makes).
+    fn activate(&mut self) {}
 }
 
 /// How one [`ArtifactKind`] is installed and torn down on this node.
@@ -271,10 +279,11 @@ pub trait ArtifactRuntime: Send + Sync {
 
     /// Pull (from `source`), verify, and bring the artifact live. May be long-running (a
     /// multi-GB blob) — the provisioner runs it as a background task against an `Installing`
-    /// reservation, never blocking the provision tick. The runtime must have a live inbound
-    /// path (serve handler, probing runtime) *before* returning: the provisioner advertises
-    /// the declared-provide on success, and a resolvable capability must always have a
-    /// receiver behind it.
+    /// reservation, never blocking the provision tick. The returned install must have a live inbound
+    /// path (serve handler, probing runtime) once [`Installed::activate`] returns: the provisioner
+    /// activates and then advertises the declared-provide in one hold, and a resolvable capability
+    /// must always have a receiver behind it. Nothing the install returns may serve before
+    /// `activate` (ER5-F1) — a direct caller of `install` calls it to start serving.
     async fn install(
         &self,
         entry: InstallableEntry,
@@ -728,10 +737,10 @@ impl ArtifactRuntime for WasmComponentRuntime {
             .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out).ok())
             .filter(|v| v.get("inputSchema").is_some());
 
-        // Register the inbound serve handler *before* returning, so the advertisement the
-        // provisioner makes on success always finds a live RPC receiver.
+        // ER5-F1: the receiver, the serve loop and the MCP tool are made in `activate`, which the provisioner calls
+        // only once the reservation is confirmed, just before it advertises — so a resolvable `cap/` entry still
+        // always has a live receiver behind it, and a stale install never has one.
         let invoke_kind = cap_invoke_kind(&entry.provides.namespace, &entry.provides.name);
-        let rx = ctx.agent.service().rpc_rx(invoke_kind);
         let provides = format!("{}/{}", entry.provides.namespace, entry.provides.name);
         let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let served = Served {
@@ -744,7 +753,53 @@ impl ArtifactRuntime for WasmComponentRuntime {
             gone: Arc::clone(&gone),
         };
         #[cfg(feature = "gateway")]
-        let (bridge_tx, bridged) = if bridge_tool {
+        let tool = if bridge_tool {
+            let generic = format!("{} — an installed WASM component, bridged over mcp.invoke", entry.provides.name);
+            let schema = tool_schema(described.as_ref(), generic);
+            Some((entry.provides.name.clone(), schema))
+        } else {
+            None
+        };
+        Ok(Box::new(WasmInstalled {
+            pending: Some(PendingServe {
+                agent: Arc::clone(&ctx.agent),
+                invoke_kind,
+                instance,
+                served,
+                #[cfg(feature = "gateway")]
+                tool,
+            }),
+            serve: None,
+            _retire: None,
+            gone,
+            #[cfg(feature = "gateway")]
+            _mcp_tool: None,
+        }))
+    }
+}
+
+/// What a WASM install starts serving with when it is activated (ER5-F1): built by `install`, consumed by
+/// [`Installed::activate`]. Dropped unactivated — a stale install — it serves nothing.
+struct PendingServe {
+    agent:       Arc<GossipAgent>,
+    invoke_kind: String,
+    instance:    Instance,
+    served:      Served,
+    /// A `tool/{name}` install's MCP tool name and schema (gateway builds).
+    #[cfg(feature = "gateway")]
+    tool:        Option<(Arc<str>, serde_json::Value)>,
+}
+
+impl WasmInstalled {
+    /// Register the receiver, spawn the serve loop, and — for a `tool/{name}` component — register its MCP tool, in that
+    /// order (what `install` did before ER5-F1). Synchronous: called under the provisioner's lock.
+    fn start_serving(&mut self, pending: PendingServe) {
+        let PendingServe { agent, invoke_kind, instance, served, .. } = pending;
+        #[cfg(feature = "gateway")]
+        let tool = pending.tool;
+        let rx = agent.service().rpc_rx(invoke_kind);
+        #[cfg(feature = "gateway")]
+        let (bridge_tx, bridged) = if tool.is_some() {
             let (tx, rx) = tokio::sync::mpsc::channel::<BridgedCall>(BRIDGE_QUEUE);
             (Some(tx), Some(rx))
         } else {
@@ -753,18 +808,17 @@ impl ArtifactRuntime for WasmComponentRuntime {
         #[cfg(not(feature = "gateway"))]
         let bridged = ();
         let (retire, retired) = tokio::sync::oneshot::channel::<()>();
-        let serve = tokio::spawn(serve_loop(Arc::clone(&ctx.agent), instance, rx, served, bridged, retired));
+        self.serve = Some(tokio::spawn(serve_loop(Arc::clone(&agent), instance, rx, served, bridged, retired)));
+        self._retire = Some(retire);
         #[cfg(feature = "gateway")]
-        let mcp_tool = if let Some(bridge_tx) = bridge_tx {
-            let generic = format!("{} — an installed WASM component, bridged over mcp.invoke", entry.provides.name);
-            let schema = tool_schema(described.as_ref(), generic);
+        if let (Some((name, schema)), Some(bridge_tx)) = (tool, bridge_tx) {
             // The tool's handler runs only after the MCP tool loop has verified the caller and — at an enforcing
             // provider — decided the call as that caller (`run_mcp_tool_task`). It hands the admitted arguments to
             // this install's serve loop in process (see `serve_loop`): the call is decided once, as the client.
-            let tool: Arc<str> = Arc::from(entry.provides.name.as_ref());
+            let tool: Arc<str> = Arc::clone(&name);
             // A begun guest call is never interrupted (#788), so dropping this handler stops nothing: registered as a tool
             // that cannot stop, so a cancellable rule refuses a call to it rather than claim a stop (I4, 2026-11-15).
-            Some(ctx.agent.mcp().register_mcp_tool_unstoppable(entry.provides.name.clone(), schema, move |args: serde_json::Value| {
+            self._mcp_tool = Some(agent.mcp().register_mcp_tool_unstoppable(name, schema, move |args: serde_json::Value| {
                 let bridge_tx = bridge_tx.clone();
                 let tool = Arc::clone(&tool);
                 async move {
@@ -783,17 +837,8 @@ impl ArtifactRuntime for WasmComponentRuntime {
                     };
                     bridged_result(out)
                 }
-            }))
-        } else {
-            None
-        };
-        Ok(Box::new(WasmInstalled {
-            serve,
-            _retire: retire,
-            gone,
-            #[cfg(feature = "gateway")]
-            _mcp_tool: mcp_tool,
-        }))
+            }));
+        }
     }
 }
 
@@ -801,10 +846,12 @@ impl ArtifactRuntime for WasmComponentRuntime {
 /// goes with it, and the serve loop returns before its next request — however the install leaves
 /// (`uninstall`, `retire`, or a plain drop), and never by an abort, so a call it is running is answered.
 struct WasmInstalled {
-    /// Read by the probe only: the serve task ends by itself once `_retire` is dropped.
-    serve: tokio::task::JoinHandle<()>,
+    /// What [`activate`](Installed::activate) starts serving with; `None` once activated (ER5-F1).
+    pending: Option<PendingServe>,
+    /// Read by the probe only: the serve task ends by itself once `_retire` is dropped. `None` until activated.
+    serve: Option<tokio::task::JoinHandle<()>>,
     /// The serve loop's retire channel; never sent on — dropping it is the signal.
-    _retire: tokio::sync::oneshot::Sender<()>,
+    _retire: Option<tokio::sync::oneshot::Sender<()>>,
     /// Shared with the serve loop's `Served::gone`: set as the install goes, so a call still running
     /// on its blocking thread does not replace its instance.
     gone:  Arc<std::sync::atomic::AtomicBool>,
@@ -816,8 +863,15 @@ struct WasmInstalled {
 }
 
 impl Installed for WasmInstalled {
+    /// Serving: activated, and the serve loop still runs.
     fn probe(&self) -> bool {
-        !self.serve.is_finished()
+        self.serve.as_ref().is_some_and(|s| !s.is_finished())
+    }
+
+    fn activate(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.start_serving(pending);
+        }
     }
 
     /// Nothing is placed, so this is the drop; `retire` (the default) is the same.
@@ -1267,7 +1321,8 @@ mod tests {
         let id = source.insert(SPIN_COMPONENT.to_vec());
         let entry = InstallableEntry::new(Capability::new("text", "spin"), id);
         let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: 0, shadow: false };
-        let installed = runtime.install(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
+        let mut installed = runtime.install(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
+        installed.activate();
         assert_eq!(host.instantiations(), 1);
 
         let caller = Arc::clone(&agent);
@@ -1317,8 +1372,10 @@ mod tests {
         let source: Arc<dyn ArtifactSource + Send + Sync> = Arc::new(source);
         let entry = InstallableEntry::new(Capability::new("tool", "echo"), id);
         let ctx = |token| RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: token, shadow: false };
-        let first = runtime.install(entry.clone(), Arc::clone(&source), ctx(1), Arc::new(|_, _| {})).await.expect("first install");
-        let second = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("second install");
+        let mut first = runtime.install(entry.clone(), Arc::clone(&source), ctx(1), Arc::new(|_, _| {})).await.expect("first install");
+        first.activate();
+        let mut second = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("second install");
+        second.activate();
         let key = format!("tools/echo/{}", agent.node_id());
         assert!(agent.kv().get(&key).is_some(), "the tool is registered");
         first.retire();

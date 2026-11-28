@@ -158,6 +158,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
   An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
 
+- **An install that finishes after its provisioner closed, or after its reservation was withdrawn, never serves**
+  (engineering-review follow-up ER5-F1). The WASM runtime started serving — receiver, serve loop, MCP tool — inside
+  `install`, before the completion hold had confirmed the reservation, so a late install answered for a moment beside
+  its replacement and re-wrote `tools/{name}/{node}`. `Installed` gains a defaulted `activate`, which the hold calls
+  just before it advertises, and the WASM runtime starts serving there. Direct callers of `ArtifactRuntime::install`
+  call `activate()` to serve. See `docs/guide/deprecations.md` §TBD-ER5-F1.
 - **A withdrawn blob install that finishes late no longer deletes the file a newer install of the same artifact
   placed** (engineering-review follow-up ER5-F2). Its `uninstall` removed `{place}/{hex}` whoever had placed it since,
   and the newer install went live with no file until its next probe. `BlobRuntime` now records which install owns each

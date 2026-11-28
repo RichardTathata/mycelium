@@ -104,6 +104,7 @@ the notice.
 | TBD-ER4-F1 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§TBD-ER4-F1](#tbd-er4-f1-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
 | TBD-ER4-F2 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 2 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§TBD-ER4-F2](#tbd-er4-f2-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
 | TBD-ER5-F2 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§TBD-ER5-F2](#tbd-er5-f2-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
+| TBD-ER5-F1 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§TBD-ER5-F1](#tbd-er5-f1-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6644,3 +6645,36 @@ stale install across them is retired (it keeps the file) rather than uninstalled
 - **Code:** `mycelium-wasm-host/src/runtime.rs` (`BlobRuntime::placements`, `claim_placement`,
   `BlobInstalled::uninstall`). Test: `a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`
   (`provisioner.rs`).
+
+
+## TBD-ER5-F1. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (unreleased, engineering-review follow-up ER5-F1)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** The WASM runtime registered an install's receiver, spawned its serve loop and, for a `tool/{name}`
+component, registered its MCP tool inside `install`, before the provisioner's completion hold had decided whether the
+install was still wanted. A late install — its provisioner shut down (a stem stopped with an install in flight and
+replaced, D5a), or its reservation withdrawn — served for the moment before the hold retired it, and its MCP tool
+registration re-wrote `tools/{name}/{node}` beside the replacement build's.
+
+**Now.**
+- `Installed` gains `fn activate(&mut self)`, defaulted to doing nothing. The provisioner's completion hold calls it —
+  then advertises — only when the reservation is still the install's own and the provisioner open; a stale install is
+  retired or uninstalled without being activated, so it never serves.
+- The WASM runtime's install does its pull, verify, compile, instantiation and `describe` call in `install` as before,
+  and starts serving — the receiver on `cap.invoke/{ns}/{name}`, the serve loop, the MCP tool — in `activate`. Its
+  probe is false until then. The blob runtime keeps the default: a placed blob is served by its advertisement, which
+  the same hold makes.
+- `ArtifactRuntime::install`'s doc now says the inbound path is live once `activate` returns, and that nothing the
+  install returns may serve before it.
+
+**What did not change.** No key, wire, unit-file or trace-reason change. `activate` runs under the provisioner's lock,
+as the advertisement already did: it registers and spawns, and never blocks or awaits.
+
+***Check:*** code that calls `WasmComponentRuntime::install` (or another runtime's) directly and expected the result
+to serve calls `installed.activate()` first. An `Installed` implemented outside this crate that starts serving in
+`install` should move that into `activate`; one that does not still works, but serves before its reservation is
+confirmed, as before.
+- **Code:** `mycelium-wasm-host/src/runtime.rs` (`Installed::activate`, `WasmInstalled`, `PendingServe`),
+  `mycelium-wasm-host/src/provisioner.rs` (the completion hold). Test:
+  `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs`).

@@ -97,12 +97,9 @@ same way.
   engineering review); one build per name across provisioners — two provisioners on one node (two stems) hold names
   separately; stopping the work at the deadline — the install's future is dropped, but work it handed to a blocking
   thread runs on until that thread returns (a WASM component's compile, or a source read that blocks inside one
-  call), and its result is discarded; a stopped stem's late install — a stem stopped while an install is in flight
-  (D5a) is replaced by a new stem with its own provisioner, which holds names separately and brings the same name live;
-  when the old install finishes, its runtime registers its receiver and, for a `tool/{name}` build, its MCP tool
-  (re-writing `tools/{name}/{node}`) before its completion sees the old provisioner closed and retires it, so for that
-  moment it answers beside the new build, and the retire's drop tombstones `tools/{name}/{node}` — the new stem's tool
-  then stays undiscoverable, as nothing re-writes the key (ER5-F1; the one-build guard does not close it); an exact count — self-election overshoots and corrects in later rounds; placement by anything but
+  call), and its result is discarded; a stopped stem's late *blob* install still runs its activation command (a
+  model load) before it is retired — a WASM install no longer serves at all until its hold activates it (ER5-F1, on
+  [hosted components](hosted-components.md)); an exact count — self-election overshoots and corrects in later rounds; placement by anything but
   eligibility and the roll; install rights that bind under `Legacy`, `Observe` or `EnforceLocal` (they count what they
   would refuse); anything but WASM components and blobs.
 - **Evidence:** the ledger row
