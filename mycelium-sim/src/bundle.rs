@@ -141,14 +141,44 @@ impl Bundle {
     }
 
     /// Write the bundle to `dir`.
+    ///
+    /// **A directory a bundle already used is replaced, not refused** (ER33, R10-08): what the bundle format owns there
+    /// — `witness.json`, the known attachments, `initial/` and `inputs/` — is removed first, so nothing of the old
+    /// bundle survives under the new trace (an old `witness.json` used to, and a re-recorded bundle with no witness then
+    /// read back as one that could prove a failure). Refusing a used directory would break the corpus re-records, which
+    /// write over their own checked-in bundle. Files the format does not own are left alone. The replacement is not
+    /// atomic: an error part-way leaves a directory that `read` may refuse or read as partial.
+    ///
+    /// A trace whose fields the format cannot carry is refused before anything is touched
+    /// ([`Trace::try_to_text`]).
     pub fn write(&self, dir: &Path) -> Result<(), BundleError> {
+        let trace_text = self.trace.try_to_text()?;
+        for name in self.attachments.keys() {
+            if name.contains('/') || name.contains("..") {
+                return Err(BundleError::Io(std::io::Error::other(format!("attachment name `{name}` is not a bare file name"))));
+            }
+        }
         std::fs::create_dir_all(dir)?;
+        for owned in ["witness.json"].iter().chain(KNOWN_ATTACHMENTS) {
+            match std::fs::remove_file(dir.join(owned)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(BundleError::Io(e)),
+            }
+        }
+        for sub in ["initial", "inputs"] {
+            match std::fs::remove_dir_all(dir.join(sub)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(BundleError::Io(e)),
+            }
+        }
         std::fs::create_dir_all(dir.join("initial"))?;
         std::fs::create_dir_all(dir.join("inputs"))?;
 
         std::fs::write(dir.join("build.json"), json_object(&build_fields(&self.build)))?;
         std::fs::write(dir.join("config.json"), json_object(&self.config))?;
-        std::fs::write(dir.join("choices.trace"), self.trace.to_text())?;
+        std::fs::write(dir.join("choices.trace"), trace_text)?;
 
         for (node, image) in &self.initial {
             std::fs::write(dir.join("initial").join(node), image)?;
@@ -158,9 +188,6 @@ impl Bundle {
             std::fs::write(dir.join("inputs").join(format!("{i:04}-{name}")), bytes)?;
         }
         for (name, bytes) in &self.attachments {
-            if name.contains('/') || name.contains("..") {
-                return Err(BundleError::Io(std::io::Error::other(format!("attachment name `{name}` is not a bare file name"))));
-            }
             std::fs::write(dir.join(name), bytes)?;
         }
         if let Some(w) = &self.witness {
@@ -543,6 +570,54 @@ mod tests {
         assert_eq!(read.witness, b.witness);
         assert_eq!(read.config.get("n1").map(String::as_str), Some("bind_port=7000 tls=<placeholder>"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ER33 (R10-08): a bundle written into a directory a bundle already used **replaces** the bundle there — the old
+    /// witness, attachments, initial images and inputs do not survive under the new trace — rather than refusing the
+    /// directory, which would break the corpus re-record that writes over its own checked-in bundle. Files the bundle
+    /// does not own are left alone. Before the fix the old `witness.json` stayed, so a re-recorded bundle with no
+    /// witness read back as one that could prove a failure.
+    #[test]
+    fn a_bundle_written_over_a_used_directory_replaces_it() {
+        let dir = tmp("reused");
+        let mut first = Bundle::new(trace())
+            .witnessed_by("old_failure", Some("old_toggle".into()))
+            .with_attachment(DECISION_ATTACHMENT, b"{}\n".to_vec());
+        first.initial.insert("n1".into(), b"image".to_vec());
+        first.inputs.push(("frame".into(), b"bytes".to_vec()));
+        first.write(&dir).expect("first write");
+        std::fs::write(dir.join("NOTES.md"), b"the operator's own file").unwrap();
+        Bundle::new(trace()).write(&dir).expect("a used directory is replaced, not refused");
+        let read = Bundle::read(&dir).expect("read");
+        assert_eq!(read.witness, None, "the old witness must not survive under the new trace");
+        assert!(!read.has_decision_trace(), "nor the old attachment");
+        assert!(!dir.join("witness.json").exists());
+        assert_eq!(std::fs::read_dir(dir.join("initial")).unwrap().count(), 0, "nor the old initial images");
+        assert_eq!(std::fs::read_dir(dir.join("inputs")).unwrap().count(), 0, "nor the old inputs");
+        assert!(dir.join("NOTES.md").exists(), "a file the bundle does not own is left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ER33 (R10-09): a choice whose fields hold a line break or a tab cannot be written in the trace's one-line,
+    /// tab-separated form, so writing it is refused by name — before the fix it was written raw and read back as a
+    /// different trace (or not at all).
+    #[test]
+    fn a_trace_that_cannot_be_written_as_lines_is_refused_at_write() {
+        for bad in ["Err(first\nsecond)", "Err(a\tb)", "Err(a\rb)"] {
+            let mut t = trace();
+            t.push(Choice {
+                seq:     0,
+                node:    Some("n1".into()),
+                kind:    ChoiceKind::Fs,
+                stream:  "wal.bin".into(),
+                request: "append d=sha256:00 len=1 sync=false off=0".into(),
+                result:  bad.into(),
+            });
+            let dir = tmp("raw");
+            let written = Bundle::new(t).write(&dir);
+            assert!(written.is_err(), "{bad:?} must be refused at write, not written raw");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A bundle that replays but cannot *fail* reproduces a run in which nothing went wrong.

@@ -197,6 +197,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **The simulator's bundle writer** (engineering review ER33; R10-08, R10-09; `mycelium-sim`, test builds only). A bundle written into a directory a bundle already used **replaces** what the format owns
+  there (`witness.json`, the known attachments, `initial/`, `inputs/`) rather than leaving the old witness under the new
+  trace. A trace whose fields hold a line break, a carriage return or a tab is refused at write
+  (`TraceError::Unwritable`, `Trace::try_to_text`) instead of being written raw.
 - **The evidence readers keep the attempt, the position and the field** (engineering review ER32; R7-02, R7-08, the two
   R22 replay items). `mycelium explain --correlation` reconstructed a record into a run's chain by `operation_id`
   alone, so a retry's execution record joined the first attempt; it now joins on the operation **and** the attempt,

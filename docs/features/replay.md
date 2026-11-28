@@ -42,6 +42,12 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
 
 ## What it guarantees, and what it does not
 
+- **A bundle written over a used directory replaces it; a trace that cannot be written as lines is refused at write**
+  (engineering review ER33).
+- **Not built:** under the core adapter a named random stream yields one value per seed — every draw of a stream in a
+  recording is its first (engineering review R10-06; making draws differ breaks the `replay` fault class, which waits
+  on that).
+
 - No guarantee or rule id: replay is the repository's harness, not a node's runtime behaviour, so nothing in the
   [guarantee catalogue](../reference/guarantee-catalogue.md) describes it.
 - **Not built:** a multi-node schedule; task interleaving beyond the scheduler seam's arms; a recording from a
