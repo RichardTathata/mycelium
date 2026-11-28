@@ -20645,3 +20645,53 @@ async fn an_own_capability_that_ages_out_ends_its_projection() {
     assert!(ended, "a projection must end once the own capability it rests on has aged out");
 }
 
+/// The stamp of this node's `grp/{group}/{self}` entry, live or tombstoned.
+#[cfg(test)]
+fn er9_member_ts(a: &GossipAgent, group: &str) -> Option<u64> {
+    a.kv().core().kv_state.store.pin().get(crate::signal::grp_member_key(group, a.node_id()).as_str()).map(|e| e.timestamp)
+}
+
+/// **No fresh departure is written over a membership already gone** (ER9-F3). The application leaves an emergent
+/// group by hand and, in the same window, the node's capability stops matching: the watcher dropped the projection
+/// and wrote a departure of its own, a newer tombstone over the one already there. Seen failing first: the entry's
+/// stamp moved after the hand leave.
+#[tokio::test]
+async fn no_departure_is_written_over_a_membership_already_gone() {
+    use crate::capability::Capability;
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_member(&a, "pool") && er9_projects(&a, "pool", "pool-sort"), 10_000).await);
+    a.mesh().leave_group("pool");
+    let left_at = er9_member_ts(&a, "pool");
+    drop(worker);
+    let dropped = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 10_000).await;
+    time::sleep(Duration::from_millis(200)).await;
+    let now_ts = er9_member_ts(&a, "pool");
+    a.shutdown().await;
+    assert!(dropped, "the projection ends");
+    assert_eq!(now_ts, left_at, "the hand leave's tombstone is the last write: no second departure");
+}
+
+/// **A join by hand in the same window is not undone** (ER9-F3): the application leaves and joins again by hand while
+/// the node's capability stops matching. The watcher's departure, newer than the join, used to win LWW over it.
+/// Seen failing first: not a member afterwards.
+#[tokio::test]
+async fn a_join_by_hand_in_the_same_window_is_not_undone() {
+    use crate::capability::Capability;
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_member(&a, "pool") && er9_projects(&a, "pool", "pool-sort"), 10_000).await);
+    a.mesh().leave_group("pool");
+    a.mesh().join_group("pool");
+    drop(worker);
+    let dropped = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 10_000).await;
+    time::sleep(Duration::from_millis(200)).await;
+    let member = er9_member(&a, "pool");
+    a.shutdown().await;
+    assert!(dropped, "the projection ends");
+    assert!(member, "the application's own join stands");
+}

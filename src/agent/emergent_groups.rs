@@ -78,6 +78,11 @@ struct GroupProjection {
     provides: Vec<Capability>,
     /// Snapshot of the def's `requires`, used the same way.
     requires: Vec<CapFilter>,
+    /// The stamp of `grp/{group}/{self}` when the projection began — the join this watcher wrote, or the live
+    /// membership it found (ER9-F3). An emergent group's departure is written only over that same entry: a membership
+    /// already gone (left by hand, through a route, by a peer), or written again since (a join by hand), is someone
+    /// else's, and a fresh tombstone over it would win LWW over that later write.
+    member_ts: Option<u64>,
     /// Cancel sender for the consolidated membership task. Drop or
     /// `send(())` to make the task tombstone everything it wrote and
     /// return.
@@ -167,9 +172,10 @@ pub(crate) async fn watch_capability_group_definitions(
             &ctx, now_ms(), super::membership_governor::GovernedFor::Node(&own_node_id),
         )
     };
-    let exit_groups: Vec<Arc<str>> = joined.keys().filter(|g| !governed_now.contains(g.as_ref())).cloned().collect();
-    for g in exit_groups {
-        emit_membership(&ctx, &own_node_id, &g, true);
+    for (g, projection) in &joined {
+        if !governed_now.contains(g.as_ref()) {
+            leave_if_ours(&ctx, &own_node_id, g, projection);
+        }
     }
     drop(joined);
 }
@@ -177,8 +183,21 @@ pub(crate) async fn watch_capability_group_definitions(
 /// Whether `grp/{group}/{own}` is live in the store — the LWW truth, read as the connection's
 /// boundary sync reads it (`mycelium-core/src/connection.rs`, `parse_own_grp_key`).
 fn is_live_member(ctx: &TaskCtx, own: &NodeId, group: &str) -> bool {
+    live_member_ts(ctx, own, group).is_some()
+}
+
+/// The stamp of `grp/{group}/{own}` while it is live in the store, else `None`.
+fn live_member_ts(ctx: &TaskCtx, own: &NodeId, group: &str) -> Option<u64> {
     let key = crate::signal::grp_member_key(group, own);
-    ctx.kv_state.store.pin().get(key.as_str()).is_some_and(|e| e.data.is_some())
+    ctx.kv_state.store.pin().get(key.as_str()).filter(|e| e.data.is_some()).map(|e| e.timestamp)
+}
+
+/// Leave an emergent group this watcher projected, only if `grp/{group}/{own}` is still the entry the projection
+/// began on (ER9-F3): a membership already gone gets no fresh departure, and a later join by hand is not undone.
+fn leave_if_ours(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, projection: &GroupProjection) {
+    if projection.member_ts.is_some() && live_member_ts(ctx, own, group) == projection.member_ts {
+        emit_membership(ctx, own, group, true);
+    }
 }
 
 /// This node's own capabilities, for the group projection: those it has not stopped refreshing. A node
@@ -301,8 +320,10 @@ fn reconcile_emergent_groups(
             let _cancel = spawn_group_membership(
                 ctx, own, group, &provides, &requires, shutdown_rx,
             );
+            // Read after `to_join` above: the join this pass wrote, or the membership it found.
+            let member_ts = live_member_ts(ctx, own, group);
             joined.insert(Arc::clone(group), GroupProjection {
-                provides, requires, _cancel,
+                provides, requires, member_ts, _cancel,
             });
             continue;
         }
@@ -315,13 +336,14 @@ fn reconcile_emergent_groups(
         if current_provides == provides && current_requires == requires { continue; }
         // Spawn a fresh projection with the new def, then drop the old one (cancelling its task): the new
         // registrations are made first, so the old task's withdrawal writes nothing over them (ER9-F2) — dropped
-        // first, the old task could tombstone a key before the new one held it.
+        // first, the old task could tombstone a key before the new one held it. The membership is the same one.
         let old = joined.remove(group.as_ref());
+        let member_ts = old.as_ref().and_then(|p| p.member_ts);
         let _cancel = spawn_group_membership(
             ctx, own, group, &provides, &requires, shutdown_rx,
         );
         joined.insert(Arc::clone(group), GroupProjection {
-            provides, requires, _cancel,
+            provides, requires, member_ts, _cancel,
         });
         drop(old);
     }
@@ -338,10 +360,11 @@ fn reconcile_emergent_groups(
         .cloned()
         .collect();
     for g in to_drop {
+        let projection = joined.remove(&g).expect("a key of joined");
+        // Not a membership already gone, or written again since (ER9-F3): `leave_if_ours`.
         if !governed.contains(g.as_ref()) && !left.contains(g.as_ref()) {
-            emit_membership(ctx, own, &g, true);
+            leave_if_ours(ctx, own, &g, &projection);
         }
-        joined.remove(&g);
     }
     *was_governed = governed;
     if joined.is_empty() {

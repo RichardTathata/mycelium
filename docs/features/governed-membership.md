@@ -57,7 +57,9 @@ goes offline, and a member is killed; the governors self-elect and heal the coun
   restarts (the set is not persisted). A changed definition rebuilds the projection without a gap: its `gcap/` and
   opacity keys are registrations (ER10's `HeldKey`), so the old task's exit writes nothing over the new one's
   (ER9-F2); an own capability that ages out ends the projection when it does. `grp/` membership is the store's LWW
-  truth for every reader — an entry with a value, whatever the value.
+  truth for every reader — an entry with a value, whatever the value. When an emergent member stops matching, the
+  watcher leaves only the membership its projection began on: one left, or joined again, by hand since is not
+  rewritten (ER9-F3).
 - **A governed member's group-requirement opacity reaches consensus only by opt-in:** under the default
   `ConsensusConfig` its votes are unaffected; under `abstain_when_opaque` a member with an unwired `requires` abstains
   on every ballot, an electorate group's included, up to `max_abstain_ballots`, and under `count_opaque_as_absent` it
