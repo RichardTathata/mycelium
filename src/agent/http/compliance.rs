@@ -142,13 +142,19 @@ pub(super) async fn gw_identity_revoke(
             Json(json!({"error": "revoked_key must be 64 hex chars"}))).into_response();
     };
     let reason = body["reason"].as_str().map(|s| s.to_string());
-    match super::revocation::revoke_key(&ctx.agent_ctx, revoked_key, reason) {
-        Ok(())  => {
+    // Off the executor (SF-F1): `revoke_key` waits, on this thread, until a fold that started after its write has
+    // run — on a tokio worker that wait held every task the worker runs for as long as another thread's fold took.
+    let tc = Arc::clone(&ctx.agent_ctx);
+    let revoked = tokio::task::spawn_blocking(move || super::revocation::revoke_key(&tc, revoked_key, reason)).await;
+    match revoked {
+        Ok(Ok(()))  => {
             audit_govern(&ctx.agent_ctx, "identity/revoke", body.to_string());
             Json(json!({"ok": true, "revoked_key": key_s})).into_response()
         }
-        Err(e)  => (StatusCode::UNPROCESSABLE_ENTITY,
+        Ok(Err(e))  => (StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error": e.to_string()}))).into_response(),
+        Err(e)      => (StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": format!("the revocation did not finish: {e}")}))).into_response(),
     }
 }
 

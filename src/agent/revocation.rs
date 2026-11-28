@@ -1527,6 +1527,26 @@ pub(crate) fn refresh_through_for_test(ctx: &TaskCtx) {
     }
 }
 
+/// Hold the identity fold on the calling thread for `held` — one pass that sleeps, with `holding` set for its length,
+/// then quick passes while anyone asks — as a fold another thread is running holds it (SF-F1's test).
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) fn hold_fold_for_test(ctx: &TaskCtx, held: std::time::Duration, holding: &std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    // A fold already running (the watcher's) would take the request and run its own pass: ask until ours has run.
+    let first = std::cell::Cell::new(true);
+    while first.get() {
+        ctx.identity_ledger.fold.run(|| {
+            if first.replace(false) {
+                holding.store(true, SeqCst);
+                std::thread::sleep(held);
+                holding.store(false, SeqCst);
+            }
+            true
+        });
+        std::thread::yield_now();
+    }
+}
+
 /// The keys a node has revoked that this node has ever counted — in this process, or journaled
 /// before a restart. A counted revocation stays counted: no later fold un-counts it (the final
 /// review's finding 2).

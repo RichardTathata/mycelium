@@ -2803,6 +2803,67 @@ async fn governance_changes_are_sealed_with_an_identity() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **A revocation waits for its fold off the executor** (SF-F1). `POST /gateway/identity/revoke` ran `revoke_key` on a
+/// tokio worker, which waits until a fold that started after its write has run; while another thread's fold ran, the
+/// handler spun there, and on a one-thread runtime nothing else ran — the node's own tasks, other requests. Here a
+/// thread holds the fold for 3 s; the request goes out on its own task, and the test's own 300 ms sleep on the same
+/// one-thread runtime must end while the fold is still held. Unfixed, the handler held the runtime until the fold
+/// ended, so the sleep woke only after it. Seen failing first: the sleep ended after the fold (five of five runs).
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_revocation_waits_for_its_fold_off_the_executor() {
+    use crate::config::TlsConfig;
+    use axum::http::header::AUTHORIZATION;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let gossip_port = alloc_port();
+    let http_port = alloc_port();
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let cert_dir = std::env::temp_dir().join(format!("myc-revoke-off-executor-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.gateway_scoped_tokens = vec![crate::GatewayToken { token: "id".into(), scopes: vec!["identity:write".into()] }];
+    let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+    agent.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let old_key = agent.identity_public_key().expect("tls identity");
+    agent.rotate_identity(Duration::from_millis(0)).await.expect("rotate");
+
+    // Built before the fold is held: `reqwest::Client::new` reads the system's proxy and TLS settings synchronously,
+    // which on a loaded macOS host took up to several seconds on this runtime's thread — before the request reached
+    // the handler — and decided the first version of this test about one run in two.
+    let client = reqwest::Client::new();
+    let holding = Arc::new(AtomicBool::new(false));
+    let holder = {
+        let (tc, holding) = (Arc::clone(&agent.task_ctx), Arc::clone(&holding));
+        std::thread::spawn(move || {
+            crate::agent::revocation::hold_fold_for_test(&tc, Duration::from_secs(3), &holding);
+        })
+    };
+    while !holding.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let request = tokio::spawn(async move {
+        client.post(format!("http://127.0.0.1:{http_port}/gateway/identity/revoke"))
+            .header(AUTHORIZATION, "Bearer id").json(&serde_json::json!({"revoked_key": super::hex32(&old_key)}))
+            .send().await.map(|r| r.status())
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ran_while_held = holding.load(Ordering::SeqCst);
+    let status = request.await.unwrap().unwrap();
+    holder.join().unwrap();
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!(status, 200);
+    assert!(ran_while_held, "the runtime must keep running while the revocation waits for its fold");
+}
+
 /// WS-C governance scope gating (Track 3, compliance): `govern:read` reaches the
 /// snapshot but is forbidden on a publish route; `govern:write` reaches publish.
 #[cfg(feature = "compliance")]
