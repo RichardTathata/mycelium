@@ -180,13 +180,8 @@ pub(crate) async fn watch_capability_group_definitions(
     drop(joined);
 }
 
-/// Whether `grp/{group}/{own}` is live in the store — the LWW truth, read as the connection's
-/// boundary sync reads it (`mycelium-core/src/connection.rs`, `parse_own_grp_key`).
-fn is_live_member(ctx: &TaskCtx, own: &NodeId, group: &str) -> bool {
-    live_member_ts(ctx, own, group).is_some()
-}
-
-/// The stamp of `grp/{group}/{own}` while it is live in the store, else `None`.
+/// The stamp of `grp/{group}/{own}` while it is live in the store, else `None` — live as the LWW truth, read as the
+/// connection's boundary sync reads it (`mycelium-core/src/connection.rs`, `parse_own_grp_key`).
 fn live_member_ts(ctx: &TaskCtx, own: &NodeId, group: &str) -> Option<u64> {
     let key = crate::signal::grp_member_key(group, own);
     ctx.kv_state.store.pin().get(key.as_str()).filter(|e| e.data.is_some()).map(|e| e.timestamp)
@@ -275,9 +270,15 @@ fn reconcile_emergent_groups(
     left.retain(|g| defs.get(g).is_some_and(|d| own_caps.iter().any(|c| d.filter.matches(c))));
     let mut want_projected: AHashSet<Arc<str>> = AHashSet::new();
     let mut to_join: Vec<Arc<str>> = Vec::new();
+    // The stamp of each matching group's membership as this pass read it — the read its decisions rest on — and, for a
+    // group it joins, the stamp of the join it writes (ER9-F3 review): a projection begins on one of these, never on a
+    // second read that a hand leave-and-join or a peer's write could have landed before.
+    let mut member_stamps: AHashMap<Arc<str>, Option<u64>> = AHashMap::new();
     for (group, def) in &defs {
         if !own_caps.iter().any(|c| def.filter.matches(c)) { continue; }
-        let member = is_live_member(ctx, own, group);
+        let member_ts = live_member_ts(ctx, own, group);
+        member_stamps.insert(Arc::clone(group), member_ts);
+        let member = member_ts.is_some();
         if member { left.remove(group.as_ref()); }
         if governed.contains(group.as_ref()) {
             if member { want_projected.insert(Arc::clone(group)); }
@@ -306,12 +307,13 @@ fn reconcile_emergent_groups(
         want_projected.insert(Arc::clone(group));
     }
     for group in &to_join {
-        emit_membership(ctx, own, group, false);
+        let written = emit_membership(ctx, own, group, false);
+        member_stamps.insert(Arc::clone(group), Some(written));
         // An evaporation rejoin of a group already projected (ER9-F3 review): the projection now rests on the join this
         // pass wrote, so its departure is written over that one — the old stamp would match nothing, and the node
         // would stay in a group it no longer matches.
         if let Some(projection) = joined.get_mut(group.as_ref()) {
-            projection.member_ts = live_member_ts(ctx, own, group);
+            projection.member_ts = Some(written);
         }
     }
 
@@ -326,8 +328,8 @@ fn reconcile_emergent_groups(
             let _cancel = spawn_group_membership(
                 ctx, own, group, &provides, &requires, shutdown_rx,
             );
-            // Read after `to_join` above: the join this pass wrote, or the membership it found.
-            let member_ts = live_member_ts(ctx, own, group);
+            // The join this pass wrote, or the membership it found (`member_stamps`).
+            let member_ts = member_stamps.get(group.as_ref()).copied().flatten();
             joined.insert(Arc::clone(group), GroupProjection {
                 provides, requires, member_ts, _cancel,
             });
@@ -555,7 +557,10 @@ async fn run_group_membership_task(
 /// Writes (or tombstones) `grp/{group}/{node_id}` for this node, mirroring the
 /// effect of `GossipAgent::{join_group, leave_group}` from a spawned task
 /// without holding an agent reference.
-pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, leaving: bool) {
+///
+/// Returns the stamp it wrote — what a projection that rests on this join records (ER9-F3 review), rather than a
+/// later read of the store another writer could have changed.
+pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, leaving: bool) -> u64 {
     use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
     use crate::store::apply_and_notify;
     let key: Arc<str> = Arc::from(format!("grp/{}/{}", group, own).as_str());
@@ -563,6 +568,7 @@ pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, lea
     let upd = make_gossip_update(
         &ctx.node_id, ctx.default_ttl, key, payload, leaving, &ctx.hlc,
     );
+    let written = upd.timestamp;
     apply_and_notify(&ctx.kv_state, &upd);
     dispatch_gossip_try_send(
         &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
@@ -574,6 +580,7 @@ pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, lea
     } else {
         ctx.signal_boundary.write().groups.insert(Arc::clone(group));
     }
+    written
 }
 
 #[cfg(test)]

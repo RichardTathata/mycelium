@@ -205,7 +205,7 @@ fn live_members(ctx: &TaskCtx, members: HashSet<NodeId>) -> HashSet<NodeId> {
 
 /// Current live members of `group` (`grp/{group}/{node}`, tombstones excluded). **Live is the store's LWW
 /// truth** — an entry with a value, whatever the value — as the signal boundary, the projection watcher
-/// (`emergent_groups::is_live_member`), `ops::group_members_ctx` and consensus read it (ER9-F2): the scan already
+/// (`emergent_groups::live_member_ts`), `ops::group_members_ctx` and consensus read it (ER9-F2): the scan already
 /// drops tombstones, and an empty value is a live entry. Before, an empty value read as "left" here only, so the
 /// governor counted a member the boundary admitted and the watcher projected as absent.
 pub(super) fn group_members(kv_state: &crate::store::KvState, group: &str) -> HashSet<NodeId> {
