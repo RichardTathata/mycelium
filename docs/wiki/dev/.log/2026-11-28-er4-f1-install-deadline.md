@@ -16,4 +16,4 @@ that keeps arriving is never cut off.
 Default chosen: 3 600 s, `[hosts].install_deadline_secs`. Pages: none in the wiki changed (row 21's sites are
 unchanged; no new lock). Outside the wiki: `docs/features/demand-provisioning.md`, `stem.md`,
 `docs/reference/unit-file.md`, `docs/operations/metrics.md`, `artifacts.md`, the rule catalogue (`prov.install`
-rev 2), `docs/guide/deprecations.md` §TBD-ER4-F1, `CHANGELOG.md`.
+rev 2), `docs/guide/deprecations.md` §156, `CHANGELOG.md`.

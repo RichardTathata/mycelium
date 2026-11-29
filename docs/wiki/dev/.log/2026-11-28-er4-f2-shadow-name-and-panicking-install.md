@@ -12,4 +12,4 @@ hold leaves the map consistent, and every later round would otherwise panic).
 
 Pages: `concurrency/lock-order.md` row 21 (the guard's removal is the failed-install removal; poison read through).
 Outside the wiki: `docs/features/shadow-acceptance.md`, `demand-provisioning.md`, `docs/operations/metrics.md`,
-`artifacts.md`, the rule catalogue, `docs/guide/deprecations.md` §TBD-ER4-F2, `CHANGELOG.md`.
+`artifacts.md`, the rule catalogue, `docs/guide/deprecations.md` §157, `CHANGELOG.md`.

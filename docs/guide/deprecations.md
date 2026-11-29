@@ -101,11 +101,11 @@ the notice.
 | 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 | 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 | 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
-| TBD-ER4-F1 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§TBD-ER4-F1](#tbd-er4-f1-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
-| TBD-ER4-F2 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§TBD-ER4-F2](#tbd-er4-f2-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
-| TBD-ER5-F2 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§TBD-ER5-F2](#tbd-er5-f2-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
-| TBD-ER5-F1 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§TBD-ER5-F1](#tbd-er5-f1-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
-| TBD-SERVE-SETTINGS | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§TBD-SERVE-SETTINGS](#tbd-serve-settings-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
+| 156 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§156](#156-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
+| 157 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§157](#157-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
+| 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
+| 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
+| 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6557,7 +6557,7 @@ reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.p
 `opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
 `review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
 
-## TBD-ER4-F1. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (unreleased, engineering-review follow-up ER4-F1)
+## 156. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (unreleased, engineering-review follow-up ER4-F1)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6602,7 +6602,7 @@ more than 30 s mid-body needs `with_read_timeout`. A `HostsDecl` built as a stru
   (`provisioner.rs`), `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs`).
 
 
-## TBD-ER4-F2. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (unreleased, engineering-review follow-up ER4-F2)
+## 157. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (unreleased, engineering-review follow-up ER4-F2)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6633,7 +6633,7 @@ consumer pinned to the earlier revisions of the two rules updates.
   `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs`).
 
 
-## TBD-ER5-F2. A stale blob install removes only the file it owns (unreleased, engineering-review follow-up ER5-F2)
+## 158. A stale blob install removes only the file it owns (unreleased, engineering-review follow-up ER5-F2)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6656,7 +6656,7 @@ stale install across them is retired (it keeps the file) rather than uninstalled
   (`provisioner.rs`).
 
 
-## TBD-ER5-F1. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (unreleased, engineering-review follow-up ER5-F1)
+## 159. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (unreleased, engineering-review follow-up ER5-F1)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6689,7 +6689,7 @@ confirmed, as before.
   `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs`).
 
 
-## TBD-SERVE-SETTINGS. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (unreleased, engineering review, bucket C)
+## 160. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (unreleased, engineering review, bucket C)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 

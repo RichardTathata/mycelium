@@ -10,4 +10,4 @@ reservation is the install's own and the provisioner open. A stale install is dr
 to serve only once its own reservation is confirmed**; whoever reserved decides, the runtime only prepares.
 
 Pages: `concurrency/lock-order.md` row 21. Outside the wiki: `docs/features/hosted-components.md`,
-`demand-provisioning.md`, `docs/guide/deprecations.md` §TBD-ER5-F1, `CHANGELOG.md`.
+`demand-provisioning.md`, `docs/guide/deprecations.md` §159, `CHANGELOG.md`.

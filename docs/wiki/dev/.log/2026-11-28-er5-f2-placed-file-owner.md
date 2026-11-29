@@ -9,4 +9,4 @@ exists (the removal runs outside that hold, so a reservation made between the de
 file). Ownership is per runtime instance; across provisioners the stale path is `retire`, which removes nothing.
 
 Pages: `concurrency/lock-order.md` row 84. Outside the wiki: `docs/features/stem.md`, `docs/guide/deprecations.md`
-§TBD-ER5-F2, `CHANGELOG.md`.
+§158, `CHANGELOG.md`.

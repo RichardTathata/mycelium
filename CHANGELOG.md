@@ -162,7 +162,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   beside ER10's R21). The node serves one prompt skill per name with the newest registration's template and backend,
   so the newer section's `max_tokens`, `temperature`, endpoint, model and key answered both sections' calls. The stem
   now refuses such a unit at start, by name (`NodeCapabilityConfig::serve_settings_conflict`); sections with the same
-  settings waiting for different installs are accepted. See `docs/guide/deprecations.md` §TBD-SERVE-SETTINGS.
+  settings waiting for different installs are accepted. See `docs/guide/deprecations.md` §160.
 - **A node re-serving artifacts reads its source off the executor** (the engineering review's bucket C, beside ER25).
   `serve_artifacts` answered `artifact.fetch`, `artifact.size` and `artifact.fetch_range` with the source's synchronous
   read inline in its task — a file, a staged blob — holding a runtime worker for as long as the read took (on a
@@ -173,18 +173,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `install`, before the completion hold had confirmed the reservation, so a late install answered for a moment beside
   its replacement and re-wrote `tools/{name}/{node}`. `Installed` gains a defaulted `activate`, which the hold calls
   just before it advertises, and the WASM runtime starts serving there. Direct callers of `ArtifactRuntime::install`
-  call `activate()` to serve. See `docs/guide/deprecations.md` §TBD-ER5-F1.
+  call `activate()` to serve. See `docs/guide/deprecations.md` §159.
 - **A withdrawn blob install that finishes late no longer deletes the file a newer install of the same artifact
   placed** (engineering-review follow-up ER5-F2). Its `uninstall` removed `{place}/{hex}` whoever had placed it since,
   and the newer install went live with no file until its next probe. `BlobRuntime` now records which install owns each
-  placed path, and only the owner's `uninstall` removes it. See `docs/guide/deprecations.md` §TBD-ER5-F2.
+  placed path, and only the owner's `uninstall` removes it. See `docs/guide/deprecations.md` §158.
 - **A capability named `x.shadow` no longer blocks `x`'s shadow, and an install task that panics releases its name**
   (engineering-review follow-up ER4-F2). A catalogue line whose name ends `.shadow` is refused at load and by
   `provision_round` (`reserved_name`; `prov.demand_response` rev 4, `prov.presence_floor` rev 5), so it never holds the
   name a proposal is shadowed under. An install task that panics outside `spawn_blocking` released nothing and held
   its name until restart; it now releases its reservation and records `prov.install` `panicked`
   (`installs_failed_total{stage="panicked"}`), from a watcher that sees the task's panic — a runtime shut down with an
-  install in flight records nothing. See `docs/guide/deprecations.md` §TBD-ER4-F2.
+  install in flight records nothing. See `docs/guide/deprecations.md` §157.
 - **An install is bounded: one still running at its deadline fails and frees its capability name** (engineering-review
   follow-up ER4-F1). Nothing bounded an install, so since ER4 an install that never resolved — a custom
   `ArtifactSource` or `ArtifactRuntime` that blocks, or an activation hook that hangs — held `{ns}/{name}` on the node
@@ -196,7 +196,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file, and an entry
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
-  `docs/guide/deprecations.md` §TBD-ER4-F1.
+  `docs/guide/deprecations.md` §156.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

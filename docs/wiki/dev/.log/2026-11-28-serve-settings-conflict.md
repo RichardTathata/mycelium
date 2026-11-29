@@ -9,4 +9,4 @@ declared (`NodeCapabilityConfig::serve_settings_conflict`, called by `Stem::star
 while either is live (ER24's case). The loader does not refuse (`wire-check` reads shapes).
 
 Pages: none in the wiki. Outside it: `docs/features/model-serving.md`, `stem.md`, `docs/reference/unit-file.md`,
-`docs/guide/deprecations.md` §TBD-SERVE-SETTINGS, `CHANGELOG.md`.
+`docs/guide/deprecations.md` §160, `CHANGELOG.md`.
