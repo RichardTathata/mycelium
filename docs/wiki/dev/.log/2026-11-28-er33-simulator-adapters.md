@@ -36,3 +36,11 @@ the counter fix alone the replay diverged at seq 37; with the governor on its ow
 Corpora: none re-recorded — no checked-in trace contains `membership/jitter`, and the one recorded draw (`y2-schedule-run`
 seq 8, the health monitor's) is its stream's first, unchanged. Other streams shared by more than one caller remain
 (`nonce`: `mcp.rs`, `http/mesh.rs`, `federation/client.rs`); a swap there changes an id, not a timer — listed, not fixed.
+
+**Reverted, 2026-11-29 (the independent review).** R10-06 is out of this bucket again. With the counter in `Sources`
+and the governor on its own stream, CI's `mycelium test --faults replay tests/fixtures/units/coop --library
+tests/fixtures/units/artifacts` (the `cli,sim` binary) diverged on timer order on 3 of 3 runs (recorded
+`membership/jitter sleep(167ms)`, replayed `health/tick`): splitting the streams changes the paused-clock interleaving
+that fixture's replay depends on. R10-06 needs the co-op fixture re-designed or re-recorded with the replay harness's
+owner, and every shared stream split: `jitter` (health monitor, membership governor), `consensus.ballot_jitter`,
+`consensus/collect*`, `nonce`.
