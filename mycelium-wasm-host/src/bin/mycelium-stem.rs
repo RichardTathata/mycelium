@@ -34,7 +34,7 @@ fn usage() -> ! {
              --library <dir | url>      read artifact bytes from this directory, or from an object store by URL\n\
                                         (s3://…, gs://…, file:///…; needs the object_store feature; default: mesh pull)\n\
              --manifest-source <url>    with --librarian: read the manifest from the store at this URL, not a file\n\
-             --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage; a\n\
+             --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage-<node>; a\n\
                                         librarian over a store: $TMPDIR/mycelium-librarian-stage-<node>). One stage\n\
                                         directory per process: opening it removes an earlier run's half-written files\n\
              --librarian <manifest>     also take the librarian role over --library and this manifest\n\

@@ -321,7 +321,7 @@ manifest names to its stage, so peers without credentials pull from it) or a mes
 librarian (`StemSource::Library`, `StemSource::Mesh`); the mesh
 pull **stages to disk** through the same `DiskStagedSource` — a component in one `artifact.fetch`, a
 blob past the frame cap in `artifact.fetch_range` pieces of 4 MiB (`MeshRangedFetcher`, zero-gaps Z3)
-— under `<placement_root>/stage` (`--stage-dir`), and re-serves what it staged in ranges too.
+— under `<placement_root>/stage-<node>` (`--stage-dir`), and re-serves what it staged in ranges too.
 
 **What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest
 reconciliation reads — `--manifest-source` when given, else the library's own — so the stage holds what the catalogue
