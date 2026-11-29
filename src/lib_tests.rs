@@ -2965,9 +2965,10 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
     let c = GossipAgent::new(nc.clone(), c_cfg);
     let started = c.start().await.is_ok();
     let _ = within_3s(|| !c.peers().is_empty()).await;
-    // The attack has to reach B (#835's review of the siblings): C's re-issued certificate for k0 did not reach B on
-    // its own in 5 of 5 probed runs (B still held the original 4 s after C's restart), so `!k0_trusted` held whatever
-    // B's fold did with it. A certificate record proves itself and any member may write any key, so A carries C's
+    // The attack has to reach B (#835's review of the siblings): C's re-issued certificate for k0 never reaches B on
+    // its own — C restarts on its revoked k0, and peers that counted the revocation refuse that certificate at the
+    // mTLS handshake both ways (`refuse_if_revoked`, row Q), so nothing C writes travels — and `!k0_trusted` then held
+    // whatever B's fold did with it. A certificate record proves itself and any member may write any key, so A carries C's
     // re-issued record to B, B is shown to hold it, and a fold that has seen it is waited for before trust is read.
     let reissued = { let _ = within_3s(|| c.kv().get(&cert_key).is_some_and(|v| Some(&v) != original.as_ref())).await; c.kv().get(&cert_key) };
     let is_reissue = reissued.is_some() && reissued != original;
