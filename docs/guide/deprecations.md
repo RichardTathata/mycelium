@@ -6371,8 +6371,9 @@ seen). `retract` deletes the templates too. The
 template's deletion was not confirmed. The placeholder warning reads a template as `render_template` does.
 
 **Review round 1.** A gone unit's handle, and an edited unit's previous one, whose DELETE the gateway did not confirm
-is kept and tried again at every tick (an `error` until confirmed or answered 404) and at Ctrl-C; it was a warning, and
-forgotten. A heartbeat forgets a handle only on a 404: a 503 used to forget a live handle, so the next tick declared a
+is kept and tried again at every tick, an unchanged one included, until confirmed or answered 404, and at Ctrl-C; it
+was a warning, and forgotten. It does not keep the tree unseen, and a retry declares only a unit not yet declared, so a
+DELETE that keeps failing re-declares nothing (round 2). A heartbeat forgets a handle only on a 404: a 503 used to forget a live handle, so the next tick declared a
 second registration and Ctrl-C left the first advertising. `Tick::Rejected` carries the tick's `not_enforced` and
 `warnings`, and the `rejected` event gains both (additive). A PUT answered 502 or 504 is recorded as possibly landed.
 

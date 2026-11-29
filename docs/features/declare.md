@@ -53,7 +53,8 @@ edit reaching the fleet, a refused unit leaving the previous declaration, Ctrl-C
 gateway that answers 503 on demand (ER13): `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
 `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
 `a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
-`a_gone_units_failed_retraction_is_tried_again`, `a_503_heartbeat_keeps_the_live_handle`, beside `retract_deletes_the_skill_templates_too` and
+`a_gone_units_failed_retraction_is_tried_again`, `a_503_heartbeat_keeps_the_live_handle`,
+`a_persistent_delete_failure_does_not_churn`, beside `retract_deletes_the_skill_templates_too` and
 `the_placeholder_warning_reads_the_template_as_the_renderer_does`; the JSON
 form through the binary, once, refused and watched to Ctrl-C, is `declare_as_json_matches_its_goldens_once_refused_and_watched`
 in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gateway_does_not_answer_is_reported_failed` and
@@ -67,8 +68,8 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
   is printed once, not retried every poll.
 - A gateway that does not answer, or answers 5xx, 408 or 429, has not refused the content: the tick is an `error`,
   nothing is marked seen, and the next tick does the work again with no file changed (ER13). On the first tick of a
-  run that is still exit 1, as before. While it lasts, each tick re-declares every unit, so an outage can leave a
-  previous handle whose retraction failed; it is said in the warnings and lapses with its lease.
+  run that is still exit 1, as before. A retry declares only what is not yet declared: a unit whose text is unchanged
+  and whose handle is held is not declared again (review round 2).
 - Under `--watch` a declaration lives under a lease the watch heartbeats within; if the watch dies, the node
   retracts it when the lease lapses, as for any SDK agent ([the lease](../guide/10-language-bridges.md)).
   A handle the node no longer knows — after a node restart, or a lapsed lease — fails the heartbeat and is declared
@@ -81,9 +82,12 @@ in [`tests/cli_json.rs`](../../tests/cli_json.rs), beside `a_retraction_the_gate
   twice`). The check is per request: two unit files, or a stem's unit and a gateway declare, can still give one name
   two filters on one node, and its record carries the newest declaration's.
 - A removed unit file is retracted; a removed skill file's template is deleted. A retraction the gateway does not
-  confirm — a gone unit's handle, or an edited unit's previous one — is kept and tried again at every tick (the tick
-  is an `error` naming it until it is confirmed, or the node answers 404), and at Ctrl-C, where one still unconfirmed
-  is `failed` with exit 1 — never counted retracted; it lapses with its lease (ER13, review round 1).
+  confirm — a gone unit's handle, or an edited unit's previous one — is kept and tried again at every tick, an
+  unchanged tick included, until the gateway confirms or the node answers 404. It is said: in the warnings of the tick
+  that superseded it, then as an `error` on each unchanged tick while it lasts. It does not keep the tree unseen, so a
+  DELETE that keeps failing re-declares nothing and the handles kept stay one per superseded registration (review
+  round 2). At Ctrl-C it is retracted with the rest (a 404 counts as done), and one still unconfirmed is `failed` with
+  exit 1 — never counted retracted; it lapses with its lease.
 - A heartbeat forgets a handle only on a 404 — the node no longer knows it. Any other failure (no answer, 5xx) keeps
   the handle and is said; the next beat tries again, so a passing outage does not make the next tick declare a second
   registration that Ctrl-C would leave behind.

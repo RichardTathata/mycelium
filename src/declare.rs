@@ -107,8 +107,9 @@ fn placeholder_warning(text: &str) -> Option<&'static str> {
 pub struct Watch {
     cfg: WatchConfig,
     client: reqwest::Client,
-    /// Per unit name: the handle the gateway gave, and the text it was given.
-    handles: BTreeMap<String, (String, String)>,
+    /// Per unit name: the handle the gateway gave, the text it was given, and what the node said it does not
+    /// enforce. A unit whose text is unchanged is not declared again while its handle is held (ER13, review round 2).
+    handles: BTreeMap<String, (String, String, Vec<String>)>,
     /// The skill templates this watch wrote, `(ns, name)`, and not yet confirmed deleted — so a removed file's
     /// template is deleted, and a deletion the gateway did not confirm is tried again (R10-02). A PUT the gateway
     /// answered with a refusal is not recorded; one it did not answer may have landed, so it is (an unanswered write
@@ -169,9 +170,27 @@ impl Watch {
         Self { cfg, client: reqwest::Client::new(), handles: BTreeMap::new(), skills: Default::default(), retiring: BTreeMap::new(), seen: BTreeMap::new(), ticked: false }
     }
 
+    /// How many declarations a retraction would act on: the handles held and the superseded ones still being
+    /// retracted.
+    pub fn declarations(&self) -> usize {
+        self.handles.len() + self.retiring.len()
+    }
+
+    /// Retry every superseded handle; what the gateway still did not confirm stays, and is said.
+    async fn retry_retiring(&mut self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for (handle, unit) in std::mem::take(&mut self.retiring) {
+            if let Err(e) = self.retire_handle(&handle).await {
+                failed.push(format!("unit `{unit}`: retracting its superseded handle {handle} failed — {e}"));
+                self.retiring.insert(handle, unit);
+            }
+        }
+        failed
+    }
+
     /// The handles this watch currently holds, by unit name.
     pub fn handles(&self) -> BTreeMap<String, String> {
-        self.handles.iter().map(|(k, (h, _))| (k.clone(), h.clone())).collect()
+        self.handles.iter().map(|(k, (h, _, _))| (k.clone(), h.clone())).collect()
     }
 
     async fn declare_unit(&self, toml: &str) -> Result<(String, Vec<String>), GatewayError> {
@@ -232,8 +251,16 @@ impl Watch {
         let units = unit_files(&self.cfg.project)?;
         let skills = skill_files(&self.cfg.project);
         let now = fingerprint(units.iter().map(|(_, p)| p.clone()).chain(skills.iter().map(|(_, _, p)| p.clone())));
+        // A superseded handle is retried every tick, the unchanged ones included, apart from the tree: its failure
+        // never leaves the tree unseen, so it cannot make the next tick declare every unit again (ER13, review round 2
+        // — it did, and each re-declaration superseded another handle, so the set grew by a unit per tick).
+        let mut retire_failed = self.retry_retiring().await;
         if self.ticked && now == self.seen {
-            return Ok(Tick::Unchanged);
+            if retire_failed.is_empty() {
+                return Ok(Tick::Unchanged);
+            }
+            return Err(format!("{}; the declaration is unchanged, and the retraction is tried again at the next tick",
+                retire_failed.join("; ")));
         }
         // The same check the `wire-check` subcommand runs, over the same loader.
         let mut parsed = Vec::with_capacity(units.len());
@@ -261,28 +288,34 @@ impl Watch {
         // retracted, once its successor is declared.
         let mut not_enforced: Vec<String> = Vec::new();
         let mut warnings = Vec::new();
-        // What did not complete — a retraction, a skill write or delete the gateway did not confirm. It is kept, the
-        // tick is an error naming it, and nothing is marked seen, so the next tick tries again (R10-02; for a
-        // retraction, review round 1 — it was a warning, and the handle was forgotten).
+        // A skill write or delete the gateway did not confirm: kept, the tick is an error naming it, and nothing is
+        // marked seen, so the next tick tries again (R10-02). A retraction the gateway did not confirm is kept in
+        // `retiring` instead and said in the warnings: the tree is seen, and the retraction is retried every tick.
         let mut pending: Vec<String> = Vec::new();
-        for (handle, unit) in std::mem::take(&mut self.retiring) {
-            if let Err(e) = self.retire_handle(&handle).await {
-                pending.push(format!("unit `{unit}`: retracting its handle {handle} failed — {e}"));
-                self.retiring.insert(handle, unit);
-            }
-        }
         // A unit whose content the gateway refused: its previous declaration stands, and the rest of the tree is still
         // declared — a refusal does not leave another unit's edit, a removed unit or a skill change undone behind a
         // tree marked seen (ER13).
         let mut rejected: Option<(String, String)> = None;
         for (name, path, _) in &parsed {
             let toml = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // Declared already with this text, and the handle held: nothing to do (review round 2). A handle the node
+            // lost is forgotten by `heartbeat`, so its unit is declared again here.
+            if let Some((_, held, ne)) = self.handles.get(name)
+                && *held == toml
+            {
+                for s in ne {
+                    if !not_enforced.contains(s) {
+                        not_enforced.push(s.clone());
+                    }
+                }
+                continue;
+            }
             match self.declare_unit(&toml).await {
                 Ok((handle, ne)) => {
-                    if let Some((old, _)) = self.handles.insert(name.clone(), (handle, toml))
+                    if let Some((old, _, _)) = self.handles.insert(name.clone(), (handle, toml, ne.clone()))
                         && let Err(e) = self.retire_handle(&old).await
                     {
-                        pending.push(format!("unit `{name}`: retracting its previous handle {old} failed — {e}"));
+                        retire_failed.push(format!("unit `{name}`: retracting its previous handle {old} failed — {e}"));
                         self.retiring.insert(old, name.clone());
                     }
                     for s in ne {
@@ -310,10 +343,10 @@ impl Watch {
         let present: Vec<&String> = parsed.iter().map(|(n, _, _)| n).collect();
         let gone: Vec<String> = self.handles.keys().filter(|k| !present.contains(k)).cloned().collect();
         for name in gone {
-            if let Some((old, _)) = self.handles.remove(&name)
+            if let Some((old, _, _)) = self.handles.remove(&name)
                 && let Err(e) = self.retire_handle(&old).await
             {
-                pending.push(format!("unit `{name}` is gone from the directory, and retracting its handle {old} failed — {e}"));
+                retire_failed.push(format!("unit `{name}` is gone from the directory, and retracting its handle {old} failed — {e}"));
                 self.retiring.insert(old, name);
             }
         }
@@ -351,9 +384,13 @@ impl Watch {
                 Err(e) => pending.push(format!("skill `{ns}/{name}`: deleting its template failed — {e}")),
             }
         }
+        let retire_failed: Vec<String> =
+            retire_failed.into_iter().map(|f| format!("{f} — kept, and tried again at every tick until the gateway confirms")).collect();
         if !pending.is_empty() {
+            pending.extend(retire_failed);
             return Err(format!("{}; tried again at the next tick", pending.join("; ")));
         }
+        warnings.extend(retire_failed);
         self.seen = now;
         self.ticked = true;
         if let Some((unit, error)) = rejected {
@@ -373,7 +410,7 @@ impl Watch {
         // Ctrl-C would leave behind (ER13, review round 1).
         let mut lost = Vec::new();
         let mut failed = Vec::new();
-        for (name, (h, _)) in &self.handles {
+        for (name, (h, _, _)) in &self.handles {
             let route = format!("/gateway/capability/{h}/heartbeat");
             match self.send_typed(&route, self.request(reqwest::Method::POST, &route)).await {
                 Ok(_) => {}
@@ -400,9 +437,16 @@ impl Watch {
     /// stays until it is deleted.
     pub async fn retract(&mut self) -> Retraction {
         let mut out = Retraction::default();
-        let retiring: Vec<(String, String)> = std::mem::take(&mut self.retiring).into_iter().map(|(h, u)| (u, h)).collect();
-        for (unit, h) in std::mem::take(&mut self.handles).into_iter().map(|(u, (h, _))| (u, h)).chain(retiring) {
+        for (unit, (h, _, _)) in std::mem::take(&mut self.handles) {
             match self.drop_handle(&h).await {
+                Ok(()) => out.retracted.push(unit),
+                Err(error) => out.failed.push(FailedRetraction { unit, handle: h, error }),
+            }
+        }
+        // A superseded handle the watch was still retracting: a 404 means the node no longer holds it (its lease
+        // lapsed), which is done, not a failure (review round 2).
+        for (h, unit) in std::mem::take(&mut self.retiring) {
+            match self.retire_handle(&h).await {
                 Ok(()) => out.retracted.push(unit),
                 Err(error) => out.failed.push(FailedRetraction { unit, handle: h, error }),
             }
@@ -612,7 +656,7 @@ pub async fn run_with(cfg: WatchConfig, watch: bool, poll: Duration, format: For
             _ = async { if !signalled { let _ = (&mut ctrl_c).await; } } => {
                 // A second Ctrl-C while the retraction runs is not acted on: the handler is still installed. The
                 // retraction is bounded by the gateway's answers; what it does not confirm lapses with the lease.
-                print_event(&Event::Retracting(w.handles().len()), &cfg.gateway, format);
+                print_event(&Event::Retracting(w.declarations()), &cfg.gateway, format);
                 let r = w.retract().await;
                 print_event(&Event::Retracted(&r), &cfg.gateway, format);
                 return if Watch::all_confirmed(&r) { 0 } else { 1 };
@@ -1212,10 +1256,43 @@ mod tests {
         let hb = w.handles()["b"].clone();
         faults.fail("DELETE", &format!("/gateway/capability/{hb}"), 1);
         let t = w.tick().await;
-        assert!(matches!(&t, Err(e) if e.contains("503")), "the failed retraction is said, and the tree is not marked seen: {t:?}");
-        let t = w.tick().await;
-        assert!(t.is_ok(), "the retry is confirmed: {t:?}");
+        assert!(matches!(&t, Ok(Tick::Declared { warnings, .. }) if warnings.iter().any(|w| w.contains("503") && w.contains("tried again"))),
+            "the failed retraction is said, and kept: {t:?}");
+        assert_eq!(w.tick().await, Ok(Tick::Unchanged), "the retry is confirmed on an unchanged tick");
         assert!(wait_for(&base, "other", |p| p.is_empty()).await.is_empty(), "the gone unit's advert was retracted on a retry");
+        agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A DELETE that keeps failing while declarations succeed (a proxy answering 405, or 5xx on DELETE only) does not
+    /// churn: the failed retraction leaves the tree seen, no unit is declared again, and the one superseded handle is
+    /// retried every tick until the gateway confirms (ER13, review round 2; the reviewer's probe). Seen failing first:
+    /// every tick re-declared both units and superseded two more handles — the retiring set grew 2, 4, … 12.
+    #[tokio::test]
+    async fn a_persistent_delete_failure_does_not_churn() {
+        let (agent, base) = gateway_node().await;
+        let (proxy, faults) = faulty_proxy(base.clone()).await;
+        let dir = project("rev2-churn");
+        unit(&dir, "thing", "1");
+        std::fs::write(dir.join("units/b.toml"), "principal = \"b\"\n\n[[capability]]\nns = \"demo\"\nname = \"other\"\nttl_secs = 30\n").unwrap();
+        let mut w = Watch::new(cfg(&proxy, &dir));
+        assert!(matches!(w.tick().await.unwrap(), Tick::Declared { units: 2, .. }));
+        faults.fail("DELETE", "/gateway/capability/", 1_000_000);
+        unit(&dir, "thing", "2");
+        let edited = w.tick().await;
+        assert!(matches!(&edited, Ok(Tick::Declared { .. })), "the edit is declared; its old handle's retraction is a warning: {edited:?}");
+        let held = w.handles();
+        for i in 0..5 {
+            let t = w.tick().await;
+            assert!(t.is_err(), "tick {i}: the unconfirmed retraction is said: {t:?}");
+            assert_eq!(w.handles(), held, "tick {i}: no unit is declared again");
+            assert_eq!(w.retiring.len(), 1, "tick {i}: one edit, one superseded handle");
+        }
+        faults.fail("DELETE", "/gateway/capability/", 0);
+        assert_eq!(w.tick().await, Ok(Tick::Unchanged), "the retraction is confirmed once the gateway answers");
+        assert!(w.retiring.is_empty());
+        let p = wait_for(&base, "thing", |p| p.len() == 1 && p[0]["attributes"]["v"] == "2").await;
+        assert_eq!(p.len(), 1, "only the edited registration remains: {p:?}");
         agent.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
