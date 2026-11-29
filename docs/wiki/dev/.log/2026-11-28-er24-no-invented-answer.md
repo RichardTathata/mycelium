@@ -8,4 +8,4 @@ sections of one name) was closed by ER10's per-registration withdrawal; `serve::
 PR, the provider's refusal relayed in a field beside the content. Not changed: the AE execution record still reads a
 `no_output` reply as `Completed` (`reply_reports_failure` looks for an `error` field in the provider's reply).
 
-Pages: `docs/features/llm-prompt-skills.md`, `docs/guide/deprecations.md` §TBD-ER24, `CHANGELOG.md`.
+Pages: `docs/features/llm-prompt-skills.md`, `docs/guide/deprecations.md` §143, `CHANGELOG.md`.

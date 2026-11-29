@@ -7,4 +7,4 @@ only when the receipt says the value is not current (refused, superseded) or the
 No `floor_*` pin covered this route; the receipts ADR's rule (an ack names its rung and nothing above) is what it now
 keeps. The librarian's own `publish_installable` calls still ignore the bool.
 
-Pages: `docs/features/artifact-library.md`, `docs/guide/deprecations.md` §TBD-ER12, `CHANGELOG.md`.
+Pages: `docs/features/artifact-library.md`, `docs/guide/deprecations.md` §141, `CHANGELOG.md`.

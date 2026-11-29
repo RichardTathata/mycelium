@@ -11,4 +11,4 @@ write and read the envelope between themselves (the gateway now lists them right
 (`mcp_handle.rs`) register the flat `inputSchema` and carry no description.
 
 Pages: `docs/features/mcp-tools.md`, `docs/reference/unit-file.md` § Tool components, `docs/guide/deprecations.md`
-§TBD-ER23, `CHANGELOG.md`.
+§142, `CHANGELOG.md`.

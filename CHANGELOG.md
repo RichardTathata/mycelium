@@ -117,7 +117,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   line out. It now reads each requirement's filter, attributes included (`CapabilitiesHandle::requirement_filters`,
   new), as the presence pass already read its floor; a line nobody asks for is `no_matching_demand`
   (`prov.demand_response` rev 3). Serving one artifact under two names stays not built
-  ([deprecations §TBD-ER20](docs/guide/deprecations.md)).
+  ([deprecations §144](docs/guide/deprecations.md)).
 
 - **The LLM bridge no longer invents an answer** (ER24's first PR, decision D7; R20 missing completion). A completion
   with no choice, or whose first choice has no `content` (a provider's refusal reads this way), was `Ok("")` from
@@ -126,14 +126,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose reply has no `output` (`no_output`), its routes answering `502 no_output` when every attempt did. A provider reply with no
   `output` was a `done` event with an empty output at `/gateway/llm/stream` and `200 {"output": null}` at
   `/gateway/llm/call`; both doors now answer `no_output` as an upstream failure. Relaying a refusal's text is D7's
-  second PR ([deprecations §TBD-ER24](docs/guide/deprecations.md)).
+  second PR ([deprecations §143](docs/guide/deprecations.md)).
 
 - **A hosted WASM tool is listed with its arguments' schema, and its result is classed by how its call ended** (ER23,
   R22 and R12-04). The host registered a `{description, inputSchema}` envelope under `tools/{name}/{node}` and the
   gateway's `tools/list` wrapped it again, so a client saw the arguments one level too deep; the host now registers the
   schema itself, its description at the top level, and the gateway unwraps an older host's envelope so a mixed fleet
   lists both right. A completed output that began `component-error:` or `host-error:` was an MCP error; only a call
-  that did not complete is one now ([deprecations §TBD-ER23](docs/guide/deprecations.md)).
+  that did not complete is one now ([deprecations §142](docs/guide/deprecations.md)).
 
 - **A blob's path-only activation hook and a component's source read run off the async workers** (ER25, R21 and
   R12-06). `BlobRuntime::with_activation`'s hook ran inline on a runtime worker, where the entry hook already used the
@@ -146,7 +146,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *applied here, the gossip hand-off refused*, so a line the catalogue held was reported unwritten. It now writes through
   the receipt path `POST /gateway/kv` uses: a `200` carries `operation_id`, `application`, `local_durability` and
   `queued_for_gossip`, and `503 not written` names why nothing was applied or a newer value kept the key
-  ([deprecations §TBD-ER12](docs/guide/deprecations.md)). A line a newer value already holds is `409 superseded`, not
+  ([deprecations §141](docs/guide/deprecations.md)). A line a newer value already holds is `409 superseded`, not
   `503`. Both SDKs document the receipt fields and the `superseded` (409) and `not written` (503) refusals, the two
   409s told apart by `kind` (`mycelium-ts`'s `PublishReceipt` gains the fields; `mycelium-py` documents its receipt
   dict; no version bump).

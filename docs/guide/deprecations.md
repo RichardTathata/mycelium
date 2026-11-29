@@ -102,6 +102,11 @@ the notice.
 | TBD-ER24 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§TBD-ER24](#tbd-er24-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 | TBD-ER20 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§TBD-ER20](#tbd-er20-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 | TBD-ER18 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§TBD-ER18](#tbd-er18-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
+| 141 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied; `409 superseded` that a newer value holds the key — do not retry blindly | **No** — additive fields, and a `503` that was wrong is a `200` ([§141](#141-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
+| 142 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§142](#142-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
+| 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
+| 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
+| 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6457,6 +6462,7 @@ member's to write.
   `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
   `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
 ## TBD-ER12. The artifact publish route answers with its receipt (unreleased, ER12)
+## 141. The artifact publish route answers with its receipt (unreleased, ER12)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
 
@@ -6474,7 +6480,7 @@ application.
 
 **Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.
 
-## TBD-ER23. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (unreleased, ER23)
+## 142. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (unreleased, ER23)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
 
@@ -6492,7 +6498,7 @@ unchanged: its prefixes are that wire's convention.
 **Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
 `provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).
 
-## TBD-ER24. An LLM reply with no content is an error, not an empty answer (unreleased, ER24)
+## 143. An LLM reply with no content is an error, not an empty answer (unreleased, ER24)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
 
@@ -6511,7 +6517,7 @@ beside the content, is D7's second PR, decided with the SDKs.
 **Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
 `neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).
 
-## TBD-ER20. The demand pass installs the line a requirement asks for (unreleased, ER20)
+## 144. The demand pass installs the line a requirement asks for (unreleased, ER20)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
 
@@ -6527,7 +6533,7 @@ served under two names (aliasing, not built).
 
 **Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.
 
-## TBD-ER18. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (unreleased, ER18)
+## 145. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (unreleased, ER18)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
 

@@ -9,4 +9,4 @@ under two names — is aliasing: hosted state is keyed by digest, ER4 names the 
 serving both is a later decision, not built. Two editions of one name on one node also stay not built (ER4's one build
 per name).
 
-Pages: `docs/features/demand-provisioning.md`, `docs/guide/deprecations.md` §TBD-ER20, `CHANGELOG.md`.
+Pages: `docs/features/demand-provisioning.md`, `docs/guide/deprecations.md` §144, `CHANGELOG.md`.
