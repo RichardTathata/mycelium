@@ -1155,7 +1155,8 @@ async fn the_memory_a_held_call_window_takes_is_measured_on_each_node() {
 /// records to delete. Run as one synchronous stretch it held its worker for seconds, and a cancel-forward scheduled on
 /// that worker waited with it: 4 CI runs of about 9 failed bound 1 at 2.1–3.2 s, the revocation signed at once, the
 /// provider answering within 15 ms of being asked, the asking 2.1–3.2 s late. Probed on the soak (6 000 calls, so a
-/// minute pass falls in it): forwards sent at a pass's 2.7th second reached the provider 2 ms after the pass ended.
+/// minute pass falls in it): a pass deleting 3 880 records ran 3.4 s, and forwards sent at its 2.7th second reached the
+/// provider 2 ms after it ended — their arrival waited for the pass to end.
 ///
 /// Asserted — **structure, not a wall clock**: on a single-threaded runtime, a task spawned as the pass begins runs
 /// while the pass is part-way, with the backlog's records still in the KV. Seen failing first with the pass run without
@@ -1186,6 +1187,47 @@ async fn a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog() {
     other.await.expect("the other task ran");
     let left = *seen.get().expect("seen");
     assert!(left > 0, "another task ran only once the pass had ended ({left} of {} records left): the pass held its worker throughout", 2 * BACKLOG);
+    n.a.shutdown().await;
+}
+
+/// **A value written at a collected key while the pass runs is left alone** (#859's review: the pass deleted blind).
+/// The pass reads every record once, as it begins, and used to delete each key with a plain tombstone, which writes
+/// over whatever the key holds by then. So a value another member wrote at one of the keys while the pass ran was
+/// deleted and counted as the gateway's own, against the doc comment's *"a value another member wrote at one of the
+/// keys is left alone"*. On a multi-threaded runtime that window was open before the pass yielded; the yield opens it
+/// on one thread too. Now each delete is held to the stamp the pass read (`kv_delete_held`), so a newer write wins,
+/// and only what was deleted is counted. Seen failing first (the reviewer's probe, on be074a63): *"collected 400"*,
+/// and the member's value gone.
+#[tokio::test(flavor = "current_thread")]
+async fn a_value_written_at_a_collected_key_during_the_pass_is_left_alone() {
+    const BACKLOG: usize = 200;
+    let n = Arc::new(lone_with(false, 1).await);
+    let target = NodeId::new("127.0.0.1", 65_000).unwrap();
+    let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "work", "arguments": {"aisle": 4}}}).to_string();
+    let mut terms = Vec::new();
+    for _ in 0..BACKLOG {
+        let (_, minted) = frame_minting(n.ctx(), &target, ALICE, &[], MCP, Bytes::from(payload.clone()), None, None, None, None, n.now());
+        let minted = minted.expect("minted");
+        terms.push(minted.term.clone());
+        call_issuer::record(n.ctx(), minted).await.expect("recorded");
+    }
+    // The pass reaches the terms in key order: the last is read before the first yield and deleted after it.
+    terms.sort();
+    let last = terms.last().unwrap().clone();
+    let floor = n.now() + 1_000 + 2 * SKEW_MS + 1_000;
+    assert!(until(|| n.now() > floor, Duration::from_secs(10)).await);
+    let key = call_checkpoint_key(&n.principal(), &last);
+    // Runs at the pass's first yield: another member's value at a key the pass has read and not yet deleted.
+    let (n2, key2) = (Arc::clone(&n), key.clone());
+    let other = tokio::spawn(async move {
+        super::state_machine::write_owned_kv(n2.ctx(), &key2, b"another member's value".to_vec());
+    });
+    let before = n.ctx().call_issuer.call_records_collected.load(Ordering::Relaxed);
+    let collected = call_issuer::collect(n.ctx(), n.now()).await;
+    other.await.expect("the write ran");
+    let counted = n.ctx().call_issuer.call_records_collected.load(Ordering::Relaxed) - before;
+    assert_eq!(mycelium_core::ops::kv_get(n.ctx(), &key).as_deref(), Some(&b"another member's value"[..]), "the value written during the pass was deleted on the pass's earlier read");
+    assert_eq!((collected.call_records, counted as usize), (2 * BACKLOG - 1, 2 * BACKLOG - 1), "only the records deleted are counted");
     n.a.shutdown().await;
 }
 
