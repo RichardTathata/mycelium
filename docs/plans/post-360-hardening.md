@@ -2365,6 +2365,17 @@ worker. Measured here (debug, Apple M2 Max, the soak with the collector's interv
 deleting 760–1 742 records took 1.1–1.6 s on one worker, and bound 1 held (8 ms max) — this machine does not reach the
 CI runner's slowdown, so it was not reproduced. Not fixed here; bound 1 is the soak's promise and is not relaxed.
 
+**Root-caused and fixed (2026-11-29): the collector's pass, not the connection's order.** Four more CI failures of the
+same shape on 2026-11-29 (4 runs of about 9; calls 563, 601, 835, 589 at 2.1–3.2 s; every one 66–70 s into the soak,
+transport drops 0). Probed on the soak at 6 000 calls (debug, Apple M2 Max), a pass deleting 3 880 records ran 3.4 s on
+one worker with no await; ten forwards sent 2.7 s into it reached the provider's `rpc_rx` **2 ms after the pass ended**,
+their 500 ms re-sends stuck with them — held behind the pass on its worker, not behind the tombstones on the connection
+(every other forward sent during the pass arrived within ~30 ms). `call_issuer::collect` is now async and yields every
+64 terms; with it, every forward sent during a pass arrived promptly and bound 1's maximum in that run fell from 95 to
+25 ms. Test: `a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog`, seen failing first with the yield
+planted out. Bound 1 is unchanged. Siblings not changed: the re-assertion's lagged path and its queue drain, which
+re-sign one held term per key with no yield (`call_issuer::start_reassertion`).
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's

@@ -763,7 +763,7 @@ async fn soak(s: Soak) -> Report {
     let floor = last_until_ms + 2 * SKEW_MS + 1_000;
     assert!(until(|| g.now() > floor, Duration::from_secs(30)).await, "the collector's floor passes");
     let (held_before, counted_before) = (g.call_keys(), c.call_records_collected.load(Ordering::Relaxed));
-    let ours = call_issuer::collect(g.ctx(), g.now()).call_records;
+    let ours = call_issuer::collect(g.ctx(), g.now()).await.call_records;
     assert!(g.ctx().call_issuer.issued_terms().is_empty(), "the gateway holds no call as issued");
     assert_eq!(g.call_keys(), 0, "the gateway's own call/ records are collected");
     // What is asserted is the KV, above; the counter is asserted as the promise that every record collected is counted
@@ -1149,6 +1149,46 @@ async fn the_memory_a_held_call_window_takes_is_measured_on_each_node() {
     n.a.shutdown().await;
 }
 
+/// **A collection pass yields to the runtime while it deletes a backlog** (the CI soak's bound 1, 2026-11-29). The
+/// collector's minute pass verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes
+/// — about a millisecond a record in a debug build — and fell inside the 10³ soak on a slow runner with hundreds of
+/// records to delete. Run as one synchronous stretch it held its worker for seconds, and a cancel-forward scheduled on
+/// that worker waited with it: 4 CI runs of about 9 failed bound 1 at 2.1–3.2 s, the revocation signed at once, the
+/// provider answering within 15 ms of being asked, the asking 2.1–3.2 s late. Probed on the soak (6 000 calls, so a
+/// minute pass falls in it): forwards sent at a pass's 2.7th second reached the provider 2 ms after the pass ended.
+///
+/// Asserted — **structure, not a wall clock**: on a single-threaded runtime, a task spawned as the pass begins runs
+/// while the pass is part-way, with the backlog's records still in the KV. Seen failing first with the pass run without
+/// a yield (main at 89bb13ca): the task ran only after the pass, with 0 of the 400 records left.
+#[tokio::test(flavor = "current_thread")]
+async fn a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog() {
+    const BACKLOG: usize = 200;
+    let n = Arc::new(lone_with(false, 1).await);
+    let target = NodeId::new("127.0.0.1", 65_000).unwrap();
+    let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "work", "arguments": {"aisle": 4}}}).to_string();
+    for _ in 0..BACKLOG {
+        let (framed, minted) = frame_minting(n.ctx(), &target, ALICE, &[], MCP, Bytes::from(payload.clone()), None, None, None, None, n.now());
+        assert!(framed.is_some());
+        call_issuer::record(n.ctx(), minted.expect("minted")).await.expect("recorded");
+    }
+    assert_eq!(n.call_keys(), 2 * BACKLOG);
+    // Past every window + 2·skew + `max_drain_secs` (1 s): the whole backlog is the pass's to delete.
+    let floor = n.now() + 1_000 + 2 * SKEW_MS + 1_000;
+    assert!(until(|| n.now() > floor, Duration::from_secs(10)).await);
+    // Spawned, not run: on this runtime it runs only when the task running the pass yields.
+    let seen = Arc::new(OnceLock::new());
+    let (n2, seen2) = (Arc::clone(&n), Arc::clone(&seen));
+    let other = tokio::spawn(async move {
+        let _ = seen2.set(n2.call_keys());
+    });
+    let collected = call_issuer::collect(n.ctx(), n.now()).await;
+    assert_eq!(collected.call_records, 2 * BACKLOG, "the backlog is collected in one pass");
+    other.await.expect("the other task ran");
+    let left = *seen.get().expect("seen");
+    assert!(left > 0, "another task ran only once the pass had ended ({left} of {} records left): the pass held its worker throughout", 2 * BACKLOG);
+    n.a.shutdown().await;
+}
+
 /// **The soak's finding (2026-11-20): a cancel waits its turn at the gateway's WAL** — here, behind the collector's
 /// deletes. A gateway with `[persistence]` under `SyncMode::Flush` mints 500 calls; once their windows and D-5's floor
 /// have passed, its collector's pass (`call_issuer::collect`, what `start_collector` runs each minute) deletes their
@@ -1199,7 +1239,7 @@ async fn a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlo
     assert_eq!(call_issuer::revoke_call(n.ctx(), &before).await, Ok(true));
     let quiet = asked.elapsed();
     // The collector's pass: every expired pair deleted, the two fresh calls kept.
-    let collected = call_issuer::collect(n.ctx(), n.now());
+    let collected = call_issuer::collect(n.ctx(), n.now()).await;
     assert_eq!(collected.call_records, 2 * BACKLOG, "the backlog is collected in one pass");
     let asked = Instant::now();
     assert_eq!(call_issuer::revoke_call(n.ctx(), &during).await, Ok(true), "the cancel is recorded");

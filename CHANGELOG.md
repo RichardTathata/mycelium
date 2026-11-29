@@ -11,6 +11,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A gateway's collector pass no longer holds its worker while it deletes a backlog** (I4, the CI soak's bound 1).
+  `call_issuer::collect` verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes;
+  the minute pass ran as one synchronous stretch, seconds long over a backlog in a debug build, and a cancel-forward
+  scheduled on its worker waited for it — the CI soak `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile`
+  failed bound 1 at 2.1–3.2 s in 4 runs of about 9, each time with the pass inside the soak. The pass now yields to the
+  runtime every 64 terms (and grants); what it deletes is unchanged. Test:
+  `a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog`, seen failing first with the yield planted out.
 - **A schema migration that does not fit its payload is reported, not applied with loss; the wiki says what a page read is**
   (engineering review ER30: R6-01, R6-03, R6-04, R6-08, R6-09). `schema_evolution`: a `Rename` whose destination
   could not be set removed the source and returned `Ok`, and one onto a set destination overwrote it; both are now a

@@ -88,6 +88,12 @@ pub const MAX_ISSUED_CALLS: usize = super::gateway_authority::MAX_CALL_WINDOWS;
 /// How often the collector runs.
 const COLLECT_INTERVAL_MS: u64 = 60_000;
 
+/// How many records' terms (and grants) a collection reads between yields to the runtime. A pass verifies each
+/// record's signature and signs each tombstone it gossips — about a millisecond a record in a debug build — and a
+/// minute's backlog is thousands of records: run without a yield, it holds its worker for seconds, and the tasks that
+/// worker would have run next wait with it — a cancel-forward among them (the CI soak's bound 1, 2.1–3.2 s).
+const COLLECT_PER_YIELD: usize = 64;
+
 /// How many written keys the re-assertion queues before it falls back to re-reading every call it holds.
 const REASSERT_QUEUE: usize = 4_096;
 
@@ -567,7 +573,12 @@ pub(crate) struct Collected {
 /// names this node and does not verify under its key is left alone and counted (`call_records_unverifiable`). A
 /// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
-pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
+///
+/// **It yields to the runtime every [`COLLECT_PER_YIELD`] terms (and grants)**, so a pass over a minute's backlog does
+/// not hold its worker, and the tasks waiting on it — a cancel-forward among them — run while it goes on. It decides
+/// from the records as its scan read them when it began, as it did before; a write on another worker could always land
+/// while it ran, and every term it deletes is past its window, its floor read from the record it verified.
+pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
     let members = record_keys(ctx);
     let me = node_principal(&ctx.node_id);
     let skew2 = 2 * skew_ms(ctx);
@@ -587,7 +598,10 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
             calls.entry(term).or_default().push((key, bytes));
         }
     }
-    for (term, records) in calls {
+    for (n, (term, records)) in calls.into_iter().enumerate() {
+        if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+            tokio::task::yield_now().await;
+        }
         let leaf = |name: &str| records.iter().find(|(k, _)| k.ends_with(&format!("/{name}")));
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
         let floor = match leaf("window").and_then(|(k, b)| verified_window(k, b, &members)) {
@@ -640,7 +654,10 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         let (Some(_), Some(segment), Some(request)) = (parts.next(), parts.next(), parts.next()) else { continue };
         grants.entry(format!("grant/{segment}/{request}")).or_default().push((key, bytes));
     }
-    for (base, records) in grants {
+    for (n, (base, records)) in grants.into_iter().enumerate() {
+        if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+            tokio::task::yield_now().await;
+        }
         // As the issuer: `issued` and `checkpoint`, each signed under this node's key.
         let issued_key = format!("{base}/issued");
         if let Some((key, bytes)) = records.iter().find(|(k, _)| k.as_ref() == issued_key)
@@ -728,7 +745,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }
-            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms());
+            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms()).await;
         }
     });
     true
