@@ -180,7 +180,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   placed path, and only the owner's `uninstall` removes it. See `docs/guide/deprecations.md` §TBD-ER5-F2.
 - **A capability named `x.shadow` no longer blocks `x`'s shadow, and an install task that panics releases its name**
   (engineering-review follow-up ER4-F2). A catalogue line whose name ends `.shadow` is refused at load and by
-  `provision_round` (`reserved_name`; `prov.demand_response` rev 3, `prov.presence_floor` rev 5), so it never holds the
+  `provision_round` (`reserved_name`; `prov.demand_response` rev 4, `prov.presence_floor` rev 5), so it never holds the
   name a proposal is shadowed under. An install task that panics outside `spawn_blocking` released nothing and held
   its name until restart; it now releases its reservation and records `prov.install` `panicked`
   (`installs_failed_total{stage="panicked"}`), from a watcher that sees the task's panic — a runtime shut down with an
