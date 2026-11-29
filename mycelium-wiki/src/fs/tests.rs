@@ -660,3 +660,19 @@ fn a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there() {
     assert!(page.sections.iter().all(|x| x.body != "the other group's text"), "read: {page:?}");
     assert!(s.query(&Predicate::new().with("k", "v")).unwrap().is_empty(), "query");
 }
+
+/// ER41 review round 1: on a case-insensitive filesystem (APFS, NTFS by default) `x/SEC/y` is the directory
+/// `x/sec/y` and `x/Sec`'s manifest lands in `x/sec/`, so the reserved names are refused in any case; a section
+/// `Manifest` beside a nested page's `manifest` answered `Conflict` for ever.
+#[test]
+fn the_reserved_names_are_refused_in_any_case() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    for page in ["x/SEC/y", "x/Sec", "SEC", "x/Manifest.V1.JSON"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+    }
+    assert!(matches!(s.write_section("x", &sec("Manifest", "M", "m", &[]), None), Err(WikiError::BadPath(_))));
+    assert_eq!(s.list_pages().unwrap(), vec!["x"]);
+}

@@ -120,7 +120,8 @@ impl FsStore {
     /// `x/sec`'s manifest as an orphan section. Reads and [`remove_page`](WikiStore::remove_page) still take such a
     /// path, so a page an older store wrote there stays readable and erasable.
     fn page_dir_for_write(&self, page: &str) -> Result<PathBuf, WikiError> {
-        if page.split('/').any(|c| c == SEC || parse_versioned(c).is_some()) {
+        // In any case (review round 1): on a case-insensitive filesystem `x/SEC` is the directory `x/sec`.
+        if page.split('/').any(|c| c.eq_ignore_ascii_case(SEC) || parse_versioned(&c.to_ascii_lowercase()).is_some()) {
             return Err(WikiError::BadPath(page.to_string()));
         }
         self.page_dir(page)
@@ -133,7 +134,7 @@ impl FsStore {
     /// the id is joined into a file name, and `../manifest` linked a file outside the page before the head check rolled
     /// it back.
     fn check_section_id(id: &str) -> Result<(), WikiError> {
-        if id == MANIFEST || id.is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
+        if id.eq_ignore_ascii_case(MANIFEST) || id.is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
             return Err(WikiError::BadPath(format!("section id {id:?}")));
         }
         Ok(())

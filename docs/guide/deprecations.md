@@ -7007,7 +7007,8 @@ every page nested there; and rewriting page `x` collected page `x/sec`'s manifes
 as a page whose manifest is a directory, and `a` became unreadable.
 
 Now `write_page`, `write_pages`, `write_section` and `update_manifest` refuse a `sec` component, a component of the
-form `{name}.v{N}.json`, and a section id `manifest`, with `WikiError::BadPath` (its message now reads "page path
+form `{name}.v{N}.json`, and a section id `manifest` — each in any ASCII case, since on a case-insensitive
+filesystem (APFS, NTFS by default) `x/SEC` is the directory `x/sec` — with `WikiError::BadPath` (its message now reads "page path
 refused"; `POST /gateway/wiki/ingest` and the store answer it as before; the curator drops a proposal refused this
 way rather than retrying it at every drain). Reads and `remove_page` still take such a path: a page an older store
 wrote under `sec/` is read by name, listed, queried and erasable. Erasing a page deletes its manifest and its section
@@ -7031,7 +7032,8 @@ may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_pag
   `a_sec_component_in_a_page_path_is_refused_at_write`, `a_page_component_shaped_like_a_stored_object_is_refused`,
   `a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read`,
   `erasing_a_page_leaves_the_pages_under_its_sec_directory`,
-  `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`; and
+  `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`,
+  `the_reserved_names_are_refused_in_any_case`; and
   `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`);
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
   `GitStore::rel_path_for_write`); `a_section_id_that_is_not_one_path_component_is_refused`,

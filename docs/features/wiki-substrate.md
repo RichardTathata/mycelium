@@ -80,7 +80,7 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
 - **`FsStore` refuses a page path that names its own layout** (engineering review ER41): a `sec` component (the
   directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
-  `manifest` are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
+  `manifest`, in any case, are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
   older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
   another page no longer deletes it. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
   had replaced page `x`'s file).
