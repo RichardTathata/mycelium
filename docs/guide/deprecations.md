@@ -6735,6 +6735,12 @@ now written as `"Invoking:search"` and so on, and `AgentPolicy`'s `Deserialize` 
 
 **Will the compiler tell me?** No: no signature changes.
 
+**A limit to know about.** A key first written by `HeldKey::register_written` (handed to the WAL) and later cleared
+through a path that does not reach the WAL can replay live after an abrupt exit. Today the only such keys are soft
+state (`tools/`), whose withdrawals this change hands to the WAL; after the `register_written` soft-state-gate fix
+(branch `e2-core-followups`) merges, a registration made after the sweep is not written at all, and F1's reconcile covers
+the opacity marks.
+
 - ***Check:*** `kv().get("agent/{node}/policy")` after `set_policy` with a timeout on `Invoking { tool: "x" }` holds
   `"state_timeouts":{"Invoking:x":…}`.
 - **Code:** `src/agent/state_machine.rs` (`write_own`, `write_policy_kv`, `state_timeout_keys`),
