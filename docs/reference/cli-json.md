@@ -110,7 +110,9 @@ event, so the stream is JSON Lines. An unchanged tick prints nothing, as in the 
   is declared; a second refused unit is named in `error`; `not_enforced` and `warnings` as on `declared` (ER13,
   review round 1, additive). A gateway that is down
   or answers 5xx, 408 or 429 is an `error`, not a rejection, and the next tick tries again.
-- `error` — the watch itself was refused (no credential, no scope, no gateway): `error`.
+- `error` — a tick did not complete: the watch itself was refused (no credential, no scope, no gateway), a skill
+  failed, or — on a tick whose declaration is unchanged — a superseded handle's retraction is still unconfirmed (it
+  is tried again at every poll, with no backoff, until the gateway confirms or answers 404; ER13): `error`.
 - `heartbeat_lost` — a heartbeat failed: `error`, naming each unit. A handle the node no longer knows (404) is
   declared again at the next tick; any other failure keeps the handle, marked *kept* in `error` (ER13, review round 1).
 - `retracting` — Ctrl-C under `--watch`, before the retraction: `declarations`, the count about to be retracted.
