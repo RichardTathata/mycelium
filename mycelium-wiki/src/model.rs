@@ -25,8 +25,9 @@ pub struct Section {
 }
 
 /// Page-level metadata: the section render `order` + page attributes. The curator writes this
-/// **last** (manifest-last), so a direct reader entering via the manifest never observes a
-/// half-applied multi-section edit — the store's per-object atomicity does the rest.
+/// **last** (manifest-last), so a direct reader entering via the manifest never sees a section that
+/// is not yet a member. It names ids, not versions: each member is read at its newest version, so a
+/// multi-section edit in progress can be seen half-applied (decision D6).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub order: Vec<SectionId>,

@@ -146,3 +146,38 @@ async fn publish_schema_id_valid_chars() {
     let r = a.schemas().publish_schema("Org_Name/my-service.v2/v1", SCHEMA_V1).await.unwrap();
     assert_eq!(r, SchemaPublishResult::Published);
 }
+
+// ── ER30 (R6-08): the migration registry's records are not schemas ─────────────────────────────
+
+#[tokio::test]
+async fn list_schemas_leaves_out_the_migration_registrys_records() {
+    use crate::schema_evolution::{MigrationRule, SchemaMigration};
+    let a = make_agent();
+    a.schemas().publish_schema("donation/v1", SCHEMA_V1).await.unwrap();
+    assert!(a.publish_migration(&SchemaMigration {
+        from: "donation/v1".into(),
+        to: "donation/v2".into(),
+        rules: vec![MigrationRule::Rename { from: "origin".into(), to: "origin_zone".into() }],
+    }));
+    assert_eq!(a.list_migrations().len(), 1, "the migration is registered");
+    let ids: Vec<String> = a.schemas().list_schemas().into_iter().map(|(id, _)| id.to_string()).collect();
+    assert_eq!(ids, vec!["donation/v1".to_string()], "only the schema is listed, not the migration");
+}
+
+#[tokio::test]
+async fn a_schema_id_under_migrations_is_refused_and_not_read() {
+    use crate::schema_evolution::{migration_key, SchemaMigration};
+    let a = make_agent();
+    // The reverse door: a "schema" published into the migration namespace would be read as a migration.
+    let forged = br#"{"from":"donation/v1","to":"donation/v2","rules":[]}"#;
+    let err = a.schemas().publish_schema("migrations/x", forged).await.unwrap_err();
+    assert!(matches!(err, SchemaError::InvalidSchemaId { .. }), "{err:?}");
+    let err = a.schemas().force_publish_schema("migrations/x", forged).await.unwrap_err();
+    assert!(matches!(err, SchemaError::InvalidSchemaId { .. }), "{err:?}");
+    assert!(a.list_migrations().is_empty(), "nothing reached the migration registry");
+    // And a migration record is not served as a schema by id.
+    assert!(a.publish_migration(&SchemaMigration { from: "d/v1".into(), to: "d/v2".into(), rules: vec![] }));
+    let id = migration_key("d/v1", "d/v2").strip_prefix("schemas/").unwrap().to_string();
+    assert!(a.schemas().get_schema(&id).is_none(), "a migration record is not a schema");
+}
+

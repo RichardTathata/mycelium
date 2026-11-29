@@ -226,7 +226,8 @@ for (id, json) in &catalogue {
 
 `list_schemas()` returns entries sorted by schema ID, with the `schemas/` prefix
 stripped. It reads from the local KV view — eventually consistent, no network
-round-trip.
+round-trip. The migration registry's records (`schemas/migrations/…`, below) are not
+listed, and an id under `migrations/` is refused at publish.
 
 ---
 
@@ -316,12 +317,17 @@ agent.publish_migration(&SchemaMigration {
 
 // A consumer expecting v3 migrates a received v1 payload EXPLICITLY before parsing —
 // never an automatic silent transform on the hot path. It composes v1 → v2 → v3 from
-// the registry; a missing link returns `NoMigrationPath` (and trips `schema_mismatch`).
+// the registry; a missing link returns `NoMigrationPath`, and a rule the payload does not fit
+// (a rename onto a field already set, or under a scalar) `RuleConflict` — both trip `schema_mismatch`.
 let value = agent.migrate_payload("donation@v1", "donation@v3", &payload_bytes)?;
 let parsed: DonationV3 = serde_json::from_value(value)?;   // cross-version interop
 ```
 
-The rule: **explicit, registered, detect-don't-guess.** This is the same
+A migration is applied all or none: a `Rename` never overwrites a destination that is
+set and never drops its source when the destination cannot be set; a `Default` whose
+path cannot be set (a parent that is a scalar or an array, or a payload that is not an
+object) is reported, not skipped; and a `Coerce` to `number` turns an integer string into
+that integer exactly (`"42"` and `"+42"` → `42`; one beyond `u64` is left as it is). The rule: **explicit, registered, detect-don't-guess.** This is the same
 machinery M16's evolvable JSON-LD AgentFacts use to migrate a nested
 `certification` field across versions. See the
 [delivery plan](../plans/v2-wsf-schema-evolution.md).

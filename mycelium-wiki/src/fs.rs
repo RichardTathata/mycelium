@@ -13,8 +13,17 @@
 //! the other gets [`WikiError::Conflict`]. There are no in-place overwrites and no lock files (so no
 //! stale-lock deadlock on a writer crash — a crashed writer leaves at worst an ignored temp file). The
 //! highest version present is authoritative; older versions are GC'd once a newer one commits. A reader
-//! always reads a *complete* object (the content is fully written before the atomic link publishes it),
-//! and entering via the manifest never observes a half-applied multi-section edit.
+//! always reads a *complete* object (the content is fully written before the atomic link publishes it).
+//!
+//! **A page read is not a snapshot across sections** (decision D6 of the engineering review of
+//! 2026-11-26). The manifest names section ids, not versions, so a read returns each section at its
+//! newest committed version: a section replaced by a write still in progress (or interrupted) is
+//! visible before the manifest is written, and a page can join sections from different revisions.
+//! Entering via the manifest hides only sections no manifest names yet — a new section of an
+//! in-flight membership add. A revision-consistent read would need the manifest to pin versions, an
+//! on-disk format change; it is not built (`docs/features/wiki-substrate.md`). `GitStore` reads one
+//! commit and is atomic per commit — a whole page for `write_page`, a batch for `write_pages` — but a
+//! curator's multi-section edit is one `write_section` commit per section, so it is half-visible there too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -199,9 +208,23 @@ impl FsStore {
 
     /// Best-effort non-CAS write: publish `bytes` as head, retrying past any concurrent advance. For
     /// the single-writer convenience paths ([`write_page`](WikiStore::write_page)); not the curator.
+    /// **A head that already holds `bytes` is left as it is** and its version returned: an unchanged
+    /// rewrite records nothing, as `GitStore`'s does and as `write_pages` promises (ER30, R6-09 — before
+    /// it every rewrite published head+1, moving every CAS token a curator held). **Unguarded, as
+    /// `write_page` is:** if another process publishes different bytes between the comparison and the
+    /// return, its write is the head and this call's identical content is not republished over it.
     fn force_write(&self, dir: &Path, base: &str, bytes: &[u8]) -> Result<u64, WikiError> {
         for _ in 0..32 {
-            let cur = self.highest(dir, base)?.map(|(n, _)| n);
+            let head = self.highest(dir, base)?;
+            if let Some((n, path)) = &head {
+                match fs::read(path) {
+                    Ok(current) if current == bytes => return Ok(*n),
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => continue, // GC raced the head away; re-scan
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let cur = head.map(|(n, _)| n);
             match self.write_object_cas(dir, base, cur, bytes) {
                 Err(WikiError::Conflict) => continue,
                 other => return other,

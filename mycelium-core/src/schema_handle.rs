@@ -55,7 +55,8 @@ pub enum SchemaError {
     #[error("schema must be a JSON object (got {kind})")]
     NotAnObject { kind: &'static str },
     /// Returned when `schema_id` contains characters outside
-    /// `[A-Za-z0-9_\-./]`, is empty, starts or ends with `/`, or contains `//`.
+    /// `[A-Za-z0-9_\-./]`, is empty, starts or ends with `/`, contains `//`, or is
+    /// under `migrations/` (the migration registry's, reserved since ER30).
     #[error("invalid schema_id {id:?}: {reason}")]
     InvalidSchemaId { id: String, reason: &'static str },
     #[error("I/O error reading {path}: {source}")]
@@ -152,17 +153,24 @@ impl SchemaHandle {
 
     /// Returns the authoritative JSON Schema bytes for `schema_id`, or `None`
     /// if no schema has been published under that ID on this node's KV view.
+    /// `None` for an id under the reserved `migrations/` (a migration record, not a schema).
     pub fn get_schema(&self, schema_id: &str) -> Option<Bytes> {
+        if is_reserved_id(schema_id) {
+            return None;
+        }
         kv_get(&self.ctx, &schema_key(schema_id))
     }
 
     /// Returns all schemas currently visible in this node's KV view as
     /// `(schema_id, json_bytes)` pairs, sorted by `schema_id`.
     ///
-    /// Each `schema_id` has the `schemas/` prefix stripped.
+    /// Each `schema_id` has the `schemas/` prefix stripped. The migration registry's records
+    /// (`schemas/migrations/…`, `mycelium::schema_evolution`) share the prefix and are left out: they are
+    /// not schemas (engineering review ER30, R6-08 — before it they were listed as if they were).
     pub fn list_schemas(&self) -> Vec<(Arc<str>, Bytes)> {
         let mut entries: Vec<(Arc<str>, Bytes)> = kv_scan_prefix(&self.ctx, "schemas/")
             .into_iter()
+            .filter(|(key, _)| !key.starts_with(MIGRATIONS_PREFIX))
             .map(|(key, val)| {
                 let id: Arc<str> = key
                     .strip_prefix("schemas/")
@@ -207,10 +215,18 @@ fn schema_key(schema_id: &str) -> String {
     format!("schemas/{schema_id}")
 }
 
+/// Where the migration registry keeps its records (`mycelium::schema_evolution::MIGRATION_PREFIX`), under
+/// this registry's prefix. Its ids are reserved: no schema is published, read or listed there.
+const MIGRATIONS_PREFIX: &str = "schemas/migrations/";
+
+fn is_reserved_id(id: &str) -> bool {
+    schema_key(id).starts_with(MIGRATIONS_PREFIX)
+}
+
 /// Rejects schema IDs that would produce surprising `scan_prefix("schemas/")`
 /// results or look like path traversal attempts. Allowed characters:
 /// `[A-Za-z0-9_\-./]`. The ID must be non-empty, must not start or end with
-/// `/`, and must not contain `//`.
+/// `/`, must not contain `//`, and must not be under the reserved `migrations/`.
 fn validate_schema_id(id: &str) -> Result<(), SchemaError> {
     if id.is_empty() {
         return Err(SchemaError::InvalidSchemaId { id: id.to_owned(), reason: "must not be empty" });
@@ -225,6 +241,14 @@ fn validate_schema_id(id: &str) -> Result<(), SchemaError> {
         return Err(SchemaError::InvalidSchemaId {
             id: id.to_owned(),
             reason: "only ASCII letters, digits, '_', '-', '.', '/' are allowed",
+        });
+    }
+    // The migration registry's records live at `schemas/migrations/…`: a schema published there would be
+    // read as a migration (ER30, R6-08's reverse door).
+    if is_reserved_id(id) {
+        return Err(SchemaError::InvalidSchemaId {
+            id: id.to_owned(),
+            reason: "ids under 'migrations/' are reserved for the migration registry",
         });
     }
     // Reject '.' and '..' path segments to prevent path-traversal confusion.

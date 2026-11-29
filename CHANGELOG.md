@@ -11,6 +11,44 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A schema migration that does not fit its payload is reported, not applied with loss; the wiki says what a page read is**
+  (engineering review ER30: R6-01, R6-03, R6-04, R6-08, R6-09). `schema_evolution`: a `Rename` whose destination
+  could not be set removed the source and returned `Ok`, and one onto a set destination overwrote it; both are now a
+  `RuleConflict` (`MigrationError::RuleConflict` from `migrate_value` / `migrate_payload`, which trips
+  `schema_mismatch`; `try_apply_rules` is new), the value is left as it was, and `apply_rules` skips such a rule
+  instead of losing data. A `Default` whose path cannot be set (under a scalar or an array, or a non-object payload) is reported
+  the same way, and `MigrationError` is now `#[non_exhaustive]`. `Coerce` to `number` turns an integer
+  string into that integer exactly (`"42"` and `"+42"` → `42`, was `42.0`; `"9007199254740993"` was rounded). `list_schemas`
+  no longer lists the migration registry's records, and an id under `migrations/` is refused at publish and not read
+  by `get_schema`. `mycelium-wiki`: the claim that a reader never sees a half-applied multi-section edit is corrected
+  (decision D6) — on `FsStore` a page read returns each section at its newest version and is not a snapshot across
+  sections; a revision-consistent read is *not built*. An identical `write_page` no longer publishes new versions on
+  `FsStore`. Upgrade note: `deprecations.md` §140.
+- **The Python adapters: pending writes in LangGraph's order, a cursor that does not skip, a Strands writer's
+  retry, a read that claims nothing** (engineering review ER28: R5-01, R5-02, R21 Strands read, R21 checkpoint
+  cursor). `langgraph-checkpoint-mycelium` returned `pending_writes` sorted by `(task_id, idx)` and never read the
+  `task_path` it stored; it now uses LangGraph's `writes_sort_key(task_path, task_id, idx)`, the order its
+  `InMemorySaver` returns and a super-step applies. Its `list` cursor compared only the checkpoint id while the scan
+  sorts full keys, so paging a thread across namespaces skipped rows; a `before` naming the thread and namespace of
+  a listed group is compared as its key, any other by id as before. `strands-session-mycelium` drew a fresh token for every versioned write, so a retry after a decided
+  claim fenced its own writer; the token is now kept until the write lands, and a recognised retry (of a version or a message) writes only the
+  pending copy its claim names, so it never buries what another writer wrote after serving that copy. A read of an id no session had used
+  established its generation by consensus, a permanent claim that refused a later `create_session`; reads now
+  only look the generation up. Upgrade note: `deprecations.md` §139.
+- **Every TypeScript request has a deadline, and a stream honours a signal aborted before it starts** (engineering
+  review ER27: R8-03, R8-05, R22 Eve void result, R22 Eve partial unit; `mycelium-ts`). `shardFor` and every
+  `Blackboard`, `TupleSpace` and `Wiki` request were sent with no `AbortSignal`, so a stalled gateway held the caller
+  for ever; they now carry the agent's timeout, and the companion clients take `timeoutMs` (default 30 s);
+  `PromptSkillClient`, which `declareEveAgent` writes through, sends its own timeout too (`call` its own `timeoutMs`
+  plus 5 s). The grant, signal, mailbox
+  and log streams take a caller `signal`. `sseStream`
+  never saw a signal aborted before it started — the request went ahead, so a retired schedule worker was made a
+  candidate — and handed out every event of a chunk after an abort; it now reads the signal before the request and
+  before each event, and an abort ends the stream without an `AbortError` wherever it lands. An Eve tool returning
+  nothing answered a text block with no `text`; it answers `""`, and one returning a BigInt (which `JSON.stringify`
+  rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
+  unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
+  `deprecations.md` §138.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

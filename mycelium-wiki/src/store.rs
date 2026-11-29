@@ -23,9 +23,15 @@
 //! the tuple space and blackboard use (see `docs/design/exactly-once-effect.md`). Bounded disk (old
 //! versions are GC'd) is why the store cannot promise exactly-once at its own layer.
 //!
-//! Readers are still torn-read-safe: a store publishes each object atomically and a reader entering via
-//! the manifest never observes a half-applied edit. [`write_page`](WikiStore::write_page) remains as a
-//! non-CAS full-replace convenience (page bootstrap / tests); the concurrent write path is the CAS pair.
+//! Readers never see a torn *object*: a store publishes each object atomically. They can see a
+//! half-applied *multi-section* edit: a [`read`](WikiStore::read) joins the manifest with each section
+//! at its newest committed version, so on a store whose manifest names ids, not versions (`FsStore`), a
+//! page read is not a snapshot across sections (decision D6; a revision-consistent read is not built).
+//! `GitStore` reads one commit: atomic for a [`write_page`](WikiStore::write_page) or a
+//! [`write_pages`](WikiStore::write_pages) batch, but the CAS pair is a commit per section, so a
+//! multi-section edit through it is half-visible there as well.
+//! [`write_page`](WikiStore::write_page) remains as a non-CAS full-replace convenience (page bootstrap /
+//! tests); the concurrent write path is the CAS pair.
 
 use std::collections::BTreeMap;
 
@@ -64,7 +70,9 @@ pub trait WikiStore: Send + Sync {
 
     /// Read a page: its manifest joined with the live section bodies it references, in render order.
     /// `None` if the page has no manifest. Sections present on the store but **not** referenced by the
-    /// manifest are invisible here (that is what makes a torn multi-section write unobservable).
+    /// manifest are invisible here, so a section being added is not seen before its manifest commits.
+    /// Each referenced section is read at its **newest committed version**: this is not a snapshot of
+    /// one revision across sections (D6), and a multi-section edit in progress can be seen half-applied.
     fn read(&self, page: &str) -> Result<Option<Page>, WikiError>;
 
     /// The **curator's** richer read: the page plus the CAS version tokens for its manifest and each
@@ -101,7 +109,8 @@ pub trait WikiStore: Send + Sync {
     /// with `sections` + page `attributes`, dropping sections no longer referenced. Force-writes over
     /// whatever is there; it does **not** guard against a concurrent writer, so it is *not* the curator
     /// path — use [`write_section`](WikiStore::write_section) + [`update_manifest`](WikiStore::update_manifest)
-    /// there. Still torn-read-safe (each object published atomically, manifest last).
+    /// there. Each object is published atomically, sections first and the manifest last; a replaced
+    /// section is visible as soon as it lands, so a reader can see the page half-replaced (D6).
     fn write_page(
         &self, page: &str, sections: &[Section], attributes: &BTreeMap<String, String>,
     ) -> Result<(), WikiError>;
@@ -114,8 +123,9 @@ pub trait WikiStore: Send + Sync {
     ///
     /// The default is the plain per-page loop — `FsStore` semantics unchanged (and any store's that keeps
     /// the default), and an
-    /// error may leave a prefix applied (each page that did apply is a complete page; a retry
-    /// re-applies idempotently). A store with a cheaper or atomic batch primitive overrides it:
+    /// error may leave a prefix applied, and the page it stopped in partly replaced: its sections written
+    /// so far are read at their new versions under the old manifest (D6). A retry re-applies
+    /// idempotently; on `FsStore` an object already holding the content is not republished. A store with a cheaper or atomic batch primitive overrides it:
     /// `GitStore` lands the whole batch as **one commit** (the deployment's per-meeting boundary
     /// commit), runs its write gate **once over the full batch**, and makes a gate refusal
     /// **whole-batch atomic** — nothing commits, so the repository only ever holds whole batches.

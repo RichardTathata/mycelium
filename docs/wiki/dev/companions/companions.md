@@ -54,7 +54,9 @@ via wasm-host).
   holding none of a record, or an older version, cannot tell either from the real thing — is closed for **writes** by
   **claims**: each record and message index is decided once by a consensus write before it is written, so a stale
   node or a second writer is refused (`IncompleteSession`, `StaleWriter` + a fence), never overwrites. The cost is a
-  quorum per write; `claims=False` restores last-writer-wins. A row is at most about 1.5 MiB — the gateway's 2 MiB
+  quorum per write; `claims=False` restores last-writer-wins. A read claims nothing — it only looks the session's
+  generation up — and a versioned write's retry reuses its token, as a message's did (ER28, 2026-11-28,
+  `../.log/2026-11-28-er28-python-adapters.md`). A row is at most about 1.5 MiB — the gateway's 2 MiB
   request body, base64 — not `MAX_KV_WRITE_BYTES`. Building it found that the `mycelium` binary never voted, so a
   fleet of binaries timed out on every consensus write; it starts a listener now. Pinned to
   `strands-agents` 1.65.0 (1.61.1 until 0.1.1, unreleased, moved it for `mcp`'s advisories), the interface recorded in `tests/test_interface.py`; live suite in CI on three voting `mycelium`
@@ -119,7 +121,8 @@ via wasm-host).
   **`langgraph-checkpoint-mycelium`** `BaseCheckpointSaver` (index rows in KV `ckpt/`/`ckptw/`,
   payloads in the blob tier, cross-node `StateGraph` resume proven in CI; **0.1.1, 2026-09-05:**
   `alist` selects rows on the async client — a pure window/filter core with sync + async drivers,
-  parity-gated without a node, `.log/2026-09-05-checkpointer-async-rows.md`) and `mycelium.call_typed`.
+  parity-gated without a node, `.log/2026-09-05-checkpointer-async-rows.md`; pending writes in LangGraph's
+  `writes_sort_key` order and a `list` cursor on the scan's full key since ER28, 2026-11-28) and `mycelium.call_typed`.
   **Gateway bearer (2026-09-05):** `mycelium-py` 0.2.4 / `mycelium-ts` 0.1.1 take `token=` /
   `{ token }` on every handle (fallback `MYCELIUM_GATEWAY_TOKEN`), riding the pooled *and* SSE
   clients — before this neither SDK could reach a token-protected node at all (doc-coverage run 16;
@@ -140,6 +143,13 @@ via wasm-host).
   `SupersededError` and `scatterGather`'s defaults became the gateway's (`minOk` 1, 10 s). **SSE reconnect is not
   built:** no gateway SSE route sends an event id or reads `Last-Event-ID`, so there is no resume point; guide 10
   says what each stream loses on a drop (`.log/2026-10-10-sdk-edges.md`).
+  **Every TypeScript request has a deadline (ER27, 2026-11-28):** `shardFor` and the `Blackboard`, `TupleSpace` and
+  `Wiki` clients (and `PromptSkillClient`) sent theirs with no signal, so a stalled gateway held the caller for ever;
+  the clients now take `timeoutMs` (default 30 s, `DEFAULT_TIMEOUT_MS`), and the grant, signal, mailbox and log
+  streams a caller `signal`. `sseStream` reads its caller's signal before the request and
+  before each event, and an abort ends the stream quietly at any point, so a worker whose signal is already aborted
+  is never made a schedule candidate. The Eve loader's void tool answers empty text, and an interrupted
+  `declareEveAgent` throws `EveDeclareError` with the unit's handle (`../.log/2026-11-28-er27-ts-sdk.md`).
   **Why a blob is missing (with 2.26.0, #542 — `mycelium-reason` 0.7.0, checkpointer 0.3.0):**
   `MeshBlobStore::fetch` returns a `BlobMiss` — `NotFound` / `Unavailable` / `Corrupt`, corrupt only when every
   copy currently on offer fails its address — and the route answers 404 / 503 / 502 with the reason in its body;

@@ -68,6 +68,12 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+try:  # langgraph-checkpoint 4.x names the order it applies a super-step's writes in
+    from langgraph.checkpoint.base import writes_sort_key
+except ImportError:  # an older 4.x without the helper: the same key, written out
+    def writes_sort_key(task_path: str, task_id: str = "", idx: int = 0) -> tuple[str, str, int]:
+        return (task_path, task_id, idx)
+
 
 class RefusedCheckpointEncoding(ValueError):
     """A checkpoint payload is tagged with an encoding the default saver does not load (0.3.5).
@@ -598,9 +604,16 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
             ch: self.serde.loads_typed((row["channels"][ch][1], data))
             for ch, data in channel_bytes.items()
         }
+        # LangGraph's order: `writes_sort_key(task_path, task_id, idx)`, as its reference saver returns them and as a
+        # super-step applies them. Sorting by `(task_id, idx)` alone (before 0.3.6) gave an order-sensitive reducer a
+        # different value from the run's wherever two tasks' ids and paths order differently (ER28, R5-01).
+        def order(w: tuple[str, int, dict[str, Any], bytes]) -> tuple[str, str, int]:
+            path = w[2].get("task_path", "")
+            return writes_sort_key(path if isinstance(path, str) else "", w[0], w[1])
+
         pending = [
             (task_id, wrow["channel"], self.serde.loads_typed((wrow["type"], data)))
-            for task_id, _idx, wrow, data in sorted(writes, key=lambda w: (w[0], w[1]))
+            for task_id, _idx, wrow, data in sorted(writes, key=order)
         ]
         return CheckpointTuple(
             config=config
@@ -699,8 +712,9 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> Iterator[CheckpointTuple]:
-        """List checkpoints, newest first. Metadata filtering happens on the KV
-        rows alone — payload blobs are fetched only for yielded tuples."""
+        """List checkpoints, newest first within each (thread, namespace); threads and namespaces in descending
+        key order. ``before`` is a cursor in that order: pass the config of the last tuple a page yielded. Metadata
+        filtering happens on the KV rows alone — payload blobs are fetched only for yielded tuples."""
         for thread_id, checkpoint_ns, checkpoint_id, row in self._list_rows(config, filter, before, limit):
             tup = self._read_tuple(thread_id, checkpoint_ns, checkpoint_id, row=row)
             if tup is not None:
@@ -728,6 +742,19 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
         config_ns = config["configurable"].get("checkpoint_ns") if config else None
         config_id = get_checkpoint_id(config) if config else None
         before_id = get_checkpoint_id(before) if before else None
+        # The cursor is a position in the scan's order, which is the full key's (ER28, R21 checkpoint cursor), when
+        # it is a position *in the listing*: a `before` naming its thread and namespace — as every config this
+        # saver hands out does — where that (thread, namespace) is one the listing covers. It is then compared as
+        # the key it names; comparing the id alone skipped, across namespaces or threads, every row of the next
+        # group newer than the cursor. Any other `before` — no namespace, or another thread or namespace than the
+        # one listed — is compared by id, as LangGraph's reference saver does (review round 1).
+        before_key = None
+        bc = before.get("configurable", {}) if before else {}
+        if before_id and "thread_id" in bc and "checkpoint_ns" in bc:
+            same_thread = config is None or bc["thread_id"] == config["configurable"]["thread_id"]
+            same_ns = config_ns is None or bc["checkpoint_ns"] == config_ns
+            if same_thread and same_ns:
+                before_key = MyceliumCheckpointSaver._ckpt_key(bc["thread_id"], bc["checkpoint_ns"], before_id)
         if config:
             prefix = f"{CKPT_PREFIX}/{_seg(config['configurable']['thread_id'])}/"
         else:
@@ -744,7 +771,10 @@ class MyceliumCheckpointSaver(BaseCheckpointSaver[int]):
                 return None
             if config_id and checkpoint_id != config_id:
                 return None
-            if before_id and checkpoint_id >= before_id:
+            if before_key is not None:
+                if key >= before_key:
+                    return None
+            elif before_id and checkpoint_id >= before_id:
                 return None
             return thread_id, checkpoint_ns, checkpoint_id
 

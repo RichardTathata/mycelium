@@ -89,6 +89,9 @@ the notice.
 | 135 | a node, or code driving `Provisioner::provision_round`, that ran two builds of one capability name side by side (two catalogue lines for one `{ns}/{name}`, each a different artifact); a decision-trace reader matching `already_started_this_round` | unreleased (engineering review ER4, R12-01) | one line per name, or expect the second line to wait — it installs once the first build's entry leaves the map (a withdraw, a shed, a probe failure, a failed install, a stop); read `capability_already_held` | **No** — behaviour and trace reasons ([§135](#135-one-capability-name-runs-one-build-per-provisioner-a-second-catalogue-line-for-the-name-waits-unreleased-er4-r12-01)) |
 | 136 | code that calls `BoardStore::discard` or `post_with_id` directly and relies on an absent id being forgotten, on a re-post of a held id being logged again, or on a post of an acked id being applied | unreleased (engineering review ER6) | read `remembers_acked` / `refused_acked`; a board that must take an id again needs a new id, which is the rule | **No** — a behaviour change only ([§136](#136-a-blackboard-remembers-the-ids-it-acked-and-a-mirror-acts-on-them-unreleased-engineering-review-er6-r11-01-r11-04)) |
 | 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | unreleased (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10)) |
+| 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
+| 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
+| 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6223,3 +6226,87 @@ revision 1 of either rule, updates.
   `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up`,
   `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so`),
   `src/agent/http/schedule_run_tests.rs` (`a_clients_schedule_over_a_poisoned_entry_is_handed_one_run_per_slot`).
+
+## 138. The TypeScript SDK: every request has a deadline; an aborted stream ends; Eve's void result and interrupted declaration (unreleased, engineering review ER27)
+
+This applies to `mycelium-ts`.
+
+**An aborted stream ends; it does not throw.** `sseStream` reads the caller's signal before the request and before
+each event, and so does every stream that takes one: `scheduleRuns` and `runSchedule` (`signal`, as before), and —
+new in review round 1 — `grantsStream({ signal })`, `onSignal(kind, { signal })`, `mailbox(kind, { signal })`,
+`subscribeLog(stream, { sinceHlc, signal })` and `subscribeLogGroup(stream, group, { signal })`. `rpcServe` ends its
+own stream when the iteration ends; it takes no caller signal. A refused stream whose body is being read when the
+caller aborts ends too (before, the abort no longer reached that read, and a stalled body hung it). A signal aborted before the stream starts makes no request — before, the request went ahead,
+so a schedule worker whose signal was already aborted was made a candidate on the node. An abort while events from
+one chunk are buffered hands out none of them. An abort while the reader waits on the connection ends the generator
+normally; before, it threw `AbortError`. Code that caught `AbortError` to learn it had aborted reads the end of the
+iteration instead; code that ignored it is unaffected.
+
+**Every request has a deadline.** `MyceliumAgent.shardFor` sends the agent's `timeout`, as every other verb does.
+`Blackboard`, `TupleSpace` and `Wiki` requests carry `AbortSignal.timeout(timeoutMs)`, a new constructor option
+(`ClientOptions`, default `DEFAULT_TIMEOUT_MS`, 30 s); `take` and `takeByKey` keep their own `timeoutSecs` plus 5 s,
+and `Wiki.ingest` waits its `timeoutSecs` plus 15 s, as the Python SDK does. `PromptSkillClient` requests carry its
+own `timeoutMs` (the constructor's third argument, default 30 s), except `call`, whose deadline is its own
+`timeoutMs` (sent to the gateway) plus 5 s; through it,
+`declareEveAgent` no longer hangs on a stalled gateway. Before, these requests had no deadline.
+
+**Eve.** A tool whose `execute` returns nothing answers `{"type":"text","text":""}`; before, the block had no `text`,
+which is not a valid MCP `TextContent`. A BigInt in a tool's result is written as its decimal string (a bare one as
+`"42"` text), in the text and in `structuredContent`; before, `JSON.stringify` threw and the call was answered as a
+failure. `structuredContent` is now the JSON the text carries (so a `Date` is its ISO string there, as on the wire). A
+result whose `toJSON` answers `undefined` is a void result (empty text, no `structuredContent`). A `declareEveAgent` whose skill write fails after the unit is declared throws
+`EveDeclareError` with `unit` (the handle), `skills` (those written), `failedSkill` and `cause`. The unit is not
+dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it should not stay.
+
+**What did not change.** No route, wire or key format; `AuthOptions` is unchanged, and `ClientOptions` extends it.
+
+## 139. The Python adapters: LangGraph pending writes in `writes_sort_key` order and a `before` cursor on the full key; a Strands read claims nothing (unreleased, engineering review ER28)
+
+**LangGraph.** A tuple's `pending_writes` are sorted by `writes_sort_key(task_path, task_id, idx)`, LangGraph's own
+order (`langgraph.checkpoint.base`), which its `InMemorySaver` returns and a super-step applies; before, by
+`(task_id, idx)`. Where two tasks' ids and paths order differently the order changes, to the one the run applied.
+`list(config, before=…)`: a `before` that names its thread and namespace, where that (thread, namespace) is one the
+listing covers, is compared as the key `ckpt/{thread}/{ns}/{id}` the scan sorts by, so the next page starts after it
+in that order; before, only the ids were compared, and listing a thread across namespaces (or every thread) left out
+every row of a later group newer than the cursor. Any other `before` (no namespace, another thread or namespace) is
+compared by id, as before and as LangGraph's `InMemorySaver`. Listing within one namespace is unchanged.
+
+**Strands.** Reads (`read_agent`, `read_multi_agent`, `read_message`, `list_messages`) no longer establish a
+session's generation; they look it up. An id that was only read can be created; a read needs no `consensus:write`.
+A versioned write's retry reuses its token, and a recognised retry (of a version or of a message) writes only the
+pending copy its claim names — not the shared row, and not the copy's removal — so a retry can never bury what
+another writer wrote after serving that copy; readers serve the version from it, and the writer's next write moves
+the row on, and removes the pending copies the retries below it left (a retried message's copy stays: it is the
+message, readable through the raw KV until `delete_session`). Code that read the row key directly after a retry
+sees it unchanged until then. A read whose view holds claims of the session but
+not its generation raises `IncompleteSession` instead of returning the rows it has. No key, row or API changes.
+
+## 140. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (unreleased, engineering review ER30)
+
+**Migrations (`mycelium::schema_evolution`).** A `Rename` whose destination already holds a value, or whose
+destination's parent is not an object, is a `RuleConflict`: `migrate_value` and `GossipAgent::migrate_payload`
+return `MigrationError::RuleConflict { from, to, conflict }` (`conflict` a boxed `RuleConflict`: the rule, its index, the reason; and `migrate_payload` counts it on
+`schema_mismatch`), and the value is left as it was. Before, the first case overwrote the destination and the second
+removed the source and lost it, and both returned `Ok`. A `Default` whose path cannot be set is reported the same
+way — a parent that is a scalar or an array, or a payload whose root is not an object (`[1, 2]`, `"x"`); before,
+each was `Ok` and changed nothing, so the field the newer schema requires stayed absent. The infallible `apply_rules` now skips such a rule and changes nothing for it;
+`try_apply_rules` (new) applies a rule list all or none and reports the first conflict. `MigrationError` gained a
+variant, and is now `#[non_exhaustive]`: a `match` on it needs a `_` arm (review round 1 — added while this release
+breaks exhaustive matches anyway, so later variants do not break them again).
+
+**Coerce to `number`.** A string of an integer becomes that integer exactly (any `i64` or `u64`, with an optional `+` or `-`): `"42"` and `"+42"` → `42`,
+where it was `42.0`, and `"9007199254740993"` is no longer rounded to `9007199254740992.0`. An integer string beyond
+both is left unchanged, so it fails downstream; a decimal string still goes through `f64`.
+
+**The schema registry.** `list_schemas` leaves out `schemas/migrations/…`, the migration registry's records.
+`publish_schema` and `force_publish_schema` refuse an id under `migrations/` (`InvalidSchemaId`), and `get_schema`
+returns `None` for one. A schema published under such an id before this release is no longer served by id.
+
+**The wiki (`mycelium-wiki`).** `FsStore::write_page` does not republish an object whose head already holds the same
+bytes, so an identical rewrite moves no version (as `GitStore` already did). `write_page` is unguarded against a
+concurrent writer, as before: where another process publishes different bytes between the comparison and the return,
+its write is the head and this one's identical content is not republished over it. The documentation of reads is
+corrected, with no behaviour change: on `FsStore` a page read returns each section at its newest committed version,
+and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
+commit per section.
+

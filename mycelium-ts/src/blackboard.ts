@@ -1,4 +1,4 @@
-import { authHeaders, baseUrl, resolveToken, type AuthOptions } from "./auth";
+import { DEFAULT_TIMEOUT_MS, authHeaders, baseUrl, resolveToken, type ClientOptions } from "./auth";
 import type { CausalOptions } from "./types";
 import { withCausal } from "./wire";
 /**
@@ -49,14 +49,16 @@ function decodeFact(f: { id: number; attributes: Record<string, string>; payload
 export class Blackboard {
   private readonly baseUrl: string;
   private readonly auth: Record<string, string>;
+  private readonly timeoutMs: number;
   constructor(
     host: string,
     port: number,
     private readonly ns: string = "board",
-    opts: AuthOptions = {},
+    opts: ClientOptions = {},
   ) {
     this.baseUrl = baseUrl(host, port, opts.scheme);
     this.auth = authHeaders(resolveToken(opts.token));
+    this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   /** Post a fact (Linda `out`) — non-destructive. Returns the fact id. */
@@ -64,6 +66,7 @@ export class Blackboard {
     const r = await fetch(`${this.baseUrl}/gateway/bb/post`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, attributes, payload_b64: toB64(payload) }),
     });
     if (!r.ok) throw new Error(`blackboard post failed: ${r.status}`);
@@ -75,6 +78,7 @@ export class Blackboard {
     const r = await fetch(`${this.baseUrl}/gateway/bb/read`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, eq, present }),
     });
     if (!r.ok) throw new Error(`blackboard read failed: ${r.status}`);
@@ -91,6 +95,7 @@ export class Blackboard {
     const r = await fetch(`${this.baseUrl}/gateway/bb/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify(withCausal({ ns: this.ns, eq, present }, causal)),
     });
     if (!r.ok) throw new Error(`blackboard claim failed: ${r.status}`);
@@ -103,6 +108,7 @@ export class Blackboard {
     const r = await fetch(`${this.baseUrl}/gateway/bb/ack`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, id }),
     });
     if (r.status === 404) throw new BlackboardNotFoundError(id);
@@ -114,6 +120,7 @@ export class Blackboard {
     const r = await fetch(`${this.baseUrl}/gateway/bb/release`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.auth },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({ ns: this.ns, id }),
     });
     if (r.status === 404) throw new BlackboardNotFoundError(id);
@@ -122,7 +129,7 @@ export class Blackboard {
 
   /** Live `[available, inflight]` counts for the board. */
   async depth(): Promise<[number, number]> {
-    const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth });
+    const r = await fetch(`${this.baseUrl}/gateway/bb/depth?ns=${encodeURIComponent(this.ns)}`, { headers: this.auth, signal: AbortSignal.timeout(this.timeoutMs) });
     if (!r.ok) throw new Error(`blackboard depth failed: ${r.status}`);
     const body = (await r.json()) as { available: number; inflight: number };
     return [body.available, body.inflight];

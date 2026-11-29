@@ -1517,8 +1517,10 @@ impl GossipAgent {
     /// **Migrate** a received JSON `payload` from schema `from` to `to` by composing the registered
     /// migration chain (WS-F / Schema-Evo · E3b). This is the **explicit** application a consumer
     /// makes before parsing a cross-version payload — never an automatic silent coercion on the hot
-    /// path. `Err(NoMigrationPath)` when no registered chain connects the versions (and the
-    /// `schema_mismatch` tripwire fires so the drift is legible) — **detect, don't guess**.
+    /// path. `Err(NoMigrationPath)` when no registered chain connects the versions, and
+    /// `Err(RuleConflict)` when a rule on it cannot be applied without losing or overwriting data (a
+    /// rename onto a field that is set, or under a scalar); either way the `schema_mismatch` tripwire
+    /// fires so the drift is legible — **detect, don't guess**.
     pub fn migrate_payload(
         &self,
         from: &str,
@@ -1531,7 +1533,7 @@ impl GossipAgent {
         let migrations = self.list_migrations();
         match crate::schema_evolution::migrate_value(&migrations, from, to, value) {
             Ok(v) => Ok(v),
-            Err(e @ MigrationError::NoMigrationPath { .. }) => {
+            Err(e @ (MigrationError::NoMigrationPath { .. } | MigrationError::RuleConflict { .. })) => {
                 self.task_ctx.schema_mismatch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Err(e)
             }
