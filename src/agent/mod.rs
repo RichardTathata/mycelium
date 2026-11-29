@@ -3069,12 +3069,13 @@ impl GossipAgent {
         let new_vk = self.rotate_identity(propagation).await?;
         // Off the executor (SF-F1): the revocation waits on this thread for a fold to run.
         let ctx = Arc::clone(&self.task_ctx);
-        tokio::task::spawn_blocking(move || revocation::revoke_key(&ctx, old_vk, None))
-            .await
-            .map_err(|e| crate::error::GossipError::InvalidField {
-                field:  "revoked_key",
-                reason: format!("the revocation did not finish: {e}"),
-            })??;
+        match tokio::task::spawn_blocking(move || revocation::revoke_key(&ctx, old_vk, None)).await {
+            Ok(revoked) => revoked?,
+            // Not a field the caller gave (SF-F1 review): the revocation's thread panicked or was cancelled — the
+            // panic carries on here, and a cancellation (the runtime shutting down) is said as one.
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => return Err(crate::error::GossipError::Shutdown),
+        }
         Ok(new_vk)
     }
 

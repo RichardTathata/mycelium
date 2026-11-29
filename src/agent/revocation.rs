@@ -1618,9 +1618,11 @@ fn refresh_once(ctx: &TaskCtx) -> bool {
             ctx.key_standing.set(&node, standing);
         }
     }
-    // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket (a waiter
-    // asks again; the change of roots that moved them asks for its own fold).
+    // The roots changed after the last node: nothing is marked judged, and the fold did not answer a ticket. It asks
+    // for another pass itself, as the two returns above do (SF-F1 review): before, it relied on the change of roots
+    // asking, and a waiter whose ask was taken by this pass waited for the next trigger.
     if tls.roots_generation() != g0 {
+        ledger.fold.ask_again();
         return false;
     }
     ctx.key_standing.set_judged_under(g0);
