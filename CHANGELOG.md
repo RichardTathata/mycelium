@@ -264,6 +264,54 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bucket, so `grpx/…` and a key with no `/` at all (`grp`, `grpz`) were left out though they start with the prefix. A
   prefix without a `/` is now a scan of the store; one with a `/` reads its one bucket as before, and every internal
   caller passes one. *Check:* `GET /gateway/kv/keys?prefix=orders` lists `orders`, `orders/42` and `ordersx/1`.
+- **A tuple space or blackboard refuses a record naming an id past 2^53, and two fresh starts in one millisecond
+  start apart** (engineering review ER3-F1). A replicated or replayed record naming `u64::MAX` overflowed the mirror's
+  fence (`id + 1`, a panic in a debug build) or saturated it, and the next id issued wrapped to 0, reissuing every
+  id. Every id a record names now passes `checked_add` against the 2^53 limit, and one with no next id below it is
+  refused and counted (`mirror_refused_ids`, new), never wrapped (a board answers it as a refused id, folded into its
+  digest); a store at the edge refuses to issue (`IdSpaceExhausted`, a new variant of both error enums) rather than
+  issue ids its mirrors would refuse. A fresh id base now adds a
+  discriminator drawn below 1 024 through `sim_seam::rng_u64_below`, so two primaries started in one millisecond no
+  longer take the same base; they still overlap once one has issued as many ids as their discriminators are apart.
+  Under `sim`, the base's process-wide mark is kept per kernel (`sim_seam::kernel_epoch`, new)
+  ([deprecations §164](docs/guide/deprecations.md)).
+- **`POST /gateway/identity/revoke` and `rotate_identity_on_compromise` wait for their fold off the executor**
+  (SF-F1's executor block). `revoke_key` waits, on its own thread, until an identity fold that started after its
+  write has run; the route and the async `rotate_identity_on_compromise` called it on a tokio worker, so while another
+  thread's fold ran the worker spun and every task it runs waited (on a one-thread runtime, the whole node). Both now
+  run it in `spawn_blocking`. `revoke_identity_key` stays synchronous and says it blocks. No other HTTP handler calls
+  `refresh_through`, `refresh_answers` or `run_for`; `change_roots` yields between its asks.
+- **An MCP tool registered after shutdown has closed the soft-state gate writes nothing** (engineering review
+  ER10-F1). `HeldKey::register_written` — a tool's `tools/{name}/{node}` schema — was the one registration's write
+  outside the gate (an emergent group's `grp/` join, `emit_membership`, is ungated too, and stays so: membership is not
+  swept as soft state), so a tool registered between the shutdown sweep and the stop was written live under a newer stamp than the
+  sweep's tombstone. It now passes the gate and, once it is closed, registers nothing. (ER10-F1's other half, handing a
+  tool's successor writes and tombstones to the WAL, is ER11's.)
+- **An emergent group's departure is written only over the membership the watcher projected** (engineering review
+  ER9-F3). When a node's capability stopped matching a group it projected, the watcher wrote a departure whatever the
+  `grp/{group}/{self}` entry then was: over a membership already gone (left by hand) it was a second, newer tombstone,
+  and over a join made by hand in the same window it won LWW and undid the join. The projection now keeps the stamp of
+  the membership it began on, and the watcher leaves only while the entry still carries it — at a mismatch and at
+  shutdown ([deprecations §163](docs/guide/deprecations.md)).
+- **A group's projection survives a definition rebuild, ends when an own capability ages out, and the governor reads
+  `grp/` as the boundary does** (engineering review ER9-F2). A changed `cap-group/` definition cancels the group's
+  membership task and spawns another; the old task, if it sat in its debounce window, saw the cancel only at the end of
+  the window and then tombstoned the `gcap/` keys and cleared the opacity the new task had just written — the
+  projection gone until the next re-assert (60 s), the opacity for good. The `gcap/` and group-requirement opacity keys
+  are now registrations ([`HeldKey`](mycelium-core/src/kv_persist.rs), ER10), made when the projection is, so the old
+  task's withdrawal writes nothing over the new one's; and the debounce window ends on cancel and shutdown. An own
+  capability that ages out is not written, so nothing woke the watcher: it now looks again when the first one ages
+  out, while it projects any group. And `grp/` liveness is the store's LWW truth everywhere: the governor and the
+  fleet snapshot no longer read a live empty value as "left" ([deprecations §162](docs/guide/deprecations.md)).
+- **A per-key subscription opened while its watcher is evicted is notified, and starts from the store's value**
+  (engineering review ER8-F1, the per-key form of ER8's prefix fix). `KvHandle::subscribe` and `ops::kv_subscribe`
+  read the registered sender and subscribed to it; if its last other receiver dropped and a write or the GC tick
+  evicted it in between, the new receiver sat on an orphan no later write reached. And a new sender took the store's
+  value before it was registered, so a write landing in between left the receiver on the older value with nothing to
+  wake it. Both are one function now, `mycelium_core::store::subscribe_key_watch`: the per-key map holds
+  `Arc`-wrapped senders, a subscriber confirms its sender with `Arc::ptr_eq` in a `compute` and loops if it was
+  evicted, and a new sender re-reads the store under the channel's lock once registered. `KvSubscriptions`' value
+  type is `Arc<watch::Sender<Option<Bytes>>>` ([deprecations §161](docs/guide/deprecations.md)).
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

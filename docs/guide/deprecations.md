@@ -112,6 +112,10 @@ the notice.
 | 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#tbd-er29b)) |
 | 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#tbd-er32)) |
 | 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#tbd-er33)) |
+| 161 | code that builds a `KvState` literal or inserts into `KvState::subscriptions` directly | unreleased (engineering review ER8-F1) | wrap the sender in an `Arc`; subscribe through `KvHandle::subscribe`, `ops::kv_subscribe` or `store::subscribe_key_watch` | **Yes** for a direct insert; **no** for the subscribe paths ([§161](#161-the-per-key-watch-map-holds-arc-wrapped-senders-a-per-key-subscription-survives-an-eviction-and-starts-from-the-stores-value-unreleased-engineering-review-er8-f1)) |
+| 162 | code or dashboards that write a live `grp/` entry with an empty value and expect the governor or the fleet snapshot not to count it; a reader that expects no `sys/load/{self}/group-req/…` tombstone for a requirement never opaque | unreleased (engineering review ER9-F2) | write a tombstone to leave; ignore the extra tombstone | **No** — a behaviour change only ([§162](#162-a-groups-projection-keys-are-registrations-a-live-empty-grp-value-is-a-member-everywhere-unreleased-engineering-review-er9-f2)) |
+| 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
+| 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6846,3 +6850,80 @@ replay` over the co-op fixture diverged on every run. It waits for the replay ha
 - **Code:** `mycelium-sim/src/bundle.rs` (`write`), `mycelium-sim/src/trace.rs` (`try_to_text`,
   `TraceError::Unwritable`). Tests: `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it`,
   `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write`.
+
+## 161. The per-key watch map holds `Arc`-wrapped senders; a per-key subscription survives an eviction and starts from the store's value (unreleased, engineering review ER8-F1)
+
+**What changed.** `mycelium_core::store::KvSubscriptions` is now
+`Arc<papaya::HashMap<Arc<str>, Arc<watch::Sender<Option<Bytes>>>>>` (the sender is `Arc`-wrapped), so a subscriber
+can confirm with `Arc::ptr_eq`, after subscribing, that the sender it took is still the registered one — the confirm
+ER8 added for prefix watchers. Before, a subscription could attach to a sender that `apply_and_notify` or the GC tick
+had just evicted and then hear nothing more; and a new sender's first value could be one a concurrent write had
+already replaced. `KvHandle::subscribe` and `ops::kv_subscribe` are one function, `store::subscribe_key_watch`.
+
+**What to do.** Nothing, unless your code inserts into `KvState::subscriptions` itself (tests that build a
+`KvState` by hand): wrap the sender in `Arc::new`. Subscribers see no change but the fix.
+
+- ***Check:*** `a_key_subscriber_racing_an_eviction_is_still_notified` and
+  `a_write_before_a_new_key_sender_is_registered_is_its_value` (`mycelium-core/src/store.rs`).
+- **Code:** `mycelium-core/src/store.rs` (`subscribe_key_watch`, `KvSubscriptions`).
+
+## 162. A group's projection keys are registrations; a live empty `grp/` value is a member everywhere (unreleased, engineering review ER9-F2)
+
+**What changed.** A group's `gcap/{group}/{ns}/{name}/{self}` and `sys/load/{self}/group-req/{group}/{idx}` keys are
+registrations of this node's ([`HeldKey`], ER10), made when the projection is. A rebuilt projection (a changed
+definition) holds them at once, so the old task's exit writes nothing over them; before, a rebuild could leave the
+projection tombstoned for up to a minute and the opacity cleared for good. When a projection ends, each of its keys
+is withdrawn: the last registration tombstones it, so a requirement that was never opaque now leaves a tombstone at
+its key. The watcher wakes when this node's first own capability ages out, while it projects a group. The governor
+(`group_members`) and `membership_snapshot` count a `grp/` entry with an empty value as a member, as the signal
+boundary, the watcher, `group_members_ctx` and consensus always did.
+
+**What to do.** Nothing, unless you write a live `grp/` entry with an empty value to mean "left" — write a tombstone
+(`leave_group`).
+
+- ***Check:*** `a_definition_rebuild_keeps_the_new_tasks_projection_and_opacity`,
+  `an_own_capability_that_ages_out_ends_its_projection` (`src/lib_tests.rs`),
+  `an_empty_valued_membership_counts_as_a_member` (`src/agent/membership_governor.rs`).
+- **Code:** `src/agent/emergent_groups.rs`, `mycelium-core/src/kv_persist.rs` (`HeldKey::reassert`, `HeldKey::clear`),
+  `src/agent/membership_governor.rs` (`group_members`), `src/agent/emergent.rs` (`membership_snapshot`).
+
+## 163. The emergent-group watcher leaves only the membership it projected (unreleased, engineering review ER9-F3)
+
+**What changed.** When this node stops matching an emergent group's filter, or the watcher exits, the watcher writes
+`grp/{group}/{self}`'s departure only if the entry is still the one its projection began on — the join it wrote, or
+the membership it found live. A membership already gone gets no second tombstone, and a membership written again
+since (a `join_group` by hand, a route, a peer) is not undone: it is someone else's promise.
+
+**What to do.** If you join an emergent group by hand after the watcher has begun projecting it, leave it by hand: the
+watcher leaves only the membership its projection began on (one it wrote, or one live when it began). A hand join made
+before the projection began is that membership, and the watcher leaves it on a mismatch as before.
+
+- ***Check:*** `no_departure_is_written_over_a_membership_already_gone`, `a_join_by_hand_in_the_same_window_is_not_undone`
+  (`src/lib_tests.rs`).
+- **Code:** `src/agent/emergent_groups.rs` (`leave_if_ours`, `GroupProjection::member_ts`).
+
+## 164. A fresh id base carries a discriminator; an id past 2^53 is refused (unreleased, engineering review ER3-F1)
+
+**What changed.** A tuple space or blackboard with no id history starts at the wall clock's ms × 1024 **plus a
+discriminator below 1 024**, drawn through `mycelium::sim_seam::rng_u64_below` (streams `tuple/fresh-id`,
+`board/fresh-id`), so two fresh starts in one millisecond start at different ids (1 in 1 024 the same). Ids stay
+monotonic in a process and a WAL with history still fences at its highest id + 1. A replicated or replayed record
+naming an id whose next id would reach 2^53 — `u64::MAX` overflowed or saturated the fence, and the counter wrapped
+to 0; `2^53 - 1` moved it to the limit, past which every mirror refused the store's own ids — is refused, counted
+(`mirror_refused_ids`, new on `TupleSpace` and `Blackboard`) and logged, and moves no fence, in a WAL replay too. A
+store whose counter has no next id below 2^53 issues nothing new: `TupleError::IdSpaceExhausted` and
+`BlackboardError::IdSpaceExhausted` are new variants (both enums are `#[non_exhaustive]`). Only the primary names
+it: over RPC it travels as the generic error status, so a remote client sees `Rpc("primary returned error status")` (the board: `Rpc("board primary returned error")`)
+(an HTTP 502 at the gateway); a named status is a follow-up, a wire change for a decision. One forged replicate at
+`2^53 - 2` exhausts a namespace for good once that mirror is promoted — availability only, no id is reissued — and
+recovery is not documented. `mycelium_core::sim_seam::kernel_epoch` is new: 0 without a
+kernel, a per-install number under one; the companions keep their last fresh base per epoch.
+
+**What to do.** Nothing, unless a test pins a fresh store's first id to the clock's base: assert it is at or above it,
+and below the next millisecond's.
+
+- ***Check:*** in both companions `a_record_naming_the_last_u64_is_refused_not_wrapped`,
+  `two_fresh_starts_in_one_millisecond_start_apart`; `each_kernel_install_has_its_own_epoch`
+  (`mycelium-core/src/sim_seam.rs`, `--features sim`).
+- **Code:** `mycelium-tuple-space/src/store.rs`, `mycelium-blackboard/src/store.rs` (`fresh_id_base`, `id_after`,
+  `ID_LIMIT`), `mycelium-core/src/sim_seam.rs` (`kernel_epoch`).
