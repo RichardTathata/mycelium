@@ -10,4 +10,4 @@ projects; `membership_governor::group_members` and `emergent::membership_snapsho
 does (an empty value is live), like the boundary, the watcher, `group_members_ctx` and consensus.
 
 Pages: none in the wiki changed (the soft-state rule is ER10's, `owner-signed-records.md` unchanged). Outside the
-wiki: `features/governed-membership.md`, `deprecations.md` §TBD-ER9-F2, `CHANGELOG.md`.
+wiki: `features/governed-membership.md`, `deprecations.md` §162, `CHANGELOG.md`.

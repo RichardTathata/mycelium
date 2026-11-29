@@ -7,4 +7,4 @@ The map now holds `Arc`-wrapped senders and the subscriber confirms with `ptr_eq
 while building it: a new sender's first value was read before registration, so a write in between was lost to the
 receiver; it now re-reads the store inside `send_if_modified`, under the lock a writer's `send` also takes.
 
-Pages: `concurrency/lock-free-and-atomics.md`. Outside the wiki: `deprecations.md` §TBD-ER8-F1, `CHANGELOG.md`.
+Pages: `concurrency/lock-free-and-atomics.md`. Outside the wiki: `deprecations.md` §161, `CHANGELOG.md`.

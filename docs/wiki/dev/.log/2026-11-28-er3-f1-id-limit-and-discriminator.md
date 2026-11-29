@@ -12,4 +12,4 @@ fence (stated, for the maintainer). Under `sim` the companions keep their last b
 
 Pages: `companions/tuple-space.md` and `companions/blackboard.md` unchanged (they cite the feature pages). Outside the
 wiki: `features/tuple-space.md`, `features/blackboard.md`, `what-is-proven.md#fresh-id-space-not-reissued`,
-`deprecations.md` §TBD-ER3-F1, `CHANGELOG.md`.
+`deprecations.md` §164, `CHANGELOG.md`.

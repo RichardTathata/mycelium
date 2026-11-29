@@ -7,4 +7,4 @@ application had already left, and, over a join made by hand in the same window, 
 still carries it (`leave_if_ours`), at a mismatch and at the watcher's exit. Promise reading: the watcher withdraws
 only the promise it made or took up — the same rule as ER10's registrations, by stamp instead of by table.
 
-Pages: none in the wiki. Outside it: `features/governed-membership.md`, `deprecations.md` §TBD-ER9-F3, `CHANGELOG.md`.
+Pages: none in the wiki. Outside it: `features/governed-membership.md`, `deprecations.md` §163, `CHANGELOG.md`.
