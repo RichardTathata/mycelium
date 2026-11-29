@@ -108,9 +108,8 @@ same way.
   call), and its result is discarded; an abandoned pull that had already finished leaves its placed file on disk
   (verified, reused by the next install); a stem's staging pull (`try_stage`, before any install) is not bounded by
   the install deadline, so one that hangs stalls that stem's provision round until it returns (a follow-up); a stale
-  blob install — withdrawn, superseded or shut down while it ran — still runs its activation command before it is
-  retired; a stopped stem's late *blob* install still runs its activation command (a
-  model load) before it is retired — a WASM install no longer serves at all until its hold activates it (ER5-F1, on
+  blob install — withdrawn, superseded, or a stopped stem's late install — still runs its activation command (a model
+  load) before it is retired — a WASM install no longer serves at all until its hold activates it (ER5-F1, on
   [hosted components](hosted-components.md)); an exact count — self-election overshoots and corrects in later rounds; placement by anything but
   eligibility and the roll; install rights that bind under `Legacy`, `Observe` or `EnforceLocal` (they count what they
   would refuse); anything but WASM components and blobs.
