@@ -86,7 +86,11 @@ same way.
   its reservation leaves the map, which frees `{ns}/{name}` for a later round or a sibling line
   (`an_install_past_its_deadline_fails_and_frees_its_name`). The deadline runs on the replay seam's timer. The blob
   runtime's pull stops at its next piece and leaves no temporary file
-  (`a_blob_pull_past_its_deadline_leaves_no_temporary_file`). The HTTP object-store source bounds each request: 10 s
+  (`a_blob_pull_past_its_deadline_leaves_no_temporary_file`). An entry activation (`[[activation]]`) still running at
+  the deadline runs to its end — a command cannot be taken back — and what it hands back is refused: its health flag
+  is cleared, so nothing re-probes it as live, and no install holds it
+  (`an_activation_that_finishes_past_its_deadline_is_refused`); what the command loaded into the local runtime stays
+  loaded, since a unit declares no unload. The HTTP object-store source bounds each request: 10 s
   to connect, 30 s per read (`HttpLibrarySource::with_read_timeout`), so a server that accepts the connection and
   never sends the body fails the request rather than holding it
   (`a_server_that_never_answers_fails_the_request_at_the_read_timeout`).

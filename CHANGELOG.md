@@ -190,7 +190,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   restart. Each install now runs against a deadline — an hour by default, `[hosts].install_deadline_secs` or
   `Provisioner::set_install_deadline` — on the replay seam's timer; at it the install fails (`prov.install` rev 2,
   reason `deadline`; `mycelium_artifact_installs_failed_total{stage="deadline"}`) and its reservation and name are
-  released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file.
+  released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file, and an entry
+  activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §TBD-ER4-F1.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**

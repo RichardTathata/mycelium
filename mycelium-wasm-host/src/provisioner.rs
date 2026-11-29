@@ -4533,6 +4533,72 @@ mod tests {
         assert!(!left.contains(&id.to_hex()), "the abandoned pull placed its file: {left:?}");
     }
 
+    /// ER4-F1, the activation hook (bucket C's review): **an entry activation still running at its install's deadline
+    /// runs to its end, and what it hands back is refused** — its health flag is cleared, so nothing re-probes it as
+    /// live, and no install holds it. The hook holds until the deadline has passed. Seen failing first: the flag the
+    /// hook returned stayed set after its abandoned install had gone — a live health bit with no install behind it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn an_activation_that_finishes_past_its_deadline_is_refused() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let place = std::env::temp_dir().join(format!(
+            "mycelium-er4f1-activation-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let id = source.insert(b"weights a model load takes long to activate".to_vec());
+        let (open, done) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        struct OpenOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for OpenOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _open_on_drop = OpenOnDrop(Arc::clone(&open));
+        let handed_back: Arc<Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>> = Arc::new(Mutex::new(None));
+        let runtime = {
+            let (open, done, handed_back) = (Arc::clone(&open), Arc::clone(&done), Arc::clone(&handed_back));
+            crate::runtime::BlobRuntime::new(&place).with_entry_activation(move |_, _, _| {
+                while !open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let health = Arc::new(std::sync::atomic::AtomicBool::new(true));
+                *handed_back.lock().unwrap() = Some(Arc::clone(&health));
+                done.store(true, Ordering::SeqCst);
+                Ok(Some(health))
+            })
+        };
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(runtime));
+        prov.set_install_deadline(Duration::from_millis(300));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        for _ in 0..200 {
+            if builds(&prov) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(builds(&prov), 0, "the install past its deadline still holds its reservation");
+        open.store(true, Ordering::SeqCst); // the activation finishes now, after its install was abandoned
+        for _ in 0..200 {
+            if done.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await; // the hook's thread has returned to the runtime
+        let flag = handed_back.lock().unwrap().clone().expect("the activation ran");
+        let advertised = agent.kv().get(&format!("cap/{}/llm/weights", agent.node_id())).is_some();
+        let live = prov.hosted_count();
+        prov.shutdown();
+        agent.shutdown().await;
+        std::fs::remove_dir_all(&place).ok();
+        assert!(!flag.load(Ordering::SeqCst), "an abandoned install's activation left its health flag set");
+        assert_eq!((advertised, live), (false, 0), "an abandoned install's activation is served");
+    }
+
     /// ER5 (R14-01, item 1): a call already running when its install is withdrawn finishes and is answered —
     /// the serve loop stops by its retire channel, after the call, not by an abort in the middle of it. The
     /// guest spins until the host's call deadline (600 ms), and the withdraw waits for the serve loop to begin the

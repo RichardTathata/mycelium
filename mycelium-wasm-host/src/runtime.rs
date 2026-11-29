@@ -1109,6 +1109,16 @@ impl ArtifactRuntime for BlobRuntime {
             }
         }
 
+        // Set when this future is dropped — the provisioner's install deadline (ER4-F1): work this install handed to a
+        // blocking thread (the pull, the entry activation) sees it and undoes or refuses what it would leave behind.
+        struct Abandon(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Abandon {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let abandoned = Abandon(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
         if dest.exists() {
             // Content-addressed name ⇒ already placed and verified; reactivate only.
             progress(entry.size_bytes, entry.size_bytes);
@@ -1126,13 +1136,6 @@ impl ArtifactRuntime for BlobRuntime {
             // the thread runs on, sees `abandoned` at its next piece and removes its temp file, and a pull that had
             // already finished still places its verified file (content-addressed: the next install reuses it).
             // Before, the rename followed the await here, so a dropped future left the finished temp file behind.
-            struct Abandon(Arc<std::sync::atomic::AtomicBool>);
-            impl Drop for Abandon {
-                fn drop(&mut self) {
-                    self.0.store(true, std::sync::atomic::Ordering::Release);
-                }
-            }
-            let abandoned = Abandon(Arc::new(std::sync::atomic::AtomicBool::new(false)));
             let pull = {
                 let source = Arc::clone(&source);
                 let id = entry.artifact;
@@ -1166,7 +1169,21 @@ impl ArtifactRuntime for BlobRuntime {
             Some(activate) => {
                 let (activate, entry, dest) = (Arc::clone(activate), entry.clone(), dest.clone());
                 let actx = ActivationCtx { install_token: ctx.install_token, trace: ctx.trace.clone() };
-                tokio::task::spawn_blocking(move || activate(&entry, &dest, &actx))
+                let abandoned = Arc::clone(&abandoned.0);
+                // A hook still running when the install is abandoned (its deadline) runs to its end — a command
+                // cannot be taken back — but what it hands back is refused: its health flag is cleared, so nothing
+                // re-probes it as live (a stem's watch list drops an entry whose flag nobody else holds), and no
+                // `Installed` holds it. The local runtime keeps what the command loaded (no unload is declared).
+                tokio::task::spawn_blocking(move || {
+                    let health = activate(&entry, &dest, &actx)?;
+                    if abandoned.load(std::sync::atomic::Ordering::Acquire) {
+                        if let Some(h) = &health {
+                            h.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        return Err("the install was abandoned (its deadline passed) while its activation ran: refused".to_string());
+                    }
+                    Ok(health)
+                })
                     .await
                     .map_err(|e| InstallError::Host(format!("activation task: {e}")))?
                     .map_err(InstallError::Activation)?

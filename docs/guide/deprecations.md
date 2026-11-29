@@ -6573,7 +6573,9 @@ line deferred `capability_already_held` all that time.
   `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks, and its reservation leaves the map, which frees
   the name. The deadline sleeps on the replay seam's timer (stream `wasm_host.install_deadline`).
 - The blob runtime's pull checks, between pieces, whether its install was abandoned, and stops and removes its
-  temporary file if so; its rename into place now runs on the pull's thread, after the pull.
+  temporary file if so; its rename into place now runs on the pull's thread, after the pull. An entry activation that
+  finishes after its install was abandoned has its result refused: its health flag is cleared and the install fails;
+  what its command did is not undone (a unit declares no unload).
 - `HttpLibrarySource` connects within `DEFAULT_HTTP_CONNECT_TIMEOUT` (10 s) and waits at most
   `DEFAULT_HTTP_READ_TIMEOUT` (30 s) for any one read — the response's head, or the next piece of its body; a body
   that keeps arriving is never cut off. `with_read_timeout` changes the read bound.
