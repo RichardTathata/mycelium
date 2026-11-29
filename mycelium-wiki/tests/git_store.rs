@@ -1221,3 +1221,29 @@ fn a_page_whose_directory_would_replace_another_page_is_refused() {
     // A final component may end in `.md`: its file is `x.md.md`, beside the directory of no page.
     s.write_page("notes/readme.md", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
 }
+
+/// ER39 review round 1: two writers to one scoped subtree (a curator that lost its appointment, and its successor), no
+/// fence configured. Clearing the subtree before laying ours removed the other writer's new pages from the tip for
+/// good — its proposals had been tombstoned after apply, so nothing re-drained them. With a common ancestor a scoped
+/// store carries only what it changed since then, as a whole-tree store does; clear-and-lay is for unrelated roots.
+#[test]
+fn a_stale_same_scope_writer_does_not_remove_its_successors_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = bare_origin(tmp.path());
+    let north = |d: std::path::PathBuf| GitStoreConfig::for_group(d, "north").with_remote(&remote);
+    let old = GitStore::open(north(tmp.path().join("old"))).unwrap();
+    old.write_page("base", &[sec("s-b", "Base", "b", &[])], &BTreeMap::new()).unwrap();
+    old.publish().unwrap();
+    let new = fresh_reader(tmp.path(), "new", north);
+    new.write_page("successor-page", &[sec("s-s", "S", "written by the successor", &[])], &BTreeMap::new()).unwrap();
+    new.publish().unwrap();
+    old.write_page("stale-page", &[sec("s-o", "O", "late round", &[])], &BTreeMap::new()).unwrap();
+    old.publish().unwrap();
+    let r = fresh_reader(tmp.path(), "r", north);
+    assert_eq!(r.list_pages().unwrap(), vec!["base", "stale-page", "successor-page"], "after the stale publish");
+    new.write_page("successor-2", &[sec("s-2", "S2", "x", &[])], &BTreeMap::new()).unwrap();
+    new.publish().unwrap();
+    let r2 = fresh_reader(tmp.path(), "r2", north);
+    assert_eq!(r2.list_pages().unwrap(), vec!["base", "stale-page", "successor-2", "successor-page"],
+        "after the successor's next publish");
+}

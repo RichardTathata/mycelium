@@ -84,10 +84,11 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
   another page no longer deletes it. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
   had replaced page `x`'s file).
-- **A `GitStore` publish states only its own part of the tree** (engineering review ER39): when another writer pushed
-  first, a store scoped to a `subdir` replaces that subtree with its own, removals included, so a page it erased or
-  retired stays gone at the tip; a whole-tree store carries only what it changed since the common ancestor. A second
-  writer to the same subtree is kept off the remote by the appointment fence, not by the merge.
+- **A `GitStore` publish states only its own changes** (engineering review ER39): when another writer pushed first,
+  the store carries what it changed in its scope since the common ancestor, removals included, so a page it erased or
+  retired stays gone at the tip, and every other path — another group's, or a page a second writer added to the same
+  scope — keeps the remote's version. With no common ancestor (unrelated roots) a scoped store lays its subtree in
+  whole. A second writer to the same subtree is kept off the remote by the appointment fence, not by the merge.
 - **Not built:** a revision-consistent read on `FsStore` (the manifest pinning section versions, an on-disk format
   change that would need its own plan); an object-store `WikiStore` — the trait admits one and none ships; a node-independent store of its own —
   provisioning one is yours; garbage collection of orphaned

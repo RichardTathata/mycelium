@@ -701,8 +701,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A wiki page removed from a Git store stays removed when another group publishes first** (engineering review ER39,
   R23 wiki). `GitStore::publish`'s retry after a non-fast-forward push laid this store's files over the remote's tree,
   which can only add, so a page `remove_page` had erased (or a curator had retired) came back at the tip, and
-  `publish` returned `Ok`. A scoped store now replaces its subtree, removals included; a whole-tree store carries what
-  it changed since the common ancestor, and no longer reverts another writer's edit of a page it did not touch.
+  `publish` returned `Ok`. The store now carries what it changed in its scope since the common ancestor, removals
+  included (with no common ancestor a scoped store lays its subtree in whole), and a whole-tree store no longer reverts
+  another writer's edit of a page it did not touch.
   Upgrade note: `deprecations.md` §TBD-ER39.
 - **A new wiki section gets an id no other section has; a restarted node overwrites no queued proposal**
   (engineering review ER40, R27 wiki). `Wiki::new_section_id` read a counter only `propose` advanced and that

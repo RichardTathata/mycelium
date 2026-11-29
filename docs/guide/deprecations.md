@@ -117,6 +117,7 @@ the notice.
 | 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
 | 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
+| TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
 | TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | TBD-ER42 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§TBD-ER42](#tbd-er42-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
@@ -6936,17 +6937,22 @@ and below the next millisecond's.
 `GitStore::publish` retries a non-fast-forward push by building a tree from the remote's head and laying this store's
 part over it. Laying files can only add or replace, so a page this store had removed (`remove_page`, the erasure verb,
 or a retirement) was still in the remote's copy, and the merged tip served it again whenever another group had
-published in between; `publish` returned `Ok`. Now a **scoped** store (`subdir` set, as `GitStoreConfig::for_group`
-makes) replaces its subtree: every path the remote holds under `subdir` is removed before this store's files are laid
-in, so the published subtree is exactly this store's. A **whole-tree** store (`subdir` empty) owns no part of the tree
-alone, so it carries only what it changed since the common ancestor with the remote — its additions, edits and
-removals — and every other path keeps the remote's version; before, it laid all its files over the remote's and so
-also reverted another writer's later edit of a page it had not touched. With no common ancestor (unrelated roots) a
-whole-tree store lays all its files, as before. Paths outside a scoped store's subtree are untouched, as before.
+published in between; `publish` returned `Ok`. Now the store carries **what it changed since the common ancestor**
+with the remote — its additions, edits and removals — within its scope (`subdir`, as `GitStoreConfig::for_group`
+sets it, or the whole tree when `subdir` is empty), and every other path keeps the remote's version. A removal is in
+that diff, so an erased or retired page stays gone at the tip. Before, a whole-tree store laid all its files over the
+remote's and so also reverted another writer's later edit of a page it had not touched; it no longer does. Paths
+outside a scoped store's subtree are untouched, as before.
 
-A scoped store's subtree is its own (the topology rule): a second writer to the same subtree — a curator that has lost
-its appointment, say — now removes the other's pages from the tip where before it reverted their edits. The
-appointment fence on the push (`GitStoreConfig.mandate`, `authority`) is what keeps a second writer off the remote.
+With **no common ancestor** (unrelated roots: several stores bootstrapping one empty remote) there is no diff to take:
+a scoped store clears its subtree in the remote's tree and lays its current files in, and a whole-tree store lays all
+its files over the remote's and removes nothing, as before.
+
+A second writer to the same subtree — a curator that has lost its appointment, publishing one more round beside its
+successor — no longer removes the other's new pages (review round 1 of ER39 found that the first cut, which cleared
+the subtree, did, and for good: their proposals had been tombstoned after apply). Where both changed one page, the
+later publisher's version is at the tip, as before. The appointment fence on the push (`GitStoreConfig.mandate`,
+`authority`) is what keeps a second writer off the remote.
 
 - ***Check:*** two clones of one bare remote, `for_group(…, "north")` and `for_group(…, "south")`. North removes a
   page; south publishes; north publishes. A fresh clone does not serve the page, and south's page is there.
@@ -6955,7 +6961,8 @@ appointment fence on the push (`GitStoreConfig.mandate`, `authority`) is what ke
   `a_page_created_by_one_group_survives_a_concurrent_publish`, `a_page_revised_by_one_group_survives_a_concurrent_publish`,
   `an_erasure_holds_at_the_tip_when_several_groups_publish_first`,
   `a_whole_tree_store_carries_its_removals_through_a_concurrent_publish`,
-  `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`.
+  `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`,
+  `a_stale_same_scope_writer_does_not_remove_its_successors_pages`.
 
 ## TBD-ER40. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
 
