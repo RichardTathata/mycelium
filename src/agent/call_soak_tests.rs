@@ -1189,6 +1189,67 @@ async fn a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog() {
     n.a.shutdown().await;
 }
 
+/// The re-assertion over `HELD` calls, every checkpoint written over at once, with (`overflow`) or without enough other
+/// writes under the gateway's own `call/…/checkpoint` keys to overflow its queue: how many of the `HELD` re-assertions
+/// had been made when a task spawned just after the writes first ran.
+async fn reassertion_seen_part_way(overflow: bool) -> usize {
+    const HELD: usize = 200;
+    let n = Arc::new(lone_with(false, 300).await);
+    let target = NodeId::new("127.0.0.1", 65_000).unwrap();
+    let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "work", "arguments": {"aisle": 4}}}).to_string();
+    let mut terms = Vec::with_capacity(HELD);
+    for _ in 0..HELD {
+        let (_, minted) = frame_minting(n.ctx(), &target, ALICE, &[], MCP, Bytes::from(payload.clone()), None, None, None, None, n.now());
+        let minted = minted.expect("minted");
+        terms.push(minted.term.clone());
+        call_issuer::record(n.ctx(), minted).await.expect("recorded");
+    }
+    // The mints' own writes are read and found the gateway's: nothing re-asserted.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let reasserted = || n.ctx().call_issuer.reasserted.load(Ordering::Relaxed) as usize;
+    assert_eq!(reasserted(), 0, "nothing to re-assert yet");
+    // Every held checkpoint written over, in one stretch: the re-assertion runs only once this task yields.
+    let gw = n.principal();
+    for term in &terms {
+        super::state_machine::write_owned_kv(n.ctx(), &call_checkpoint_key(&gw, term), b"junk".to_vec());
+    }
+    if overflow {
+        // Past the queue: the re-assertion falls back to every call it holds.
+        for i in 0..call_issuer::REASSERT_QUEUE + 1 {
+            super::state_machine::write_owned_kv(n.ctx(), &call_checkpoint_key(&gw, &format!("z{i}")), b"junk".to_vec());
+        }
+    }
+    let seen = Arc::new(OnceLock::new());
+    let (n2, seen2) = (Arc::clone(&n), Arc::clone(&seen));
+    let other = tokio::spawn(async move {
+        let _ = seen2.set(n2.ctx().call_issuer.reasserted.load(Ordering::Relaxed) as usize);
+    });
+    assert!(until(|| reasserted() >= HELD, Duration::from_secs(30)).await, "every held checkpoint re-asserted: {}", reasserted());
+    other.await.expect("the other task ran");
+    n.a.shutdown().await;
+    *seen.get().expect("seen")
+}
+
+/// **The re-assertion yields to the runtime while it re-signs** (the collector pass's sibling, 2026-11-29). Each
+/// re-assertion signs the checkpoint it holds — about a millisecond in a debug build — and its queue holds up to
+/// 4 096 written keys between wakes; run without a yield, a burst of writes over the gateway's own checkpoints held
+/// its worker for seconds. Structure, not a wall clock: on a single-threaded runtime, a task spawned after 200
+/// checkpoints are written over runs while the re-assertion is part-way. Seen failing first without the yield (main
+/// at 89bb13ca): it ran only after all 200.
+#[tokio::test(flavor = "current_thread")]
+async fn the_reassertion_yields_to_the_runtime_while_it_drains_its_queue() {
+    let seen = reassertion_seen_part_way(false).await;
+    assert!(seen < 200, "another task ran only once all 200 re-assertions were made: the drain held its worker throughout");
+}
+
+/// As above, past the queue: the fallback re-reads **every** call it holds (up to `MAX_ISSUED_CALLS`) and yields as
+/// it goes. Seen failing first without the yield: it ran only after all 200.
+#[tokio::test(flavor = "current_thread")]
+async fn the_reassertion_yields_to_the_runtime_when_it_falls_back_to_every_held_call() {
+    let seen = reassertion_seen_part_way(true).await;
+    assert!(seen < 200, "another task ran only once all 200 re-assertions were made: the fallback held its worker throughout");
+}
+
 /// **The soak's finding (2026-11-20): a cancel waits its turn at the gateway's WAL** — here, behind the collector's
 /// deletes. A gateway with `[persistence]` under `SyncMode::Flush` mints 500 calls; once their windows and D-5's floor
 /// have passed, its collector's pass (`call_issuer::collect`, what `start_collector` runs each minute) deletes their

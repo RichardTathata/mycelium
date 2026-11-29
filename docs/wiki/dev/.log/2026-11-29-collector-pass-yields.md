@@ -18,10 +18,16 @@ ended**, their 500 ms re-sends stuck with them; with the yield, every forward se
 
 **The fix.** `collect` is async and yields every `COLLECT_PER_YIELD` (64) terms, and grants. Structural test on a
 current-thread runtime: `a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog` (a task spawned as the
-pass begins must run with records still in the KV; unfixed it ran with 0 of 400 left). Siblings not changed: the
-re-assertion's lagged path (`start_reassertion`: every held term re-signed with no yield, reached when more than
-`REASSERT_QUEUE` (4 096) writes under its own `call/…/checkpoint` keys queue between its wakes) and its drain of up to
-4 096 queued keys, each re-signing a held term; `ExecutionAuthority::sweep`'s reclaim (measured at 89 ms, lock-order row 43).
+pass begins must run with records still in the KV; unfixed it ran with 0 of 400 left).
+
+**The sibling, fixed in its own commit:** the re-assertion (`start_reassertion`) signs a checkpoint for each term it
+re-reads, with no yield. Its normal drain handles up to `REASSERT_QUEUE` (4 096) keys a wake, and the fallback, taken
+when that queue overflowed, walks every held call. Both now yield every `COLLECT_PER_YIELD` terms. Two structural
+tests on a current-thread runtime cover them: `the_reassertion_yields_to_the_runtime_while_it_drains_its_queue` and
+`…_when_it_falls_back_to_every_held_call`. Without the yields both failed, the other task running only after all
+200 re-assertions. With only the drain's yield, the fallback test still failed, so it reaches the fallback. **A known
+limit, not changed:** `ExecutionAuthority::sweep` reclaims expired `call:` windows synchronously, in holds of
+lock-order row 43 with no yield between them. It was measured at 89 ms at the caps.
 
 **Beside #838 (open: the cancel-forward on the control lane).** On main the forward still rides the data path. The
 lane gives it its own connection, writer and reader, which removes waits on the connection (O13's queue order). It

@@ -18,6 +18,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed bound 1 at 2.1–3.2 s in 4 runs of about 9, each time with the pass inside the soak. The pass now yields to the
   runtime every 64 terms (and grants); what it deletes is unchanged. Test:
   `a_collection_pass_yields_to_the_runtime_while_it_deletes_a_backlog`, seen failing first with the yield planted out.
+  **Its sibling, the re-assertion** (`call_issuer::start_reassertion`), signs a checkpoint for each term it re-reads:
+  up to 4 096 queued keys a wake, or every held call when its queue overflowed, with no yield. Both walks now yield
+  every 64 terms. Tests: `the_reassertion_yields_to_the_runtime_while_it_drains_its_queue` and
+  `the_reassertion_yields_to_the_runtime_when_it_falls_back_to_every_held_call`, each seen failing first with its
+  walk's yield planted out. **A known limit, not changed:** `ExecutionAuthority::sweep` is synchronous and reclaims
+  the expired `call:` windows in holds of lock-order row 43 without yielding between them. It was measured at 89 ms
+  for the whole drain at the caps, short of these passes but on the same kind of worker.
 - **A schema migration that does not fit its payload is reported, not applied with loss; the wiki says what a page read is**
   (engineering review ER30: R6-01, R6-03, R6-04, R6-08, R6-09). `schema_evolution`: a `Rename` whose destination
   could not be set removed the source and returned `Ok`, and one onto a set destination overwrote it; both are now a

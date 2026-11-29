@@ -88,14 +88,16 @@ pub const MAX_ISSUED_CALLS: usize = super::gateway_authority::MAX_CALL_WINDOWS;
 /// How often the collector runs.
 const COLLECT_INTERVAL_MS: u64 = 60_000;
 
-/// How many records' terms (and grants) a collection reads between yields to the runtime. A pass verifies each
-/// record's signature and signs each tombstone it gossips — about a millisecond a record in a debug build — and a
-/// minute's backlog is thousands of records: run without a yield, it holds its worker for seconds, and the tasks that
-/// worker would have run next wait with it — a cancel-forward among them (the CI soak's bound 1, 2.1–3.2 s).
+/// How many records' terms (and grants) a collection reads, and how many terms the re-assertion re-signs, between
+/// yields to the runtime. A pass verifies each record's signature and signs each tombstone it gossips — about a
+/// millisecond a record in a debug build — and a minute's backlog is thousands of records: run without a yield, it
+/// holds its worker for seconds, and the tasks that worker would have run next wait with it — a cancel-forward among
+/// them (the CI soak's bound 1, 2.1–3.2 s). The re-assertion signs once per term it re-reads, up to `REASSERT_QUEUE`
+/// keys a wake, or every held call when its queue overflowed.
 const COLLECT_PER_YIELD: usize = 64;
 
 /// How many written keys the re-assertion queues before it falls back to re-reading every call it holds.
-const REASSERT_QUEUE: usize = 4_096;
+pub(crate) const REASSERT_QUEUE: usize = 4_096;
 
 /// **A `call:` mandate's window, as its issuer signs it** (`call/{gateway}/{term}/window`): what any node reads D-5's
 /// floor from, since a checkpoint carries no window.
@@ -778,15 +780,25 @@ pub(crate) fn start_reassertion(ctx: &Arc<TaskCtx>) {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 changed = wake.changed() => { if changed.is_err() { break; } }
             }
+            // Each re-assertion signs what it holds: both walks yield every `COLLECT_PER_YIELD` terms, as the
+            // collector does, so a burst of writes over this gateway's checkpoints does not hold its worker.
             if lagged.swap(false, Ordering::AcqRel) {
                 while keys.try_recv().is_ok() {}
-                for term in ctx2.call_issuer.issued_terms() {
+                for (n, term) in ctx2.call_issuer.issued_terms().into_iter().enumerate() {
+                    if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+                        tokio::task::yield_now().await;
+                    }
                     reassert(&ctx2, &term);
                 }
             }
+            let mut n = 0usize;
             while let Ok(key) = keys.try_recv() {
                 if let Some((_, term)) = call_key_names(&key) {
                     reassert(&ctx2, &term);
+                }
+                n += 1;
+                if n.is_multiple_of(COLLECT_PER_YIELD) {
+                    tokio::task::yield_now().await;
                 }
             }
         }
