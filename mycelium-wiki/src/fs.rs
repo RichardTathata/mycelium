@@ -52,6 +52,8 @@ pub struct FsStore {
     mutate:     Mutex<()>,
     /// Optional authority at execution (closure plan C6), asked before each mutation.
     authority:  Option<std::sync::Arc<dyn crate::store::WriteAuthority>>,
+    /// Writes refused because their path differs only in ASCII case from one in use (see `page_dir_for_write`).
+    case_refusals: AtomicU64,
 }
 
 /// Parse a versioned object filename `{base}.v{N}.json` → `(base, N)`. `None` if it doesn't match
@@ -79,7 +81,10 @@ impl FsStore {
     pub fn open(root: impl AsRef<Path>, group: &str) -> Result<Self, WikiError> {
         let group_root = root.as_ref().join(group);
         fs::create_dir_all(group_root.join("pages"))?;
-        Ok(Self { group_root, tmp_seq: AtomicU64::new(0), mutate: Mutex::new(()), authority: None })
+        Ok(Self {
+            group_root, tmp_seq: AtomicU64::new(0), mutate: Mutex::new(()), authority: None,
+            case_refusals: AtomicU64::new(0),
+        })
     }
 
     /// **Authority at execution** (Boundary H closure plan C6): ask `authority` before every
@@ -91,6 +96,11 @@ impl FsStore {
         self.authority = Some(authority);
         self
     }
+
+    /// Writes refused because their page path differs only in ASCII case from a page or directory already in the
+    /// store (`Notes` beside `notes`): on a case-insensitive filesystem the two are one directory, and the second write
+    /// replaced the first.
+    pub fn case_refusals(&self) -> u64 { self.case_refusals.load(Ordering::Relaxed) }
 
     fn authorize(&self) -> Result<(), WikiError> {
         match &self.authority {
@@ -124,7 +134,28 @@ impl FsStore {
         if page.split('/').any(|c| c.eq_ignore_ascii_case(SEC) || parse_versioned(&c.to_ascii_lowercase()).is_some()) {
             return Err(WikiError::BadPath(page.to_string()));
         }
-        self.page_dir(page)
+        let dir = self.page_dir(page)?;
+        // A component that differs only in ASCII case from an entry already beside it is refused, on every filesystem:
+        // on a case-insensitive one (macOS's default) it is that entry, and `Notes` then `notes` replaced the first page
+        // (found by the ER41 review). Unicode case and normalisation are not checked.
+        let mut parent = self.pages_root();
+        for comp in page.split('/') {
+            let rd = match fs::read_dir(&parent) {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == ErrorKind::NotFound => break, // nothing deeper exists yet
+                Err(e) => return Err(e.into()),
+            };
+            for entry in rd {
+                let name = entry?.file_name();
+                let name = name.to_string_lossy();
+                if name != comp && name.eq_ignore_ascii_case(comp) {
+                    self.case_refusals.fetch_add(1, Ordering::Relaxed);
+                    return Err(WikiError::BadPath(format!("{page} (differs only in case from {name:?})")));
+                }
+            }
+            parent.push(comp);
+        }
+        Ok(dir)
     }
 
     /// A section id the store can hold (ER41): `manifest` is refused — in a section directory a `manifest` object is

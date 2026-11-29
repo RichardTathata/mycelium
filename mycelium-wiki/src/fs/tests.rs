@@ -676,3 +676,24 @@ fn the_reserved_names_are_refused_in_any_case() {
     assert!(matches!(s.write_section("x", &sec("Manifest", "M", "m", &[]), None), Err(WikiError::BadPath(_))));
     assert_eq!(s.list_pages().unwrap(), vec!["x"]);
 }
+
+/// Found by the ER41 review (pre-existing): on a case-insensitive filesystem — macOS's default — pages `Notes` and
+/// `notes` share one directory, and writing the second replaced the first. A write whose path differs only in ASCII
+/// case from a page or directory already there is refused, on every filesystem, so a corpus behaves the same on each.
+#[test]
+fn a_page_path_that_differs_only_in_case_from_one_in_use_is_refused() {
+    let (_d, s) = store();
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("regulators/fca", &[sec("s-r", "R", "r", &[])], &BTreeMap::new()).unwrap();
+    for page in ["notes", "NOTES/x", "Regulators/sec-2"] {
+        assert!(matches!(s.write_page(page, &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+    }
+    assert!(matches!(s.write_section("notes", &sec("s-2", "Two", "lower", &[]), None), Err(WikiError::BadPath(_))));
+    assert_eq!(s.case_refusals(), 4);
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper", "the first page is untouched");
+    // The same spelling is an ordinary rewrite; a new sibling of another name is an ordinary write.
+    s.write_page("Notes", &[sec("s-1", "One", "upper, revised", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("regulators/pra", &[sec("s-p", "P", "p", &[])], &BTreeMap::new()).unwrap();
+    assert_eq!(s.list_pages().unwrap(), vec!["Notes", "regulators/fca", "regulators/pra"]);
+}

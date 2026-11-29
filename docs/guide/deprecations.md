@@ -119,7 +119,7 @@ the notice.
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
-| TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
+| TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | TBD-ER42 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§TBD-ER42](#tbd-er42-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7021,6 +7021,15 @@ made the write link a file outside the page (another version of the page's own m
 group's pages) before the head check rolled it back and answered `Conflict`. An id with `/` never stored (its
 directory did not exist), so no stored page is affected.
 
+**Pages that differ only in case** (found by the ER41 review; not new in this release). On a case-insensitive
+filesystem — macOS's default, and Windows' — `FsStore` pages `Notes` and `notes` are one directory, and writing the
+second replaced the first. A write whose page path has a component differing only in ASCII case from an entry already
+beside it (`notes` beside `Notes`, `Regulators/x` beside `regulators/`) is now refused with `WikiError::BadPath`, on
+every filesystem so that a corpus behaves the same on each, and counted on `FsStore::case_refusals`. The limit: only
+ASCII case is compared — Unicode case folding and normalisation (APFS treats composed and decomposed forms as one name)
+are not checked. Two such pages written before this release on a case-sensitive filesystem stay readable by name.
+`GitStore` keeps them apart: its truth is the tree, which is case-sensitive (only its best-effort worktree copy can fold).
+
 `GitStore` has no `sec` directory (one file per page), but its page files and directories met the same way: page `x`
 is the file `x.md`, and writing page `x.md/y` committed a directory in place of that file — page `x` was gone from
 HEAD — and then answered `Err`. A `GitStore` write now refuses a directory component ending in `.md` (a final one
@@ -7033,7 +7042,8 @@ may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_pag
   `a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read`,
   `erasing_a_page_leaves_the_pages_under_its_sec_directory`,
   `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`,
-  `the_reserved_names_are_refused_in_any_case`; and
+  `the_reserved_names_are_refused_in_any_case`, `a_page_path_that_differs_only_in_case_from_one_in_use_is_refused`
+  (and the control `a_git_store_keeps_pages_that_differ_only_in_case_apart`); and
   `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`);
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
   `GitStore::rel_path_for_write`); `a_section_id_that_is_not_one_path_component_is_refused`,

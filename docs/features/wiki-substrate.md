@@ -82,7 +82,9 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
   `manifest`, in any case, are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
   older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
-  another page no longer deletes it. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
+  another page no longer deletes it. A page path that differs only in ASCII case from one in use (`notes` beside
+  `Notes`, one directory on macOS's default filesystem, so the second write replaced the first) is refused too, and
+  counted (`FsStore::case_refusals`); Unicode case and normalisation are not checked. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
   had replaced page `x`'s file).
 - **A `GitStore` publish states only its own changes** (engineering review ER39): when another writer pushed first,
   the store carries what it changed in its scope since the common ancestor, removals included, so a page it erased or

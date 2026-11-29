@@ -1247,3 +1247,15 @@ fn a_stale_same_scope_writer_does_not_remove_its_successors_pages() {
     assert_eq!(r2.list_pages().unwrap(), vec!["base", "stale-page", "successor-2", "successor-page"],
         "after the successor's next publish");
 }
+
+/// A control for the FsStore case refusal: a Git store's truth is the tree, which is case-sensitive, so pages `Notes`
+/// and `notes` stay apart at HEAD (only the best-effort worktree copy can fold on a case-insensitive filesystem).
+#[test]
+fn a_git_store_keeps_pages_that_differ_only_in_case_apart() {
+    let (_d, s) = store();
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("notes", &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()).unwrap();
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper");
+    assert_eq!(s.read("notes").unwrap().unwrap().sections[0].body, "lower");
+    assert_eq!(s.list_pages().unwrap(), vec!["Notes", "notes"]);
+}
