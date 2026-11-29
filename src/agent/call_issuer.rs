@@ -88,8 +88,16 @@ pub const MAX_ISSUED_CALLS: usize = super::gateway_authority::MAX_CALL_WINDOWS;
 /// How often the collector runs.
 const COLLECT_INTERVAL_MS: u64 = 60_000;
 
+/// How many records' terms (and grants) a collection reads, and how many terms the re-assertion re-signs, between
+/// yields to the runtime. A pass verifies each record's signature and signs each tombstone it gossips — about a
+/// millisecond a record in a debug build — and a minute's backlog is thousands of records: run without a yield, it
+/// holds its worker for seconds, and the tasks that worker would have run next wait with it — a cancel-forward among
+/// them (the CI soak's bound 1, 2.1–3.2 s). The re-assertion signs once per term it re-reads, up to `REASSERT_QUEUE`
+/// keys a wake, or every held call when its queue overflowed.
+const COLLECT_PER_YIELD: usize = 64;
+
 /// How many written keys the re-assertion queues before it falls back to re-reading every call it holds.
-const REASSERT_QUEUE: usize = 4_096;
+pub(crate) const REASSERT_QUEUE: usize = 4_096;
 
 /// **A `call:` mandate's window, as its issuer signs it** (`call/{gateway}/{term}/window`): what any node reads D-5's
 /// floor from, since a checkpoint carries no window.
@@ -543,7 +551,8 @@ fn skew_ms(ctx: &TaskCtx) -> u64 {
 }
 
 /// The records of a KV key family, grouped: each group's keys and their values.
-type Grouped<K> = std::collections::BTreeMap<K, Vec<(Arc<str>, Bytes)>>;
+/// Records grouped by `K`: each key with the bytes and the stamp the pass read it at.
+type Grouped<K> = std::collections::BTreeMap<K, Vec<(Arc<str>, Bytes, u64)>>;
 
 /// What one collection removed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -567,7 +576,13 @@ pub(crate) struct Collected {
 /// names this node and does not verify under its key is left alone and counted (`call_records_unverifiable`). A
 /// request record is unsigned, so it is never collected: after its grant's records go, the holder's status route
 /// still answers it `expired` from it.
-pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
+///
+/// **It yields to the runtime every [`COLLECT_PER_YIELD`] terms (and grants)**, so a pass over a minute's backlog does
+/// not hold its worker, and the tasks waiting on it — a cancel-forward among them — run while it goes on. It decides
+/// from the records as it read them when it began, and **each delete is held to the stamp it read**
+/// ([`kv_delete_held`](mycelium_core::ops::kv_delete_held)): a value written at the key since — another member's,
+/// while the pass yielded or on another worker — is newer, is left alone, and is not counted.
+pub(crate) async fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
     let members = record_keys(ctx);
     let me = node_principal(&ctx.node_id);
     let skew2 = 2 * skew_ms(ctx);
@@ -577,23 +592,34 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
     let unverifiable = || {
         ctx.call_issuer.call_records_unverifiable.fetch_add(1, Ordering::Relaxed);
     };
-    let delete = |key: &Arc<str>| mycelium_core::ops::kv_delete(ctx, Arc::clone(key));
+    // Held to the stamp the pass read (#859's review): a value written at the key since — another member's, while the
+    // pass yielded or on another worker — is newer and wins, and is neither deleted nor counted.
+    let delete = |key: &Arc<str>, stamp: u64| mycelium_core::ops::kv_delete_held(ctx, Arc::clone(key), stamp);
+    // Each record's bytes and stamp, read together from one entry.
+    let read = |prefix: &str| -> Vec<(Arc<str>, Bytes, u64)> {
+        let keys = crate::store::scan_kv_prefix(&ctx.kv_state, prefix);
+        let store = ctx.kv_state.store.pin();
+        keys.into_iter().filter_map(|(k, _)| store.get(k.as_ref()).and_then(|e| e.data.clone().map(|d| (k, d, e.timestamp)))).collect()
+    };
 
     // `call/{self}/…`: this gateway's own pairs only.
     let own = format!("{CALL_KEY_PREFIX}{}/", grant_holder_segment(&me));
     let mut calls: Grouped<String> = Default::default();
-    for (key, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, &own) {
+    for (key, bytes, stamp) in read(&own) {
         if let Some((_, term)) = call_key_names(&key) {
-            calls.entry(term).or_default().push((key, bytes));
+            calls.entry(term).or_default().push((key, bytes, stamp));
         }
     }
-    for (term, records) in calls {
-        let leaf = |name: &str| records.iter().find(|(k, _)| k.ends_with(&format!("/{name}")));
+    for (n, (term, records)) in calls.into_iter().enumerate() {
+        if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+            tokio::task::yield_now().await;
+        }
+        let leaf = |name: &str| records.iter().find(|(k, _, _)| k.ends_with(&format!("/{name}")));
         let floor_of = |until_ms: u64| until_ms.saturating_add(skew2).saturating_add(drain_ms);
-        let floor = match leaf("window").and_then(|(k, b)| verified_window(k, b, &members)) {
+        let floor = match leaf("window").and_then(|(k, b, _)| verified_window(k, b, &members)) {
             Some(w) => Some(floor_of(w.valid_until_ms)),
             None => leaf("checkpoint")
-                .and_then(|(k, b)| verified_checkpoint(k, b, &members))
+                .and_then(|(k, b, _)| verified_checkpoint(k, b, &members))
                 .map(|c| floor_of(c.issued_at_ms.saturating_add(GRANT_TTL_CAP_SECS * 1_000))),
         };
         let Some(floor) = floor else {
@@ -606,13 +632,14 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         // Forgotten before the delete, so the re-assertion does not write back what is being collected.
         ctx.call_issuer.issued.pin().remove(&term);
         // Only the two records this gateway writes, and each only if it is this gateway's: a value another member
-        // wrote at one of the keys is left alone.
-        for (key, bytes) in &records {
+        // wrote at one of the keys is left alone — read so by the pass, or written there since.
+        for (key, bytes, stamp) in &records {
             let ours = (key.ends_with("/window") && verified_window(key, bytes, &members).is_some())
                 || (key.ends_with("/checkpoint") && verified_checkpoint(key, bytes, &members).is_some());
             if ours {
-                delete(key);
-                out.call_records += 1;
+                if delete(key, *stamp) {
+                    out.call_records += 1;
+                }
             } else {
                 unverifiable();
             }
@@ -635,27 +662,32 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         return out;
     }
     let mut grants: Grouped<String> = Default::default();
-    for (key, bytes) in crate::store::scan_kv_prefix(&ctx.kv_state, "grant/") {
+    for (key, bytes, stamp) in read("grant/") {
         let mut parts = key.splitn(4, '/');
         let (Some(_), Some(segment), Some(request)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        grants.entry(format!("grant/{segment}/{request}")).or_default().push((key, bytes));
+        grants.entry(format!("grant/{segment}/{request}")).or_default().push((key, bytes, stamp));
     }
-    for (base, records) in grants {
+    for (n, (base, records)) in grants.into_iter().enumerate() {
+        if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+            tokio::task::yield_now().await;
+        }
         // As the issuer: `issued` and `checkpoint`, each signed under this node's key.
         let issued_key = format!("{base}/issued");
-        if let Some((key, bytes)) = records.iter().find(|(k, _)| k.as_ref() == issued_key)
+        if let Some((key, bytes, stamp)) = records.iter().find(|(k, _, _)| k.as_ref() == issued_key)
             && let Some((issuer, (from, until))) = verified_grant(&base, bytes, &members)
             && issuer == me
         {
             let floor = until.saturating_add(skew2).max(from.saturating_add(retention_ms));
             if now_ms > floor {
-                delete(key);
-                out.grant_records += 1;
+                if delete(key, *stamp) {
+                    out.grant_records += 1;
+                }
                 let cp_key = format!("{base}/checkpoint");
-                if let Some((k, b)) = records.iter().find(|(k, _)| k.as_ref() == cp_key) {
+                if let Some((k, b, st)) = records.iter().find(|(k, _, _)| k.as_ref() == cp_key) {
                     if own_grant_checkpoint(&base, b, &me, &members) {
-                        delete(k);
-                        out.grant_records += 1;
+                        if delete(k, *st) {
+                            out.grant_records += 1;
+                        }
                     } else {
                         unverifiable();
                     }
@@ -665,7 +697,7 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
         // As a door: the use markers and releases this node signed — kept at least until the grant's own window
         // ends, whatever the retention (#794's round-2 review, C2): `GrantVerifier` caps no `grant:` window, so a
         // grant can outlive the retention, and a marker gone inside the window would let the grant be used again.
-        for (key, bytes) in records.iter().filter(|(k, _)| k.contains("/used/")) {
+        for (key, bytes, stamp) in records.iter().filter(|(k, _, _)| k.contains("/used/")) {
             let Some((at_ms, until_ms)) = super::grant_use::own_record_at(ctx, key, bytes) else { continue };
             // The window from the door's own signed body (#794's round-3 review, D3): no ledger or journal needed.
             // A body without it comes only from a build before the field, never released: kept, and counted.
@@ -673,8 +705,7 @@ pub(crate) fn collect(ctx: &TaskCtx, now_ms: u64) -> Collected {
                 ctx.call_issuer.markers_without_window.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            if now_ms > at_ms.saturating_add(retention_ms).max(until_ms).saturating_add(skew2) {
-                delete(key);
+            if now_ms > at_ms.saturating_add(retention_ms).max(until_ms).saturating_add(skew2) && delete(key, *stamp) {
                 out.grant_records += 1;
             }
         }
@@ -728,7 +759,7 @@ pub(crate) fn start_collector(ctx: &Arc<TaskCtx>) -> bool {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 _ = mycelium_core::sim_seam::sleep_ms("authority/collect", COLLECT_INTERVAL_MS) => {}
             }
-            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms());
+            let _ = collect(&ctx2, ctx2.hlc.decision_now_ms()).await;
         }
     });
     true
@@ -761,15 +792,25 @@ pub(crate) fn start_reassertion(ctx: &Arc<TaskCtx>) {
                 _ = super::capability_ops::await_shutdown(&mut shutdown) => break,
                 changed = wake.changed() => { if changed.is_err() { break; } }
             }
+            // Each re-assertion signs what it holds: both walks yield every `COLLECT_PER_YIELD` terms, as the
+            // collector does, so a burst of writes over this gateway's checkpoints does not hold its worker.
             if lagged.swap(false, Ordering::AcqRel) {
                 while keys.try_recv().is_ok() {}
-                for term in ctx2.call_issuer.issued_terms() {
+                for (n, term) in ctx2.call_issuer.issued_terms().into_iter().enumerate() {
+                    if n > 0 && n.is_multiple_of(COLLECT_PER_YIELD) {
+                        tokio::task::yield_now().await;
+                    }
                     reassert(&ctx2, &term);
                 }
             }
+            let mut n = 0usize;
             while let Ok(key) = keys.try_recv() {
                 if let Some((_, term)) = call_key_names(&key) {
                     reassert(&ctx2, &term);
+                }
+                n += 1;
+                if n.is_multiple_of(COLLECT_PER_YIELD) {
+                    tokio::task::yield_now().await;
                 }
             }
         }

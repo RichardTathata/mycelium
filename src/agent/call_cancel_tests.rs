@@ -347,7 +347,7 @@ async fn collect_keeps_the_live_issued_calls_and_drops_the_dead_past_a_resize() 
         let until = if i % 2 == 0 { now + 3_600_000 } else { 1 };
         call_issuer::test_hold_issued(n.ctx(), &format!("t{i}"), until);
     }
-    let _ = call_issuer::collect(n.ctx(), now);
+    let _ = call_issuer::collect(n.ctx(), now).await;
     let held: std::collections::BTreeSet<String> = n.ctx().call_issuer.issued_terms().into_iter().collect();
     assert_eq!(held, live, "only the live terms are held after collect");
     n.a.shutdown().await;

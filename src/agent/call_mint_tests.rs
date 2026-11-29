@@ -520,15 +520,15 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     // Forged, ending now: read as absent — kept to the fallback floor, not the forged one.
     super::state_machine::write_owned_kv(n.ctx(), &win, forged_window(&other, &term, n.now()));
     assert!(call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &members).is_none());
-    assert_eq!(call_issuer::collect(n.ctx(), floor + 1).call_records, 0, "a forged window does not hasten collection");
+    assert_eq!(call_issuer::collect(n.ctx(), floor + 1).await.call_records, 0, "a forged window does not hasten collection");
     // Naming another term, signed by the gateway: absent too.
     let tls = n.ctx().tls.get().unwrap().signing_key();
     super::state_machine::write_owned_kv(n.ctx(), &win, forged_window(&tls, "c1", n.now()));
     assert!(call_issuer::verified_window(&win, &n.kv(&win).unwrap(), &members).is_none(), "a window for another term at this key");
-    assert_eq!(call_issuer::collect(n.ctx(), floor + 1).call_records, 0);
-    assert_eq!(call_issuer::collect(n.ctx(), fallback).call_records, 0, "kept up to the fallback floor");
+    assert_eq!(call_issuer::collect(n.ctx(), floor + 1).await.call_records, 0);
+    assert_eq!(call_issuer::collect(n.ctx(), fallback).await.call_records, 0, "kept up to the fallback floor");
     let before = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
-    assert_eq!(call_issuer::collect(n.ctx(), fallback + 1).call_records, 1, "past it, the gateway's own checkpoint goes");
+    assert_eq!(call_issuer::collect(n.ctx(), fallback + 1).await.call_records, 1, "past it, the gateway's own checkpoint goes");
     assert!(n.kv(&cp).is_none(), "its own record collected");
     assert!(n.kv(&win).is_some(), "the value it did not sign at its window key is neither trusted nor deleted");
     assert!(n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) > before, "and counted");
@@ -538,7 +538,7 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     super::state_machine::write_owned_kv(n.ctx(), &call_checkpoint_key(&n.gateway(), junk), forged_checkpoint(&other, &n.gateway(), junk, 1, 0));
     super::state_machine::write_owned_kv(n.ctx(), &call_window_key(&n.gateway(), junk), forged_window(&other, junk, 0));
     let before = n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed);
-    assert_eq!(call_issuer::collect(n.ctx(), u64::MAX / 2).call_records, 0);
+    assert_eq!(call_issuer::collect(n.ctx(), u64::MAX / 2).await.call_records, 0);
     assert!(n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) > before, "counted");
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
@@ -560,11 +560,11 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
     let win = call_window_key(&g.gateway(), &issuer_term);
     let until_ms = call_issuer::verified_window(&win, &g.kv(&win).unwrap(), &members).unwrap().valid_until_ms;
     let floor = until_ms + 2 * SKEW_MS + g.ctx().config.max_drain_secs * 1_000;
-    assert_eq!(call_issuer::collect(g.ctx(), floor).call_records, 0, "kept at the floor");
+    assert_eq!(call_issuer::collect(g.ctx(), floor).await.call_records, 0, "kept at the floor");
     assert_eq!(g.call_keys().len(), 4);
     // Past it, both calls' records go at the issuer (the second's floor is within a millisecond or two of the first's).
     let past = floor + 1_000;
-    assert_eq!(call_issuer::collect(g.ctx(), past).call_records, 4, "collected past the floor");
+    assert_eq!(call_issuer::collect(g.ctx(), past).await.call_records, 4, "collected past the floor");
     assert!(g.call_keys().is_empty() && g.ctx().call_issuer.issued_terms().is_empty());
     let _ = orphan_term;
 
@@ -575,8 +575,8 @@ async fn a_calls_records_are_collected_past_their_floor_by_their_issuer_and_by_n
     let until_ms = call_issuer::verified_window(&win, &p.kv(&win).unwrap(), &call_issuer::record_keys(p.ctx())).unwrap().valid_until_ms;
     let floor = until_ms + 2 * SKEW_MS + p.ctx().config.max_drain_secs * 1_000;
     g.a.shutdown().await;
-    assert_eq!(call_issuer::collect(p.ctx(), floor + 1).call_records, 0, "not the provider's to delete");
-    assert_eq!(call_issuer::collect(p.ctx(), u64::MAX / 2).call_records, 0, "not even far past the floor");
+    assert_eq!(call_issuer::collect(p.ctx(), floor + 1).await.call_records, 0, "not the provider's to delete");
+    assert_eq!(call_issuer::collect(p.ctx(), u64::MAX / 2).await.call_records, 0, "not even far past the floor");
     assert!(p.kv(&cp).is_some() && p.kv(&win).is_some(), "the gateway's records stand at the provider");
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -653,10 +653,10 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     let retention = ctx.config.grant_retention_secs * 1_000;
     let floor = now + retention;
     assert!(floor > now + 300_000 + 2 * SKEW_MS, "the retention, not the window, is the later bound at the default");
-    assert_eq!(call_issuer::collect(ctx, floor).grant_records, 0, "kept for its retention");
+    assert_eq!(call_issuer::collect(ctx, floor).await.grant_records, 0, "kept for its retention");
     let marker_floor = own.at_ms + retention + 2 * SKEW_MS;
     let past = floor.max(marker_floor) + 1;
-    assert_eq!(call_issuer::collect(ctx, past).grant_records, 3, "its issued, its checkpoint and its own marker");
+    assert_eq!(call_issuer::collect(ctx, past).await.grant_records, 3, "its issued, its checkpoint and its own marker");
     assert!(!held(&format!("{genuine}/issued")) && !held(&format!("{genuine}/checkpoint")) && !held(&marker(&genuine, "provider")));
     for k in [genuine.clone(), format!("{genuine}/consumed"), format!("{genuine}/revoked"), marker(&genuine, "gateway"), marker(&genuine, "relay")] {
         assert!(held(&k), "{k}: another agent's, unsigned, or forged — left alone");
@@ -664,7 +664,7 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
     for k in [forged.clone(), format!("{forged}/issued"), format!("{forged}/checkpoint")] {
         assert!(held(&k), "{k}: a grant this node did not issue");
     }
-    assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).grant_records, 0, "and never collected here");
+    assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "and never collected here");
     // The holder's status route answers the request it kept: expired, not unknown.
     let resp = reqwest::Client::new().get(format!("http://127.0.0.1:{}/gateway/grants/request/r1", n.http_port)).bearer_auth("alice-secret").send().await.unwrap();
     let status = resp.status().as_u16();
@@ -820,7 +820,7 @@ async fn the_collector_runs_only_where_it_is_turned_on() {
     let key = mint.ctx().tls.get().unwrap().signing_key();
     let g = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&key, &m.canonical_bytes()).to_vec(), mandate: m };
     super::state_machine::write_owned_kv(mint.ctx(), &issued, serde_json::to_vec(&g).unwrap());
-    let out = call_issuer::collect(mint.ctx(), u64::MAX / 2);
+    let out = call_issuer::collect(mint.ctx(), u64::MAX / 2).await;
     assert_eq!((out.call_records, out.grant_records), (2, 0), "its own call/ pair, and no grant/ record");
     assert!(mint.kv(&call_checkpoint_key(&mint.gateway(), &term)).is_none() && mint.kv(&issued).is_some());
     mint.a.shutdown().await;
@@ -846,9 +846,9 @@ async fn a_doors_marker_is_kept_to_its_grants_window_whatever_the_retention() {
     ctx.grant_uses.record_use(&marker, "u2", rec.at_ms, until).await.unwrap();
     super::state_machine::write_owned_kv(ctx, &marker, rec.to_bytes());
     let after_retention = rec.at_ms + 3_600_000 + 2 * SKEW_MS + 1;
-    assert_eq!(call_issuer::collect(ctx, after_retention).grant_records, 0, "kept past the retention, inside the window");
-    assert_eq!(call_issuer::collect(ctx, until + 2 * SKEW_MS).grant_records, 0, "kept to the window's end + 2·skew");
-    assert_eq!(call_issuer::collect(ctx, until + 2 * SKEW_MS + 1).grant_records, 1, "and collected past it");
+    assert_eq!(call_issuer::collect(ctx, after_retention).await.grant_records, 0, "kept past the retention, inside the window");
+    assert_eq!(call_issuer::collect(ctx, until + 2 * SKEW_MS).await.grant_records, 0, "kept to the window's end + 2·skew");
+    assert_eq!(call_issuer::collect(ctx, until + 2 * SKEW_MS + 1).await.grant_records, 1, "and collected past it");
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
 }
@@ -878,7 +878,7 @@ async fn a_genuine_grant_another_member_issued_is_not_collected_here() {
     super::state_machine::write_owned_kv(g.ctx(), &format!("{base}/checkpoint"), cp);
     let members = call_issuer::record_keys(g.ctx());
     assert!(members.get(p.a.node_id()).is_some_and(|k| k.retained.contains(&theirs.verifying_key().to_bytes())), "g verifies p's signature");
-    assert_eq!(call_issuer::collect(g.ctx(), u64::MAX / 2).grant_records, 0, "p's grant is p's to collect");
+    assert_eq!(call_issuer::collect(g.ctx(), u64::MAX / 2).await.grant_records, 0, "p's grant is p's to collect");
     assert!(g.kv(&format!("{base}/issued")).is_some() && g.kv(&format!("{base}/checkpoint")).is_some());
     g.a.shutdown().await;
     p.a.shutdown().await;
@@ -938,7 +938,7 @@ async fn rev794c_a_journal_less_doors_marker_is_collected_after_a_later_use_prun
     }
     assert!(ctx.grant_uses.own(&marker).is_none(), "the later use pruned the first from memory");
     let past = rec.at_ms + ctx.config.grant_retention_secs * 1_000 + 2 * SKEW_MS + 1;
-    let collected = call_issuer::collect(ctx, past).grant_records;
+    let collected = call_issuer::collect(ctx, past).await.grant_records;
     let held = n.kv(&marker).is_some();
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
@@ -955,7 +955,7 @@ async fn a_marker_without_its_grants_window_is_kept_and_counted() {
     let marker = format!("grant/{}/rC/used/provider", grant_holder_segment("token:gw/alice"));
     let rec = super::grant_use::UseRecord::signed(ctx, super::grant_use::UseKind::Use, &marker, "uC", 0).unwrap();
     super::state_machine::write_owned_kv(ctx, &marker, rec.to_bytes());
-    assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).grant_records, 0, "kept");
+    assert_eq!(call_issuer::collect(ctx, u64::MAX / 2).await.grant_records, 0, "kept");
     assert!(n.kv(&marker).is_some());
     assert_eq!(ctx.call_issuer.markers_without_window.load(Ordering::Relaxed), 1, "counted");
     n.a.shutdown().await;

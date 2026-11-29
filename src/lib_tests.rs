@@ -19257,6 +19257,15 @@ async fn recording_mesh(records: impl Fn(usize) -> bool) -> (Vec<GossipAgent>, V
     }).await
 }
 
+/// For a failed step of [`carry_over_an_outvoted_acceptance`]: what each node's transport dropped — frames to a peer
+/// in reconnect backoff (or oversized), and signals a handler's full queue could not take. A consensus message among
+/// them is never re-sent inside its ballot, and these tests allow one ballot.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+fn mesh_losses(agents: &[GossipAgent]) -> String {
+    let of: Vec<(u64, u64)> = agents.iter().map(|n| (n.system_stats().dropped_frames, n.task_ctx.signal_handlers.handler_drops())).collect();
+    format!("dropped (frames, signals) by N0..N3: {of:?}")
+}
+
 /// What [`carry_over_an_outvoted_acceptance`] ends with.
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 struct OutvotedCarry {
@@ -19336,10 +19345,12 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
         let c1 = n1.consensus();
         let r1 = c1.group_propose("old", &slot, v1.clone(), unbounded);
         tokio::pin!(r1);
+        let began = time::Instant::now();
         let reached = async { while !(accepted(n1).is_some() && was_dropped()) { time::sleep(Duration::from_millis(5)).await; } };
         tokio::select! {
-            r1 = &mut r1 => panic!("v1 at ballot 1 reaches no quorum, and N1 accepts it before its proposal ends: {r1:?}; \
-                N1 holds {:?}; N2 dropped the proposal: {}", accepted(n1), was_dropped()),
+            r1 = &mut r1 => panic!("v1 at ballot 1 reaches no quorum, and N1 accepts it before its proposal ends: {r1:?} after {:?}; \
+                N1 holds {:?}, N2 holds {:?}; N2 dropped the proposal: {}; {}", began.elapsed(), accepted(n1), held_for_contended_slot(n2),
+                was_dropped(), mesh_losses(&agents)),
             reached = tokio::time::timeout(Duration::from_secs(70), reached) => if reached.is_err() {
                 panic!("in 70 s, N1 did not accept its v1 at ballot 1 and N2 drop the proposal: N1 holds {:?}; N2 dropped the proposal: {}", accepted(n1), was_dropped());
             },
@@ -19359,8 +19370,16 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
     // ballot. N0 and N2 both answer, so each phase returns once they have; the 30 s bounds each phase only if N2 does
     // not answer. One ballot: a retry could only fail the assertion.
     let decides = ConsensusConfig { max_ballots: 1, ..commit_cfg() };
+    let began = time::Instant::now();
     let r0 = n0.consensus().group_propose("old", &slot, v0.clone(), decides).await;
-    assert!(matches!(r0, ConsensusResult::Committed { ballot: 2, .. }), "v0 is decided in old at ballot 2 by {{N0, N2}}: {r0:?}");
+    // On a failure, what each side held: a `Timeout` with no votes ended in phase 1 (short of a promise quorum, or
+    // refused) or with the slot withheld, and these tell the cases apart (CI, 2026-11-29: once, unexplained).
+    let withheld = |n: &GossipAgent| n.task_ctx.acceptor_withheld.pin().iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(matches!(r0, ConsensusResult::Committed { ballot: 2, .. }),
+        "v0 is decided in old at ballot 2 by {{N0, N2}}: {r0:?} after {:?}; N0 holds {:?}, N2 holds {:?}; withheld at N0 {:?}, \
+         at N2 {:?}; the ballot key at N0 {:?}, at N2 {:?}; {}",
+        began.elapsed(), held_for_contended_slot(n0), held_for_contended_slot(n2), withheld(n0), withheld(n2),
+        n0.kv().get(&ballot_key), n2.kv().get(&ballot_key), mesh_losses(&agents));
     poll_until(|| n2.consensus().consensus_get(&slot) == Some(v0.clone()), 10_000).await;
     if carrier_holds_record { poll_until(|| n3.consensus().consensus_get(&slot) == Some(v0.clone()), 10_000).await; }
     assert_eq!(accepted(n1), Some((1, Some(v1.clone()))), "N1 still holds only its outvoted acceptance");
