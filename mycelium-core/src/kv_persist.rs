@@ -261,7 +261,8 @@ impl HeldKey {
     /// Re-assert `value` through the soft-state gate: record it as this registration's newest and, if it holds the
     /// key, apply it and gossip it (try-send) — a refresher's tick outside [`run_kv_persist_task`], such as a group
     /// projection's (ER9-F2). Returns whether it wrote. Once shutdown has closed the gate, nothing is recorded or
-    /// written.
+    /// written. **Nothing is handed to the WAL**: for a re-asserted soft-state key, not for one written once through
+    /// [`register_written`](Self::register_written), whose writes the WAL must carry (ER11).
     pub fn reassert(&self, value: Bytes) -> bool {
         let ctx = &self.ctx;
         let mut wrote = false;
@@ -278,7 +279,9 @@ impl HeldKey {
     }
 
     /// Clear the key while keeping the registration: record no value and, if this registration holds the key,
-    /// tombstone it (applied, gossiped with a try-send). A tombstone, so not gated. Returns whether it wrote.
+    /// tombstone it (applied, gossiped with a try-send). A tombstone, so not gated. Returns whether it wrote. **Nothing
+    /// is handed to the WAL**, as for [`reassert`](Self::reassert): not for a key written through
+    /// [`register_written`](Self::register_written).
     pub fn clear(&self) -> bool {
         let ctx = &self.ctx;
         let Some(update) = ctx.soft_state_holders.update(&self.key, self.id, None, |_| {
