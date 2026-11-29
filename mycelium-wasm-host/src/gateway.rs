@@ -104,8 +104,10 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
     };
     match receipt.application {
         a if a.is_current() => {}
+        // Not lost and not failed (the receipts ADR): a newer value holds the key. A 503 would invite a retry, and a retry
+        // mints a fresh stamp that overwrites the newer value — so this is a conflict, by name (ER12, review round 1).
         LocalApplication::Superseded => {
-            return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "superseded: a newer value already holds this key, and last-writer-wins kept it")
+            return refuse(StatusCode::CONFLICT, "superseded", "a newer value already holds this key, and last-writer-wins kept it; read it before publishing again")
         }
         LocalApplication::Refused => {
             return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "refused: the node's store is at its live-entry cap (max_store_entries)")
@@ -175,5 +177,27 @@ mod tests {
             assert!(body["operation_id"].as_str().is_some_and(|s| !s.is_empty()), "{body}");
             assert_eq!(body["queued_for_gossip"], false, "{body}");
         }
+    }
+
+    /// ER12, review round 1: **a line a newer value already holds is `409 superseded`, not `503 not written`.** A 503
+    /// invites a retry, and a retry mints a fresh stamp that overwrites the newer value; the receipts ADR reads
+    /// `Superseded` as "not lost or failed". Seen failing first: `503 not written`.
+    #[tokio::test]
+    async fn a_line_a_newer_value_holds_is_answered_superseded() {
+        let key = SigningKey::from_bytes(&[62u8; 32]);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = mycelium::test_util::alloc_port();
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], librarian_publisher: None });
+        let entry = InstallableEntry::new(Capability::new("route", "held"), ArtifactId::of(b"held")).signed_by(&key);
+        // The plant: a value at the line's key stamped a minute ahead of this node's clock.
+        let kv = agent.kv();
+        let op = OperationId::generate(agent.node_id());
+        let mut ahead = kv.prepare_write(&op, entry.kv_key(), b"newer");
+        ahead.stamp += 60_000 << 16;
+        kv.commit_prepared(&ahead, b"newer".to_vec()).await.expect("the newer value is applied");
+        let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("superseded")), "{body}");
+        assert_eq!(kv.get(&entry.kv_key()).as_deref(), Some(&b"newer"[..]), "the newer value is kept");
     }
 }

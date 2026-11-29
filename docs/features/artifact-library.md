@@ -35,7 +35,8 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
   `http_port`. A written line is answered `200` with the write's receipt, as `POST /gateway/kv` answers: `operation_id`,
   `application` (`applied`, `already_current`), `local_durability` and `queued_for_gossip` — `false` there is *applied
   here, the gossip hand-off refused*, which anti-entropy carries. `503 not written` only when nothing was applied (an
-  oversized line, a store at its entry cap) or a newer value kept the key (ER12, R15-01).
+  oversized line, a store at its entry cap); `409 superseded` when a newer value already holds the key — not lost and
+  not failed, and a retry would overwrite that value with a fresh stamp, so read it first (ER12, R15-01).
   The scope is checked only in a build with `compliance`, which the published `mycelium-stem` carries
   (`stem,gateway,llm,object_store,compliance`, since the release after 2.39.0); a stem built without it admits any
   valid bearer (or anyone, on an open gateway with no token model) — either way the line's provenance is still checked
