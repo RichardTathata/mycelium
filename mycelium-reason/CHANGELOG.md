@@ -15,7 +15,8 @@ All notable changes to this crate. It versions **independently** of the Mycelium
   1). The router read such a reply as `Routed { output: "" }` and both façade routes answered a completion with empty
   content. The attempt now fails `no_output` (the next provider is tried), and when every attempt failed so the routes
   answer `502` with `no_output` (`/gateway/reason/route`'s `error`, the chat route's `error.code`) where they answered
-  `200`. `route::NO_OUTPUT` is new.
+  `200`. `route::NO_OUTPUT_FAILURE` is new; a provider's own error is never read as no output
+  (the attempt string is compared exactly, review round 2).
 - **A cancelled call is final at the router** (identity-and-lifecycle I4, #794). A provider's answer `data.reason`
   `cancelled`, or `call_mandate_not_established` with `data.cause` `revoked`, ends the route with the new
   `RouteError::Cancelled` (`409` at the façades) instead of trying the next provider under a new, uncancelled term.

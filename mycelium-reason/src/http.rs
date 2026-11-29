@@ -304,8 +304,8 @@ async fn gw_route(
 /// output — the reply the gateway's LLM doors answer `no_output` — `exhausted` otherwise.
 fn exhausted_code(e: &RouteError) -> &'static str {
     match e {
-        RouteError::Exhausted(fails) if !fails.is_empty() && fails.iter().all(|(_, why)| why.starts_with(crate::route::NO_OUTPUT)) => {
-            crate::route::NO_OUTPUT
+        RouteError::Exhausted(fails) if !fails.is_empty() && fails.iter().all(|(_, why)| why == crate::route::NO_OUTPUT_FAILURE) => {
+            "no_output"
         }
         _ => "exhausted",
     }
