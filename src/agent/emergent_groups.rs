@@ -307,6 +307,12 @@ fn reconcile_emergent_groups(
     }
     for group in &to_join {
         emit_membership(ctx, own, group, false);
+        // An evaporation rejoin of a group already projected (ER9-F3 review): the projection now rests on the join this
+        // pass wrote, so its departure is written over that one — the old stamp would match nothing, and the node
+        // would stay in a group it no longer matches.
+        if let Some(projection) = joined.get_mut(group.as_ref()) {
+            projection.member_ts = live_member_ts(ctx, own, group);
+        }
     }
 
     // Project newly-wanted groups; spawn one consolidated membership task per
@@ -594,5 +600,51 @@ mod tests {
         let mut names: Vec<String> = own_capabilities(&kv, &own, now).into_iter().map(|c| c.name.to_string()).collect();
         names.sort();
         assert_eq!(names, vec!["ahead".to_string(), "live".to_string()], "a stale own ad was projected");
+    }
+
+
+    /// **The evaporation rejoin of a group the watcher still projects** (ER9-F3 review, the reviewer's probe): a
+    /// governed group this node projects is drained (its `grp/` entry tombstoned) and stops being governed in the same
+    /// pass (an intent that expired: no write). The pass writes the evaporation rejoin (`to_join`), but the projection
+    /// is already in `joined` with an unchanged definition, so `member_ts` keeps the stamp of the membership the drain removed. When the node's capability
+    /// later stops matching, `leave_if_ours` compares the live stamp (the rejoin's) with that old one and writes no
+    /// departure: the node stays in the emergent group it no longer matches, and the watcher wrote that membership.
+    #[tokio::test]
+    async fn an_evaporation_rejoin_of_a_projected_group_refreshes_its_stamp() {
+        use crate::capability::{Capability, CapFilter, CapabilityGroupDef};
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::auto();
+        cfg.bind_port = port;
+        let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        a.start().await.unwrap();
+        let life = std::time::Duration::from_secs(30);
+        let _w = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+        let def = CapabilityGroupDef {
+            filter: CapFilter::new("svc", "worker"), topology_policy: None, provides: vec![], requires: vec![],
+        };
+        let _g = a.capabilities().define_capability_group("pool", def, life);
+        let ctx = Arc::clone(&a.task_ctx);
+        let own = a.node_id().clone();
+        let t = std::time::Instant::now();
+        while live_member_ts(&ctx, &own, "pool").is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "never joined");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (_sd_tx, sd_rx) = watch::channel(false);
+        let mut joined: AHashMap<Arc<str>, GroupProjection> = AHashMap::new();
+        let mut was_governed: AHashSet<Arc<str>> = AHashSet::new();
+        let mut left: AHashSet<Arc<str>> = AHashSet::new();
+        reconcile_emergent_groups(&ctx, &own, &sd_rx, &mut joined, &mut was_governed, &mut left);
+        assert!(joined.get("pool").and_then(|p| p.member_ts).is_some(), "projected over the live membership");
+        // The drain (a governor's leave for this node) and, by this pass, the group no longer governed.
+        emit_membership(&ctx, &own, &Arc::from("pool"), true);
+        was_governed.insert(Arc::from("pool"));
+        reconcile_emergent_groups(&ctx, &own, &sd_rx, &mut joined, &mut was_governed, &mut left);
+        let live = live_member_ts(&ctx, &own, "pool");
+        let held = joined.get("pool").and_then(|p| p.member_ts);
+        drop(joined);
+        a.shutdown().await;
+        assert!(live.is_some(), "the evaporation rejoin wrote the membership");
+        assert_eq!(held, live, "the projection must carry the stamp of the join this pass wrote");
     }
 }
