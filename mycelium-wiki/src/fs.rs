@@ -413,7 +413,11 @@ impl WikiStore for FsStore {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
         let dir = self.page_dir_for_write(page)?;
-        for id in order {
+        // Only ids new to the manifest: one an older store accepted is the page's own (review round 1 — refusing it
+        // left the curator's section write orphaned, and the page unreachable by any edit).
+        let current: BTreeSet<SectionId> = self.read_object::<Manifest>(&dir, MANIFEST).ok().flatten()
+            .map(|(_, m)| m.order.into_iter().collect()).unwrap_or_default();
+        for id in order.iter().filter(|id| !current.contains(*id)) {
             Self::check_section_id(id)?;
         }
         let manifest = Manifest { order: order.to_vec(), attributes: attributes.clone() };

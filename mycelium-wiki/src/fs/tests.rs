@@ -697,3 +697,20 @@ fn a_page_path_that_differs_only_in_case_from_one_in_use_is_refused() {
     s.write_page("regulators/pra", &[sec("s-p", "P", "p", &[])], &BTreeMap::new()).unwrap();
     assert_eq!(s.list_pages().unwrap(), vec!["Notes", "regulators/fca", "regulators/pra"]);
 }
+
+/// ER41 review round 1: `update_manifest` checked every id in the order, so on a page whose manifest an older store
+/// wrote with an id now refused, the curator's section write landed and its manifest update was refused — an orphan
+/// section, and a page no edit could reach. Ids already in the manifest are its own; only new ones are checked.
+#[test]
+fn a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated() {
+    let (d, s) = store();
+    s.write_page("p", &[sec("s-a", "H", "a", &[])], &BTreeMap::new()).unwrap();
+    let legacy = serde_json::json!({ "order": ["s-a", "Manifest"], "attributes": {} });
+    std::fs::write(d.path().join("ops/pages/p/manifest.v2.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    s.write_section("p", &sec("s-b", "H", "b", &[]), None).unwrap();
+    let order: Vec<SectionId> = ["s-a", "Manifest", "s-b"].into_iter().map(Arc::from).collect();
+    s.update_manifest("p", &order, &BTreeMap::new(), Some(2)).expect("the legacy id is the manifest's own");
+    // A new id that is not one path component is still refused.
+    let bad: Vec<SectionId> = ["s-a", "Manifest", "s-b", "../x"].into_iter().map(Arc::from).collect();
+    assert!(matches!(s.update_manifest("p", &bad, &BTreeMap::new(), Some(3)), Err(WikiError::BadPath(_))));
+}

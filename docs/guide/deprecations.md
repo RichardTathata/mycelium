@@ -7020,7 +7020,9 @@ A section id must also be one path component on `FsStore` — not empty, `.` or 
 `write_section`, `write_page` and in `update_manifest`'s order: the id is joined into a file name, and `../manifest`
 made the write link a file outside the page (another version of the page's own manifest, or a file in another
 group's pages) before the head check rolled it back and answered `Conflict`. An id with `/` never stored (its
-directory did not exist), so no stored page is affected.
+directory did not exist), so no stored page is affected. `update_manifest` checks only the ids new to the page's
+manifest: one an older store accepted is the page's own, and refusing it had left the curator's section write
+orphaned and the page beyond any edit. A section under such an id is still read, but cannot be rewritten.
 
 **Pages that differ only in case** (found by the ER41 review; not new in this release). On a case-insensitive
 filesystem — macOS's default, and Windows' — `FsStore` pages `Notes` and `notes` are one directory, and writing the
@@ -7051,7 +7053,8 @@ a write of page `x` where HEAD holds a directory `x.md/` of pages an older store
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
   `GitStore::rel_path_for_write`), `a_page_whose_file_would_replace_a_directory_of_pages_is_refused`
   (`GitStore::refuse_files_over_trees`); `a_section_id_that_is_not_one_path_component_is_refused`,
-  `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there` (`fs/tests.rs`).
+  `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there`,
+  `a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated` (`fs/tests.rs`).
 
 ## TBD-ER42. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
 
