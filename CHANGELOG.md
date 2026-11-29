@@ -121,7 +121,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The LLM bridge no longer invents an answer** (ER24's first PR, decision D7; R20 missing completion). A completion
   with no choice, or whose first choice has no `content` (a provider's refusal reads this way), was `Ok("")` from
-  `OpenAiBackend`; it is now `LlmError::Api`, as `skillrunner`'s `NoChoices` already was. A provider reply with no
+  `OpenAiBackend`; it is now `LlmError::Api`. `skillrunner` answers both cases as errors too (`NoChoices`, and since
+  review round 1 `NoContent`, where a null `content` was `Ok("")`), and `mycelium-reason`'s router fails an attempt
+  whose reply has no `output` (`no_output`), its routes answering `502 no_output` when every attempt did. A provider reply with no
   `output` was a `done` event with an empty output at `/gateway/llm/stream` and `200 {"output": null}` at
   `/gateway/llm/call`; both doors now answer `no_output` as an upstream failure. Relaying a refusal's text is D7's
   second PR ([deprecations §TBD-ER24](docs/guide/deprecations.md)).

@@ -185,7 +185,8 @@ impl LlmBackend for OpenAiBackend {
             .map_err(|e| LlmError::Parse(e.to_string()))?;
 
         // ER24 (R20, D7): the bridge reports only what the provider gave. No choice, or a first choice whose
-        // `content` is absent or null (a refusal reads this way), is an error — `skillrunner`'s `NoChoices` —
+        // `content` is absent or null (a refusal reads this way), is an error — as `skillrunner`'s `NoChoices` and
+        // `NoContent` —
         // never an empty answer. The provider's own empty string is its answer. Relaying a refusal as such is
         // D7's second PR.
         let Some(choice) = json["choices"].as_array().and_then(|c| c.first()) else {
@@ -618,7 +619,7 @@ mod tests {
     }
 
     /// ER24 (R20, decision D7's first PR): **a completion with no content is an error, not `Ok("")`**, as
-    /// `skillrunner`'s `NoChoices` already is. No choice at all, and a first choice whose `content` is null (a
+    /// `skillrunner`'s `NoChoices` and `NoContent` are. No choice at all, and a first choice whose `content` is null (a
     /// provider's refusal reads this way: `refusal` beside a null `content`) are both `Err`; the provider's own
     /// empty string is its answer and stays `Ok`. Seen failing first: both answered `Ok("")`.
     #[tokio::test]

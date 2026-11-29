@@ -56,13 +56,13 @@ The [example index](../../examples/README.md#the-capability-matrix) lists
 - **No invented answers** (ER24, decision D7's first PR). `OpenAiBackend` answers a completion with no choice, or a
   first choice with no `content` (a provider's refusal reads this way), as `LlmError::Api`, never `Ok("")`; a reply
   with no `output` is `502 no_output` at `/gateway/llm/call` and the `no_output` error event at `/gateway/llm/stream`.
-  The provider's own empty string is its answer. Two `[[serve]]` sections of one name keep the skill while either's
+  The provider's own empty string is its answer. `skillrunner` (`NoChoices`, `NoContent`) and `mycelium-reason`'s routes
+  (`502 no_output`) read a missing answer the same way. Two `[[serve]]` sections of one name keep the skill while either's
   install is live (ER10; pinned by `two_serve_sections_for_one_name_keep_the_skill_while_either_is_live`).
 - **Not built:** output quality — the substrate routes and records the call, not what the model says; a template is
   last-writer-wins, so two concurrent updates keep one; a prompt skill is not on the A2A card, and `/a2a` refuses it
   by name; a provider's refusal relayed as such, in a field beside the content (D7's second PR, decided with the
-  SDKs) — today it is the error above, its text not carried; two `[[serve]]` sections of one name share one template
-  key, so the newer section's `max_tokens` and `temperature` apply to both.
+  SDKs) — today it is the error above, its text not carried.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for prompt skills on their own.
 
 ## Go deeper

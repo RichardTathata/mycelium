@@ -6498,7 +6498,8 @@ or when `content` was null — which is how a provider's refusal reads. The gate
 reply with no `output` into a `done` event with an empty output; `/gateway/llm/call` answered `200` with `output: null`.
 The bridge reported answers the provider had not given (R20).
 
-**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices`; a first choice with
+**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices` (whose null-`content`
+final choice is `NoContent` since review round 1); a first choice with
 no `content` is `LlmError::Api` naming its `finish_reason`. The provider's own empty string is still its answer. A
 provider reply without a string `output` is `502 {"error": "no_output"}` at `/gateway/llm/call` and the error event
 `no_output` at `/gateway/llm/stream`, as `call_prompt_skill` already refused it. Relaying a refusal as such, in a field

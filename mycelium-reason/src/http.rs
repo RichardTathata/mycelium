@@ -290,13 +290,24 @@ async fn gw_route(
         )
             .into_response(),
         Err(e @ RouteError::Exhausted(_)) => {
-            (StatusCode::BAD_GATEWAY, Json(json!({ "error": "exhausted", "detail": e.to_string() })))
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": exhausted_code(&e), "detail": e.to_string() })))
                 .into_response()
         }
         // I4: a stop after admission is not a refusal of authority — 409, as the gateway's own LLM doors answer it.
         Err(e @ RouteError::Cancelled { .. }) => {
             (StatusCode::CONFLICT, Json(json!({ "error": "cancelled", "detail": e.to_string() }))).into_response()
         }
+    }
+}
+
+/// The code an exhausted route answers with (ER24): `no_output` when every attempt's provider answered without an
+/// output — the reply the gateway's LLM doors answer `no_output` — `exhausted` otherwise.
+fn exhausted_code(e: &RouteError) -> &'static str {
+    match e {
+        RouteError::Exhausted(fails) if !fails.is_empty() && fails.iter().all(|(_, why)| why.starts_with(crate::route::NO_OUTPUT)) => {
+            crate::route::NO_OUTPUT
+        }
+        _ => "exhausted",
     }
 }
 
@@ -521,7 +532,8 @@ async fn gw_openai_chat(
             openai_error(StatusCode::BAD_REQUEST, why, "invalid_request_error", "data_class", None)
         }
         Err(e @ RouteError::Exhausted(_)) => {
-            openai_error(StatusCode::BAD_GATEWAY, e.to_string(), "server_error", "exhausted", None)
+            let code = exhausted_code(&e);
+            openai_error(StatusCode::BAD_GATEWAY, e.to_string(), "server_error", code, None)
         }
         Err(e @ RouteError::Cancelled { .. }) => {
             openai_error(StatusCode::CONFLICT, e.to_string(), "server_error", "cancelled", None)

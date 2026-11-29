@@ -11,6 +11,11 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 **0.12.0 at release** — `RouteError` gained a variant (a breaking change for an exhaustive `match`). Requires a
 `mycelium` newer than 2.40.0: the router calls `GossipAgent::gateway_sends_to` and `GossipAgent::gateway_note_passed_over`.
 
+- **A provider reply with no `output` is a failed attempt, not an empty completion** (engineering review ER24, round
+  1). The router read such a reply as `Routed { output: "" }` and both façade routes answered a completion with empty
+  content. The attempt now fails `no_output` (the next provider is tried), and when every attempt failed so the routes
+  answer `502` with `no_output` (`/gateway/reason/route`'s `error`, the chat route's `error.code`) where they answered
+  `200`. `route::NO_OUTPUT` is new.
 - **A cancelled call is final at the router** (identity-and-lifecycle I4, #794). A provider's answer `data.reason`
   `cancelled`, or `call_mandate_not_established` with `data.cause` `revoked`, ends the route with the new
   `RouteError::Cancelled` (`409` at the façades) instead of trying the next provider under a new, uncancelled term.

@@ -329,6 +329,11 @@ pub struct Routed {
     pub refused: Vec<(NodeId, String)>,
 }
 
+/// The failure an attempt records when a provider's reply carries no `output` (ER24): the start of its string in
+/// [`RouteError::Exhausted`]. When every attempt failed so, the HTTP routes answer `502 no_output`, as the gateway's
+/// own LLM doors do.
+pub const NO_OUTPUT: &str = "no_output";
+
 /// Why routing failed.
 #[derive(Debug)]
 pub enum RouteError {
@@ -851,6 +856,10 @@ impl InferenceRouter {
                                 return Err(RouteError::Cancelled { provider: node.clone(), detail: format!("{e}: {detail}"), failures });
                             }
                             format!("{e}: {detail}")
+                        } else if !v["output"].is_string() {
+                            // ER24, review round 1: a reply with no output is a failed attempt — another provider may
+                            // answer — never a completion with empty content the provider did not give.
+                            format!("{NO_OUTPUT}: the provider's reply carries no output")
                         } else {
                             let output = v["output"].as_str().unwrap_or_default().to_owned();
                             let model_used = v["model_used"].as_str().unwrap_or_default().to_owned();

@@ -31,6 +31,9 @@ adapter ([knowledge layer](knowledge-layer.md)).
 - [`reason_router`](../../mycelium-reason/src/http.rs) (`gateway`): mount the routes with `with_http_routes`;
   `reason_router_classified` adds the data-class door.
 - [`OllamaProbe`](../../mycelium-reason/src/ollama.rs) and `spawn_meta_refresher` (`ollama`).
+- **A reply with no `output` is a failed attempt** (ER24): the router fails over, and when every attempt failed so the
+  routes answer `502 no_output` (`/gateway/reason/route`'s `error`, the OpenAI façade's `error.code`), as the gateway's
+  LLM doors do — never a completion with empty content (`a_reply_with_no_output_is_not_an_empty_completion`).
 - `route_and_failover_across_providers`, in [`mycelium-reason/tests/reason.rs`](../../mycelium-reason/tests/reason.rs).
 
 ## See it work
