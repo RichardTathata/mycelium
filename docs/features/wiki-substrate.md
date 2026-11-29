@@ -66,7 +66,7 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   either store.
 - **The append-merge drops nothing a proposer wrote** (engineering review ER42): a proposal is skipped only when the
   section already holds it as a run of whole paragraphs (a re-drain; trailing whitespace and `\r\n` line ends are
-  not compared), not when its text occurs inside the body — a
+  not compared, a Markdown hard break is), not when its text occurs inside the body — a
   statement quoted in an earlier notice, or "Open." inside a longer sentence, had been dropped while the drain reported
   it applied, on the LLM reconciler's fallback too. The stored text loses only its surrounding blank lines: a first
   line's indentation (a Markdown code block) is kept.

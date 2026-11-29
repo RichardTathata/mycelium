@@ -107,7 +107,8 @@ impl DirectReconciler {
 /// a longer sentence — while the drain reported it applied.
 ///
 /// The comparison (only) ignores trailing whitespace on each line and a `\r\n` line end (review round 1), so a retry
-/// that differs only there adds nothing; indentation counts, and the stored text is the proposer's as given.
+/// that differs only there adds nothing — but a Markdown hard break (two or more trailing spaces) counts (round 3);
+/// indentation counts, and the stored text is the proposer's as given.
 pub(crate) fn holds_edit(body: &str, edit_body: &str) -> bool {
     let edit: Vec<String> = paragraphs(edit_body).into_iter().map(normalised).collect();
     if edit.is_empty() {
@@ -117,9 +118,19 @@ pub(crate) fn holds_edit(body: &str, edit_body: &str) -> bool {
     body.windows(edit.len()).any(|run| run == edit.as_slice())
 }
 
-/// A paragraph as `holds_edit` compares it: each line without its trailing whitespace (`\r` included), joined by `\n`.
+/// A paragraph as `holds_edit` compares it: each line without its trailing whitespace (`\r` included), joined by `\n`
+/// — except that a line ending in two or more spaces (a Markdown hard break, review round 3) keeps one mark of it, so
+/// `a  ` and `a` differ while `a  ` and `a   ` do not.
 fn normalised(paragraph: &str) -> String {
-    paragraph.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
+    paragraph.split('\n').map(|line| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let hard_break = line.ends_with("  ");
+        let mut out = line.trim_end().to_string();
+        if hard_break {
+            out.push_str("  ");
+        }
+        out
+    }).collect::<Vec<_>>().join("\n")
 }
 
 /// `text`'s paragraphs: maximal runs of non-blank lines (a blank line is empty or whitespace only), each
@@ -370,5 +381,15 @@ mod tests {
         assert_eq!(r.body, "code\n\n    code");
         let r = DirectReconciler.reconcile("p", &"s1".into(), None, &[edit("line one  \r\nline two")]).await;
         assert_eq!(r.body, "line one  \r\nline two");
+    }
+
+    /// ER42 review round 3: a Markdown hard break (two trailing spaces) is structure, so a line with one does not
+    /// compare equal to the line without it; other trailing whitespace still does not count.
+    #[tokio::test]
+    async fn a_trailing_hard_break_counts_in_the_comparison() {
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "a\nb")), &[edit("a  \nb")]).await;
+        assert_eq!(r.body, "a\nb\n\na  \nb", "a hard break is new text");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "a  \nb")), &[edit("a   \r\nb")]).await;
+        assert_eq!(r.body, "a  \nb", "a wider hard break and a CRLF are the same break");
     }
 }
