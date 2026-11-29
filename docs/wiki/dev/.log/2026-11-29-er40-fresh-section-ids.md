@@ -11,4 +11,4 @@ re-minted from the proposal key when the id is in use, so re-drains stay idempot
 persisted, so restart uniqueness rests on the wall clock not stepping back.
 
 Pages: `companions/wiki.md` (the write path), `owner-signed-records.md` (the proposal row's citation). Outside the
-wiki: the feature page `wiki-substrate.md`; `deprecations.md` §TBD-ER40; `CHANGELOG.md`.
+wiki: the feature page `wiki-substrate.md`; `deprecations.md` §166; `CHANGELOG.md`.

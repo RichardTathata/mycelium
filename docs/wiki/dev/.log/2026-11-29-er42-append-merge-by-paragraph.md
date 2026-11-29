@@ -10,4 +10,4 @@ now matches a run of whole paragraphs; stored text loses only surrounding blank 
 same way.
 
 Pages: `companions/wiki.md` (the reconcile bullet). Outside the wiki: the feature page `wiki-substrate.md`;
-`deprecations.md` §TBD-ER42; `CHANGELOG.md`.
+`deprecations.md` §168; `CHANGELOG.md`.

@@ -11,4 +11,4 @@ edits, removals), which also stops it reverting another writer's edit of a page 
 while building). The git mirror (`sink.rs`) has no merge path: a non-fast-forward push there fails, best-effort.
 
 Pages: `companions/wiki.md` (the P6.3 failover line). Outside the wiki: the feature page `wiki-substrate.md`;
-`deprecations.md` §TBD-ER39; `CHANGELOG.md`.
+`deprecations.md` §165; `CHANGELOG.md`.

@@ -704,7 +704,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `publish` returned `Ok`. The store now carries what it changed in its scope since the common ancestor, removals
   included (with no common ancestor a scoped store lays its subtree in whole), and a whole-tree store no longer reverts
   another writer's edit of a page it did not touch.
-  Upgrade note: `deprecations.md` §TBD-ER39.
+  Upgrade note: `deprecations.md` §165.
 - **A new wiki section gets an id no other section has; a restarted node overwrites no queued proposal**
   (engineering review ER40, R27 wiki). `Wiki::new_section_id` read a counter only `propose` advanced and that
   restarted per handle, so drafts minted together, concurrent route calls and a restarted node shared an id, and the
@@ -712,7 +712,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   queued proposal. Ids and keys are now minted from the node's HLC and a per-handle sequence. `Wiki::propose_new`
   (used by both routes when no section is given) marks a creation with an additive `create` field, and a curator
   stores a creation whose id is in use under a fresh one (`Wiki::section_id_remints`). Upgrade note:
-  `deprecations.md` §TBD-ER40.
+  `deprecations.md` §166.
 - **`FsStore`: a page under a `sec` directory is not lost, hidden or erased with its parent** (engineering review ER41,
   R23 wiki). A page's sections live in `{page}/sec/`, and a page path could name `sec`: such a page was missing from
   `list_pages` and `query`, erasing its parent deleted it, and rewriting page `x` deleted page `x/sec`'s manifest. A
@@ -723,13 +723,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   write. On a case-insensitive filesystem `FsStore` pages `Notes` and `notes` were one
   directory and the second write replaced the first: a path differing only in ASCII case from one in use is refused
   (`FsStore::case_refusals`). An `FsStore` section id must be one path component (`../manifest` had linked a file outside the page, rolled
-  back as a `Conflict`). Upgrade note: `deprecations.md` §TBD-ER41.
+  back as a `Conflict`). Upgrade note: `deprecations.md` §167.
 - **The wiki's append-merge drops no proposal that occurs inside the section's text, and keeps its indentation**
   (engineering review ER42, R27 wiki). `DirectReconciler` — and `LlmReconciler`'s fallback — skipped a proposal whose
   text was a substring of the body, so a statement quoted in an earlier notice, or "Open." inside a longer sentence,
   was dropped while the drain reported it applied; it now dedupes by whole paragraph. The stored text was trimmed, so a
   Markdown code block's first line lost its indentation; only surrounding blank lines are removed now. Upgrade note:
-  `deprecations.md` §TBD-ER42.
+  `deprecations.md` §168.
 
 ### Security
 

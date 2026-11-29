@@ -12,4 +12,4 @@ every directory; erase and GC delete only the page's own files. The curator now 
 retried it every drain). Not a layout change.
 
 Pages: `companions/wiki.md` (the erase verb). Outside the wiki: the feature page `wiki-substrate.md`;
-`deprecations.md` §TBD-ER41; `CHANGELOG.md`.
+`deprecations.md` §167; `CHANGELOG.md`.

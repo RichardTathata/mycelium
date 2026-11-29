@@ -121,6 +121,10 @@ the notice.
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
 | TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | TBD-ER42 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§TBD-ER42](#tbd-er42-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
+| 165 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§165](#165-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
+| 166 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§166](#166-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
+| 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
+| 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6933,6 +6937,7 @@ and below the next millisecond's.
 - **Code:** `mycelium-tuple-space/src/store.rs`, `mycelium-blackboard/src/store.rs` (`fresh_id_base`, `id_after`,
   `ID_LIMIT`), `mycelium-core/src/sim_seam.rs` (`kernel_epoch`).
 ## TBD-ER39. A Git store's publish keeps its removals, and the other writer's edits (unreleased, engineering review ER39)
+## 165. A Git store's publish keeps its removals, and the other writer's edits (unreleased, engineering review ER39)
 
 `GitStore::publish` retries a non-fast-forward push by building a tree from the remote's head and laying this store's
 part over it. Laying files can only add or replace, so a page this store had removed (`remove_page`, the erasure verb,
@@ -6964,7 +6969,7 @@ later publisher's version is at the tip, as before. The appointment fence on the
   `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`,
   `a_stale_same_scope_writer_does_not_remove_its_successors_pages`.
 
-## TBD-ER40. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
+## 166. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
 
 `Wiki::new_section_id` hashed the group, the page, the node and a counter that only `propose` advanced and that
 started at 0 for each `Wiki` handle. Drafts minted before any was submitted shared one id; two concurrent
@@ -6998,7 +7003,7 @@ other section.
   `an_older_proposers_record_is_still_applied`,
   `mint_section_id_is_unchanged`.
 
-## TBD-ER41. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)
+## 167. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)
 
 `FsStore` keeps a page's section objects in `{page}/sec/` and accepted `sec` as an ordinary page-path component, so
 the two namespaces met. A page under a `sec` directory (`regulators/sec/calendar`) was written and read by name but
@@ -7064,7 +7069,7 @@ a write of page `x` where HEAD holds a directory `x.md/` of pages an older store
   `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there`,
   `a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated` (`fs/tests.rs`).
 
-## TBD-ER42. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
+## 168. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
 
 `DirectReconciler` (the curator without a model, and `LlmReconciler`'s fallback when the backend fails) skipped a
 proposal when its trimmed text occurred anywhere in the section's body. A statement quoted inside an earlier notice

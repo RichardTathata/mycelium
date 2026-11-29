@@ -7,4 +7,4 @@ subtree is mine" is a topology promise, not one the merge can lean on** — a st
 ancestor, and only with no ancestor (unrelated roots) its whole subtree. `splice_changes` now takes the scoped diff
 whenever a merge base exists.
 
-Pages: `companions/wiki.md`. Outside the wiki: the feature page, `deprecations.md` §TBD-ER39, `CHANGELOG.md`.
+Pages: `companions/wiki.md`. Outside the wiki: the feature page, `deprecations.md` §165, `CHANGELOG.md`.
