@@ -698,6 +698,39 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hold it, the fallback is the old rule and the model finds the old counterexample — the statement above, as a
   trace.
 
+- **A wiki page removed from a Git store stays removed when another group publishes first** (engineering review ER39,
+  R23 wiki). `GitStore::publish`'s retry after a non-fast-forward push laid this store's files over the remote's tree,
+  which can only add, so a page `remove_page` had erased (or a curator had retired) came back at the tip, and
+  `publish` returned `Ok`. The store now carries what it changed in its scope since the common ancestor, removals
+  included (with no common ancestor a scoped store lays its subtree in whole), and a whole-tree store no longer reverts
+  another writer's edit of a page it did not touch.
+  Upgrade note: `deprecations.md` §165.
+- **A new wiki section gets an id no other section has; a restarted node overwrites no queued proposal**
+  (engineering review ER40, R27 wiki). `Wiki::new_section_id` read a counter only `propose` advanced and that
+  restarted per handle, so drafts minted together, concurrent route calls and a restarted node shared an id, and the
+  curator merged them into one section's heading and attributes; the proposal key restarted at `-0` and overwrote a
+  queued proposal. Ids and keys are now minted from the node's HLC and a per-handle sequence. `Wiki::propose_new`
+  (used by both routes when no section is given) marks a creation with an additive `create` field, and a curator
+  stores a creation whose id is in use under a fresh one (`Wiki::section_id_remints`). Upgrade note:
+  `deprecations.md` §166.
+- **`FsStore`: a page under a `sec` directory is not lost, hidden or erased with its parent** (engineering review ER41,
+  R23 wiki). A page's sections live in `{page}/sec/`, and a page path could name `sec`: such a page was missing from
+  `list_pages` and `query`, erasing its parent deleted it, and rewriting page `x` deleted page `x/sec`'s manifest. A
+  write now refuses a `sec` component, an object-shaped component (`manifest.v1.json`) and a section id `manifest`
+  (`WikiError::BadPath`; the curator drops such a proposal); a page an older store wrote there is still read, listed,
+  queried and erasable, and no other page's erase or rewrite touches it. `GitStore`: writing page `x.md/y` replaced
+  page `x`'s file `x.md` with a directory, so `x` was lost; a directory component ending in `.md` is now refused at
+  write. On a case-insensitive filesystem `FsStore` pages `Notes` and `notes` were one
+  directory and the second write replaced the first: a path differing only in ASCII case from one in use is refused
+  (`FsStore::case_refusals`). An `FsStore` section id must be one path component (`../manifest` had linked a file outside the page, rolled
+  back as a `Conflict`). Upgrade note: `deprecations.md` §167.
+- **The wiki's append-merge drops no proposal that occurs inside the section's text, and keeps its indentation**
+  (engineering review ER42, R27 wiki). `DirectReconciler` — and `LlmReconciler`'s fallback — skipped a proposal whose
+  text was a substring of the body, so a statement quoted in an earlier notice, or "Open." inside a longer sentence,
+  was dropped while the drain reported it applied; it now dedupes by whole paragraph. The stored text was trimmed, so a
+  Markdown code block's first line lost its indentation; only surrounding blank lines are removed now. Upgrade note:
+  `deprecations.md` §168.
+
 ### Security
 
 - **Release assets carry build provenance, verified before they are attached** (security-operations SO3;

@@ -70,9 +70,11 @@ fn merge_attributes(current: Option<&Section>, proposals: &[ProposalEdit]) -> BT
 
 // ── the always-available fallback ───────────────────────────────────────────────
 
-/// Deterministic, lossless append-merge — the no-LLM curator. Appends each proposal body that is not
-/// already present to the current text; **idempotent** (a re-drained proposal is already contained, so
-/// nothing is appended twice), which is what makes crash-mid-drain safe.
+/// Deterministic, lossless append-merge — the no-LLM curator. Appends each proposal body that the current
+/// text does not already hold **as whole paragraphs** (ER42: not a substring test, which dropped a proposal
+/// quoted inside an earlier one), less its surrounding blank lines and nothing else (its indentation is
+/// kept); **idempotent** (a re-drained proposal is already held, so nothing is appended twice), which is
+/// what makes crash-mid-drain safe.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirectReconciler;
 
@@ -81,9 +83,12 @@ impl DirectReconciler {
     fn merge(current: Option<&Section>, proposals: &[ProposalEdit]) -> Reconciled {
         let mut body = current.map(|s| s.body.clone()).unwrap_or_default();
         for p in proposals {
-            let piece = p.body.trim();
-            // Idempotency + dedup: skip a body already contained (a crash-replayed or duplicate edit).
-            if piece.is_empty() || body.contains(piece) { continue; }
+            // The text as the proposer wrote it, less the blank lines around it: a first line's indentation is
+            // Markdown structure (a code block), not padding (ER42).
+            let piece = strip_blank_lines(&p.body);
+            // Idempotency + dedup: skip a blank proposal, and one the body already holds as whole paragraphs (a
+            // crash-replayed or duplicate edit).
+            if piece.trim().is_empty() || holds_edit(&body, piece) { continue; }
             if body.is_empty() { body = piece.to_string(); }
             else               { body.push_str("\n\n"); body.push_str(piece); }
         }
@@ -92,6 +97,75 @@ impl DirectReconciler {
             body,
             attributes: merge_attributes(current, proposals),
         }
+    }
+}
+
+/// Whether `body` already holds the edit `edit_body` — the append-merge's dedupe, and the curator's test
+/// for "this create proposal was already applied" (ER40). **By whole paragraph** (ER42): the edit's
+/// paragraphs must appear in `body` as a run of whole paragraphs, exactly. A substring test dropped any
+/// proposal whose text occurred inside the body — a statement quoted in an earlier notice, "Open." inside
+/// a longer sentence — while the drain reported it applied.
+///
+/// The comparison (only) ignores trailing whitespace on each line and a `\r\n` line end (review round 1), so a retry
+/// that differs only there adds nothing — but a Markdown hard break (two or more trailing spaces) counts (round 3);
+/// indentation counts, and the stored text is the proposer's as given.
+pub(crate) fn holds_edit(body: &str, edit_body: &str) -> bool {
+    let edit: Vec<String> = paragraphs(edit_body).into_iter().map(normalised).collect();
+    if edit.is_empty() {
+        return true; // nothing to add
+    }
+    let body: Vec<String> = paragraphs(body).into_iter().map(normalised).collect();
+    body.windows(edit.len()).any(|run| run == edit.as_slice())
+}
+
+/// A paragraph as `holds_edit` compares it: each line without its trailing whitespace (`\r` included), joined by `\n`
+/// — except that a line ending in two or more spaces (a Markdown hard break, review round 3) keeps one mark of it, so
+/// `a  ` and `a` differ while `a  ` and `a   ` do not.
+fn normalised(paragraph: &str) -> String {
+    paragraph.split('\n').map(|line| {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let hard_break = line.ends_with("  ");
+        let mut out = line.trim_end().to_string();
+        if hard_break {
+            out.push_str("  ");
+        }
+        out
+    }).collect::<Vec<_>>().join("\n")
+}
+
+/// `text`'s paragraphs: maximal runs of non-blank lines (a blank line is empty or whitespace only), each
+/// as its exact text, indentation included, without the line break that ends it.
+fn paragraphs(text: &str) -> Vec<&str> {
+    paragraph_spans(text).into_iter().map(|(from, to)| &text[from..to]).collect()
+}
+
+/// The byte spans of [`paragraphs`].
+fn paragraph_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, usize)> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        if content.trim().is_empty() {
+            out.extend(open.take());
+        } else {
+            let from = open.map_or(at, |(from, _)| from);
+            open = Some((from, at + content.len()));
+        }
+        at += line.len();
+    }
+    out.extend(open);
+    out
+}
+
+/// `text` without its leading and trailing blank lines — and nothing else: the first line keeps its
+/// indentation and the last its trailing spaces (a Markdown hard break). Empty if `text` is blank.
+fn strip_blank_lines(text: &str) -> &str {
+    let spans = paragraph_spans(text);
+    match (spans.first(), spans.last()) {
+        (Some(&(from, _)), Some(&(_, to))) => &text[from..to],
+        _ => "",
     }
 }
 
@@ -154,7 +228,7 @@ impl Reconciler for LlmReconciler {
         match self.backend.complete(Self::SYSTEM, &user, self.max_tokens, 0.2).await {
             Ok(r) => Reconciled {
                 heading:    merge_heading(current, proposals),
-                body:       r.output.trim().to_string(),
+                body:       strip_blank_lines(&r.output).to_string(), // as the append-merge stores (ER42)
                 attributes: merge_attributes(current, proposals),
             },
             Err(e) => {
@@ -223,5 +297,99 @@ mod tests {
         assert!(out.body.starts_with("echo: "), "the backend's completion becomes the body: {}", out.body);
         assert!(out.body.contains("please merge this"), "the proposal reached the prompt");
         assert!(out.body.contains("current text"), "the current text reached the prompt (3-way)");
+    }
+
+    // ── ER42: the append-merge drops nothing a proposer wrote ───────────────────────────────────────
+
+    /// R27: a proposal whose text occurred inside the body (here inside a quotation) was dropped as "already
+    /// contained". The dedupe is by whole paragraph now.
+    #[tokio::test]
+    async fn a_proposal_quoted_inside_an_earlier_paragraph_is_appended() {
+        let quoted = "The previous notice read \u{201c}East desk open.\u{201d} That notice was withdrawn.";
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", quoted)), &[edit("East desk open.")]).await;
+        assert_eq!(r.body, format!("{quoted}\n\nEast desk open."));
+        // A retry of the standalone notice keeps one copy.
+        let again = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", &r.body)), &[edit("East desk open.")]).await;
+        assert_eq!(again.body, r.body);
+        // The other order keeps both (a control: it passed before).
+        let rev = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "East desk open.")), &[edit(quoted)]).await;
+        assert_eq!(rev.body, format!("East desk open.\n\n{quoted}"));
+    }
+
+    /// The wider form: a short statement that occurs inside a longer sentence, in one batch.
+    #[tokio::test]
+    async fn a_short_statement_inside_a_longer_one_in_the_same_batch_is_kept() {
+        let r = DirectReconciler
+            .reconcile("p", &"s1".into(), None, &[edit("The pool is open."), edit("open.")]).await;
+        assert_eq!(r.body, "The pool is open.\n\nopen.");
+    }
+
+    /// A multi-paragraph proposal already in the body as a run of whole paragraphs is a re-drain, not new text; the
+    /// same paragraphs in another order, or only part of the run, are new.
+    #[tokio::test]
+    async fn a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs() {
+        let cur = sec("s1", "alpha\n\nbeta\n\ngamma");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&cur), &[edit("beta\n\ngamma")]).await;
+        assert_eq!(r.body, "alpha\n\nbeta\n\ngamma");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&cur), &[edit("gamma\n\nbeta")]).await;
+        assert_eq!(r.body, "alpha\n\nbeta\n\ngamma\n\ngamma\n\nbeta");
+    }
+
+    /// R27 (low): the body was stored trimmed, so a Markdown code block's first line lost its indentation.
+    #[tokio::test]
+    async fn a_proposals_leading_indentation_is_kept() {
+        let listing = "    000  Atlas\n    001  Beacon";
+        let r = DirectReconciler.reconcile("p", &"s1".into(), None, &[edit(listing)]).await;
+        assert_eq!(r.body, listing);
+        let again = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", &r.body)), &[edit(listing)]).await;
+        assert_eq!(again.body, listing, "a repeat keeps one exact copy");
+        // Blank lines around it are not part of the text; a blank-only proposal is still no edit.
+        let framed = DirectReconciler.reconcile("p", &"s1".into(), None, &[edit(&format!("\n  \n{listing}\n\n"))]).await;
+        assert_eq!(framed.body, listing);
+        let blank = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "x")), &[edit(" \n\t\n")]).await;
+        assert_eq!(blank.body, "x");
+    }
+
+    /// The LLM reconciler's fallback is the same merge (the sibling the triage names).
+    #[cfg(feature = "llm")]
+    #[tokio::test]
+    async fn the_llm_reconcilers_fallback_keeps_a_quoted_proposal() {
+        use std::sync::Arc;
+        struct Down;
+        #[async_trait::async_trait]
+        impl mycelium::LlmBackend for Down {
+            async fn complete(&self, _: &str, _: &str, _: u32, _: f32) -> Result<mycelium::LlmResult, mycelium::LlmError> {
+                Err(mycelium::LlmError::Http("down".into()))
+            }
+        }
+        let quoted = "It read \"open.\" It was withdrawn.";
+        let out = LlmReconciler::new(Arc::new(Down))
+            .reconcile("p", &"s1".into(), Some(&sec("s1", quoted)), &[edit("open.")]).await;
+        assert_eq!(out.body, format!("{quoted}\n\nopen."));
+    }
+
+    /// ER42 review round 1: the comparison ignores trailing whitespace on a line and a `\r\n` line end, so a retry
+    /// that differs only there adds nothing; the text is stored as given.
+    #[tokio::test]
+    async fn a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing() {
+        for (cur, e) in [("foo", "foo "), ("a\nb", "a \nb"), ("a\nb", "a\r\nb"), ("a\r\nb", "a\nb")] {
+            let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", cur)), &[edit(e)]).await;
+            assert_eq!(r.body, cur, "{cur:?} + {e:?}");
+        }
+        // Indentation still counts, and a new paragraph is stored exactly.
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "code")), &[edit("    code")]).await;
+        assert_eq!(r.body, "code\n\n    code");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), None, &[edit("line one  \r\nline two")]).await;
+        assert_eq!(r.body, "line one  \r\nline two");
+    }
+
+    /// ER42 review round 3: a Markdown hard break (two trailing spaces) is structure, so a line with one does not
+    /// compare equal to the line without it; other trailing whitespace still does not count.
+    #[tokio::test]
+    async fn a_trailing_hard_break_counts_in_the_comparison() {
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "a\nb")), &[edit("a  \nb")]).await;
+        assert_eq!(r.body, "a\nb\n\na  \nb", "a hard break is new text");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "a  \nb")), &[edit("a   \r\nb")]).await;
+        assert_eq!(r.body, "a  \nb", "a wider hard break and a CRLF are the same break");
     }
 }

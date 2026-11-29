@@ -69,7 +69,14 @@ location; one outside the allowlist is denied.
 ## The write path: propose → drain → reconcile → apply
 
 - **Evaporating proposal queue:** any agent (any role) `propose`s → an evaporating
-  `wiki/{group}/proposal/{id}` KV entry. Coordinator-free.
+  `wiki/{group}/proposal/{id}` KV entry. Coordinator-free. **Fresh ids and keys (ER40, 2026-11-29):** a section id
+  and a proposal key (`{node_hash:x}-{hlc:x}-{seq}`) are minted from the node's HLC, ticked, plus a per-handle
+  sequence — they used to come from a counter only `propose` advanced and that restarted per handle, so drafts
+  minted together, concurrent gateway/MCP creations and a restarted node shared an id (the curator merged them over
+  one published section's heading and attributes) and a restarted node's first key overwrote a queued proposal.
+  `propose_new` (and both routes, when no section is given) marks the proposal `create: true` — additive on the wire,
+  ignored by an older curator — and the curator stores a creation whose id the page already holds with other content (body, heading or attributes)
+  under an id derived from the proposal key (`section_id_remints`), so a re-drain lands on the same one.
 - **Single-writer apply:** only the curator drains, **grouping proposals by target section** so a
   same-section conflict reaches the reconcile as *one* batch — no CRDT. Tombstones the proposal only
   after the store write lands.
@@ -98,7 +105,8 @@ location; one outside the allowlist is denied.
   `many_threads_editing_different_sections_all_survive`.
 - **Reconcile** (`Reconciler`, dyn-safe `#[async_trait]`): `DirectReconciler` (default, no LLM) is a
   **lossless append-merge** that skips an already-contained body → **idempotent**, so crash-mid-drain
-  re-drains to the same result. `LlmReconciler` (feature `llm`) is a real **3-way merge** over
+  re-drains to the same result. "Contained" is **by whole paragraph** (ER42, 2026-11-29: a substring test
+  dropped a proposal quoted inside an earlier one, and the trim lost a code block's first indent). `LlmReconciler` (feature `llm`) is a real **3-way merge** over
   `mycelium::LlmBackend` — the LLM curates the **prose**, heading + attributes merge **structurally**
   (code-controlled; the model never invents join keys). Backend error → append-merge fallback (an LLM
   outage degrades curation, never a write). Injected via `CuratorBrain`.
@@ -185,7 +193,9 @@ claim-check reference travels, never the payload; byte-identical to a serial wri
 no-op; **a batch = one meeting** is the sizing contract) · `WikiStore::write_pages` (one commit per
 batch — the per-meeting boundary commit) · `refresh`/`publish` (**failover**: pull-on-promote — a
 curator that cannot refresh never serves — and push-per-round with a worktree-free subtree-splice
-merge + divergence tripwire; the ≤1-round un-published-tail residual is tested, not hidden) ·
+merge — the scope's changes since the common ancestor, removals included; the subtree laid in whole only for
+unrelated roots (ER39, 2026-11-29: an overlay can only add, and brought an erased page back; review round 1: clearing
+the subtree removed a same-scope successor's new pages) — + divergence tripwire; the ≤1-round un-published-tail residual is tested, not hidden) ·
 the persistent `cat-file --batch` read child (**measured 330 ms / 600-page query**) · jittered
 exponential backoff (**measured ten-council run: 5.5/3.0 batches/s, zero spurious failures**) ·
 the pluggable **`PageFormat`** codec (a deployment's own entity format plugs in — proven end-to-end
@@ -198,7 +208,8 @@ did), with the curator-authorized entry `Wiki::erase_page` (curator-local by des
 RPC, not a gateway route — erasure authorization must not ride an open surface). Semantics are
 each store's **honest ceiling**: `FsStore` deletes the object bytes (strict, error-propagating —
 unlike GC — and manifest-first so the page disappears before its bodies; nested sub-pages
-survive); `GitStore` commits a **redaction at tip** (`0 <null-sha>` index-info splice through the
+survive, including one an older store let a page path nest inside `sec/` — ER41, 2026-11-29: the erase had
+`remove_dir_all`ed `sec/`, and a write now refuses a `sec` or object-shaped component and a section id `manifest`); `GitStore` commits a **redaction at tip** (`0 <null-sha>` index-info splice through the
 same private-index CAS path) — history retains the content *by design*, which is the E1 envelope
 restated as an API doc. The change sink is deliberately **not** notified: a tip-removal commit in
 a mirror would misrepresent erasure; the projection step stays delete-the-mirror + `rebuild()`

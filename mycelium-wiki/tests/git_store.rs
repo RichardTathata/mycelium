@@ -1039,3 +1039,244 @@ fn a_page_read_between_two_curator_section_writes_is_half_applied() {
     assert_eq!(page.sections, vec![a2, b1], "s-a from the edit, s-b from before it: half-applied");
 }
 
+
+// ── ER39: a concurrent publisher does not undo this store's removals ───────────────────────────
+//
+// `publish`'s non-fast-forward retry builds a tree from the remote head and lays this store's files over it. Laying
+// files can only add or replace, so a page this store removed (`remove_page`, the erasure verb) survived in the remote's
+// copy whenever another writer published first, and the merged tip served it again. The reviewer's six histories
+// (R23): the north group creates, revises or retires a page; in one history of each pair the south group publishes an
+// edit of its own first; a fresh reader then reads the shared branch for both groups.
+
+fn bare_origin(tmp: &Path) -> String {
+    let origin = tmp.join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    origin.to_string_lossy().into_owned()
+}
+
+fn fresh_reader(tmp: &Path, name: &str, cfg: impl FnOnce(std::path::PathBuf) -> GitStoreConfig) -> GitStore {
+    let r = GitStore::open(cfg(tmp.join(name))).unwrap();
+    r.refresh().unwrap();
+    r
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NorthChange { Create, Revise, Retire }
+
+fn north_history(change: NorthChange, south_first: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = bare_origin(tmp.path());
+    let north = GitStore::open(GitStoreConfig::for_group(tmp.path().join("north"), "north").with_remote(&remote)).unwrap();
+    let south = GitStore::open(GitStoreConfig::for_group(tmp.path().join("south"), "south").with_remote(&remote)).unwrap();
+    let series = attrs(&[("series", "timetable")]);
+
+    north.write_page("timetable/winter", &[sec("s-w", "Winter", "buses hourly", &[("series", "timetable")])], &series)
+        .unwrap();
+    north.write_page("map", &[sec("s-m", "Map", "stops", &[])], &BTreeMap::new()).unwrap();
+    north.publish().unwrap();
+    south.write_page("hours", &[sec("s-h", "Hours", "open 9-5", &[])], &BTreeMap::new()).unwrap();
+    south.publish().unwrap();
+    north.refresh().unwrap(); // caught up: without a later south publish, north's next push is a fast-forward
+
+    match change {
+        NorthChange::Create => north
+            .write_page("timetable/spring", &[sec("s-s", "Spring", "buses half-hourly", &[("series", "timetable")])], &series)
+            .unwrap(),
+        NorthChange::Revise => north
+            .write_page("timetable/winter", &[sec("s-w", "Winter", "buses every 20 min", &[("series", "timetable")])], &series)
+            .unwrap(),
+        NorthChange::Retire => assert!(north.remove_page("timetable/winter", "retired").unwrap()),
+    }
+    if south_first {
+        south.write_page("hours", &[sec("s-h", "Hours", "open 8-6", &[])], &BTreeMap::new()).unwrap();
+        south.publish().unwrap();
+    }
+    north.publish().unwrap();
+
+    let what = format!("{change:?}, south first: {south_first}");
+    let n = fresh_reader(tmp.path(), "n-reader", |d| GitStoreConfig::for_group(d, "north").with_remote(&remote));
+    let s = fresh_reader(tmp.path(), "s-reader", |d| GitStoreConfig::for_group(d, "south").with_remote(&remote));
+    let listed = n.list_pages().unwrap();
+    let hits: Vec<String> =
+        n.query(&Predicate::new().with("series", "timetable")).unwrap().into_iter().map(|r| r.page).collect();
+    let winter = n.read("timetable/winter").unwrap();
+    match change {
+        NorthChange::Create => {
+            assert_eq!(listed, vec!["map", "timetable/spring", "timetable/winter"], "{what}");
+            assert!(n.read("timetable/spring").unwrap().is_some(), "{what}");
+            assert!(hits.contains(&"timetable/spring".to_string()), "{what}");
+        }
+        NorthChange::Revise => {
+            assert_eq!(winter.expect("revised page present").sections[0].body, "buses every 20 min", "{what}");
+        }
+        NorthChange::Retire => {
+            assert_eq!(winter, None, "{what}: a retired page is not served by a direct read");
+            assert_eq!(listed, vec!["map"], "{what}: nor listed");
+            assert!(hits.is_empty(), "{what}: nor returned by a query: {hits:?}");
+        }
+    }
+    assert!(n.read("map").unwrap().is_some(), "{what}: an untouched sibling survives");
+    let hours = if south_first { "open 8-6" } else { "open 9-5" };
+    assert_eq!(s.read("hours").unwrap().expect("south's page").sections[0].body, hours, "{what}: south's edit survives");
+}
+
+#[test]
+fn a_page_created_by_one_group_survives_a_concurrent_publish() {
+    north_history(NorthChange::Create, false);
+    north_history(NorthChange::Create, true);
+}
+
+#[test]
+fn a_page_revised_by_one_group_survives_a_concurrent_publish() {
+    north_history(NorthChange::Revise, false);
+    north_history(NorthChange::Revise, true);
+}
+
+#[test]
+fn a_page_retired_by_one_group_stays_retired_after_a_concurrent_publish() {
+    north_history(NorthChange::Retire, false);
+    north_history(NorthChange::Retire, true);
+}
+
+/// The whole-tree store (`subdir` empty) owns no subtree, so it cannot clear one: it carries what it changed since the
+/// common ancestor, its removals included, and leaves every other file at the remote's version.
+fn whole_tree_history() -> (tempfile::TempDir, GitStore) {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = bare_origin(tmp.path());
+    let whole = |d: std::path::PathBuf| GitStoreConfig { dir: d, subdir: String::new(), ..Default::default() }
+        .with_remote(&remote);
+    let a = GitStore::open(whole(tmp.path().join("a"))).unwrap();
+    a.write_page("notice", &[sec("s-n", "Notice", "closed monday", &[])], &BTreeMap::new()).unwrap();
+    a.write_page("rota", &[sec("s-r", "Rota", "ann, bo", &[])], &BTreeMap::new()).unwrap();
+    a.publish().unwrap();
+    let b = fresh_reader(tmp.path(), "b", whole);
+
+    assert!(a.remove_page("notice", "erasure request").unwrap());
+    b.write_page("rota", &[sec("s-r", "Rota", "ann, bo, cy", &[])], &BTreeMap::new()).unwrap();
+    b.publish().unwrap();
+    a.publish().unwrap();
+    let r = fresh_reader(tmp.path(), "reader", whole);
+    (tmp, r)
+}
+
+#[test]
+fn a_whole_tree_store_carries_its_removals_through_a_concurrent_publish() {
+    let (_tmp, r) = whole_tree_history();
+    assert_eq!(r.read("notice").unwrap(), None, "the erased page stays erased at the tip");
+    assert!(!r.list_pages().unwrap().contains(&"notice".to_string()));
+}
+
+/// The sibling of ER39 on the whole-tree store: the old splice laid every file this store holds over the remote's, so
+/// another writer's later edit of a page this store never touched was reverted to this store's older copy.
+#[test]
+fn a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change() {
+    let (_tmp, r) = whole_tree_history();
+    assert_eq!(r.read("rota").unwrap().unwrap().sections[0].body, "ann, bo, cy");
+}
+
+/// Erasure under contention, the case the trait's contract names: "no read or query path serves it from HEAD onward".
+/// Several other groups publish between this group's erasure commit and its push.
+#[test]
+fn an_erasure_holds_at_the_tip_when_several_groups_publish_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = bare_origin(tmp.path());
+    let me = GitStore::open(GitStoreConfig::for_group(tmp.path().join("me"), "me").with_remote(&remote)).unwrap();
+    me.write_page("members/joined", &[sec("s-a", "Joined", "a plot-holder's name", &[])], &BTreeMap::new()).unwrap();
+    me.publish().unwrap();
+    assert!(me.remove_page("members/joined", "erasure request #7").unwrap());
+    for g in ["g1", "g2", "me-annex"] {
+        let o = GitStore::open(GitStoreConfig::for_group(tmp.path().join(g), g).with_remote(&remote)).unwrap();
+        o.refresh().unwrap();
+        o.write_page("minutes", &[sec("s", "M", g, &[])], &BTreeMap::new()).unwrap();
+        o.publish().unwrap();
+    }
+    me.publish().unwrap();
+    let r = fresh_reader(tmp.path(), "reader", |d| GitStoreConfig::for_group(d, "me").with_remote(&remote));
+    assert_eq!(r.read("members/joined").unwrap(), None);
+    for g in ["g1", "g2", "me-annex"] {
+        let o = fresh_reader(tmp.path(), &format!("{g}-reader"), |d| GitStoreConfig::for_group(d, g).with_remote(&remote));
+        assert_eq!(o.read("minutes").unwrap().unwrap().sections[0].body, g, "{g}'s page survives");
+    }
+}
+
+// ── found while building ER41: a GitStore page and a directory of pages must not share a file name ──────────
+//
+// Page `x` is the file `x.md`; page `x.md/y` needs a directory `x.md`. Writing the second committed the directory in
+// place of the file — page `x` was gone from HEAD — and then answered `Err` (the worktree sync hit the old file).
+#[test]
+fn a_page_whose_directory_would_replace_another_page_is_refused() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "the page x", &[]);
+    s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    for page in ["x.md/y", "notes/x.md/y"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+        assert!(matches!(s.write_section(page, &a, None), Err(WikiError::BadPath(_))), "write_section({page})");
+        let batch = [mycelium_wiki::PageWrite { path: page.into(), attributes: BTreeMap::new(), sections: vec![a.clone()] }];
+        assert!(matches!(s.write_pages(&batch, "b"), Err(WikiError::BadPath(_))), "write_pages({page})");
+    }
+    assert_eq!(s.read("x").unwrap().expect("page x is still there").sections[0].body, "the page x");
+    assert_eq!(s.list_pages().unwrap(), vec!["x"]);
+    // A final component may end in `.md`: its file is `x.md.md`, beside the directory of no page.
+    s.write_page("notes/readme.md", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+}
+
+/// ER39 review round 1: two writers to one scoped subtree (a curator that lost its appointment, and its successor), no
+/// fence configured. Clearing the subtree before laying ours removed the other writer's new pages from the tip for
+/// good — its proposals had been tombstoned after apply, so nothing re-drained them. With a common ancestor a scoped
+/// store carries only what it changed since then, as a whole-tree store does; clear-and-lay is for unrelated roots.
+#[test]
+fn a_stale_same_scope_writer_does_not_remove_its_successors_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = bare_origin(tmp.path());
+    let north = |d: std::path::PathBuf| GitStoreConfig::for_group(d, "north").with_remote(&remote);
+    let old = GitStore::open(north(tmp.path().join("old"))).unwrap();
+    old.write_page("base", &[sec("s-b", "Base", "b", &[])], &BTreeMap::new()).unwrap();
+    old.publish().unwrap();
+    let new = fresh_reader(tmp.path(), "new", north);
+    new.write_page("successor-page", &[sec("s-s", "S", "written by the successor", &[])], &BTreeMap::new()).unwrap();
+    new.publish().unwrap();
+    old.write_page("stale-page", &[sec("s-o", "O", "late round", &[])], &BTreeMap::new()).unwrap();
+    old.publish().unwrap();
+    let r = fresh_reader(tmp.path(), "r", north);
+    assert_eq!(r.list_pages().unwrap(), vec!["base", "stale-page", "successor-page"], "after the stale publish");
+    new.write_page("successor-2", &[sec("s-2", "S2", "x", &[])], &BTreeMap::new()).unwrap();
+    new.publish().unwrap();
+    let r2 = fresh_reader(tmp.path(), "r2", north);
+    assert_eq!(r2.list_pages().unwrap(), vec!["base", "stale-page", "successor-2", "successor-page"],
+        "after the successor's next publish");
+}
+
+/// A control for the FsStore case refusal: a Git store's truth is the tree, which is case-sensitive, so pages `Notes`
+/// and `notes` stay apart at HEAD (only the best-effort worktree copy can fold on a case-insensitive filesystem).
+#[test]
+fn a_git_store_keeps_pages_that_differ_only_in_case_apart() {
+    let (_d, s) = store();
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("notes", &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()).unwrap();
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper");
+    assert_eq!(s.read("notes").unwrap().unwrap().sections[0].body, "lower");
+    assert_eq!(s.list_pages().unwrap(), vec!["Notes", "notes"]);
+}
+
+/// ER41 review round 1: the reverse of the `.md` directory collision. A page `x.md/y` an older store wrote makes a
+/// directory where page `x`'s file would be; a write of `x` is refused by name, and `x.md/y` survives — through the
+/// single-page and the batch paths alike.
+#[test]
+fn a_page_whose_file_would_replace_a_directory_of_pages_is_refused() {
+    let (d, s) = store();
+    let a = sec("s-a", "H", "nested", &[]);
+    // The layout an older store accepted, committed by hand.
+    std::fs::create_dir_all(d.path().join("councils/testville/x.md")).unwrap();
+    s.write_page("staging", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    git(d.path(), &["reset", "-q"]); // the store commits through a private index; bring the user's index to HEAD
+    git(d.path(), &["mv", "councils/testville/staging.md", "councils/testville/x.md/y.md"]);
+    git(d.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "legacy x.md/y"]);
+    assert!(s.read("x.md/y").unwrap().is_some());
+    assert!(matches!(s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))));
+    let batch = [mycelium_wiki::PageWrite { path: "x".into(), attributes: BTreeMap::new(), sections: vec![a.clone()] }];
+    assert!(matches!(s.write_pages(&batch, "b"), Err(WikiError::BadPath(_))), "write_pages");
+    assert!(matches!(s.write_section("x", &a, None), Err(WikiError::BadPath(_))), "write_section");
+    assert_eq!(s.read("x.md/y").unwrap().expect("the nested page survives").sections[0].body, "nested");
+}

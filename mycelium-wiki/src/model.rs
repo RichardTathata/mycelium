@@ -79,7 +79,10 @@ impl Predicate {
 pub enum WikiError {
     Io(std::io::Error),
     Serde(serde_json::Error),
-    /// A page path that escapes the store root (`..`, absolute) — rejected.
+    /// A page path (or section id) the store refuses: one that escapes the store root (`..`, absolute,
+    /// an empty component), or, at a write, one that names what the store's own layout uses (`FsStore`:
+    /// a `sec` component or an object-shaped one, a section id `manifest` — ER41). Not a retry signal: the
+    /// curator drops a proposal refused this way.
     BadPath(String),
     /// A compare-and-swap write lost the race: the object's on-store version moved since the
     /// `expected` version the caller read (or the object already exists for an `expected = None`
@@ -95,7 +98,7 @@ impl std::fmt::Display for WikiError {
         match self {
             WikiError::Io(e)      => write!(f, "wiki store io: {e}"),
             WikiError::Serde(e)   => write!(f, "wiki store serde: {e}"),
-            WikiError::BadPath(p) => write!(f, "wiki store: unsafe page path {p:?}"),
+            WikiError::BadPath(p) => write!(f, "wiki store: page path refused {p:?}"),
             WikiError::Conflict   => write!(f, "wiki store: compare-and-swap version conflict (re-read and retry)"),
         }
     }
@@ -231,17 +234,46 @@ impl WikiError {
 /// Mint a **stable, content-independent** section id: `base32(fnv1a(group ‖ page ‖ mint-clock ‖
 /// nonce))`, truncated. Identity-stable after minting — derived from birth coordinates, never from
 /// the (freely-editable) heading or body.
+///
+/// **Fresh only if its inputs are.** Equal inputs give the equal id, so a caller minting new sections
+/// must never repeat `(mint_clock, nonce)` for a page. `Wiki::new_section_id` feeds the node's HLC stamp
+/// and a per-handle sequence through [`mint_fresh_section_id`] (engineering review ER40: it used to feed
+/// a counter that only `propose` advanced and that restarted at 0 per handle).
 pub fn mint_section_id(group: &str, page: &str, mint_clock: u64, nonce: u64) -> SectionId {
+    encode_id(fnv_parts(&[group.as_bytes(), b"\0", page.as_bytes(), &mint_clock.to_le_bytes(), &nonce.to_le_bytes()]))
+}
+
+/// A **fresh** id for a new section (ER40): the group and page, the node's HLC stamp at minting
+/// (strictly increasing on one node, across every caller of its clock), a per-handle sequence (distinct
+/// even where the HLC saturates) and the node's hash (distinct across nodes).
+#[cfg(feature = "control-plane")]
+pub(crate) fn mint_fresh_section_id(group: &str, page: &str, stamp: u64, seq: u64, node: u64) -> SectionId {
+    encode_id(fnv_parts(&[
+        group.as_bytes(), b"\0", page.as_bytes(), b"\0fresh", &stamp.to_le_bytes(), &seq.to_le_bytes(),
+        &node.to_le_bytes(),
+    ]))
+}
+
+/// The id a curator gives a proposal that says it **creates** a section whose id the page already holds
+/// with other content (ER40's backstop): derived from the proposal's own key, so a re-drain of the same
+/// proposal lands on the same id and the append-merge makes it a no-op.
+#[cfg(feature = "control-plane")]
+pub(crate) fn remint_section_id(group: &str, page: &str, proposal_key: &str, taken: &str) -> SectionId {
+    encode_id(fnv_parts(&[
+        group.as_bytes(), b"\0", page.as_bytes(), b"\0remint\0", proposal_key.as_bytes(), b"\0", taken.as_bytes(),
+    ]))
+}
+
+fn fnv_parts(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf29ce4_84222325;
-    let mut feed = |bytes: &[u8]| for &b in bytes {
+    for &b in parts.iter().flat_map(|p| p.iter()) {
         h ^= b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    };
-    feed(group.as_bytes());
-    feed(b"\0");
-    feed(page.as_bytes());
-    feed(&mint_clock.to_le_bytes());
-    feed(&nonce.to_le_bytes());
+    }
+    h
+}
+
+fn encode_id(h: u64) -> SectionId {
     const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz"; // Crockford base32
     let mut s = String::with_capacity(13);
     s.push('s');
@@ -251,4 +283,39 @@ pub fn mint_section_id(group: &str, page: &str, mint_clock: u64, nonce: u64) -> 
         v >>= 5;
     }
     Arc::from(s.as_str())
+}
+
+#[cfg(test)]
+mod mint_tests {
+    use super::*;
+
+    /// `mint_section_id` is public and its ids are stored: refactoring it must not move them.
+    #[test]
+    fn mint_section_id_is_unchanged() {
+        assert_eq!(mint_section_id("ops", "p", 0, 0x896e_f28b_850f_6f8d).as_ref(), mint_pre_er40("ops", "p", 0, 0x896e_f28b_850f_6f8d));
+        assert_eq!(mint_section_id("g", "a/b", 7, 9).as_ref(), mint_pre_er40("g", "a/b", 7, 9));
+    }
+
+    /// The function as it stood before ER40, verbatim.
+    fn mint_pre_er40(group: &str, page: &str, mint_clock: u64, nonce: u64) -> String {
+        let mut h: u64 = 0xcbf29ce4_84222325;
+        let mut feed = |bytes: &[u8]| for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        feed(group.as_bytes());
+        feed(b"\0");
+        feed(page.as_bytes());
+        feed(&mint_clock.to_le_bytes());
+        feed(&nonce.to_le_bytes());
+        const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+        let mut s = String::with_capacity(13);
+        s.push('s');
+        let mut v = h;
+        for _ in 0..12 {
+            s.push(ALPHABET[(v & 0x1f) as usize] as char);
+            v >>= 5;
+        }
+        s
+    }
 }

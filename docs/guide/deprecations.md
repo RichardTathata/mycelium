@@ -92,30 +92,34 @@ the notice.
 | 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
 | 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
 | 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
-| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
-| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
-| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
-| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 | 141 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied; `409 superseded` that a newer value holds the key — do not retry blindly | **No** — additive fields, and a `503` that was wrong is a `200` ([§141](#141-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
 | 142 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§142](#142-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
 | 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 | 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
 | 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
+| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
+| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
+| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
+| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
+| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#150-an-identical-tombstone-is-not-a-new-change-alreadycurrent-and-no-watcher-wakes-unreleased-engineering-review-er17-r8-06)) |
+| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#151-the-agents-own-records-reach-the-wal-a-policys-timeouts-on-data-carrying-states-are-published-under-the-states-kv-form-unreleased-engineering-review-er11)) |
+| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#152-a-blackboard-predicates-constraints-on-one-key-all-hold-unreleased-engineering-review-er29-r11-02)) |
+| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#153-an-identical-consensus-re-proposal-is-consensusresultalreadydecided-unreleased-engineering-review-er29-r11-06)) |
+| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#154-the-evidence-readers-a-chain-joins-on-the-attempt-an-index-is-a-position-a-comparison-keeps-its-fields-a-dropped-input-is-indeterminate-unreleased-engineering-review-er32)) |
+| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#155-the-simulator-a-bundle-replaces-a-used-directory-a-trace-refuses-what-it-cannot-write-unreleased-engineering-review-er33)) |
 | 156 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§156](#156-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
 | 157 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§157](#157-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
 | 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 | 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
 | 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
-| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#tbd-er17)) |
-| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#tbd-er11)) |
-| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#tbd-er29a)) |
-| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#tbd-er29b)) |
-| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#tbd-er32)) |
-| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#tbd-er33)) |
 | 161 | code that builds a `KvState` literal or inserts into `KvState::subscriptions` directly | unreleased (engineering review ER8-F1) | wrap the sender in an `Arc`; subscribe through `KvHandle::subscribe`, `ops::kv_subscribe` or `store::subscribe_key_watch` | **Yes** for a direct insert; **no** for the subscribe paths ([§161](#161-the-per-key-watch-map-holds-arc-wrapped-senders-a-per-key-subscription-survives-an-eviction-and-starts-from-the-stores-value-unreleased-engineering-review-er8-f1)) |
 | 162 | code or dashboards that write a live `grp/` entry with an empty value and expect the governor or the fleet snapshot not to count it; a reader that expects no `sys/load/{self}/group-req/…` tombstone for a requirement never opaque | unreleased (engineering review ER9-F2) | write a tombstone to leave; ignore the extra tombstone | **No** — a behaviour change only ([§162](#162-a-groups-projection-keys-are-registrations-a-live-empty-grp-value-is-a-member-everywhere-unreleased-engineering-review-er9-f2)) |
 | 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
 | 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
+| 165 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§165](#165-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
+| 166 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§166](#166-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
+| 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
+| 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6927,3 +6931,158 @@ and below the next millisecond's.
   (`mycelium-core/src/sim_seam.rs`, `--features sim`).
 - **Code:** `mycelium-tuple-space/src/store.rs`, `mycelium-blackboard/src/store.rs` (`fresh_id_base`, `id_after`,
   `ID_LIMIT`), `mycelium-core/src/sim_seam.rs` (`kernel_epoch`).
+## 165. A Git store's publish keeps its removals, and the other writer's edits (unreleased, engineering review ER39)
+
+`GitStore::publish` retries a non-fast-forward push by building a tree from the remote's head and laying this store's
+part over it. Laying files can only add or replace, so a page this store had removed (`remove_page`, the erasure verb,
+or a retirement) was still in the remote's copy, and the merged tip served it again whenever another group had
+published in between; `publish` returned `Ok`. Now the store carries **what it changed since the common ancestor**
+with the remote — its additions, edits and removals — within its scope (`subdir`, as `GitStoreConfig::for_group`
+sets it, or the whole tree when `subdir` is empty), and every other path keeps the remote's version. A removal is in
+that diff, so an erased or retired page stays gone at the tip. Before, a whole-tree store laid all its files over the
+remote's and so also reverted another writer's later edit of a page it had not touched; it no longer does. Paths
+outside a scoped store's subtree are untouched, as before.
+
+With **no common ancestor** (unrelated roots: several stores bootstrapping one empty remote) there is no diff to take:
+a scoped store clears its subtree in the remote's tree and lays its current files in, and a whole-tree store lays all
+its files over the remote's and removes nothing, as before.
+
+A second writer to the same subtree — a curator that has lost its appointment, publishing one more round beside its
+successor — no longer removes the other's new pages (review round 1 of ER39 found that the first cut, which cleared
+the subtree, did, and for good: their proposals had been tombstoned after apply). Where both changed one page, the
+later publisher's version is at the tip, as before. The appointment fence on the push (`GitStoreConfig.mandate`,
+`authority`) is what keeps a second writer off the remote.
+
+- ***Check:*** two clones of one bare remote, `for_group(…, "north")` and `for_group(…, "south")`. North removes a
+  page; south publishes; north publishes. A fresh clone does not serve the page, and south's page is there.
+- **Code:** `mycelium-wiki/src/git_store.rs` (`publish`, `splice_changes`). Tests (`mycelium-wiki/tests/git_store.rs`):
+  `a_page_retired_by_one_group_stays_retired_after_a_concurrent_publish`,
+  `a_page_created_by_one_group_survives_a_concurrent_publish`, `a_page_revised_by_one_group_survives_a_concurrent_publish`,
+  `an_erasure_holds_at_the_tip_when_several_groups_publish_first`,
+  `a_whole_tree_store_carries_its_removals_through_a_concurrent_publish`,
+  `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`,
+  `a_stale_same_scope_writer_does_not_remove_its_successors_pages`.
+
+## 166. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
+
+`Wiki::new_section_id` hashed the group, the page, the node and a counter that only `propose` advanced and that
+started at 0 for each `Wiki` handle. Drafts minted before any was submitted shared one id; two concurrent
+`POST /gateway/wiki/propose` (or `wiki.propose` MCP) requests with no `section` could; and a node restarted with its
+identity re-minted the ids its predecessor had published. The curator groups proposals by section id, so such
+drafts were merged into one section: the bodies kept, the heading and attributes of the last. The proposal key
+`wiki/{group}/proposal/{node}-{n}` restarted at `-0` the same way, so a restarted node's first proposal overwrote
+one still queued (no curator reachable, or one without authority), or was tombstoned by a drain of the old one.
+
+Now an id is minted from the node's HLC, ticked (through the node's clock), a per-handle sequence and the node's
+hash, so no two calls on one node return the same id, and a restart does not while the wall clock has not stepped
+back past the previous process's last stamp. Proposal keys are `wiki/{group}/proposal/{node:x}-{hlc:x}-{seq}`; a
+key in the older form is still drained. `mint_section_id` itself is unchanged.
+
+`Wiki::propose_create(page, id, …)` proposes a creation under an id minted earlier (the drafts path).
+`Wiki::propose_new(page, heading, body, attributes) -> (SectionId, key)` mints and proposes in one step, and marks
+the proposal `"create": true` — an additive field of the queued record, omitted when false; an older curator
+ignores it, and a record without it is an edit or a creation as before. Both routes use it when `section` is
+omitted. A curator that finds a creation's id already on the page, in a section that does not hold the proposal (its body as whole paragraphs, its heading and its attributes — review round 1: the body alone let boilerplate such as "TBD" pass as applied), or
+claimed by an earlier creation in the same drain, stores it under an id derived from the proposal key (so a re-drain
+lands on the same one) and counts it on `Wiki::section_id_remints`. The id the proposer was given then names the
+other section.
+
+- ***Check:*** call `new_section_id("p")` three times on one handle: three ids.
+- **Code:** `mycelium-wiki/src/agent.rs` (`fresh_stamp`, `new_section_id`, `propose_new`, `enqueue`,
+  `claim_new_section`), `mycelium-wiki/src/model.rs` (`mint_fresh_section_id`, `remint_section_id`), `http.rs`,
+  `mcp.rs`. Tests: `ids_minted_before_any_proposal_are_distinct`,
+  `three_drafts_minted_before_submission_land_as_three_sections`,
+  `a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key`,
+  `a_create_proposal_for_an_id_in_use_is_reminted_not_merged`, `a_colliding_create_with_a_contained_body_is_still_reminted`,
+  `an_older_proposers_record_is_still_applied`,
+  `mint_section_id_is_unchanged`.
+
+## 167. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)
+
+`FsStore` keeps a page's section objects in `{page}/sec/` and accepted `sec` as an ordinary page-path component, so
+the two namespaces met. A page under a `sec` directory (`regulators/sec/calendar`) was written and read by name but
+missing from `list_pages` and `query`; erasing page `regulators` deleted the whole `regulators/sec/` tree, and with it
+every page nested there; and rewriting page `x` collected page `x/sec`'s manifest as an orphan section named
+`manifest`, so `x/sec` vanished. A component shaped like a stored object (`a/manifest.v9.json`) made page `a` read
+as a page whose manifest is a directory, and `a` became unreadable.
+
+Now `write_page`, `write_pages`, `write_section` and `update_manifest` refuse a `sec` component, a component of the
+form `{name}.v{N}.json`, and a section id `manifest` — each in any ASCII case, since on a case-insensitive
+filesystem (APFS, NTFS by default) `x/SEC` is the directory `x/sec` — with `WikiError::BadPath` (its message now reads "page path
+refused"). `POST /gateway/wiki/propose` answers such a path (or section id) 400 and `wiki.propose` an error, before
+anything is queued — through `WikiStore::check_write_path`, a new trait method with an accepting default, which
+`FsStore` and `GitStore` implement with their syntactic checks; a proposal that reaches the curator anyway (from a
+node of an older release, or by a check that reads the store) is dropped rather than retried at every drain, and
+counted on `Wiki::path_refusals`. Reads and `remove_page` still take such a path: a page an older store
+wrote under `sec/` is read by name, listed, queried and erasable. Erasing a page deletes its manifest and its section
+objects and leaves every directory — every nested page — standing; rewriting it no longer collects a nested page's
+manifest. The on-disk layout is unchanged.
+
+A section id must also be one path component on `FsStore` — not empty, `.` or `..`, and no `/` or `\` — at
+`write_section`, `write_page` and in `update_manifest`'s order: the id is joined into a file name, and `../manifest`
+made the write link a file outside the page (another version of the page's own manifest, or a file in another
+group's pages) before the head check rolled it back and answered `Conflict`. An id with `/` never stored (its
+directory did not exist), so no stored page is affected. `update_manifest` checks only the ids new to the page's
+manifest: one an older store accepted is the page's own, and refusing it had left the curator's section write
+orphaned and the page beyond any edit. A section under such an id is still read, but cannot be rewritten.
+
+**Pages that differ only in case** (found by the ER41 review; not new in this release). On a case-insensitive
+filesystem — macOS's default, and Windows' — `FsStore` pages `Notes` and `notes` are one directory, and writing the
+second replaced the first. A write whose page path has a component differing only in ASCII case from an entry already
+beside it (`notes` beside `Notes`, `Regulators/x` beside `regulators/`) is now refused with `WikiError::BadPath`, on
+every filesystem so that a corpus behaves the same on each, and counted on `FsStore::case_refusals`. The limit: only
+ASCII case is compared — Unicode case folding and normalisation (APFS treats composed and decomposed forms as one name)
+are not checked. Two such pages written before this release on a case-sensitive filesystem (Linux) stay readable and
+writable by name: a component is accepted where an entry of exactly that name exists, and only a case variant of a
+different entry is refused (review round 3 — refusing it had frozen both pages).
+`GitStore` keeps them apart: its truth is the tree, which is case-sensitive (only its best-effort worktree copy can fold).
+
+`GitStore` has no `sec` directory (one file per page), but its page files and directories met the same way: page `x`
+is the file `x.md`, and writing page `x.md/y` committed a directory in place of that file — page `x` was gone from
+HEAD — and then answered `Err`. A `GitStore` write now refuses a directory component ending in `.md` (a final one
+may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_page` still take such a path. The reverse —
+a write of page `x` where HEAD holds a directory `x.md/` of pages an older store wrote — is refused by name as well
+(one `ls-tree` per write), so git cannot resolve the conflict by dropping the directory's pages.
+
+- ***Check:*** `FsStore::write_page("regulators/sec/calendar", …)` is `Err(BadPath)`.
+- **Code:** `mycelium-wiki/src/fs.rs` (`page_dir_for_write`, `check_section_id`, `highest`, `section_ids`,
+  `walk_pages`, `remove_page`), `mycelium-wiki/src/agent.rs` (`drain_once`). Tests (`mycelium-wiki/src/fs/tests.rs`):
+  `a_sec_component_in_a_page_path_is_refused_at_write`, `a_page_component_shaped_like_a_stored_object_is_refused`,
+  `a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read`,
+  `erasing_a_page_leaves_the_pages_under_its_sec_directory`,
+  `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`,
+  `the_reserved_names_are_refused_in_any_case`, `a_page_path_that_differs_only_in_case_from_one_in_use_is_refused`
+  (and the control `a_git_store_keeps_pages_that_differ_only_in_case_apart`),
+  `pages_that_differ_only_in_case_and_both_exist_stay_writable` (skipped where the filesystem folds case; Linux CI
+  runs it); and
+  `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`), `propose_handler_enqueues_and_registration_publishes_schemas`
+  (`mcp.rs`), `gateway_propose_apply_read_query_lifecycle` (`tests/gateway.rs`);
+  `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
+  `GitStore::rel_path_for_write`), `a_page_whose_file_would_replace_a_directory_of_pages_is_refused`
+  (`GitStore::refuse_files_over_trees`); `a_section_id_that_is_not_one_path_component_is_refused`,
+  `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there`,
+  `a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated` (`fs/tests.rs`).
+
+## 168. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
+
+`DirectReconciler` (the curator without a model, and `LlmReconciler`'s fallback when the backend fails) skipped a
+proposal when its trimmed text occurred anywhere in the section's body. A statement quoted inside an earlier notice
+(`The previous notice read "East desk open." …`, then `East desk open.` as a current notice), or a short statement
+inside a longer sentence, was dropped — the heading and attributes still applied, and the drain counted it applied.
+Now a proposal is skipped only when the body holds its paragraphs (runs of non-blank lines) as a run of whole
+paragraphs; a re-drained or repeated proposal still adds nothing. The comparison ignores trailing whitespace on each
+line and `\r\n` line ends (a retry that differs only there adds nothing), except a Markdown hard break — two or
+more trailing spaces count as one break, so `a  ` differs from `a`; indentation counts. The stored text was trimmed, so a first
+line's indentation (a four-space Markdown code block) and a last line's trailing spaces were lost; now only blank
+lines before and after it are removed, and a blank proposal is still no edit. `LlmReconciler` stores the model's
+output the same way (it was trimmed). A proposal queued before the upgrade whose text begins with spaces, if
+re-drained into a body the old merge wrote, is appended once more (the stored copy had lost the spaces).
+
+- ***Check:*** merge `East desk open.` into a section whose body quotes it: the body ends with it as its own
+  paragraph; merging it again changes nothing.
+- **Code:** `mycelium-wiki/src/reconcile.rs` (`DirectReconciler::merge`, `holds_edit`, `paragraphs`,
+  `strip_blank_lines`, `LlmReconciler::reconcile`). Tests: `a_proposal_quoted_inside_an_earlier_paragraph_is_appended`,
+  `a_short_statement_inside_a_longer_one_in_the_same_batch_is_kept`,
+  `a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs`, `a_proposals_leading_indentation_is_kept`,
+  `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`,
+  `a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing`, `a_trailing_hard_break_counts_in_the_comparison`.

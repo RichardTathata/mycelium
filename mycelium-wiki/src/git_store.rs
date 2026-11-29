@@ -484,6 +484,38 @@ impl GitStore {
             .filter(|s| !s.is_empty()))
     }
 
+    /// [`rel_path`](Self::rel_path) for a **write**: also refuse a directory component ending in `.md`. Page `x` is
+    /// the file `x.md`, so a page `x.md/y` needs a directory where page `x`'s file is; git replaced the file with the
+    /// directory and page `x` was gone from HEAD (found while building ER41). A final component may end in `.md`
+    /// (its file is `name.md.md`). Reads and `remove_page` still take such a path.
+    fn rel_path_for_write(&self, page: &str) -> Result<String, WikiError> {
+        let rel = self.rel_path(page)?;
+        let mut comps = page.split('/');
+        comps.next_back();
+        if comps.any(|c| c.ends_with(".md")) {
+            return Err(WikiError::BadPath(page.to_string()));
+        }
+        Ok(rel)
+    }
+
+    /// The other half of `rel_path_for_write` (ER41 review round 1): a write whose file would land where `head` holds
+    /// a directory — page `x` beside a page `x.md/y` an older store wrote — is refused by name, before git can resolve
+    /// the file/directory conflict by dropping the directory's pages. One `ls-tree` per write.
+    fn refuse_files_over_trees(&self, head: &str, rels: &[&str]) -> Result<(), WikiError> {
+        let mut args = vec!["ls-tree", "-z", head, "--"];
+        args.extend_from_slice(rels);
+        let out = self.git_ok(&args, None)?;
+        for entry in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let entry = String::from_utf8_lossy(entry);
+            if let Some((meta, path)) = entry.split_once('\t')
+                && meta.split(' ').nth(1) == Some("tree")
+            {
+                return Err(WikiError::BadPath(format!("{path} (a directory of pages is there)")));
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve + validate a page path to its repo-relative file path.
     fn rel_path(&self, page: &str) -> Result<String, WikiError> {
         for comp in page.split('/') {
@@ -802,9 +834,12 @@ impl GitStore {
     where
         F: FnMut(&mut PageFile) -> Result<u64, WikiError>,
     {
-        let rel = self.rel_path(page)?;
+        let rel = self.rel_path_for_write(page)?;
         self.with_ref_cas(|| {
             let head = self.head()?;
+            if let Some(h) = &head {
+                self.refuse_files_over_trees(h, std::slice::from_ref(&rel.as_str()))?;
+            }
             let current = match &head {
                 Some(h) => self.load_at_spawned(h, &rel)?, // flat: no cat_file under write_lock
                 None    => None,
@@ -915,6 +950,10 @@ fn io_ctx(what: &'static str) -> impl Fn(io::Error) -> io::Error {
 // ── the trait ───────────────────────────────────────────────────────────────────
 
 impl WikiStore for GitStore {
+    fn check_write_path(&self, page: &str, _section: Option<&str>) -> Result<(), WikiError> {
+        self.rel_path_for_write(page).map(|_| ())
+    }
+
     fn location(&self) -> String {
         format!("{} @{}:{}", self.cfg.dir.to_string_lossy(), self.cfg.branch, self.cfg.subdir)
     }
@@ -1078,7 +1117,7 @@ impl WikiStore for GitStore {
         // side effect (batch atomicity starts at validation, not at the commit).
         let mut files: Vec<(String, String)> = Vec::with_capacity(pages.len());
         for p in pages {
-            let rel = self.rel_path(&p.path)?;
+            let rel = self.rel_path_for_write(&p.path)?;
             let pf = PageFile {
                 manifest: Some(Manifest {
                     order:      p.sections.iter().map(|s| s.id.clone()).collect(),
@@ -1092,6 +1131,10 @@ impl WikiStore for GitStore {
         let refs: Vec<(&str, &str)> = files.iter().map(|(r, c)| (r.as_str(), c.as_str())).collect();
         self.with_ref_cas(|| {
             let head = self.head()?;
+            if let Some(h) = &head {
+                let rels: Vec<&str> = refs.iter().map(|(r, _)| *r).collect();
+                self.refuse_files_over_trees(h, &rels)?;
+            }
             if self.cfg.validate_cmd.is_some() {
                 self.gate_check_batch(&refs)?; // one gate run per batch; refusal refuses it all
             }
@@ -1128,14 +1171,17 @@ impl WikiStore for GitStore {
     }
 
     /// P6.3/P6.4 — make local commits visible to other nodes' clones: push the branch, with a
-    /// **worktree-free subtree splice** retry on a non-fast-forward: their head's tree + this
-    /// store's scope files (from our head), a two-parent commit, CAS our ref, push again.
+    /// **worktree-free subtree splice** retry on a non-fast-forward: their head's tree with this
+    /// store's changes to its scope since the common ancestor laid in (removals included — see `splice_changes`), a
+    /// two-parent commit, CAS our ref, push again.
     ///
     /// Why a splice and not a merge: the P6.4 cold-start measurement **falsified** the first cut
     /// (`merge-tree --write-tree`) — ten councils bootstrapping one empty origin create *unrelated
     /// root commits*, and a merge-base merge cannot exist. The splice needs no ancestor and is
     /// merge-*correct* for scoped stores: my `subdir` is mine alone (the topology rule), so
-    /// "their tree with my subtree's current files spliced in" IS the merge. Caveat (documented):
+    /// "their tree with my subtree's changes laid in" IS the merge. Its changes, removals included: an
+    /// overlay of its files could only add, so a page this store erased came back from their copy (ER39).
+    /// See `splice_changes` for the unrelated-roots case. Caveat (documented):
     /// a clone hosting several groups' stores publishes the whole local branch's *history* even
     /// though each store splices only its own scope's tree — clone-per-group is the deployed shape.
     /// After a successful push the **divergence tripwire** asks whether the remote head still
@@ -1191,17 +1237,18 @@ impl WikiStore for GitStore {
                     (_, true)  => {}
                     (_, false) => return Err(WikiError::Io(io::Error::other("publish: read-tree failed"))),
                 }
-                // …and our scope's current files splice over it (`ls-tree -r -z` output is a valid
-                // `update-index -z --index-info` input).
-                let mut ls_args = vec!["ls-tree", "-r", "-z", &local];
-                let scope;
-                if !self.cfg.subdir.is_empty() {
-                    scope = self.cfg.subdir.clone();
-                    ls_args.push("--");
-                    ls_args.push(&scope);
+                // …then what this store promises about its own part of the tree replaces theirs. Laying our files
+                // over theirs can only add or replace, so a path we removed must be removed explicitly (ER39).
+                let (removals, entries) = self.splice_changes(&local, &theirs)?;
+                if !removals.is_empty() {
+                    match self.git_env(
+                        &["update-index", "-z", "--force-remove", "--stdin"], Some(&removals), &index_env,
+                    )? {
+                        (_, true)  => {}
+                        (_, false) => return Err(WikiError::Io(io::Error::other("publish: index removal failed"))),
+                    }
                 }
-                let listing = self.git_ok(&ls_args, None)?;
-                match self.git_env(&["update-index", "-z", "--index-info"], Some(&listing), &index_env)? {
+                match self.git_env(&["update-index", "-z", "--index-info"], Some(&entries), &index_env)? {
                     (_, true)  => {}
                     (_, false) => return Err(WikiError::Io(io::Error::other("publish: index splice failed"))),
                 }
@@ -1233,6 +1280,58 @@ impl WikiStore for GitStore {
 }
 
 impl GitStore {
+    /// What `publish`'s splice lays over the remote head's tree, as two `-z` streams: the paths to remove from it
+    /// (`update-index --force-remove --stdin`) and the entries to lay over it (`update-index --index-info`).
+    ///
+    /// **A store states only its own changes, including what it removed** (ER39).
+    /// - **With a common ancestor** (the ordinary case): the store carries what it changed since the merge base —
+    ///   additions, edits and removals — within its scope (`subdir`, or the whole tree when `subdir` is empty), and
+    ///   every other path keeps the remote's version. A removal is in that diff, so an erased page stays erased; a page
+    ///   another writer added to the same scope (a curator's successor, if a stale one publishes) is not in it, so it
+    ///   stays too (review round 1: clearing the subtree removed it for good).
+    /// - **With no common ancestor** (unrelated cold-start roots): there is no diff to take. A scoped store clears its
+    ///   subtree in the remote's tree and lays its current files in (the subtree is its own, by the topology rule); a
+    ///   whole-tree store lays all its files over theirs and removes nothing.
+    fn splice_changes(&self, local: &str, theirs: &str) -> Result<(Vec<u8>, Vec<u8>), WikiError> {
+        let scope: Vec<&str> = if self.cfg.subdir.is_empty() { vec![] } else { vec!["--", self.cfg.subdir.as_str()] };
+        let base = match self.git_raw(&["merge-base", local, theirs], None)? {
+            (out, true) => String::from_utf8_lossy(&out).trim().to_string(),
+            (_, false) => {
+                let mut entries = vec!["ls-tree", "-r", "-z", local];
+                entries.extend(&scope);
+                let entries = self.git_ok(&entries, None)?;
+                if scope.is_empty() {
+                    return Ok((Vec::new(), entries));
+                }
+                let mut removals = vec!["ls-tree", "-r", "-z", "--name-only", theirs];
+                removals.extend(&scope);
+                return Ok((self.git_ok(&removals, None)?, entries));
+            }
+        };
+        // `diff-tree -r -z --no-renames` raw output: `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
+        let mut args = vec!["diff-tree", "-r", "-z", "--no-renames", base.as_str(), local];
+        args.extend(&scope);
+        let raw = self.git_ok(&args, None)?;
+        let (mut removals, mut entries) = (Vec::new(), Vec::new());
+        let mut fields = raw.split(|b| *b == 0).filter(|f| !f.is_empty());
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let meta = String::from_utf8_lossy(meta);
+            let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+            let [_, new_mode, _, new_oid, status] = parts[..] else {
+                return Err(WikiError::Io(io::Error::other(format!("publish: unreadable diff-tree line {meta:?}"))));
+            };
+            if status.starts_with('D') {
+                removals.extend_from_slice(path);
+                removals.push(0);
+            } else {
+                entries.extend_from_slice(format!("{new_mode} {new_oid}\t").as_bytes());
+                entries.extend_from_slice(path);
+                entries.push(0);
+            }
+        }
+        Ok((removals, entries))
+    }
+
     /// The post-push tripwire's question: after a successful push of `local`, does the remote's
     /// head say something went wrong? `Some(remote head)` when it does.
     ///

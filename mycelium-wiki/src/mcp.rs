@@ -61,11 +61,17 @@ pub(crate) fn handle_propose<S: WikiStore + 'static>(w: &Arc<Wiki<S>>, args: Val
     let page = args["page"].as_str().ok_or("missing string field 'page'")?;
     let heading = args["heading"].as_str().unwrap_or("");
     let body = args["body"].as_str().ok_or("missing string field 'body'")?;
-    let section: SectionId = match args["section"].as_str() {
-        Some(s) => Arc::from(s),
-        None    => w.new_section_id(page),
+    // A path the store will refuse is an error here, not a queued proposal the curator drops (ER41).
+    w.check_proposal_path(page, args["section"].as_str()).map_err(|e| e.to_string())?;
+    let attributes = attrs_from_json(&args["attributes"]);
+    // No section: a creation, minted and marked as one in a single step (ER40).
+    let (section, key): (SectionId, String) = match args["section"].as_str() {
+        Some(s) => {
+            let section: SectionId = Arc::from(s);
+            (section.clone(), w.propose(page, section, heading, body, attributes))
+        }
+        None => w.propose_new(page, heading, body, attributes),
     };
-    let key = w.propose(page, section.clone(), heading, body, attrs_from_json(&args["attributes"]));
     Ok(json!({ "proposal": key, "section": section.as_ref() }))
 }
 
@@ -194,6 +200,12 @@ mod tests {
         assert!(out["section"].as_str().is_some(), "a section id was minted");
         let key = out["proposal"].as_str().unwrap();
         assert!(agent.kv().get(key).is_some(), "the proposal is on the queue");
+
+        // ER41 review round 1: a path the store refuses is an error here, not a queued proposal.
+        let before = agent.kv().scan_prefix("wiki/ops/proposal/").len();
+        assert!(handle_propose(&wiki, json!({ "page": "a/sec/b", "body": "x" })).is_err());
+        assert!(handle_propose(&wiki, json!({ "page": "a", "section": "../x", "body": "x" })).is_err());
+        assert_eq!(agent.kv().scan_prefix("wiki/ops/proposal/").len(), before, "nothing was queued");
 
         // Registration publishes the three tool schemas for cluster-wide discovery.
         let _guard = wiki.register_mcp_tools();

@@ -515,3 +515,230 @@ fn an_identical_rewrite_publishes_no_new_version() {
     assert_eq!(changed.sections["s-a"].0, before.sections["s-a"].0 + 1);
     assert_eq!(changed.sections["s-b"].0, before.sections["s-b"].0);
 }
+
+// ── ER41: a page and a page's section objects do not share a name ───────────────────────────────
+//
+// A page's sections live in `{page}/sec/`, and a page path could name `sec` as an ordinary component, so the two
+// namespaces met: the walk skipped every `sec` directory (a page under one was missing from list and query), erasing
+// page `a` erased every page under `a/sec/`, and rewriting page `x` garbage-collected page `x/sec`'s manifest as an
+// orphan section named `manifest`. A `sec` component is now refused at write; a page written under one before (a
+// "legacy" page, made here by moving a page's directory into place) is still read, listed, queried and erasable, and
+// no deletion of another page touches it.
+
+/// A page at `path` with the on-disk layout an older store wrote (it accepted `sec` as a component).
+fn legacy_page(d: &tempfile::TempDir, s: &FsStore, path: &str, body: &str) {
+    s.write_page("legacy-staging", &[sec("s-l", "Bulletin", body, &[("series", "bulletin")])], &BTreeMap::new())
+        .unwrap();
+    let pages = d.path().join("ops").join("pages");
+    let to = pages.join(path);
+    std::fs::create_dir_all(&to).unwrap(); // may already be another page's `sec` directory
+    for e in std::fs::read_dir(pages.join("legacy-staging")).unwrap() {
+        let e = e.unwrap();
+        std::fs::rename(e.path(), to.join(e.file_name())).unwrap();
+    }
+    std::fs::remove_dir(pages.join("legacy-staging")).unwrap();
+}
+
+#[test]
+fn a_sec_component_in_a_page_path_is_refused_at_write() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    for page in ["regulators/sec/calendar", "sec", "x/sec"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+        assert!(matches!(s.write_section(page, &a, None), Err(WikiError::BadPath(_))), "write_section({page})");
+        assert!(matches!(s.update_manifest(page, std::slice::from_ref(&a.id), &BTreeMap::new(), None), Err(WikiError::BadPath(_))),
+            "update_manifest({page})");
+    }
+    assert!(s.list_pages().unwrap().is_empty(), "nothing was written");
+    // `secretary`, `sec.md`, `sections`: only the exact component is reserved.
+    s.write_page("regulators/secretary", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+}
+
+/// A component shaped like a stored object (`manifest.v1.json`) made its parent look like a page whose manifest is a
+/// directory: the parent became unreadable.
+#[test]
+fn a_page_component_shaped_like_a_stored_object_is_refused() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    s.write_page("a", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    assert!(matches!(s.write_page("a/manifest.v9.json", std::slice::from_ref(&a), &BTreeMap::new()),
+        Err(WikiError::BadPath(_))));
+    assert!(s.read("a").unwrap().is_some(), "page a still reads");
+}
+
+#[test]
+fn a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read() {
+    let (d, s) = store();
+    s.write_page("regulators/fca/calendar", &[sec("s-f", "Bulletin", "fca", &[("series", "bulletin")])], &BTreeMap::new())
+        .unwrap();
+    legacy_page(&d, &s, "regulators/sec/calendar", "sec");
+    let s = FsStore::open(d.path(), "ops").unwrap(); // a fresh reader
+    assert_eq!(s.read("regulators/sec/calendar").unwrap().unwrap().sections[0].body, "sec");
+    assert_eq!(s.list_pages().unwrap(), vec!["regulators/fca/calendar", "regulators/sec/calendar"]);
+    let mut hits: Vec<String> =
+        s.query(&Predicate::new().with("series", "bulletin")).unwrap().into_iter().map(|r| r.page).collect();
+    hits.sort();
+    assert_eq!(hits, vec!["regulators/fca/calendar", "regulators/sec/calendar"]);
+}
+
+#[test]
+fn erasing_a_page_leaves_the_pages_under_its_sec_directory() {
+    let (d, s) = store();
+    s.write_page("regulators", &[sec("s-r", "Index", "the regulators", &[])], &BTreeMap::new()).unwrap();
+    legacy_page(&d, &s, "regulators/sec/calendar", "sec bulletin");
+    assert!(s.remove_page("regulators", "erasure").unwrap());
+    assert_eq!(s.read("regulators").unwrap(), None);
+    assert_eq!(s.read("regulators/sec/calendar").unwrap().expect("the nested page survives").sections[0].body,
+        "sec bulletin");
+    // The erased page's own section objects are gone.
+    let sec_dir = d.path().join("ops/pages/regulators/sec");
+    let files: Vec<String> = std::fs::read_dir(&sec_dir).unwrap()
+        .filter_map(|e| e.ok()).filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(files.is_empty(), "the erased page's section objects remain: {files:?}");
+    // And the legacy page itself is erasable by name.
+    assert!(s.remove_page("regulators/sec/calendar", "erasure").unwrap());
+    assert_eq!(s.read("regulators/sec/calendar").unwrap(), None);
+}
+
+#[test]
+fn rewriting_a_page_keeps_the_page_named_after_its_sec_directory() {
+    let (d, s) = store();
+    s.write_page("x", &[sec("s-1", "One", "first", &[])], &BTreeMap::new()).unwrap();
+    legacy_page(&d, &s, "x/sec", "the nested page");
+    s.write_page("x", &[sec("s-2", "Two", "second", &[])], &BTreeMap::new()).unwrap(); // GC of x's sections runs
+    assert_eq!(s.read("x/sec").unwrap().expect("x/sec survives x's rewrite").sections[0].body, "the nested page");
+    let vp = s.read_versioned("x").unwrap().expect("x reads versioned");
+    assert!(vp.sections.keys().all(|id| &**id != "manifest"), "x/sec's manifest is not one of x's sections");
+}
+
+#[test]
+fn a_section_id_named_manifest_is_refused() {
+    let (_d, s) = store();
+    let m = sec("manifest", "H", "b", &[]);
+    assert!(matches!(s.write_page("p", std::slice::from_ref(&m), &BTreeMap::new()), Err(WikiError::BadPath(_))));
+    assert!(matches!(s.write_section("p", &m, None), Err(WikiError::BadPath(_))));
+}
+
+// ── found while building ER41: a section id is one path component ──────────────────────────────────────
+//
+// A section object is the file `{page}/sec/{id}.v{n}.json`, and the id was joined unchecked, so an id with `/` or
+// `..` (a proposal's `section` is any member's to write) made the write link a file outside the page — `../manifest`
+// a new version of the page's own manifest holding a section's bytes, or a path into another group's pages. The
+// head check (which scans the page's own `sec/`) then rolled it back and answered `Conflict`, so nothing stayed, but a
+// reader in between read the foreign file, and a proposal carrying such an id was retried at every drain.
+
+#[test]
+fn a_section_id_that_is_not_one_path_component_is_refused() {
+    let (_d, s) = store();
+    s.write_page("p", &[sec("s-a", "H", "b", &[])], &BTreeMap::new()).unwrap();
+    for id in ["../manifest", "a/b", "..", ".", "", "a\\b"] {
+        let bad = sec(id, "H", "x", &[]);
+        assert!(matches!(s.write_section("p", &bad, Some(1)), Err(WikiError::BadPath(_))), "write_section({id:?})");
+        assert!(matches!(s.write_page("q", std::slice::from_ref(&bad), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({id:?})");
+        assert!(matches!(s.update_manifest("p", &[Arc::from(id)], &BTreeMap::new(), Some(1)), Err(WikiError::BadPath(_))),
+            "update_manifest({id:?})");
+    }
+    assert_eq!(s.read("p").unwrap().expect("p still reads").sections.len(), 1);
+}
+
+/// A control (passes before and after): reads never left the page — an object is found by scanning the page's own
+/// `sec/` for its name, so a manifest naming a path outside it reads nothing from there.
+#[test]
+fn a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = FsStore::open(dir.path(), "other").unwrap();
+    other.write_page("q", &[sec("s1", "Private", "the other group's text", &[("k", "v")])], &BTreeMap::new()).unwrap();
+    let s = FsStore::open(dir.path(), "ops").unwrap();
+    s.write_page("p", &[sec("s-a", "H", "b", &[])], &BTreeMap::new()).unwrap();
+    // A manifest an older store would have accepted (through `update_manifest`), written in place.
+    let m = serde_json::json!({ "order": ["s-a", "../../../../other/pages/q/sec/s1"], "attributes": {} });
+    std::fs::write(dir.path().join("ops/pages/p/manifest.v2.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    let page = s.read("p").unwrap().unwrap();
+    assert!(page.sections.iter().all(|x| x.body != "the other group's text"), "read: {page:?}");
+    assert!(s.query(&Predicate::new().with("k", "v")).unwrap().is_empty(), "query");
+}
+
+/// ER41 review round 1: on a case-insensitive filesystem (APFS, NTFS by default) `x/SEC/y` is the directory
+/// `x/sec/y` and `x/Sec`'s manifest lands in `x/sec/`, so the reserved names are refused in any case; a section
+/// `Manifest` beside a nested page's `manifest` answered `Conflict` for ever.
+#[test]
+fn the_reserved_names_are_refused_in_any_case() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    for page in ["x/SEC/y", "x/Sec", "SEC", "x/Manifest.V1.JSON"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+    }
+    assert!(matches!(s.write_section("x", &sec("Manifest", "M", "m", &[]), None), Err(WikiError::BadPath(_))));
+    assert_eq!(s.list_pages().unwrap(), vec!["x"]);
+}
+
+/// Found by the ER41 review (pre-existing): on a case-insensitive filesystem — macOS's default — pages `Notes` and
+/// `notes` share one directory, and writing the second replaced the first. A write whose path differs only in ASCII
+/// case from a page or directory already there is refused, on every filesystem, so a corpus behaves the same on each.
+#[test]
+fn a_page_path_that_differs_only_in_case_from_one_in_use_is_refused() {
+    let (_d, s) = store();
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("regulators/fca", &[sec("s-r", "R", "r", &[])], &BTreeMap::new()).unwrap();
+    for page in ["notes", "NOTES/x", "Regulators/sec-2"] {
+        assert!(matches!(s.write_page(page, &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+    }
+    assert!(matches!(s.write_section("notes", &sec("s-2", "Two", "lower", &[]), None), Err(WikiError::BadPath(_))));
+    assert_eq!(s.case_refusals(), 4);
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper", "the first page is untouched");
+    // The same spelling is an ordinary rewrite; a new sibling of another name is an ordinary write.
+    s.write_page("Notes", &[sec("s-1", "One", "upper, revised", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("regulators/pra", &[sec("s-p", "P", "p", &[])], &BTreeMap::new()).unwrap();
+    assert_eq!(s.list_pages().unwrap(), vec!["Notes", "regulators/fca", "regulators/pra"]);
+}
+
+/// ER41 review round 1: `update_manifest` checked every id in the order, so on a page whose manifest an older store
+/// wrote with an id now refused, the curator's section write landed and its manifest update was refused — an orphan
+/// section, and a page no edit could reach. Ids already in the manifest are its own; only new ones are checked.
+#[test]
+fn a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated() {
+    let (d, s) = store();
+    s.write_page("p", &[sec("s-a", "H", "a", &[])], &BTreeMap::new()).unwrap();
+    let legacy = serde_json::json!({ "order": ["s-a", "Manifest"], "attributes": {} });
+    std::fs::write(d.path().join("ops/pages/p/manifest.v2.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
+    s.write_section("p", &sec("s-b", "H", "b", &[]), None).unwrap();
+    let order: Vec<SectionId> = ["s-a", "Manifest", "s-b"].into_iter().map(Arc::from).collect();
+    s.update_manifest("p", &order, &BTreeMap::new(), Some(2)).expect("the legacy id is the manifest's own");
+    // A new id that is not one path component is still refused.
+    let bad: Vec<SectionId> = ["s-a", "Manifest", "s-b", "../x"].into_iter().map(Arc::from).collect();
+    assert!(matches!(s.update_manifest("p", &bad, &BTreeMap::new(), Some(3)), Err(WikiError::BadPath(_))));
+}
+
+/// ER41 review round 3: on a case-sensitive filesystem (Linux) pages `Notes` and `notes` can both exist from before
+/// the case refusal, and every write to either was then refused. A component is accepted when an entry of exactly
+/// that name is there; only a case variant of a *different* entry is refused. **Skipped where the filesystem folds
+/// case** (macOS's default, detected at run time: the two cannot coexist there, so there is nothing to test); its
+/// evidence is the Linux CI run.
+#[test]
+fn pages_that_differ_only_in_case_and_both_exist_stay_writable() {
+    let (d, s) = store();
+    let pages = d.path().join("ops").join("pages");
+    std::fs::create_dir_all(pages.join("probe")).unwrap();
+    if pages.join("PROBE").exists() {
+        eprintln!("skipped: this filesystem folds case, so `Notes` and `notes` cannot both exist");
+        return;
+    }
+    std::fs::remove_dir(pages.join("probe")).unwrap();
+    // The pair, as a store on a case-sensitive filesystem wrote it before the refusal.
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("staging", &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()).unwrap();
+    std::fs::rename(pages.join("staging"), pages.join("notes")).unwrap();
+
+    s.write_page("Notes", &[sec("s-1", "One", "upper, revised", &[])], &BTreeMap::new()).expect("Notes stays writable");
+    s.write_page("notes", &[sec("s-2", "Two", "lower, revised", &[])], &BTreeMap::new()).expect("notes stays writable");
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper, revised");
+    assert_eq!(s.read("notes").unwrap().unwrap().sections[0].body, "lower, revised");
+    // A third spelling is a case variant of entries that are not it: still refused.
+    assert!(matches!(s.write_page("NOTES", &[sec("s-3", "T", "x", &[])], &BTreeMap::new()), Err(WikiError::BadPath(_))));
+}

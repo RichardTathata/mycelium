@@ -64,6 +64,36 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   `write_pages`, but one section for a curator's `write_section` — a multi-section proposal round is one commit per
   section, plus `update_manifest`, so it too can be read half-applied. An identical rewrite publishes nothing on
   either store.
+- **The append-merge drops nothing a proposer wrote** (engineering review ER42): a proposal is skipped only when the
+  section already holds it as a run of whole paragraphs (a re-drain; trailing whitespace and `\r\n` line ends are
+  not compared, a Markdown hard break is), not when its text occurs inside the body — a
+  statement quoted in an earlier notice, or "Open." inside a longer sentence, had been dropped while the drain reported
+  it applied, on the LLM reconciler's fallback too. The stored text loses only its surrounding blank lines: a first
+  line's indentation (a Markdown code block) is kept.
+- **A new section's id is fresh** (engineering review ER40): `Wiki::new_section_id` mints from the node's HLC and a
+  per-handle sequence, so drafts minted before any is submitted, concurrent `propose` requests with no `section`, and
+  a node restarted with its identity get distinct ids; proposal keys are minted the same way, so a restart does not
+  overwrite a proposal still queued. `Wiki::propose_new` — and both routes when `section` is omitted — and `Wiki::propose_create` (for an id minted
+  earlier) mark the proposal as a creation (`create: true`, an additive wire field an older curator ignores); a curator that finds the
+  id already on the page, holding other content (body, heading or attributes), stores it under a fresh id derived from the proposal key and counts it
+  (`section_id_remints`), and never merges a creation over a published section. The id the route returned then names
+  the other section; an edit sent by that id edits it. Uniqueness across a restart holds while the wall clock does not
+  step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
+- **`FsStore` refuses a page path that names its own layout** (engineering review ER41): a `sec` component (the
+  directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
+  `manifest`, in any case, are refused at write (`WikiError::BadPath`). The propose route answers such a path 400
+  and the MCP tool an error, before anything is queued (`WikiStore::check_write_path`); a proposal that reaches the
+  curator anyway is dropped and counted (`Wiki::path_refusals`). A page an
+  older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
+  another page no longer deletes it. A page path that differs only in ASCII case from one in use (`notes` beside
+  `Notes`, one directory on macOS's default filesystem, so the second write replaced the first) is refused too, and
+  counted (`FsStore::case_refusals`); Unicode case and normalisation are not checked. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
+  had replaced page `x`'s file).
+- **A `GitStore` publish states only its own changes** (engineering review ER39): when another writer pushed first,
+  the store carries what it changed in its scope since the common ancestor, removals included, so a page it erased or
+  retired stays gone at the tip, and every other path — another group's, or a page a second writer added to the same
+  scope — keeps the remote's version. With no common ancestor (unrelated roots) a scoped store lays its subtree in
+  whole. A second writer to the same subtree is kept off the remote by the appointment fence, not by the merge.
 - **Not built:** a revision-consistent read on `FsStore` (the manifest pinning section versions, an on-disk format
   change that would need its own plan); an object-store `WikiStore` — the trait admits one and none ships; a node-independent store of its own —
   provisioning one is yours; garbage collection of orphaned

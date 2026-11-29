@@ -173,6 +173,15 @@ pub trait WikiStore: Send + Sync {
         Ok(())
     }
 
+    /// **Would a write of `page` (and of `section`, if given) be refused for its name?** The cheap, syntactic half
+    /// of the store's write checks, so a front door can answer a proposal the store will refuse at once instead of
+    /// queueing it (ER41 review round 1: the route answered 200 and the curator dropped the proposal later). Checks
+    /// that read the store (`FsStore`'s case check, `GitStore`'s directory check) stay at the write. Default: accepts.
+    fn check_write_path(&self, page: &str, section: Option<&str>) -> Result<(), WikiError> {
+        let _ = (page, section);
+        Ok(())
+    }
+
     /// **Make this store's local writes visible to other nodes' views** (P6.3). Default: no-op —
     /// inherently-shared stores have nothing to publish. `GitStore` pushes to its remote (with a
     /// plumbing merge retry and a post-push divergence tripwire). The curator calls this

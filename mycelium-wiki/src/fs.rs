@@ -52,11 +52,18 @@ pub struct FsStore {
     mutate:     Mutex<()>,
     /// Optional authority at execution (closure plan C6), asked before each mutation.
     authority:  Option<std::sync::Arc<dyn crate::store::WriteAuthority>>,
+    /// Writes refused because their path differs only in ASCII case from one in use (see `page_dir_for_write`).
+    case_refusals: AtomicU64,
 }
 
 /// Parse a versioned object filename `{base}.v{N}.json` → `(base, N)`. `None` if it doesn't match
 /// (a stray non-versioned file, a temp file, an id with no version suffix). `base` may itself contain
 /// dots — the version is taken from the *last* `.v<digits>` before `.json`.
+/// The directory of a page's section objects, inside the page's directory.
+const SEC: &str = "sec";
+/// The base name of a page's manifest objects.
+const MANIFEST: &str = "manifest";
+
 fn parse_versioned(fname: &str) -> Option<(&str, u64)> {
     let stem = fname.strip_suffix(".json")?;
     let vpos = stem.rfind(".v")?;
@@ -74,7 +81,10 @@ impl FsStore {
     pub fn open(root: impl AsRef<Path>, group: &str) -> Result<Self, WikiError> {
         let group_root = root.as_ref().join(group);
         fs::create_dir_all(group_root.join("pages"))?;
-        Ok(Self { group_root, tmp_seq: AtomicU64::new(0), mutate: Mutex::new(()), authority: None })
+        Ok(Self {
+            group_root, tmp_seq: AtomicU64::new(0), mutate: Mutex::new(()), authority: None,
+            case_refusals: AtomicU64::new(0),
+        })
     }
 
     /// **Authority at execution** (Boundary H closure plan C6): ask `authority` before every
@@ -86,6 +96,11 @@ impl FsStore {
         self.authority = Some(authority);
         self
     }
+
+    /// Writes refused because their page path differs only in ASCII case from a page or directory already in the
+    /// store (`Notes` beside `notes`): on a case-insensitive filesystem the two are one directory, and the second write
+    /// replaced the first.
+    pub fn case_refusals(&self) -> u64 { self.case_refusals.load(Ordering::Relaxed) }
 
     fn authorize(&self) -> Result<(), WikiError> {
         match &self.authority {
@@ -108,7 +123,73 @@ impl FsStore {
         Ok(dir)
     }
 
-    fn sec_dir(page_dir: &Path) -> PathBuf { page_dir.join("sec") }
+    /// [`page_dir`](Self::page_dir) for a **write** (ER41): also refuse a component the store's own layout uses —
+    /// `sec`, the directory of a page's section objects, and a name shaped like a stored object
+    /// (`manifest.v1.json`), which would make its parent read as a page whose manifest is a directory. Before, a
+    /// page under `a/sec/` was missing from list and query, erasing `a` erased it, and rewriting `x` collected page
+    /// `x/sec`'s manifest as an orphan section. Reads and [`remove_page`](WikiStore::remove_page) still take such a
+    /// path, so a page an older store wrote there stays readable and erasable.
+    fn page_dir_for_write(&self, page: &str) -> Result<PathBuf, WikiError> {
+        let dir = self.page_dir_syntax_for_write(page)?;
+        // A component that differs only in ASCII case from an entry already beside it is refused, on every filesystem:
+        // on a case-insensitive one (macOS's default) it is that entry, and `Notes` then `notes` replaced the first page
+        // (found by the ER41 review). Unicode case and normalisation are not checked.
+        let mut parent = self.pages_root();
+        for comp in page.split('/') {
+            let rd = match fs::read_dir(&parent) {
+                Ok(rd) => rd,
+                Err(e) if e.kind() == ErrorKind::NotFound => break, // nothing deeper exists yet
+                Err(e) => return Err(e.into()),
+            };
+            // An entry of exactly this name is this component: accepted, whatever case variants sit beside it (review
+            // round 3 — on a case-sensitive filesystem `Notes` and `notes` can both exist from before the refusal, and
+            // refusing froze both). Only a case variant of a *different* entry is refused; on a case-insensitive
+            // filesystem the two cannot coexist, so the protection there is unchanged.
+            let mut variant: Option<String> = None;
+            let mut exact = false;
+            for entry in rd {
+                let name = entry?.file_name();
+                let name = name.to_string_lossy();
+                if name == comp {
+                    exact = true;
+                    break;
+                }
+                if variant.is_none() && name.eq_ignore_ascii_case(comp) {
+                    variant = Some(name.into_owned());
+                }
+            }
+            if let (false, Some(name)) = (exact, variant) {
+                self.case_refusals.fetch_add(1, Ordering::Relaxed);
+                return Err(WikiError::BadPath(format!("{page} (differs only in case from {name:?})")));
+            }
+            parent.push(comp);
+        }
+        Ok(dir)
+    }
+
+    /// The syntactic half of [`page_dir_for_write`](Self::page_dir_for_write): reads nothing.
+    fn page_dir_syntax_for_write(&self, page: &str) -> Result<PathBuf, WikiError> {
+        // In any case (review round 1): on a case-insensitive filesystem `x/SEC` is the directory `x/sec`.
+        if page.split('/').any(|c| c.eq_ignore_ascii_case(SEC) || parse_versioned(&c.to_ascii_lowercase()).is_some()) {
+            return Err(WikiError::BadPath(page.to_string()));
+        }
+        self.page_dir(page)
+    }
+
+    /// A section id the store can hold (ER41): `manifest` is refused — in a section directory a `manifest` object is
+    /// the manifest of a page an older store nested there, never a section.
+    ///
+    /// And an id is one path component (found while building ER41): not empty, `.` or `..`, and no `/` or `\` —
+    /// the id is joined into a file name, and `../manifest` linked a file outside the page before the head check rolled
+    /// it back.
+    fn check_section_id(id: &str) -> Result<(), WikiError> {
+        if id.eq_ignore_ascii_case(MANIFEST) || id.is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
+            return Err(WikiError::BadPath(format!("section id {id:?}")));
+        }
+        Ok(())
+    }
+
+    fn sec_dir(page_dir: &Path) -> PathBuf { page_dir.join(SEC) }
 
     fn tmp_name(&self) -> String {
         format!(".tmp.{}.{}", std::process::id(), self.tmp_seq.fetch_add(1, Ordering::Relaxed))
@@ -125,6 +206,9 @@ impl FsStore {
         let mut best: Option<(u64, PathBuf)> = None;
         for entry in rd {
             let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue; // a directory is a nested page, never an object
+            }
             let name = entry.file_name();
             if let Some((b, n)) = parse_versioned(&name.to_string_lossy())
                 && b == base
@@ -152,13 +236,18 @@ impl FsStore {
     }
 
     /// Every distinct section id that has an object in `sec_dir` (including in-flight orphans not yet
-    /// in a manifest).
+    /// in a manifest). Not `manifest`: in a section directory that is a nested page's manifest (ER41).
     fn section_ids(sec_dir: &Path) -> Result<Vec<String>, WikiError> {
         let mut ids = BTreeSet::new();
         match fs::read_dir(sec_dir) {
             Ok(rd) => for entry in rd {
                 let entry = entry?;
-                if let Some((base, _)) = parse_versioned(&entry.file_name().to_string_lossy()) {
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                if let Some((base, _)) = parse_versioned(&entry.file_name().to_string_lossy())
+                    && base != MANIFEST
+                {
                     ids.insert(base.to_string());
                 }
             },
@@ -263,8 +352,9 @@ impl FsStore {
             }
             for entry in fs::read_dir(&dir)? {
                 let p = entry?.path();
-                // `sec/` holds section objects, not sub-pages — don't descend into it.
-                if p.is_dir() && p.file_name().map(|n| n != "sec").unwrap_or(false) {
+                // Every directory, `sec/` included: a page's `sec/` holds only its section objects (files), and a
+                // directory inside one is a page an older store accepted under that name (ER41).
+                if p.is_dir() {
                     stack.push(p);
                 }
             }
@@ -274,6 +364,11 @@ impl FsStore {
 }
 
 impl WikiStore for FsStore {
+    fn check_write_path(&self, page: &str, section: Option<&str>) -> Result<(), WikiError> {
+        self.page_dir_syntax_for_write(page)?;
+        section.map_or(Ok(()), Self::check_section_id)
+    }
+
     fn location(&self) -> String {
         self.group_root.to_string_lossy().into_owned()
     }
@@ -330,7 +425,8 @@ impl WikiStore for FsStore {
     fn write_section(&self, page: &str, section: &Section, expected: Option<u64>) -> Result<u64, WikiError> {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
-        let sec_dir = Self::sec_dir(&self.page_dir(page)?);
+        Self::check_section_id(&section.id)?;
+        let sec_dir = Self::sec_dir(&self.page_dir_for_write(page)?);
         self.write_object_cas(&sec_dir, &section.id, expected, &serde_json::to_vec_pretty(section)?)
     }
 
@@ -339,7 +435,14 @@ impl WikiStore for FsStore {
     ) -> Result<u64, WikiError> {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
-        let dir = self.page_dir(page)?;
+        let dir = self.page_dir_for_write(page)?;
+        // Only ids new to the manifest: one an older store accepted is the page's own (review round 1 — refusing it
+        // left the curator's section write orphaned, and the page unreachable by any edit).
+        let current: BTreeSet<SectionId> = self.read_object::<Manifest>(&dir, MANIFEST).ok().flatten()
+            .map(|(_, m)| m.order.into_iter().collect()).unwrap_or_default();
+        for id in order.iter().filter(|id| !current.contains(*id)) {
+            Self::check_section_id(id)?;
+        }
         let manifest = Manifest { order: order.to_vec(), attributes: attributes.clone() };
         self.write_object_cas(&dir, "manifest", expected, &serde_json::to_vec_pretty(&manifest)?)
     }
@@ -349,7 +452,10 @@ impl WikiStore for FsStore {
     ) -> Result<(), WikiError> {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
-        let dir = self.page_dir(page)?;
+        let dir = self.page_dir_for_write(page)?;
+        for sec in sections {
+            Self::check_section_id(&sec.id)?;
+        }
         let sec_dir = Self::sec_dir(&dir);
         // 1. Section objects first (each force-published) — so the manifest's referents all exist.
         for sec in sections {
@@ -382,12 +488,16 @@ impl WikiStore for FsStore {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
         let dir = self.page_dir(page)?;
-        let existed = self.highest(&dir, "manifest")?.is_some();
+        let existed = self.highest(&dir, MANIFEST)?.is_some();
+        // A section an older store let a page name `manifest` is this page's to erase; otherwise a `manifest` object
+        // in `sec/` is a page nested there (ER41), not this page's.
+        let own_manifest_section = self.read_object::<Manifest>(&dir, MANIFEST).ok().flatten()
+            .is_some_and(|(_, m)| m.order.iter().any(|id| &**id == MANIFEST));
         // Erasure is strict, unlike GC: every deletion error propagates so the caller knows the
         // erasure is incomplete (and retries — the verb is idempotent). Order matters for readers:
         // the manifest files go first (readers enter via the manifest, so the page disappears
-        // before its bodies do), then the whole `sec/` tree. Sub-pages are sibling *directories*
-        // under `dir` and are deliberately left standing.
+        // before its bodies do), then the section objects in `sec/`. Sub-pages are *directories* —
+        // beside `sec/`, or (written by an older store) inside it — and are deliberately left standing.
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => rd,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
@@ -400,11 +510,24 @@ impl WikiStore for FsStore {
                 fs::remove_file(entry.path())?;
             }
         }
-        match fs::remove_dir_all(Self::sec_dir(&dir)) {
-            Ok(()) => {}
+        let sec_dir = Self::sec_dir(&dir);
+        match fs::read_dir(&sec_dir) {
+            Ok(rd) => for entry in rd {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue; // a page nested in `sec/` (ER41)
+                }
+                let nested_manifest = parse_versioned(&entry.file_name().to_string_lossy())
+                    .is_some_and(|(base, _)| base == MANIFEST);
+                if nested_manifest && !own_manifest_section {
+                    continue;
+                }
+                fs::remove_file(entry.path())?;
+            },
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+        let _ = fs::remove_dir(&sec_dir); // best-effort: succeeds only when nothing is nested in it
         let _ = fs::remove_dir(&dir); // best-effort: succeeds only when no sub-pages remain
         Ok(existed)
     }

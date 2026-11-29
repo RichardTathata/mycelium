@@ -95,7 +95,11 @@ export class Wiki {
     return ((await r.json()) as { hits: SectionRef[] }).hits;
   }
 
-  /** Propose an edit; the curator applies it. Returns the proposal key + the (minted or given) section id. */
+  /**
+   * Propose an edit; the curator applies it. Returns the proposal key + the section id *proposed* (minted, or the one
+   * given). For a new section, a curator that finds the id already in use stores it under a fresh one instead (counted
+   * on the curator's `section_id_remints`), and the returned id then names the other section.
+   */
   async propose(args: ProposeArgs): Promise<{ proposal: string; section: string }> {
     const r = await fetch(`${this.baseUrl}/gateway/wiki/propose`, {
       method: "POST",
