@@ -328,9 +328,11 @@ announces. An **absent** manifest (a wrong path, an unmounted volume, a store ma
 library that withdrew everything: while the catalogue holds the publisher's rows the pass is skipped, warned and counted
 (`mycelium_artifact_librarian_manifest_absent_total`), and nothing is tombstoned; an *empty* manifest that exists still
 withdraws them. A key the manifest carries on two lines is read as its last line, so the pass settles instead of
-republishing every time. Opening a stage directory removes the `.part` files an earlier process left half-written (a
-shutdown mid-mirror), counted as `mycelium_artifact_stage_parts_swept_total`; one stage directory belongs to one
-process.
+republishing every time. Opening a stage directory removes the `.part` files an earlier run left half-written (a
+shutdown mid-mirror) — any part without this process's boot nonce, so a restart that reuses the pid is still an
+earlier run — counted as `mycelium_artifact_stage_parts_swept_total`; one stage directory belongs to one process, and a
+librarian over a store defaults to its own, `$TMPDIR/mycelium-librarian-stage-<node>`. To withdraw a whole catalogue,
+publish an empty manifest: an absent one is not a withdrawal.
 
 **The tool against a store.** `mycelium-artifact` opens a store URL only when built with the
 `object_store` feature, beside the `stem` feature the binary needs:

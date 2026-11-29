@@ -349,18 +349,28 @@ pub struct DiskStagedSource {
     max_stage_bytes: u64,
 }
 
-/// Remove the `.part-{hex}-{pid}-{seq}` files of other processes from `dir` (see [`DiskStagedSource::open`]).
-/// Returns how many were removed. A name that does not parse is left alone.
+/// This process's **boot nonce**: drawn once, through the replay seam, and written into every `.part` name this
+/// process stages, so a sweep can tell this run's parts from an earlier run's. The pid could not (ER18, review round 1):
+/// a container whose entrypoint restarts as pid 1 over a persistent stage directory reuses it, and its leftovers were
+/// never swept.
+fn boot_nonce() -> &'static str {
+    static NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NONCE.get_or_init(|| format!("{:016x}", mycelium::sim_seam::rng_u64_from("wasm_host.stage_boot_nonce", 1)))
+}
+
+/// Remove from `dir` every `.part-{hex}-{nonce}-{seq}` file whose nonce is not this process's [`boot_nonce`] — an
+/// earlier run's, whatever its pid, and a part named by a build before the nonce (`{pid}` in its place) (see
+/// [`DiskStagedSource::open`]). Returns how many were removed. A name that does not parse is left alone.
 fn sweep_parts(dir: &std::path::Path) -> usize {
-    let me = std::process::id().to_string();
+    let me = boot_nonce();
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
     let mut swept = 0;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(".part-")) else { continue };
         let mut parts = rest.split('-');
-        let (Some(hex), Some(pid), Some(_seq), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
-        if hex.len() != 64 || pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) || pid == me {
+        let (Some(hex), Some(run), Some(_seq), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        if hex.len() != 64 || run.is_empty() || !run.bytes().all(|b| b.is_ascii_hexdigit()) || run == me {
             continue;
         }
         if std::fs::remove_file(entry.path()).is_ok() {
@@ -398,8 +408,9 @@ impl DiskStagedSource {
     /// pieces, each artifact bounded by [`DEFAULT_MAX_STAGE_BYTES`].
     ///
     /// **Opening sweeps what an earlier process left half-written** (ER18, R13-03): a stage cancelled mid-pull —
-    /// the realistic case is a shutdown during a mirror — leaves its `.part-{hex}-{pid}-{seq}` file, which no later
-    /// run renames or removes. A `.part` file of another process id is removed here and counted
+    /// the realistic case is a shutdown during a mirror — leaves its `.part-{hex}-{nonce}-{seq}` file, which no later
+    /// run renames or removes. A `.part` file of an earlier run — any nonce but this process's [`boot_nonce`], so a
+    /// restart that reuses the pid is still an earlier run — is removed here and counted
     /// (`mycelium_artifact_stage_parts_swept_total`); this process's own are left to the stage that owns them. One
     /// staging directory belongs to one process: a second live process staging into it loses its part, its rename
     /// then fails, and its stage answers `Failed` and is retried — nothing unverified is ever served.
@@ -479,7 +490,7 @@ impl DiskStagedSource {
         let tmp = self.stage.dir().join(format!(
             ".part-{}-{}-{}",
             id.to_hex(),
-            std::process::id(),
+            boot_nonce(),
             TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
         let result: Result<(), String> = async {
@@ -825,7 +836,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let hex = ArtifactId::of(b"a model cut off mid-pull").to_hex();
         let earlier = dir.join(format!(".part-{hex}-4000000001-0"));
-        let ours = dir.join(format!(".part-{hex}-{}-7", std::process::id()));
+        let ours = dir.join(format!(".part-{hex}-{}-7", boot_nonce()));
         let other = dir.join("notes.txt");
         for f in [&earlier, &ours, &other] {
             std::fs::write(f, b"partial").unwrap();
@@ -834,6 +845,23 @@ mod tests {
         assert!(!earlier.exists(), "an earlier process's part file is swept at open");
         assert!(ours.exists() && other.exists(), "this process's part, and anything else, are left");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REVIEW (ER18): a restarted process that gets the same pid as the one that left a part (a container whose
+    /// entrypoint is pid 1, with a persistent stage volume) never sweeps it.
+    #[test]
+    fn review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept() {
+        let dir = std::env::temp_dir().join(format!("mycelium-stage-sweep-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex = ArtifactId::of(b"a model cut off mid-pull, same pid").to_hex();
+        // An earlier run with this pid staged 41 artifacts before it was killed mid-pull of the 42nd.
+        let left = dir.join(format!(".part-{hex}-{}-41", std::process::id()));
+        std::fs::write(&left, b"partial").unwrap();
+        let _staged = DiskStagedSource::open(Arc::new(HttpLibrarySource::new("http://127.0.0.1:1")), &dir).unwrap();
+        let survived = left.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!survived, "REVIEW pid reuse: an earlier same-pid run's part survived the open");
     }
 
     /// The staging pull is bounded before its first byte: a peer that answers `artifact.size`

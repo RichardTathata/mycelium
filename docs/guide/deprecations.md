@@ -100,6 +100,7 @@ the notice.
 | TBD-ER23 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§TBD-ER23](#tbd-er23-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
 | TBD-ER24 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§TBD-ER24](#tbd-er24-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
 | TBD-ER20 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§TBD-ER20](#tbd-er20-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
+| TBD-ER18 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host sharing the default librarian stage | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stage is `$TMPDIR/mycelium-librarian-stage-<node>` | **No** — behaviour and a file name ([§TBD-ER18](#tbd-er18-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6521,3 +6522,26 @@ per name (ER4) still holds, so two editions of one name are not live on one node
 served under two names (aliasing, not built).
 
 **Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.
+
+## TBD-ER18. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (unreleased, ER18)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A librarian loaded a missing manifest file, or a store with no `<prefix>/manifest`, as an empty manifest and
+tombstoned every catalogue row its publisher key had signed — so deleting the manifest withdrew the catalogue, and so
+did a wrong path or an unmounted volume (R13-02). A stem's store mirror read the library's own manifest while
+reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.part` file for good (R13-03).
+
+**Now.**
+- An **absent** manifest, while the catalogue holds the publisher's rows, skips the pass: warned and counted
+  (`mycelium_artifact_librarian_manifest_absent_total`), nothing tombstoned. To withdraw everything, publish an **empty**
+  manifest — an existing empty one still withdraws.
+- The mirror reads the manifest reconciliation reads. A key on two manifest lines is read as its last line.
+- A part is named `.part-{hex}-{nonce}-{seq}`, the nonce drawn once per process (`sim_seam`); opening a stage removes
+  every part without this process's nonce — a restart that reuses the pid included (review round 1) — counted as
+  `mycelium_artifact_stage_parts_swept_total`. One stage directory belongs to one process; the default for a librarian
+  over a store is now per node, `$TMPDIR/mycelium-librarian-stage-<node>`.
+
+**Check:** `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws`,
+`opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
+`review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
