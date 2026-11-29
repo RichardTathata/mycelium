@@ -273,25 +273,7 @@ pub fn kv_get(ctx: &CoreCtx, key: &str) -> Option<Bytes> {
 
 /// Subscribes to changes for `key`.
 pub fn kv_subscribe(ctx: &CoreCtx, key: impl Into<Arc<str>>) -> tokio::sync::watch::Receiver<Option<Bytes>> {
-    let key_arc: Arc<str> = key.into();
-    loop {
-        let guard = ctx.kv_state.subscriptions.pin();
-        if let Some(tx) = guard.get(&key_arc)
-            && !tx.is_closed() { return tx.subscribe(); }
-        let current = ctx.kv_state.store.pin().get(&*key_arc).and_then(|e| e.data.clone());
-        let (new_tx, rx) = tokio::sync::watch::channel(current);
-        let mut slot = Some(new_tx);
-        let result = guard.compute(Arc::clone(&key_arc), |existing| match existing {
-            Some((_, tx)) if !tx.is_closed() => papaya::Operation::Abort(()),
-            _ => match slot.take() {
-                Some(tx) => papaya::Operation::Insert(tx),
-                None     => papaya::Operation::Abort(()),
-            },
-        });
-        if matches!(result, papaya::Compute::Inserted(..) | papaya::Compute::Updated { .. }) {
-            return rx;
-        }
-    }
+    crate::store::subscribe_key_watch(&ctx.kv_state, key.into())
 }
 
 /// Subscribes to any write touching keys under `prefix`.

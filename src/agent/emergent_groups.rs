@@ -52,6 +52,7 @@ use tokio::{sync::{oneshot, watch}, time};
 use tracing::warn;
 
 use super::TaskCtx;
+use mycelium_core::kv_persist::HeldKey;
 use super::capability_ops::{
     await_shutdown, now_ms, scan_prefix_kv,
     subscribe_prefix_on_kv, WATCHER_DEBOUNCE_WINDOW,
@@ -77,6 +78,11 @@ struct GroupProjection {
     provides: Vec<Capability>,
     /// Snapshot of the def's `requires`, used the same way.
     requires: Vec<CapFilter>,
+    /// The stamp of `grp/{group}/{self}` when the projection began — the join this watcher wrote, or the live
+    /// membership it found (ER9-F3). An emergent group's departure is written only over that same entry: a membership
+    /// already gone (left by hand, through a route, by a peer), or written again since (a join by hand), is someone
+    /// else's, and a fresh tombstone over it would win LWW over that later write.
+    member_ts: Option<u64>,
     /// Cancel sender for the consolidated membership task. Drop or
     /// `send(())` to make the task tombstone everything it wrote and
     /// return.
@@ -122,11 +128,14 @@ pub(crate) async fn watch_capability_group_definitions(
     let mut left: AHashSet<Arc<str>> = AHashSet::new();
 
     // Initial reconciliation in case definitions or own caps already exist.
-    reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
+    let mut age_out = reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
 
     'outer: loop {
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx) => break 'outer,
+            // An own capability that ages out is not written, so no wake reports it (ER9-F2): look again when the
+            // first one does, while there is a projection it could end.
+            _ = mycelium_core::sim_seam::sleep_ms("emergent/own-age-out", age_out.unwrap_or(0)), if age_out.is_some() => {}
             r = def_rx.changed()    => { if r.is_err() { break 'outer; } }
             r = own_rx.changed()    => { if r.is_err() { break 'outer; } }
             r = grp_rx.changed()    => { if r.is_err() { break 'outer; } }
@@ -145,7 +154,7 @@ pub(crate) async fn watch_capability_group_definitions(
                 r = intent_rx.changed() => { if r.is_err() { break 'outer; } }
             }
         }
-        reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
+        age_out = reconcile_emergent_groups(&ctx, &own_node_id, &shutdown_rx, &mut joined, &mut was_governed, &mut left);
     }
 
     // Best-effort: tombstone the emergent memberships we hold so peers see us leave
@@ -163,18 +172,27 @@ pub(crate) async fn watch_capability_group_definitions(
             &ctx, now_ms(), super::membership_governor::GovernedFor::Node(&own_node_id),
         )
     };
-    let exit_groups: Vec<Arc<str>> = joined.keys().filter(|g| !governed_now.contains(g.as_ref())).cloned().collect();
-    for g in exit_groups {
-        emit_membership(&ctx, &own_node_id, &g, true);
+    for (g, projection) in &joined {
+        if !governed_now.contains(g.as_ref()) {
+            leave_if_ours(&ctx, &own_node_id, g, projection);
+        }
     }
     drop(joined);
 }
 
-/// Whether `grp/{group}/{own}` is live in the store — the LWW truth, read as the connection's
-/// boundary sync reads it (`mycelium-core/src/connection.rs`, `parse_own_grp_key`).
-fn is_live_member(ctx: &TaskCtx, own: &NodeId, group: &str) -> bool {
+/// The stamp of `grp/{group}/{own}` while it is live in the store, else `None` — live as the LWW truth, read as the
+/// connection's boundary sync reads it (`mycelium-core/src/connection.rs`, `parse_own_grp_key`).
+fn live_member_ts(ctx: &TaskCtx, own: &NodeId, group: &str) -> Option<u64> {
     let key = crate::signal::grp_member_key(group, own);
-    ctx.kv_state.store.pin().get(key.as_str()).is_some_and(|e| e.data.is_some())
+    ctx.kv_state.store.pin().get(key.as_str()).filter(|e| e.data.is_some()).map(|e| e.timestamp)
+}
+
+/// Leave an emergent group this watcher projected, only if `grp/{group}/{own}` is still the entry the projection
+/// began on (ER9-F3): a membership already gone gets no fresh departure, and a later join by hand is not undone.
+fn leave_if_ours(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, projection: &GroupProjection) {
+    if projection.member_ts.is_some() && live_member_ts(ctx, own, group) == projection.member_ts {
+        emit_membership(ctx, own, group, true);
+    }
 }
 
 /// This node's own capabilities, for the group projection: those it has not stopped refreshing. A node
@@ -190,6 +208,9 @@ fn own_capabilities(kv_state: &crate::store::KvState, own: &NodeId, now_ms: u64)
 /// from "do I project" (ER9): an emergent group is joined and projected on a filter match; a
 /// governed group is projected while this node is a live member of it and matches the filter,
 /// and its membership is left to whoever governs it.
+///
+/// Returns how long, in ms, until the first of this node's own live capabilities ages out — while
+/// it projects any group — so the watcher looks again then (ER9-F2); `None` otherwise.
 fn reconcile_emergent_groups(
     ctx:          &Arc<TaskCtx>,
     own:          &NodeId,
@@ -197,7 +218,7 @@ fn reconcile_emergent_groups(
     joined:       &mut AHashMap<Arc<str>, GroupProjection>,
     was_governed: &mut AHashSet<Arc<str>>,
     left:         &mut AHashSet<Arc<str>>,
-) {
+) -> Option<u64> {
     // Own capabilities snapshot (used both for filter matching and for the
     // provides decision; we project everything the def specifies, regardless
     // of whether we hold the same direct capability ourselves — the def is
@@ -249,9 +270,15 @@ fn reconcile_emergent_groups(
     left.retain(|g| defs.get(g).is_some_and(|d| own_caps.iter().any(|c| d.filter.matches(c))));
     let mut want_projected: AHashSet<Arc<str>> = AHashSet::new();
     let mut to_join: Vec<Arc<str>> = Vec::new();
+    // The stamp of each matching group's membership as this pass read it — the read its decisions rest on — and, for a
+    // group it joins, the stamp of the join it writes (ER9-F3 review): a projection begins on one of these, never on a
+    // second read that a hand leave-and-join or a peer's write could have landed before.
+    let mut member_stamps: AHashMap<Arc<str>, Option<u64>> = AHashMap::new();
     for (group, def) in &defs {
         if !own_caps.iter().any(|c| def.filter.matches(c)) { continue; }
-        let member = is_live_member(ctx, own, group);
+        let member_ts = live_member_ts(ctx, own, group);
+        member_stamps.insert(Arc::clone(group), member_ts);
+        let member = member_ts.is_some();
         if member { left.remove(group.as_ref()); }
         if governed.contains(group.as_ref()) {
             if member { want_projected.insert(Arc::clone(group)); }
@@ -280,7 +307,14 @@ fn reconcile_emergent_groups(
         want_projected.insert(Arc::clone(group));
     }
     for group in &to_join {
-        emit_membership(ctx, own, group, false);
+        let written = emit_membership(ctx, own, group, false);
+        member_stamps.insert(Arc::clone(group), Some(written));
+        // An evaporation rejoin of a group already projected (ER9-F3 review): the projection now rests on the join this
+        // pass wrote, so its departure is written over that one — the old stamp would match nothing, and the node
+        // would stay in a group it no longer matches.
+        if let Some(projection) = joined.get_mut(group.as_ref()) {
+            projection.member_ts = Some(written);
+        }
     }
 
     // Project newly-wanted groups; spawn one consolidated membership task per
@@ -294,8 +328,10 @@ fn reconcile_emergent_groups(
             let _cancel = spawn_group_membership(
                 ctx, own, group, &provides, &requires, shutdown_rx,
             );
+            // The join this pass wrote, or the membership it found (`member_stamps`).
+            let member_ts = member_stamps.get(group.as_ref()).copied().flatten();
             joined.insert(Arc::clone(group), GroupProjection {
-                provides, requires, _cancel,
+                provides, requires, member_ts, _cancel,
             });
             continue;
         }
@@ -306,15 +342,18 @@ fn reconcile_emergent_groups(
             (current.provides.clone(), current.requires.clone())
         };
         if current_provides == provides && current_requires == requires { continue; }
-        // Drop old projection (cancels old membership task → tombstones
-        // its keys) then spawn a fresh one with the new def.
-        let _ = joined.remove(group.as_ref());
+        // Spawn a fresh projection with the new def, then drop the old one (cancelling its task): the new
+        // registrations are made first, so the old task's withdrawal writes nothing over them (ER9-F2) — dropped
+        // first, the old task could tombstone a key before the new one held it. The membership is the same one.
+        let old = joined.remove(group.as_ref());
+        let member_ts = old.as_ref().and_then(|p| p.member_ts);
         let _cancel = spawn_group_membership(
             ctx, own, group, &provides, &requires, shutdown_rx,
         );
         joined.insert(Arc::clone(group), GroupProjection {
-            provides, requires, _cancel,
+            provides, requires, member_ts, _cancel,
         });
+        drop(old);
     }
 
     // Stop projecting groups we no longer want — the def disappeared, our caps stopped matching,
@@ -329,12 +368,17 @@ fn reconcile_emergent_groups(
         .cloned()
         .collect();
     for g in to_drop {
+        let projection = joined.remove(&g).expect("a key of joined");
+        // Not a membership already gone, or written again since (ER9-F3): `leave_if_ours`.
         if !governed.contains(g.as_ref()) && !left.contains(g.as_ref()) {
-            emit_membership(ctx, own, &g, true);
+            leave_if_ours(ctx, own, &g, &projection);
         }
-        joined.remove(&g);
     }
     *was_governed = governed;
+    if joined.is_empty() {
+        return None;
+    }
+    super::capability_ops::own_caps_age_out_in_ms(&ctx.kv_state, own, now)
 }
 
 /// Spawns the single consolidated membership task for `group` and returns its
@@ -351,16 +395,30 @@ fn spawn_group_membership(
     shutdown_rx: &watch::Receiver<bool>,
 ) -> oneshot::Sender<()> {
     let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    // Registered here, when the projection is made — not when the task is first polled — so a rebuild's new
+    // registrations are newer than the old task's, and the old task's withdrawal writes nothing over them (ER9-F2).
+    let gcap_keys: Vec<HeldKey> = provides.iter().map(|c| HeldKey::register(
+        &ctx.core, Arc::from(format!("gcap/{}/{}/{}/{}", group, c.namespace, c.name, own).as_str()),
+    )).collect();
+    let opacity_keys: Vec<HeldKey> = (0..requires.len()).map(|i| HeldKey::register(
+        &ctx.core, Arc::from(format!("sys/load/{}/group-req/{}/{}", own, group, i).as_str()),
+    )).collect();
     tokio::spawn(run_group_membership_task(
         Arc::clone(ctx),
-        own.clone(),
-        Arc::clone(group),
         provides.to_vec(),
         requires.to_vec(),
+        MembershipKeys { gcap: gcap_keys, opacity: opacity_keys },
         cancel_rx,
         shutdown_rx.clone(),
     ));
     cancel_tx
+}
+
+/// A membership task's registrations of the keys it writes ([`HeldKey`], ER10): one `gcap/` key per `provides`
+/// entry and one opacity key per `requires` filter, in the definition's order.
+struct MembershipKeys {
+    gcap:    Vec<HeldKey>,
+    opacity: Vec<HeldKey>,
 }
 
 /// Consolidated per-group membership task. Owns:
@@ -370,75 +428,41 @@ fn spawn_group_membership(
 ///   for every requirement filter as wiring status changes.
 ///
 /// Wakes on cancel, shutdown, the reassert ticker, or any `cap/`/`gcap/`
-/// change (debounced by [`WATCHER_DEBOUNCE_WINDOW`]). On exit, tombstones
-/// every `gcap/` and any opacity key it had written.
+/// change (debounced by [`WATCHER_DEBOUNCE_WINDOW`]; cancel and shutdown end the
+/// debounce too). On exit it withdraws its registrations, which writes only what
+/// that leaves: nothing under a newer registration of the key — a rebuild's new
+/// task (ER9-F2) — and a tombstone when it was the last.
 async fn run_group_membership_task(
     ctx:             Arc<TaskCtx>,
-    own:             NodeId,
-    group:           Arc<str>,
     provides:        Vec<Capability>,
     requires:        Vec<CapFilter>,
+    keys:            MembershipKeys,
     mut cancel_rx:   oneshot::Receiver<()>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
-    use crate::framing::{
-        dispatch_gossip_send, dispatch_gossip_try_send, ForwardHint,
-        make_gossip_update,
-    };
-    use crate::store::apply_and_notify;
-
-    let gcap_keys: Vec<Arc<str>> = provides.iter().map(|c| {
-        Arc::from(format!("gcap/{}/{}/{}/{}", group, c.namespace, c.name, own).as_str())
+    let MembershipKeys { gcap: gcap_keys, opacity: opacity_keys } = keys;
+    // A requirement's key live in the store is this node's own (`sys/load/{self}/…`): a rebuild's old task's
+    // opacity, which this one now holds and clears if its requirement is satisfied.
+    let mut opaque_written: Vec<bool> = opacity_keys.iter().map(|k| {
+        ctx.kv_state.store.pin().get(k.key().as_ref()).is_some_and(|e| e.data.is_some())
     }).collect();
-    let opacity_keys: Vec<Arc<str>> = (0..requires.len()).map(|i| {
-        Arc::from(format!("sys/load/{}/group-req/{}/{}", own, group, i).as_str())
-    }).collect();
-    let mut opaque_written = vec![false; requires.len()];
 
-    let write_provide = |key: &Arc<str>, cap: &Capability| {
+    let write_provide = |key: &HeldKey, cap: &Capability| {
         let payload = CapEntry {
             capability:          cap.clone(),
             refresh_interval_ms: GCAP_REASSERT_INTERVAL.as_millis() as u64,
         }.encode();
         // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-        ctx.soft_state_gate.write(|| {
-            let upd = make_gossip_update(
-                &ctx.node_id, ctx.default_ttl, Arc::clone(key), payload, false, &ctx.hlc,
-            );
-            apply_and_notify(&ctx.kv_state, &upd);
-            dispatch_gossip_try_send(
-                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-            );
-        });
+        key.reassert(payload);
     };
-    let write_opaque = |key: &Arc<str>| {
+    let write_opaque = |key: &HeldKey| {
         let payload = encode_load_state(&LoadState {
             fill_ratio:    1.0,
             is_opaque:     true,
             written_at_ms: now_ms(),
         });
         // Through the soft-state gate: closed by shutdown before its sweep (#627's review).
-        ctx.soft_state_gate.write(|| {
-            let upd = make_gossip_update(
-                &ctx.node_id, ctx.default_ttl, Arc::clone(key), payload, false, &ctx.hlc,
-            );
-            apply_and_notify(&ctx.kv_state, &upd);
-            dispatch_gossip_try_send(
-                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-            );
-        });
-    };
-    let clear_opaque = |key: &Arc<str>| {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
+        key.reassert(payload);
     };
     let is_satisfied = |filter: &CapFilter| -> bool {
         !matches!(wiring_snapshot(&ctx.kv_state, filter), WiringStatus::Unwired { .. })
@@ -449,9 +473,10 @@ async fn run_group_membership_task(
         write_provide(key, cap);
     }
     for (i, filter) in requires.iter().enumerate() {
-        if !is_satisfied(filter) {
-            write_opaque(&opacity_keys[i]);
-            opaque_written[i] = true;
+        match (opaque_written[i], is_satisfied(filter)) {
+            (_, false) => { write_opaque(&opacity_keys[i]); opaque_written[i] = true; }
+            (true, true) => { opacity_keys[i].clear(); opaque_written[i] = false; }
+            (false, true) => {}
         }
     }
 
@@ -500,7 +525,11 @@ async fn run_group_membership_task(
         // before recomputing every requirement's satisfaction once.
         let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
         loop {
+            // Cancel and shutdown end the window too (ER9-F2): a cancelled task that sat out the window wrote
+            // its opacity, and withdrew, after its replacement had started.
             tokio::select! { biased;
+                _ = &mut cancel_rx                   => break 'main,
+                _ = await_shutdown(&mut shutdown_rx) => break 'main,
                 _ = time::sleep_until(deadline) => break,
                 r = cap_rx.changed()  => { if r.is_err() { break 'main; } }
                 r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
@@ -510,37 +539,28 @@ async fn run_group_membership_task(
             let satisfied = is_satisfied(filter);
             match (opaque_written[i], satisfied) {
                 (false, false) => { write_opaque(&opacity_keys[i]); opaque_written[i] = true; }
-                (true,  true)  => { clear_opaque(&opacity_keys[i]); opaque_written[i] = false; }
+                (true,  true)  => { opacity_keys[i].clear(); opaque_written[i] = false; }
                 _ => {}
             }
         }
         wake_at = next_change();
     }
 
-    // Tombstone every gcap projection (use ordered send so the final
-    // tombstones actually leave the agent before the task is dropped),
-    // and clear any still-opaque requirement entries.
-    for key in &gcap_keys {
-        let upd = make_gossip_update(
-            &ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc,
-        );
-        apply_and_notify(&ctx.kv_state, &upd);
-        dispatch_gossip_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd),
-            ctx.node_id.id_hash(), ForwardHint::All,
-        ).await;
-    }
-    for (i, key) in opacity_keys.iter().enumerate() {
-        if opaque_written[i] {
-            clear_opaque(key);
-        }
+    // Withdraw every registration (an ordered send for what that leaves, so the final tombstones leave the agent
+    // before the task is dropped): a key a newer registration holds — a rebuild's — is not written; the last
+    // registration of a key tombstones it.
+    for key in gcap_keys.into_iter().chain(opacity_keys) {
+        key.withdraw().await;
     }
 }
 
 /// Writes (or tombstones) `grp/{group}/{node_id}` for this node, mirroring the
 /// effect of `GossipAgent::{join_group, leave_group}` from a spawned task
 /// without holding an agent reference.
-pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, leaving: bool) {
+///
+/// Returns the stamp it wrote — what a projection that rests on this join records (ER9-F3 review), rather than a
+/// later read of the store another writer could have changed.
+pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, leaving: bool) -> u64 {
     use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
     use crate::store::apply_and_notify;
     let key: Arc<str> = Arc::from(format!("grp/{}/{}", group, own).as_str());
@@ -548,6 +568,7 @@ pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, lea
     let upd = make_gossip_update(
         &ctx.node_id, ctx.default_ttl, key, payload, leaving, &ctx.hlc,
     );
+    let written = upd.timestamp;
     apply_and_notify(&ctx.kv_state, &upd);
     dispatch_gossip_try_send(
         &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
@@ -559,6 +580,7 @@ pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, lea
     } else {
         ctx.signal_boundary.write().groups.insert(Arc::clone(group));
     }
+    written
 }
 
 #[cfg(test)]
@@ -585,5 +607,51 @@ mod tests {
         let mut names: Vec<String> = own_capabilities(&kv, &own, now).into_iter().map(|c| c.name.to_string()).collect();
         names.sort();
         assert_eq!(names, vec!["ahead".to_string(), "live".to_string()], "a stale own ad was projected");
+    }
+
+
+    /// **The evaporation rejoin of a group the watcher still projects** (ER9-F3 review, the reviewer's probe): a
+    /// governed group this node projects is drained (its `grp/` entry tombstoned) and stops being governed in the same
+    /// pass (an intent that expired: no write). The pass writes the evaporation rejoin (`to_join`), but the projection
+    /// is already in `joined` with an unchanged definition, so `member_ts` keeps the stamp of the membership the drain removed. When the node's capability
+    /// later stops matching, `leave_if_ours` compares the live stamp (the rejoin's) with that old one and writes no
+    /// departure: the node stays in the emergent group it no longer matches, and the watcher wrote that membership.
+    #[tokio::test]
+    async fn an_evaporation_rejoin_of_a_projected_group_refreshes_its_stamp() {
+        use crate::capability::{Capability, CapFilter, CapabilityGroupDef};
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::auto();
+        cfg.bind_port = port;
+        let a = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        a.start().await.unwrap();
+        let life = std::time::Duration::from_secs(30);
+        let _w = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+        let def = CapabilityGroupDef {
+            filter: CapFilter::new("svc", "worker"), topology_policy: None, provides: vec![], requires: vec![],
+        };
+        let _g = a.capabilities().define_capability_group("pool", def, life);
+        let ctx = Arc::clone(&a.task_ctx);
+        let own = a.node_id().clone();
+        let t = std::time::Instant::now();
+        while live_member_ts(&ctx, &own, "pool").is_none() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(10), "never joined");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let (_sd_tx, sd_rx) = watch::channel(false);
+        let mut joined: AHashMap<Arc<str>, GroupProjection> = AHashMap::new();
+        let mut was_governed: AHashSet<Arc<str>> = AHashSet::new();
+        let mut left: AHashSet<Arc<str>> = AHashSet::new();
+        reconcile_emergent_groups(&ctx, &own, &sd_rx, &mut joined, &mut was_governed, &mut left);
+        assert!(joined.get("pool").and_then(|p| p.member_ts).is_some(), "projected over the live membership");
+        // The drain (a governor's leave for this node) and, by this pass, the group no longer governed.
+        emit_membership(&ctx, &own, &Arc::from("pool"), true);
+        was_governed.insert(Arc::from("pool"));
+        reconcile_emergent_groups(&ctx, &own, &sd_rx, &mut joined, &mut was_governed, &mut left);
+        let live = live_member_ts(&ctx, &own, "pool");
+        let held = joined.get("pool").and_then(|p| p.member_ts);
+        drop(joined);
+        a.shutdown().await;
+        assert!(live.is_some(), "the evaporation rejoin wrote the membership");
+        assert_eq!(held, live, "the projection must carry the stamp of the join this pass wrote");
     }
 }

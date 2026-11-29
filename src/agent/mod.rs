@@ -3026,6 +3026,11 @@ impl GossipAgent {
     ///
     /// Typical flow: detect compromise → [`rotate_identity`](Self::rotate_identity) to a fresh key
     /// → `revoke_identity_key(old_key)` (signed by the new current key). Requires the `tls` identity.
+    ///
+    /// **Blocks the calling thread** until an identity fold that started after the revocation was written has run —
+    /// on any thread, for as long as one already running takes. From async code, call it inside
+    /// `tokio::task::spawn_blocking`, as [`rotate_identity_on_compromise`](Self::rotate_identity_on_compromise) and the
+    /// gateway's `POST /gateway/identity/revoke` do (SF-F1).
     pub fn revoke_identity_key(&self, revoked_key: [u8; 32]) -> Result<(), crate::error::GossipError> {
         revocation::revoke_key(&self.task_ctx, revoked_key, None)
     }
@@ -3062,7 +3067,15 @@ impl GossipAgent {
             })?
             .verifying_key_bytes();
         let new_vk = self.rotate_identity(propagation).await?;
-        self.revoke_identity_key(old_vk)?;
+        // Off the executor (SF-F1): the revocation waits on this thread for a fold to run.
+        let ctx = Arc::clone(&self.task_ctx);
+        match tokio::task::spawn_blocking(move || revocation::revoke_key(&ctx, old_vk, None)).await {
+            Ok(revoked) => revoked?,
+            // Not a field the caller gave (SF-F1 review): the revocation's thread panicked or was cancelled — the
+            // panic carries on here, and a cancellation (the runtime shutting down) is said as one.
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(_) => return Err(crate::error::GossipError::Shutdown),
+        }
         Ok(new_vk)
     }
 

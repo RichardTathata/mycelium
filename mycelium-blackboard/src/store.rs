@@ -30,16 +30,41 @@ use crate::{BlackboardError, Fact, Predicate};
 /// millisecond still get disjoint bases.
 static LAST_FRESH_BASE: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// [`LAST_FRESH_BASE`] under a simulation kernel ([`mycelium::sim_seam::kernel_epoch`], ER3-F1): `(epoch, last
+    /// base)`, started again at 0 for each kernel, so a kernel's run takes the bases a new process would and a replay
+    /// in the binary that recorded it takes the recording's.
+    static KERNEL_FRESH_BASE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The id counter never reaches this (ER3-F1): every id held is below `ID_LIMIT - 1`, its next id below `ID_LIMIT` =
+/// 2^53, so ids stay exact as JSON numbers and the counter can never wrap.
+pub(crate) const ID_LIMIT: u64 = 1 << 53;
+
+/// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
+/// names passes here before it fences the store, and every id this store issues: a record naming `u64::MAX` overflowed
+/// the fence (a panic in a debug build) or saturated it, and the next id issued wrapped to 0 — reissuing every id; one
+/// naming `ID_LIMIT - 1` (review of ER3-F1) moved the counter to the limit, and the ids issued after it were refused by
+/// every mirror. Such a record is refused and counted, never wrapped; a store whose counter has no next id refuses to
+/// issue (`IdSpaceExhausted`).
+pub(crate) fn id_after(id: u64) -> Option<u64> {
+    id.checked_add(1).filter(|n| *n < ID_LIMIT)
+}
+
 /// The first id of an id space with **no history** — a transient board, or a WAL that names no id
 /// (ER3, R4-01). A fact's id is its identity everywhere: a mirror's `admit`, the gateway's JSON `id`, and any
 /// worker that keys an effect on it. A space that started
 /// at 0 reissued its previous life's ids after a restart, and a destination answered `Replayed` for
 /// new work. The base is the wall clock's milliseconds shifted left by 10 (read through
-/// `mycelium::sim_seam::wall_now_ms`), strictly increasing in-process by at least 1 024 per store.
+/// `mycelium::sim_seam::wall_now_ms`) plus a discriminator drawn below 1 024 (`sim_seam::rng_u64_below`,
+/// ER3-F1), strictly increasing in-process by at least 1 024 per store.
 ///
 /// **The assumption:** two fresh starts of one namespace whose clocks read within *N*/1024 ms of each
-/// other (*N* the ids the earlier one issued) can overlap — a clock stepped back, or a device with no
-/// real-time clock booting at a repeatable time. In one process the bump is 1 024 per store, not per
+/// other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap — a
+/// clock stepped back, or a device with no real-time clock booting at a repeatable time. Two started in
+/// one millisecond start at different ids (1 in 1 024 the same) and overlap once one has issued as many
+/// ids as their discriminators are apart (about 340 on average): the discriminator narrows that case, it
+/// does not close it. In one process the bump is 1 024 per store, not per
 /// id, and *N* stores created in one process push the last base about *N* ms ahead of the clock. A
 /// WAL with history never calls this: it fences at `max_id + 1`. Ids stay below 2^53 until about the
 /// year 2248, so they are exact as JSON numbers.
@@ -48,14 +73,26 @@ static LAST_FRESH_BASE: AtomicU64 = AtomicU64::new(0);
 /// crate with its own static (the two id spaces are independent). It is not moved into `mycelium`
 /// because the companions reach only its public API, and this is not part of it.
 pub(crate) fn fresh_id_base() -> u64 {
-    fresh_id_base_after(&LAST_FRESH_BASE)
+    let epoch = mycelium::sim_seam::kernel_epoch();
+    if epoch == 0 {
+        return fresh_id_base_after(&LAST_FRESH_BASE);
+    }
+    KERNEL_FRESH_BASE.with(|m| {
+        let (seen, last) = m.get();
+        let mark = AtomicU64::new(if seen == epoch { last } else { 0 });
+        let base = fresh_id_base_after(&mark);
+        m.set((epoch, base));
+        base
+    })
 }
 
-/// [`fresh_id_base`] against a given process-wide mark: the clock read and the in-process bump. A
-/// test passes a mark of its own, at 0, to model a new process without touching the shared static
-/// other tests in the binary use.
+/// [`fresh_id_base`] against a given process-wide mark: the clock read, the discriminator draw and the in-process
+/// bump. A test passes a mark of its own, at 0, to model a new process without touching the shared static other
+/// tests in the binary use.
 fn fresh_id_base_after(last: &AtomicU64) -> u64 {
-    let now = mycelium::sim_seam::wall_now_ms() << 10;
+    // The discriminator (ER3-F1), through the replay seam: below the 1 024 ids one millisecond of the clock spaces
+    // bases by, so it never takes a base past the next millisecond's.
+    let now = (mycelium::sim_seam::wall_now_ms() << 10) + mycelium::sim_seam::rng_u64_below("board/fresh-id", 1 << 10);
     let mut prev = last.load(Ordering::Relaxed);
     loop {
         let next = now.max(prev + (1 << 10));
@@ -102,7 +139,7 @@ pub(crate) enum PostOutcome {
     Applied,
     /// Already held (or acked while it was being applied): nothing changed.
     Held,
-    /// Refused: the id is one this board remembers acked.
+    /// Refused: the id is one this board remembers acked, or one past the id limit (ER3-F1).
     Refused,
 }
 
@@ -152,6 +189,8 @@ pub struct BoardStore {
     /// Replicated `post_with_id`s refused because the id is a remembered acked id (ER6) — a
     /// reused id from another primary, or a stale re-delivery. Detection: never a re-sync.
     refused_acked: AtomicU64,
+    /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
+    refused_ids: AtomicU64,
     /// `Some` for a persistent (WAL-backed) board; `None` for a transient one.
     wal: Option<WalWriter>,
 }
@@ -176,12 +215,19 @@ impl BoardStore {
         // A WAL that names ids fences at its highest + 1; one that names none keeps the fresh base
         // `with_wal` gave it (a deleted WAL must not recycle ids, ER3).
         if let Some(m) = max_id {
-            store.next_id.store(m + 1, Ordering::Relaxed);
+            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit: the
+            // board then issues nothing new (`IdSpaceExhausted`), loudly, rather than an id a mirror refuses.
+            store.next_id.store(id_after(m).unwrap_or(ID_LIMIT - 1), Ordering::Relaxed);
         }
         {
             let mut g = store.inner.lock();
             g.tombstones = tombstones;
             for (id, attributes, payload) in live {
+                // A live fact past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
+                if id_after(id).is_none() {
+                    store.refuse_id(id);
+                    continue;
+                }
                 g.available.insert(id, Fact { id, attributes, payload });
                 store.posted.fetch_add(1, Ordering::Relaxed);
             }
@@ -205,6 +251,7 @@ impl BoardStore {
             released: AtomicU64::new(0),
             requeued: AtomicU64::new(0),
             refused_acked: AtomicU64::new(0),
+            refused_ids: AtomicU64::new(0),
             wal,
         }
     }
@@ -229,7 +276,8 @@ impl BoardStore {
                 return Err(BlackboardError::Backpressure { available, high_watermark });
             }
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_id.fetch_update(Ordering::Relaxed, Ordering::Relaxed, id_after)
+            .map_err(|_| BlackboardError::IdSpaceExhausted)?;
         if let Some(wal) = &self.wal {
             wal.append(&WalRecord::Post { id, attributes: attributes.clone(), payload: payload.clone() })?;
         }
@@ -267,7 +315,14 @@ impl BoardStore {
     /// same lock that checks it, so a caller never counts an id refused that was applied (review
     /// round 2: a separate `remembers_acked` read could race an eviction from the memory).
     pub(crate) fn apply_with_id(&self, id: u64, attributes: BTreeMap<String, String>, payload: Bytes) -> Result<PostOutcome, BlackboardError> {
-        self.next_id.fetch_max(id.saturating_add(1), Ordering::Relaxed);
+        // An id with no next id below the limit is refused and counted, never wrapped (ER3-F1): saturating left the
+        // counter at `u64::MAX`, and the next post wrapped it to 0. Refused, not a gap: the primary's record is the
+        // same on every fetch.
+        let Some(next) = id_after(id) else {
+            self.refuse_id(id);
+            return Ok(PostOutcome::Refused);
+        };
+        self.next_id.fetch_max(next, Ordering::Relaxed);
         {
             let g = self.inner.lock();
             if g.tombstones.contains(id) {
@@ -308,7 +363,13 @@ impl BoardStore {
     /// record every build folds into the high-water mark and that never changes a fact's liveness
     /// (compaction keeps it a `Claim`, never a tombstone). Returns whether the fence moved; an `n` at
     /// or below the current next id changes nothing and logs nothing.
+    ///
+    /// An `n` at or past [`ID_LIMIT`] is refused and counted (ER3-F1).
     pub fn fence_past(&self, n: u64) -> Result<bool, BlackboardError> {
+        if n >= ID_LIMIT {
+            self.refuse_id(n.saturating_sub(1));
+            return Ok(false);
+        }
         let prev = self.next_id.fetch_max(n, Ordering::Relaxed);
         if prev >= n {
             return Ok(false);
@@ -317,6 +378,17 @@ impl BoardStore {
             wal.append(&WalRecord::Claim { id: n - 1 })?;
         }
         Ok(true)
+    }
+
+    /// Count, and log, a record whose id is refused (ER3-F1).
+    fn refuse_id(&self, id: u64) {
+        self.refused_ids.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(id, limit = ID_LIMIT, "blackboard: a record names an id at or past the id limit; refused, nothing applied");
+    }
+
+    /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
+    pub(crate) fn refused_ids(&self) -> u64 {
+        self.refused_ids.load(Ordering::Relaxed)
     }
 
     /// The id this board issues next (ER6 PR B: the fence a digest answer carries).
@@ -996,6 +1068,62 @@ mod tests {
         assert_eq!(store.post(surplus("3", "1.0"), Bytes::from("c")).unwrap(), last + 1, "the fence is the log's");
         drop(store);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// ER3-F1: a replicated or replayed record naming `u64::MAX` is refused and counted, and the fence it would have
+    /// moved does not move — before, the put's `id + 1` overflowed (a panic in a debug build) or saturated, and the next
+    /// id issued wrapped to 0. Seen failing first: the overflow panic, and with the fence the next id at `u64::MAX`.
+    #[test]
+    fn a_record_naming_the_last_u64_is_refused_not_wrapped() {
+        let store = BoardStore::transient();
+        let first = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        store.post_with_id(u64::MAX, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        assert!(!store.fence_past(u64::MAX).unwrap(), "a fence past the limit does not move");
+        // At the edge (ER3-F1 review): the last id with no next id below the limit, and a fence at the limit itself.
+        store.post_with_id(ID_LIMIT - 1, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        assert!(!store.fence_past(ID_LIMIT).unwrap(), "a fence at the limit does not move");
+        assert_eq!(store.refused_ids(), 4, "every refusal is counted");
+        let next = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        assert!(next > first && next < ID_LIMIT, "the next id {next} follows {first} below the limit");
+        // The edge itself: the last id is taken up, then the board refuses rather than issue one a mirror would refuse.
+        store.post_with_id(ID_LIMIT - 2, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        assert!(matches!(store.post(surplus("1", "1.0"), Bytes::from("c")), Err(BlackboardError::IdSpaceExhausted)),
+            "no id at the limit is issued");
+    }
+
+    /// The reviewer's probes (ER3-F1 review): a replicated fact at `ID_LIMIT - 1`, or a fence at the limit itself,
+    /// moved the counter to the limit; the primary posted 2^53 and on, and every mirror refused them.
+    #[test]
+    fn a_fence_at_the_limit_lets_no_local_post_pass_it() {
+        let primary = BoardStore::transient();
+        primary.post_with_id(ID_LIMIT - 1, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        let a = primary.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        let b = primary.post(surplus("1", "1.0"), Bytes::from("b")).unwrap();
+        let mirror = BoardStore::transient();
+        let oa = mirror.apply_with_id(a, surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        let ob = mirror.apply_with_id(b, surplus("1", "1.0"), Bytes::from("b")).unwrap();
+        assert!(a < ID_LIMIT && b < ID_LIMIT,
+            "the primary issued {a} and {b} (limit {ID_LIMIT}); a mirror answered {oa:?}, {ob:?}");
+        let store = BoardStore::transient();
+        let moved = store.fence_past(ID_LIMIT).unwrap();
+        let next = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        assert!(next < ID_LIMIT, "fence_past(ID_LIMIT) moved: {moved}; the next post is {next}");
+    }
+
+    /// ER3-F1: two fresh starts in one millisecond — two new processes, each a mark of its own at 0 — start at
+    /// different ids. Before the discriminator both took the clock's base. Eight same-millisecond pairs, so a 1 in
+    /// 1 024 match cannot fail the test. Seen failing first: every pair equal.
+    #[test]
+    fn two_fresh_starts_in_one_millisecond_start_apart() {
+        let mut pairs = Vec::new();
+        while pairs.len() < 8 {
+            let before = mycelium::sim_seam::wall_now_ms();
+            let pair = (fresh_id_base_after(&AtomicU64::new(0)), fresh_id_base_after(&AtomicU64::new(0)));
+            if mycelium::sim_seam::wall_now_ms() == before {
+                pairs.push(pair);
+            }
+        }
+        assert!(pairs.iter().any(|(a, b)| a != b), "two starts in one millisecond took one base: {pairs:?}");
     }
 
     /// ER3: ids stay below 2^53, exact as JSON numbers. A pin: an id space at 0 passes it too.

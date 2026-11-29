@@ -41,7 +41,11 @@ keys under concurrent rotation merges; gate:
 `concurrent_merges_for_one_node_never_drop_a_key`). `store::subscribe_prefix_watch` (a read-then-subscribe confirmed by
 re-inserting the same `Arc` in a `compute`, so the subscriber's CAS and an evictor's conditional remove
 serialise; gate: `a_prefix_subscriber_racing_an_eviction_is_still_notified`, a test hook forcing the window —
-ER8's review, 2026-11-27).
+ER8's review, 2026-11-27). `store::subscribe_key_watch`, the per-key form (ER8-F1, 2026-11-28): the map holds `Arc`-wrapped senders
+for the same `ptr_eq` confirm, and a new sender's first value is read again inside `send_if_modified` — under the
+channel's lock a writer's `send` takes after its store write — so a write landing between the first read and the
+insert is not lost; gates: `a_key_subscriber_racing_an_eviction_is_still_notified`,
+`a_write_before_a_new_key_sender_is_registered_is_its_value`.
 
 The same shape reappears **outside papaya** wherever a check and its effect straddle an
 await or a lock release — the `AgentStateMachine::transition` budget race (Run 28) was

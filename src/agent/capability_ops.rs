@@ -380,6 +380,25 @@ fn own_live_caps_with(kv_state: &crate::store::KvState, own: &NodeId, mut now_ms
     out
 }
 
+/// How long after `now_ms` the first of this node's own live entries ages out ([`own_entry_live`]): the moment a
+/// watcher that reads them must look again though nothing was written (ER9-F2: the group projection). `None` when
+/// none is live. Read at the caller's `now_ms`, so it adds no wall read.
+pub(super) fn own_caps_age_out_in_ms(kv_state: &crate::store::KvState, own: &NodeId, now_ms: u64) -> Option<u64> {
+    scan_prefix_kv_with_ts_unordered(kv_state, &format!("cap/{own}/"))
+        .into_iter()
+        .filter(|(key, _, _)| !is_cap_locality_key(key))
+        .filter_map(|(_, bytes, hlc_ts)| {
+            let entry = decode_cap_entry(&bytes)?;
+            own_entry_live(&entry, hlc_ts, now_ms).then(|| {
+                crate::hlc::physical_ms(hlc_ts)
+                    .saturating_add(3u64.saturating_mul(entry.refresh_interval_ms))
+                    .saturating_add(1)
+                    .saturating_sub(now_ms)
+            })
+        })
+        .min()
+}
+
 /// Does this node advertise `ns/name`, not aged out? One read of `cap/{own}/{ns}/{name}` — the provider
 /// preflight's check, per `skill.invoke`, so it scans nothing else and warns about no peer's entry.
 #[cfg(all(feature = "gateway", feature = "tls"))]

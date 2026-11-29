@@ -58,10 +58,13 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   should be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts; durability of the
   last ~1 s at a clean shutdown, which does not fsync the WAL ([companions § mycelium-blackboard](../operations/companions.md#mycelium-blackboard--shared-fact-pool)).
 - **A fact's id is not reissued, under one assumption** (ER3): a board with no id history (transient, or a missing or
-  empty WAL) starts its ids at the wall clock (ms × 1024), a WAL with history at its highest id + 1. **The limit**, as
-  for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each other can overlap, the in-process bump
+  empty WAL) starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, a WAL with history at its
+  highest id + 1. **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
+  other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28), the in-process bump
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
-  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
+  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
+  no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
+  post (`BlackboardError::IdSpaceExhausted`) rather than post an id a mirror would refuse (ER3-F1). **Limits (ER3-F1, stated):** only the primary names the refusal — over RPC it is the generic error status, so a remote client sees `BlackboardError::Rpc("board primary returned error")` (an HTTP 502 at the gateway), not the exhaustion; a named status is a follow-up (a wire change, for a decision). And the edge is reachable by any member that can send a replicate: one forged record at `ID_LIMIT - 2` (2^53 − 2) moves a mirror's counter there, and once that mirror is promoted the namespace issues nothing new for good — availability, not integrity (no id is reissued); recovery (a new namespace, or a WAL rewritten below the edge) is not documented.
 - **A failover does not bring back, or reuse, what was completed** (ER6). The primary remembers the ids it acked (up
   to 100 000 in memory, the newest 16 384 through a compaction and a reopen) and sends them, with the id it issues
   next, on the snapshot a mirror syncs from. The mirror discards a fact the primary names acked — one completed while
@@ -85,7 +88,7 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   **Frame headroom:** the trailer is up to about 1.2 MB (100 000 runs of 12 bytes) of the snapshot's 10 MiB frame;
   a mirror refuses a trailer that names more ids than a board remembers, or a next id above 2^53, and then applies
   nothing from that snapshot. **A healed split-brain:** two primaries of one namespace that issued the same ids
-  (ER3-F1: fresh starts in one millisecond) can retire each other's facts — the other primary's trailer names an id
+  (ER3-F1: fresh starts in one millisecond, narrowed by a discriminator but not closed) can retire each other's facts — the other primary's trailer names an id
   acked that is this mirror's own live fact. **Not built, and older than ER6:** a mirror does not check that a
   `replicate` or a snapshot answer comes from the primary — any member that reaches the RPC kinds can forge one. **Not
   built:** an ack older than the tombstone memory (forgotten, so such a fact on a mirror that was away longer is kept

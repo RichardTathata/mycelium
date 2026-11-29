@@ -371,13 +371,11 @@ const FLAP_THRESHOLD: usize = 4;
 pub type MembershipSnapshot = HashMap<String, HashSet<String>>;
 
 /// **Pure** — snapshot current group membership across *all* groups from `grp/{group}/{node}`
-/// (tombstones = left, excluded). Node-local KV scan.
+/// (tombstones = left, excluded; a live entry counts whatever its value, as `membership_governor::group_members`
+/// reads it — ER9-F2). Node-local KV scan.
 pub fn membership_snapshot(kv_state: &crate::store::KvState) -> MembershipSnapshot {
     let mut out: MembershipSnapshot = HashMap::new();
-    for (key, bytes) in scan_prefix_kv(kv_state, "grp/") {
-        if bytes.is_empty() {
-            continue; // tombstone = left the group
-        }
+    for (key, _) in scan_prefix_kv(kv_state, "grp/") {
         // `rfind`, not `find`: the key is `grp/{group}/{node}` and the NODE is the last segment, so
         // a group name containing `/` (`grp/a/b/{node}`) must split at the LAST slash → group `a/b`,
         // member `{node}`. `find` split at the first slash → group `a`, member `b/{node}`, disagreeing

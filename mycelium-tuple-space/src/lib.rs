@@ -207,6 +207,9 @@ pub enum TupleError {
     /// the exposure gate refused it. Nothing was taken. Only [`take_in`](TupleSpace::take_in) and
     /// [`take_by_key_in`](TupleSpace::take_by_key_in) return it.
     Refused(mycelium::door::DoorRefusal),
+    /// This store has no next id below 2^53 (ER3-F1): it issues nothing new rather than an id a mirror would refuse,
+    /// or wrap its counter. Reached only through a record or a WAL naming an id at the edge.
+    IdSpaceExhausted,
 }
 
 /// What a take did, for the door's record: an item, nothing (it timed out), or unknown (a transport error — the
@@ -232,6 +235,7 @@ impl std::fmt::Display for TupleError {
             TupleError::Io(e) => write!(f, "wal io error: {e}"),
             TupleError::Rpc(s) => write!(f, "rpc error: {s}"),
             TupleError::Refused(r) => r.fmt(f),
+            TupleError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
         }
     }
 }
@@ -445,6 +449,13 @@ impl TupleSpace {
 
     pub(crate) fn cfg(&self) -> &TupleConfig {
         &self.cfg
+    }
+
+    /// Records this node's store refused because the id they name has no next id below 2^53 (ER3-F1): applied, it
+    /// would have left the id counter at the edge of `u64` and the next put would have wrapped it to 0. Counted,
+    /// logged, never re-fetched.
+    pub fn mirror_refused_ids(&self) -> u64 {
+        self.store().map_or(0, |s| s.refused_ids())
     }
 
     /// This space's namespace.
@@ -948,12 +959,17 @@ impl TupleSpace {
                 Record::Put { .. } => None,
             };
             if let Some(named) = named
+                // Saturating: an id at `u64::MAX` reaches `fence_past` past the limit, which refuses it (ER3-F1).
                 && let Err(e) = store.fence_past(named.saturating_add(1))
             {
                 tracing::error!(id = named, error = %e, "tuple-space: the mirror's id fence was set but not logged");
             }
             match rec {
                 Record::Put { id, stage, payload, key } => {
+                    // Refused (and counted) before it is admitted, so the mirror index holds no id the store refused.
+                    if !store.admits_id(*id) {
+                        continue;
+                    }
                     let fresh = self.mirror_stages.lock().admit(*id, stage);
                     if fresh && let Err(e) = store.put_with_id(stage, *id, payload.clone(), key.clone())
                     {
@@ -970,6 +986,9 @@ impl TupleSpace {
                     let old_stage = self.mirror_stages.lock().ack(*old_id);
                     if let Some(old_stage) = old_stage {
                         store.remove_queued(&old_stage, *old_id);
+                    }
+                    if !store.admits_id(*new_id) {
+                        continue;
                     }
                     let fresh = self.mirror_stages.lock().admit(*new_id, stage);
                     if fresh

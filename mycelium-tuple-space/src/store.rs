@@ -174,6 +174,8 @@ pub(crate) struct TupleStore {
     /// re-queue; the WAL mirrors it for crash recovery.
     inflight: Mutex<HashMap<u64, Inflight>>,
     next_id: AtomicU64,
+    /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
+    refused_ids: AtomicU64,
     high_watermark: u32,
     wal: Option<WalWriter>,
 }
@@ -204,6 +206,7 @@ impl TupleStore {
             inflight: Mutex::new(HashMap::new()),
             // No id history: start past every id an earlier life could have issued (ER3).
             next_id: AtomicU64::new(fresh_id_base()),
+            refused_ids: AtomicU64::new(0),
             high_watermark,
             wal: None,
         }
@@ -223,11 +226,18 @@ impl TupleStore {
             inflight: Mutex::new(HashMap::new()),
             // A WAL that names ids fences at its highest + 1; one that names none has no history,
             // so it starts fresh rather than at 0 (a deleted WAL must not recycle ids, ER3).
-            next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| m + 1)),
+            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit: the
+            // store then issues nothing new (`IdSpaceExhausted`), loudly, rather than an id a mirror refuses.
+            next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| id_after(m).unwrap_or(ID_LIMIT - 1))),
+            refused_ids: AtomicU64::new(0),
             high_watermark,
             wal: Some(wal),
         };
         for (id, stage, payload, key) in live {
+            // A live record past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
+            if !store.admits_id(id) {
+                continue;
+            }
             let state = store.stage(&stage);
             // Direct enqueue: no waiters can exist yet, no WAL write needed
             // (the records being replayed are already in the log). A keyed item re-queues into the
@@ -270,7 +280,7 @@ impl TupleStore {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
             return Err(TupleError::Backpressure { retry_after_ms: 500 });
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.issue_id()?;
         // WAL once, before any dispatch decision — covers hot path and store
         // path with a single PutRecord regardless of how many dead waiters
         // the dispatch loop skips.
@@ -420,7 +430,7 @@ impl TupleStore {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
             return Err(TupleError::Backpressure { retry_after_ms: 500 });
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.issue_id()?;
         if let Some(wal) = &self.wal {
             // WAL v2: the key is persisted so a keyed in-flight item re-queues under its key across
             // a crash / promotion (G1b).
@@ -624,11 +634,12 @@ impl TupleStore {
         // Claim the old item first; if it already expired back to the queue
         // (worker overran worker_timeout_secs) the complete is refused and
         // the at-least-once re-queue path owns the item.
+        // The new id first (ER3-F1 review): an exhausted id space refuses before the old item is claimed.
+        let new_id = self.issue_id()?;
         let removed = self.inflight.lock().remove(&id);
         if removed.is_none() {
             return Err(TupleError::NotFound);
         }
-        let new_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Some(wal) = &self.wal {
             wal.append(&Record::Complete {
                 old_id: id,
@@ -659,11 +670,12 @@ impl TupleStore {
         key: Arc<str>,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        // The new id first (ER3-F1 review): an exhausted id space refuses before the old item is claimed.
+        let new_id = self.issue_id()?;
         let removed = self.inflight.lock().remove(&id);
         if removed.is_none() {
             return Err(TupleError::NotFound);
         }
-        let new_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Some(wal) = &self.wal {
             wal.append(&Record::Complete {
                 old_id: id,
@@ -694,7 +706,14 @@ impl TupleStore {
     /// after its own item's `Put` (a replicated `Put` racing the fence), a restart replays that item
     /// as taken-and-abandoned and requeues it once — at-least-once, as for any take (review N4).
     /// `n` at or below the current next id changes nothing and logs nothing.
+    ///
+    /// An `n` at or past [`ID_LIMIT`] is refused and counted ([`refused_ids`](Self::refused_ids), ER3-F1): it would
+    /// leave the counter at the limit, or at the edge of `u64` where the next id issued wrapped to 0.
     pub(crate) fn fence_past(&self, n: u64) -> Result<bool, TupleError> {
+        if n >= ID_LIMIT {
+            self.refuse_id(n.saturating_sub(1));
+            return Ok(false);
+        }
         let prev = self.next_id.fetch_max(n, Ordering::Relaxed);
         if prev >= n {
             return Ok(false);
@@ -703,6 +722,32 @@ impl TupleStore {
             wal.append(&Record::Take { id: n - 1, taken_at_ms: 0 })?;
         }
         Ok(true)
+    }
+
+    /// Issue the next id, or refuse (`IdSpaceExhausted`) when it has no next id below [`ID_LIMIT`] (ER3-F1 review):
+    /// never an id a mirror refuses, never a wrap.
+    fn issue_id(&self) -> Result<u64, TupleError> {
+        self.next_id.fetch_update(Ordering::Relaxed, Ordering::Relaxed, id_after).map_err(|_| TupleError::IdSpaceExhausted)
+    }
+
+    /// Whether a record naming `id` may be taken up; one that may not is counted and logged (ER3-F1).
+    pub(crate) fn admits_id(&self, id: u64) -> bool {
+        if id_after(id).is_some() {
+            return true;
+        }
+        self.refuse_id(id);
+        false
+    }
+
+    /// Count, and log, a record whose id is refused (ER3-F1).
+    fn refuse_id(&self, id: u64) {
+        self.refused_ids.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(id, limit = ID_LIMIT, "tuple-space: a record names an id at or past the id limit; refused, nothing applied");
+    }
+
+    /// Records refused because the id they name has no next id below [`ID_LIMIT`] (ER3-F1).
+    pub(crate) fn refused_ids(&self) -> u64 {
+        self.refused_ids.load(Ordering::Relaxed)
     }
 
     /// Applies a replicated or replayed item under its ORIGINAL id: enqueue
@@ -716,7 +761,13 @@ impl TupleStore {
         payload: Bytes,
         key: Option<Arc<str>>,
     ) -> Result<(), TupleError> {
-        self.next_id.fetch_max(id + 1, Ordering::Relaxed);
+        // An id with no next id below the limit is refused and counted, never wrapped (ER3-F1). `Ok`: a mirror
+        // must not treat it as a gap to re-fetch — the primary's record is the same on every fetch.
+        let Some(next) = id_after(id) else {
+            self.refuse_id(id);
+            return Ok(());
+        };
+        self.next_id.fetch_max(next, Ordering::Relaxed);
         if let Some(wal) = &self.wal {
             wal.append(&Record::Put {
                 id,
@@ -1055,16 +1106,41 @@ impl TupleStore {
 /// millisecond still get disjoint bases.
 static LAST_FRESH_BASE: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// [`LAST_FRESH_BASE`] under a simulation kernel ([`mycelium::sim_seam::kernel_epoch`], ER3-F1): `(epoch, last
+    /// base)`, started again at 0 for each kernel, so a kernel's run takes the bases a new process would and a replay
+    /// in the binary that recorded it takes the recording's.
+    static KERNEL_FRESH_BASE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// The id counter never reaches this (ER3-F1): every id held is below `ID_LIMIT - 1`, its next id below `ID_LIMIT` =
+/// 2^53, so ids stay exact as JSON numbers and the counter can never wrap.
+pub(crate) const ID_LIMIT: u64 = 1 << 53;
+
+/// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
+/// names passes here before it fences the store, and every id this store issues: a record naming `u64::MAX` overflowed
+/// the fence (a panic in a debug build) or saturated it, and the next id issued wrapped to 0 — reissuing every id; one
+/// naming `ID_LIMIT - 1` (review of ER3-F1) moved the counter to the limit, and the ids issued after it were refused by
+/// every mirror. Such a record is refused and counted, never wrapped; a store whose counter has no next id refuses to
+/// issue (`IdSpaceExhausted`).
+pub(crate) fn id_after(id: u64) -> Option<u64> {
+    id.checked_add(1).filter(|n| *n < ID_LIMIT)
+}
+
 /// The first id of an id space with **no history** — a transient store, or a WAL that names no id
 /// (ER3, R4-01). An item's id is its identity everywhere: the effects companion's `operation_id`
 /// (`tuple/{ns}/{stage}/{id}`), the advisory in-flight key, a mirror's `admit`. A space that started
 /// at 0 reissued its previous life's ids after a restart, and a destination answered `Replayed` for
 /// new work. The base is the wall clock's milliseconds shifted left by 10 (read through
-/// `mycelium::sim_seam::wall_now_ms`), strictly increasing in-process by at least 1 024 per store.
+/// `mycelium::sim_seam::wall_now_ms`) plus a discriminator drawn below 1 024 (`sim_seam::rng_u64_below`,
+/// ER3-F1), strictly increasing in-process by at least 1 024 per store.
 ///
 /// **The assumption:** two fresh starts of one namespace whose clocks read within *N*/1024 ms of each
-/// other (*N* the ids the earlier one issued) can overlap — a clock stepped back, or a device with no
-/// real-time clock booting at a repeatable time. In one process the bump is 1 024 per store, not per
+/// other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap — a
+/// clock stepped back, or a device with no real-time clock booting at a repeatable time. Two started in
+/// one millisecond start at different ids (1 in 1 024 the same) and overlap once one has issued as many
+/// ids as their discriminators are apart (about 340 on average): the discriminator narrows that case, it
+/// does not close it. In one process the bump is 1 024 per store, not per
 /// id, and *N* stores created in one process push the last base about *N* ms ahead of the clock. A
 /// WAL with history never calls this: it fences at `max_id + 1`. Ids stay below 2^53 until about the
 /// year 2248, so they are exact as JSON numbers.
@@ -1073,14 +1149,26 @@ static LAST_FRESH_BASE: AtomicU64 = AtomicU64::new(0);
 /// crate with its own static (the two id spaces are independent). It is not moved into `mycelium`
 /// because the companions reach only its public API, and this is not part of it.
 pub(crate) fn fresh_id_base() -> u64 {
-    fresh_id_base_after(&LAST_FRESH_BASE)
+    let epoch = mycelium::sim_seam::kernel_epoch();
+    if epoch == 0 {
+        return fresh_id_base_after(&LAST_FRESH_BASE);
+    }
+    KERNEL_FRESH_BASE.with(|m| {
+        let (seen, last) = m.get();
+        let mark = AtomicU64::new(if seen == epoch { last } else { 0 });
+        let base = fresh_id_base_after(&mark);
+        m.set((epoch, base));
+        base
+    })
 }
 
-/// [`fresh_id_base`] against a given process-wide mark: the clock read and the in-process bump. A
-/// test passes a mark of its own, at 0, to model a new process without touching the shared static
-/// other tests in the binary use.
+/// [`fresh_id_base`] against a given process-wide mark: the clock read, the discriminator draw and the in-process
+/// bump. A test passes a mark of its own, at 0, to model a new process without touching the shared static other
+/// tests in the binary use.
 fn fresh_id_base_after(last: &AtomicU64) -> u64 {
-    let now = mycelium::sim_seam::wall_now_ms() << 10;
+    // The discriminator (ER3-F1), through the replay seam: below the 1 024 ids one millisecond of the clock spaces
+    // bases by, so it never takes a base past the next millisecond's.
+    let now = (mycelium::sim_seam::wall_now_ms() << 10) + mycelium::sim_seam::rng_u64_below("tuple/fresh-id", 1 << 10);
     let mut prev = last.load(Ordering::Relaxed);
     loop {
         let next = now.max(prev + (1 << 10));
@@ -2769,6 +2857,56 @@ mod tests {
         assert_eq!(store.put("s", b("c")).unwrap(), last + 1, "the fence is the log's, not the clock's");
         drop(store);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// ER3-F1: a replicated or replayed record naming `u64::MAX` is refused and counted, and the fence it would have
+    /// moved does not move — before, the put's `id + 1` overflowed (a panic in a debug build) or saturated, and the next
+    /// id issued wrapped to 0. Seen failing first: the overflow panic, and with the fence the next id at `u64::MAX`.
+    #[tokio::test]
+    async fn a_record_naming_the_last_u64_is_refused_not_wrapped() {
+        let store = TupleStore::transient(500);
+        let first = store.put("s", b("a")).unwrap();
+        store.put_with_id("s", u64::MAX, b("x"), None).unwrap();
+        assert!(!store.fence_past(u64::MAX).unwrap(), "a fence past the limit does not move");
+        // At the edge (ER3-F1 review): the last id with no next id below the limit, and a fence at the limit itself.
+        store.put_with_id("s", ID_LIMIT - 1, b("x"), None).unwrap();
+        assert!(!store.fence_past(ID_LIMIT).unwrap(), "a fence at the limit does not move");
+        assert_eq!(store.refused_ids(), 4, "every refusal is counted");
+        let next = store.put("s", b("b")).unwrap();
+        assert!(next > first && next < ID_LIMIT, "the next id {next} follows {first} below the limit");
+        // The edge itself: the last id is taken up, then the space refuses rather than issue one a mirror would refuse.
+        assert!(store.put_with_id("s", ID_LIMIT - 2, b("x"), None).is_ok());
+        assert!(matches!(store.put("s", b("c")), Err(TupleError::IdSpaceExhausted)), "no id at the limit is issued");
+    }
+
+    /// The reviewer's probe (ER3-F1 review): a replicated record at `ID_LIMIT - 1` moved the counter to the limit, the
+    /// primary issued 2^53, and every mirror refused it.
+    #[tokio::test]
+    async fn a_fence_at_the_limit_lets_no_local_put_pass_it() {
+        let primary = TupleStore::transient(500);
+        primary.put_with_id("s", ID_LIMIT - 1, b("x"), None).unwrap();
+        let a = primary.put("s", b("a")).unwrap();
+        let mirror = TupleStore::transient(500);
+        mirror.put_with_id("s", a, b("a"), None).unwrap();
+        assert!(a < ID_LIMIT, "the primary issued {a} (limit {ID_LIMIT}); the mirror refused {} record(s)",
+            mirror.refused_ids());
+        assert_eq!(mirror.refused_ids(), 0, "the mirror took up what the primary issued");
+    }
+
+    /// ER3-F1: two fresh starts in one millisecond — two new processes, each a mark of its own at 0 — start at
+    /// different ids. Before the discriminator both took the clock's base. Eight same-millisecond pairs, so a 1 in
+    /// 1 024 match cannot fail the test. Seen failing first: every pair equal.
+    #[tokio::test]
+    async fn two_fresh_starts_in_one_millisecond_start_apart() {
+        let mut pairs = Vec::new();
+        while pairs.len() < 8 {
+            let before = mycelium::sim_seam::wall_now_ms();
+            let pair = (fresh_id_base_after(&AtomicU64::new(0)), fresh_id_base_after(&AtomicU64::new(0)));
+            if mycelium::sim_seam::wall_now_ms() == before {
+                pairs.push(pair);
+            }
+        }
+        assert!(pairs.iter().any(|(a, b)| a != b), "two starts in one millisecond took one base: {pairs:?}");
     }
 
     /// ER3: ids stay below 2^53, so the gateway's JSON numbers are exact in TypeScript. A pin: an id

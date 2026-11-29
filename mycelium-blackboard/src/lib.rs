@@ -180,6 +180,9 @@ pub enum BlackboardError {
     /// Refused at the claim door (adopter-surface Y11): an exposure rule selected the claim, and the action evaluator
     /// or the exposure gate refused it. Nothing was claimed. Only [`claim_in`](Blackboard::claim_in) returns it.
     Refused(mycelium::door::DoorRefusal),
+    /// This board has no next id below 2^53 (ER3-F1): it posts nothing new rather than an id a mirror would refuse, or
+    /// wrap its counter. Reached only through a fact, a fence or a WAL naming an id at the edge.
+    IdSpaceExhausted,
 }
 
 impl std::fmt::Display for BlackboardError {
@@ -194,6 +197,7 @@ impl std::fmt::Display for BlackboardError {
             BlackboardError::Rpc(s) => write!(f, "rpc error: {s}"),
             BlackboardError::Io(e) => write!(f, "wal io error: {e}"),
             BlackboardError::Refused(r) => r.fmt(f),
+            BlackboardError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
         }
     }
 }
@@ -492,6 +496,13 @@ impl Blackboard {
     /// (ER6) — a stale re-delivery, or another primary reusing an id. Counted, never re-synced.
     pub fn mirror_refused_acked(&self) -> u64 {
         self.store().map_or(0, |s| s.refused_acked())
+    }
+
+    /// Records this node's store refused because the id they name has no next id below 2^53 (ER3-F1): applied, it
+    /// would have left the id counter at the edge of `u64` and the next post would have wrapped it to 0. Counted,
+    /// logged, never re-synced.
+    pub fn mirror_refused_ids(&self) -> u64 {
+        self.store().map_or(0, |s| s.refused_ids())
     }
 
     /// Whether the mirror should re-sync from the primary now.

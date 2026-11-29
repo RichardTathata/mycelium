@@ -216,25 +216,34 @@ impl HeldKey {
     /// registered** either (ER10 review round 1): the returned registration never holds the key and withdraws
     /// nothing, so an older registration keeps the key, its value and the name. Registering it anyway made the
     /// newest registration one whose value no key carried, and its loop the only one serving the name.
+    ///
+    /// **Through the soft-state gate** (ER10-F1): once shutdown has closed it to sweep, nothing is written and nothing
+    /// is registered, as for a refused value — a tool registered after the sweep was written live under a newer stamp
+    /// than the sweep's tombstone, and the flush delivered it.
     pub fn register_written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes) -> Self {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
                 "kv write rejected: key + value cannot fit a gossip frame; nothing is registered for this name");
             return Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true };
         }
-        let (id, update) = ctx.soft_state_holders.register(&key, Some(value), |v| {
-            let v = v.clone().unwrap_or_default();
-            crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
+        let mut id = 0;
+        ctx.soft_state_gate.write(|| {
+            let (registered, update) = ctx.soft_state_holders.register(&key, Some(value), |v| {
+                let v = v.clone().unwrap_or_default();
+                crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
+            });
+            id = registered;
+            apply_and_notify(&ctx.kv_state, &update);
+            if let Some(wal) = ctx.wal.get() {
+                wal.append_try(crate::framing::sync_entry_from(&update));
+            }
+            dispatch_gossip_try_send(
+                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+            );
         });
-        apply_and_notify(&ctx.kv_state, &update);
-        if let Some(wal) = ctx.wal.get() {
-            wal.append_try(crate::framing::sync_entry_from(&update));
-        }
-        dispatch_gossip_try_send(
-            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
-            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
-        );
-        Self { ctx: Arc::clone(ctx), key, id, withdrawn: false }
+        // Id 0: the gate was closed, so nothing was registered (ids start at 1).
+        Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 }
     }
 
     /// The key this registration is of.
@@ -247,6 +256,43 @@ impl HeldKey {
     pub fn holds(&self) -> bool {
         // Ids start at 1; 0 is a registration refused at `register_written`, which never holds its key.
         self.id != 0 && self.ctx.soft_state_holders.holds(&self.key, self.id)
+    }
+
+    /// Re-assert `value` through the soft-state gate: record it as this registration's newest and, if it holds the
+    /// key, apply it and gossip it (try-send) — a refresher's tick outside [`run_kv_persist_task`], such as a group
+    /// projection's (ER9-F2). Returns whether it wrote. Once shutdown has closed the gate, nothing is recorded or
+    /// written. **Nothing is handed to the WAL**: for a re-asserted soft-state key, not for one written once through
+    /// [`register_written`](Self::register_written), whose writes the WAL must carry (ER11).
+    pub fn reassert(&self, value: Bytes) -> bool {
+        let ctx = &self.ctx;
+        let mut wrote = false;
+        ctx.soft_state_gate.write(|| {
+            let Some(update) = self.refresh(value) else { return };
+            apply_and_notify(&ctx.kv_state, &update);
+            dispatch_gossip_try_send(
+                &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+                ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+            );
+            wrote = true;
+        });
+        wrote
+    }
+
+    /// Clear the key while keeping the registration: record no value and, if this registration holds the key,
+    /// tombstone it (applied, gossiped with a try-send). A tombstone, so not gated. Returns whether it wrote. **Nothing
+    /// is handed to the WAL**, as for [`reassert`](Self::reassert): not for a key written through
+    /// [`register_written`](Self::register_written).
+    pub fn clear(&self) -> bool {
+        let ctx = &self.ctx;
+        let Some(update) = ctx.soft_state_holders.update(&self.key, self.id, None, |_| {
+            crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&self.key), Bytes::new(), true, &ctx.hlc)
+        }) else { return false };
+        apply_and_notify(&ctx.kv_state, &update);
+        dispatch_gossip_try_send(
+            &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+            ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+        );
+        true
     }
 
     /// Record `value` as this registration's newest, and, if it holds the key, the update that writes it (stamped

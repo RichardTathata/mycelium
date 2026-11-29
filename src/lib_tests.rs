@@ -4782,8 +4782,7 @@ async fn test_two_node_propagation() {
 async fn test_subscribe_notified_via_gossip() {
     let (mut writer, reader) = loopback_pair().await;
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
-    let subs: Arc<papaya::HashMap<Arc<str>, watch::Sender<Option<Bytes>>>> =
-        Arc::new(papaya::HashMap::new());
+    let subs: crate::store::KvSubscriptions = Arc::new(papaya::HashMap::new());
     let (gossip_tx, _) = mpsc::channel::<(Bytes, u64, crate::framing::ForwardHint)>(10);
     let (shutdown_tx, _sd) = watch::channel(false);
     let shutdown_tx = Arc::new(shutdown_tx);
@@ -4791,7 +4790,7 @@ async fn test_subscribe_notified_via_gossip() {
     let (sub_tx, _) = watch::channel(None::<Bytes>);
     let mut sub_rx = sub_tx.subscribe();
     sub_rx.borrow_and_update();
-    subs.pin().insert(Arc::from("gossip_key"), sub_tx);
+    subs.pin().insert(Arc::from("gossip_key"), Arc::new(sub_tx));
 
     let gossip_txs = mycelium_core::outbound::GossipTxs::new(
         (0..N_GOSSIP_SHARDS).map(|_| gossip_tx.clone()).collect::<Vec<_>>(), Default::default());
@@ -20589,4 +20588,110 @@ async fn rev787c_a_lower_forgotten_copy_does_not_lower_the_repaired_record() {
     let after = b.kv().get(&key).and_then(|v| decode_acceptor(&v)).expect("record");
     b.shutdown_with_timeout(Duration::from_secs(5)).await;
     assert_eq!((after.promised, after.accepted.as_ref().map(|(b, _)| *b)), (p + 4, Some(p + 4)), "it now reads {after:?}");
+}
+
+/// **A definition rebuild keeps the projection and the opacity the new task wrote** (ER9-F2). A changed definition
+/// cancels the group's membership task and spawns another; the old task, sitting out its debounce window (a `cap/`
+/// write had woken it), did not see the cancel until the window ended, and then tombstoned the `gcap/` key and
+/// cleared the opacity key the new task had just written — the projection gone until the next re-assert (60 s), the
+/// opacity for good. `cap/` writes every 10 ms keep the old task in its window whenever the cancel lands. Seen
+/// failing first: both keys absent after the rebuild.
+#[tokio::test]
+async fn a_definition_rebuild_keeps_the_new_tasks_projection_and_opacity() {
+    use crate::capability::{CapEntry, Capability};
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let _worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _first = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &["thing"]), life);
+    assert!(er9_until(|| er9_projects(&a, "pool", "pool-sort") && er9_opaque(&a, "pool"), 10_000).await,
+        "projected and opaque before the rebuild");
+    let spam = {
+        let kv = a.kv().clone();
+        tokio::spawn(async move {
+            let entry = CapEntry { capability: Capability::new("noise", "n"), refresh_interval_ms: 60_000 }.encode();
+            for i in 0..60u32 {
+                let _ = kv.set(format!("cap/127.0.0.1:1/noise/n{}", i % 4), entry.clone());
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+    };
+    time::sleep(Duration::from_millis(100)).await;
+    // The same `provides`, one more requirement: the task is rebuilt.
+    let _second = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &["thing", "other"]), life);
+    spam.await.unwrap();
+    time::sleep(Duration::from_millis(300)).await;
+    let (projects, opaque) = (er9_projects(&a, "pool", "pool-sort"), er9_opaque(&a, "pool"));
+    a.shutdown().await;
+    assert!(projects, "the rebuilt task's gcap/ projection must survive the old task's exit");
+    assert!(opaque, "the rebuilt task's opacity must survive the old task's exit");
+}
+
+/// **An own capability that ages out ends the projection it made** (ER9-F2). An own `cap/` entry this node stops
+/// refreshing is not written when it ages out, so nothing woke the watcher: the node kept projecting into a group its
+/// capabilities no longer matched until some other write. Seen failing first: still projecting 3 s after the entry
+/// aged out (300 ms).
+#[tokio::test]
+async fn an_own_capability_that_ages_out_ends_its_projection() {
+    use crate::capability::{CapEntry, Capability};
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    // Written once, never refreshed: fresh for 3 × 100 ms.
+    let entry = CapEntry { capability: Capability::new("svc", "worker"), refresh_interval_ms: 100 }.encode();
+    let _ = a.kv().set(format!("cap/{}/svc/worker", a.node_id()), entry);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_projects(&a, "pool", "pool-sort"), 2_000).await, "projected while the entry is fresh");
+    let ended = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 3_000).await;
+    a.shutdown().await;
+    assert!(ended, "a projection must end once the own capability it rests on has aged out");
+}
+
+/// The stamp of this node's `grp/{group}/{self}` entry, live or tombstoned.
+#[cfg(test)]
+fn er9_member_ts(a: &GossipAgent, group: &str) -> Option<u64> {
+    a.kv().core().kv_state.store.pin().get(crate::signal::grp_member_key(group, a.node_id()).as_str()).map(|e| e.timestamp)
+}
+
+/// **No fresh departure is written over a membership already gone** (ER9-F3). The application leaves an emergent
+/// group by hand and, in the same window, the node's capability stops matching: the watcher dropped the projection
+/// and wrote a departure of its own, a newer tombstone over the one already there. Seen failing first: the entry's
+/// stamp moved after the hand leave.
+#[tokio::test]
+async fn no_departure_is_written_over_a_membership_already_gone() {
+    use crate::capability::Capability;
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_member(&a, "pool") && er9_projects(&a, "pool", "pool-sort"), 10_000).await);
+    a.mesh().leave_group("pool");
+    let left_at = er9_member_ts(&a, "pool");
+    drop(worker);
+    let dropped = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 10_000).await;
+    time::sleep(Duration::from_millis(200)).await;
+    let now_ts = er9_member_ts(&a, "pool");
+    a.shutdown().await;
+    assert!(dropped, "the projection ends");
+    assert_eq!(now_ts, left_at, "the hand leave's tombstone is the last write: no second departure");
+}
+
+/// **A join by hand in the same window is not undone** (ER9-F3): the application leaves and joins again by hand while
+/// the node's capability stops matching. The watcher's departure, newer than the join, used to win LWW over it.
+/// Seen failing first: not a member afterwards.
+#[tokio::test]
+async fn a_join_by_hand_in_the_same_window_is_not_undone() {
+    use crate::capability::Capability;
+    let a = er9_node().await;
+    let life = Duration::from_secs(30);
+    let worker = a.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let _pool = a.capabilities().define_capability_group("pool", er9_def("pool-sort", &[]), life);
+    assert!(er9_until(|| er9_member(&a, "pool") && er9_projects(&a, "pool", "pool-sort"), 10_000).await);
+    a.mesh().leave_group("pool");
+    a.mesh().join_group("pool");
+    drop(worker);
+    let dropped = er9_until(|| !er9_projects(&a, "pool", "pool-sort"), 10_000).await;
+    time::sleep(Duration::from_millis(200)).await;
+    let member = er9_member(&a, "pool");
+    a.shutdown().await;
+    assert!(dropped, "the projection ends");
+    assert!(member, "the application's own join stands");
 }

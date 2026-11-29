@@ -203,14 +203,15 @@ fn live_members(ctx: &TaskCtx, members: HashSet<NodeId>) -> HashSet<NodeId> {
     members.into_iter().filter(|m| *m == ctx.node_id || peers.contains_key(m)).collect()
 }
 
-/// Current live members of `group` (`grp/{group}/{node}`, tombstones excluded).
+/// Current live members of `group` (`grp/{group}/{node}`, tombstones excluded). **Live is the store's LWW
+/// truth** — an entry with a value, whatever the value — as the signal boundary, the projection watcher
+/// (`emergent_groups::live_member_ts`), `ops::group_members_ctx` and consensus read it (ER9-F2): the scan already
+/// drops tombstones, and an empty value is a live entry. Before, an empty value read as "left" here only, so the
+/// governor counted a member the boundary admitted and the watcher projected as absent.
 pub(super) fn group_members(kv_state: &crate::store::KvState, group: &str) -> HashSet<NodeId> {
     let prefix = crate::signal::grp_prefix(group);
     let mut set = HashSet::new();
-    for (key, bytes) in scan_prefix_kv(kv_state, &prefix) {
-        if bytes.is_empty() {
-            continue; // tombstone = left
-        }
+    for (key, _) in scan_prefix_kv(kv_state, &prefix) {
         if let Some(node_str) = key.strip_prefix(&prefix)
             && let Ok(node) = node_str.parse::<NodeId>()
         {
@@ -514,6 +515,25 @@ mod tests {
         // A band of one, and an unbounded one, are bands.
         assert!(agent.publish_membership_intent(MembershipIntent::new("one", 1, Some(1))));
         assert!(agent.publish_membership_intent(MembershipIntent::new("open", 3, None)));
+    }
+
+    /// **Live membership is the store's LWW truth** (ER9-F2): a `grp/` entry with an empty value is live — the signal
+    /// boundary admits it and the projection watcher projects for it — so the governor and the fleet snapshot count
+    /// it too. Seen failing first: both read the empty value as "left".
+    #[test]
+    fn an_empty_valued_membership_counts_as_a_member() {
+        use crate::framing::make_gossip_update_stamped;
+        use crate::store::{apply_and_notify, KvState};
+        let kv = KvState::new(0);
+        let (a, b) = (NodeId::new("127.0.0.1", 9001).unwrap(), NodeId::new("127.0.0.1", 9002).unwrap());
+        let write = |node: &NodeId, value: &'static [u8], tomb: bool, ts: u64| apply_and_notify(&kv, &make_gossip_update_stamped(
+            node, 5, std::sync::Arc::from(crate::signal::grp_member_key("pool", node).as_str()), bytes::Bytes::from_static(value), tomb, ts));
+        write(&a, b"", false, crate::hlc::pack(1_000, 0));
+        write(&b, b"\x01", false, crate::hlc::pack(1_000, 0));
+        write(&b, b"", true, crate::hlc::pack(2_000, 0));
+        assert_eq!(group_members(&kv, "pool"), HashSet::from([a.clone()]), "the empty value is live; the tombstone is not");
+        let snapshot = super::super::emergent::membership_snapshot(&kv);
+        assert_eq!(snapshot.get("pool").map(|m| m.len()), Some(1), "the fleet snapshot reads it as the governor does");
     }
 
     /// **A dead node is not eligible.** Its `cap/` entry is never tombstoned; it evaporates at the

@@ -56,14 +56,16 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   WAL; the first promotion on a fresh cluster can take about 100 s (the orphan grace); one owner per `wal_path`, and a
   WAL with a corrupt middle record refuses the open rather than truncating.
 - **An item's id is not reissued, under one assumption** (ER3). A space with no id history — transient, or a WAL that is
-  missing or empty — starts its ids at the wall clock (ms × 1024), so a restarted space does not reuse the ids of its
+  missing or empty — starts its ids at the wall clock (ms × 1024) plus a discriminator below 1 024, so a restarted space does not reuse the ids of its
   previous life, which [destination commit](destination-commit.md) keys effects on; a WAL with history fences at its
   highest id + 1 and needs no clock. **The limit:** two fresh starts of one namespace whose clocks read within
-  *N*/1024 ms of each other (*N* the ids the earlier one issued) can overlap — a clock stepped back, or a device with
-  no real-time clock booting at a repeatable time; in one process the bump is 1 024 per store, so a store that issued
+  *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap —
+  a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28); in one process the bump is 1 024 per store, so a store that issued
   more than 1 024 ids and is recreated within milliseconds can overlap, and *N* stores created in one process put the
-  last base about *N* ms ahead of the clock. Ids stay below 2^53
-  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
+  last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming an id with no next id below 2^53 is refused and
+  counted, and a store whose counter reaches that edge refuses to issue (`TupleError::IdSpaceExhausted`) rather than
+  issue an id a mirror would refuse (ER3-F1)
+  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). **Limits (ER3-F1, stated):** only the primary names the refusal — over RPC it is the generic error status, so a remote client sees `TupleError::Rpc("primary returned error status")` (an HTTP 502 at the gateway), not the exhaustion; a named status is a follow-up (a wire change, for a decision). And the edge is reachable by any member that can send a replicate: one forged record at `ID_LIMIT - 2` (2^53 − 2) moves a mirror's counter there, and once that mirror is promoted the namespace issues nothing new for good — availability, not integrity (no id is reissued); recovery (a new namespace, or a WAL rewritten below the edge) is not documented.
 - **A promoted mirror does not reissue an id the primary acked** (ER6-T, the fence half). A mirror fences its ids past
   every id a replicated or replayed record names — an `Ack`, a `Take`, a `Complete`'s old id — not only a `Put`'s, and
   a transient primary's last state chunk ends with a lone `Take` naming the last id it issued — a record that changes
