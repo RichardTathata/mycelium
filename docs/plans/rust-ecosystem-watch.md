@@ -232,6 +232,25 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   upgrade and remove the ignore. If either crate gets a defect advisory first, this row becomes a security PATCH, not
   a watch.
 
+### W10. `curve25519-dalek` 4 and its AVX-512 advisory
+
+- **State:** `watch`.
+- **Upstream:** [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) (2026-11-29): a scalar-multiplication
+  arithmetic bug in `curve25519-dalek`'s AVX-512 backend; patched in >= 5.1.0. It first failed CI's audit on 2026-11-29.
+- **Where Mycelium is:** `Cargo.lock` and `fuzz/Cargo.lock` resolve `curve25519-dalek` 4.1.3 through `ed25519-dalek` 2.2.0
+  (signing everywhere). The AVX-512 backend is compiled only under `cfg(all(curve25519_dalek_backend = "simd", nightly))`
+  (`curve25519-dalek-4.1.3/src/backend/mod.rs:49-62`); every shipped build is on stable 1.96.0, so no library, node or
+  stem binary contains it. The fuzz targets build with nightly and could take that path on an AVX-512 machine; they
+  are test tooling, not shipped.
+- **What was decided (the maintainer, 2026-11-29):** CI's audit step ignores RUSTSEC-2026-0620 for the root and fuzz
+  lockfiles, with a dated comment (`.github/workflows/ci.yml`, the `audit` job). Only that id: any other advisory still
+  fails the step.
+- **Cost and risk:** a build of Mycelium with a nightly compiler would compile the affected path. A release is never
+  built that way.
+- **Next:** at each monthly review, check for an `ed25519-dalek` release on `curve25519-dalek` >= 5.1; then upgrade
+  (signing across the tree: the full suites, the golden fixtures, the cross-language vectors) and remove the ignore.
+  If a shipped build ever moves to nightly, this row becomes a security PATCH, not a watch.
+
 ## Review log
 
 | Date | Reviewer | What changed |
@@ -245,3 +264,4 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 | 2026-11-21 | Claude | **W4:** the wasmtime 49.0.7 bump shipped in v2.40.1; the count is nine, not eight — it also fixes RUSTSEC-2026-0587 (`wasmtime-wasi`, Windows only, 2026-11-19), not reachable: no published binary is built for Windows and the host preopens no directory. No state change. |
 | 2026-11-22 | Claude | No row: `url` 2.5.8 → 2.5.9 for RUSTSEC-2026-0592 (`Url::origin()` recursion on nested `blob:` URLs, published 2026-11-22, which CI's audit was failing on), a security bump that rule 5 leaves to the audit job; not reachable (no crate in the tree calls `Url::origin` or `url::quirks::origin`; CHANGELOG, Unreleased, Security); on `main`, unreleased. No state change. |
 | 2026-11-22 | maintainer + Claude | **W1:** `plan` now has its row, [security-operations SO3](security-operations.md) (release attestations, verified in the workflow before upload; D10). Built in SO3's PR; `adopted` at the first attested tag. |
+| 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
