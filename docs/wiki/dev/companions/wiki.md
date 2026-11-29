@@ -105,7 +105,8 @@ location; one outside the allowlist is denied.
   `many_threads_editing_different_sections_all_survive`.
 - **Reconcile** (`Reconciler`, dyn-safe `#[async_trait]`): `DirectReconciler` (default, no LLM) is a
   **lossless append-merge** that skips an already-contained body → **idempotent**, so crash-mid-drain
-  re-drains to the same result. `LlmReconciler` (feature `llm`) is a real **3-way merge** over
+  re-drains to the same result. "Contained" is **by whole paragraph** (ER42, 2026-11-29: a substring test
+  dropped a proposal quoted inside an earlier one, and the trim lost a code block's first indent). `LlmReconciler` (feature `llm`) is a real **3-way merge** over
   `mycelium::LlmBackend` — the LLM curates the **prose**, heading + attributes merge **structurally**
   (code-controlled; the model never invents join keys). Backend error → append-merge fallback (an LLM
   outage degrades curation, never a write). Injected via `CuratorBrain`.

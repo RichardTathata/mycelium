@@ -119,6 +119,7 @@ the notice.
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
 | TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
+| TBD-ER42 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§TBD-ER42](#tbd-er42-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7027,3 +7028,24 @@ may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_pag
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
   `GitStore::rel_path_for_write`); `a_section_id_that_is_not_one_path_component_is_refused`,
   `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there` (`fs/tests.rs`).
+
+## TBD-ER42. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
+
+`DirectReconciler` (the curator without a model, and `LlmReconciler`'s fallback when the backend fails) skipped a
+proposal when its trimmed text occurred anywhere in the section's body. A statement quoted inside an earlier notice
+(`The previous notice read "East desk open." …`, then `East desk open.` as a current notice), or a short statement
+inside a longer sentence, was dropped — the heading and attributes still applied, and the drain counted it applied.
+Now a proposal is skipped only when the body holds its paragraphs (runs of non-blank lines) as a run of whole
+paragraphs, exactly; a re-drained or repeated proposal still adds nothing. The stored text was trimmed, so a first
+line's indentation (a four-space Markdown code block) and a last line's trailing spaces were lost; now only blank
+lines before and after it are removed, and a blank proposal is still no edit. `LlmReconciler` stores the model's
+output the same way (it was trimmed). A proposal queued before the upgrade whose text begins with spaces, if
+re-drained into a body the old merge wrote, is appended once more (the stored copy had lost the spaces).
+
+- ***Check:*** merge `East desk open.` into a section whose body quotes it: the body ends with it as its own
+  paragraph; merging it again changes nothing.
+- **Code:** `mycelium-wiki/src/reconcile.rs` (`DirectReconciler::merge`, `holds_edit`, `paragraphs`,
+  `strip_blank_lines`, `LlmReconciler::reconcile`). Tests: `a_proposal_quoted_inside_an_earlier_paragraph_is_appended`,
+  `a_short_statement_inside_a_longer_one_in_the_same_batch_is_kept`,
+  `a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs`, `a_proposals_leading_indentation_is_kept`,
+  `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`.

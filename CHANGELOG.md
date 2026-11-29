@@ -721,6 +721,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   page `x`'s file `x.md` with a directory, so `x` was lost; a directory component ending in `.md` is now refused at
   write. An `FsStore` section id must be one path component (`../manifest` had linked a file outside the page, rolled
   back as a `Conflict`). Upgrade note: `deprecations.md` §TBD-ER41.
+- **The wiki's append-merge drops no proposal that occurs inside the section's text, and keeps its indentation**
+  (engineering review ER42, R27 wiki). `DirectReconciler` — and `LlmReconciler`'s fallback — skipped a proposal whose
+  text was a substring of the body, so a statement quoted in an earlier notice, or "Open." inside a longer sentence,
+  was dropped while the drain reported it applied; it now dedupes by whole paragraph. The stored text was trimmed, so a
+  Markdown code block's first line lost its indentation; only surrounding blank lines are removed now. Upgrade note:
+  `deprecations.md` §TBD-ER42.
 
 ### Security
 
