@@ -715,7 +715,7 @@ in KV and forwards `tools/call` to the component over `mcp.invoke`, and the tool
 install. A component that answers kind `describe` with `{"description": …, "inputSchema": …}`
 publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. What
 `tools/{name}/{node}` carries is the `inputSchema` itself, with the `description` as its top-level
-`description` (ER23; a host before ER23 wrote the pair as an envelope, which the gateway's `tools/list`
+`description` unless the schema states one of its own, which is kept (ER23; a host before ER23 wrote the pair as an envelope, which the gateway's `tools/list`
 unwraps). A completed call's output is the tool's result whatever text it begins with; only a
 component error, a trap or a host failure is an MCP error. There is no
 tool section in the unit file — the artifact description is the declaration (zero-gaps Z4;

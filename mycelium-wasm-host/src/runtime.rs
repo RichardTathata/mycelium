@@ -399,8 +399,12 @@ fn tool_schema(described: Option<&serde_json::Value>, generic: String) -> serde_
         Some(s @ serde_json::Value::Object(_)) => s.clone(),
         _ => serde_json::json!({"type": "object"}),
     };
-    let description = described.and_then(|d| d.get("description")).and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic);
-    schema["description"] = serde_json::Value::String(description);
+    // The component schema's own top-level `description` is kept; the tool's fills it only when absent (ER23, review
+    // round 1) — a schema's words about its arguments are the component's to state.
+    if schema.get("description").and_then(|d| d.as_str()).is_none() {
+        let description = described.and_then(|d| d.get("description")).and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic);
+        schema["description"] = serde_json::Value::String(description);
+    }
     schema
 }
 
@@ -1322,6 +1326,10 @@ mod tests {
         assert!(s.get("inputSchema").is_none(), "{s}");
         let g = tool_schema(None, "generic".into());
         assert_eq!(g, serde_json::json!({"type": "object", "description": "generic"}));
+        // ER23, review round 1: a component schema's own top-level `description` is kept; the tool's fills it only
+        // when absent. Seen failing first: the schema's own description was overwritten with the tool's.
+        let own = serde_json::json!({"description": "Add", "inputSchema": {"type": "object", "description": "Two addends"}});
+        assert_eq!(tool_schema(Some(&own), "generic".into())["description"], "Two addends");
         let bad = tool_schema(Some(&serde_json::json!({"inputSchema": "not an object"})), "generic".into());
         assert_eq!(bad, g, "a schema that is not an object keeps the generic one");
     }

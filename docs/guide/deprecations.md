@@ -6484,7 +6484,7 @@ it again, so an MCP client saw the arguments one level too deep (R22). A complet
 `component-error:` or `host-error:` was answered as an MCP error (R12-04).
 
 **Now.** The host registers the component's `inputSchema` itself, with the tool's description as its top-level
-`description` (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
+`description` unless the schema states its own (kept, review round 1) (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
 mixed fleet lists both right. A bridged call is an error only when its call did not complete (a component error, a
 trap, a host failure); a completed output is the result whatever it begins with. The mesh's `cap.invoke` answer is
 unchanged: its prefixes are that wire's convention.
