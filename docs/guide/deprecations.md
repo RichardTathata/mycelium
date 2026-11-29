@@ -112,6 +112,12 @@ the notice.
 | TBD-ER29b | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§TBD-ER29b](#tbd-er29b)) |
 | TBD-ER32 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§TBD-ER32](#tbd-er32)) |
 | TBD-ER33 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§TBD-ER33](#tbd-er33)) |
+| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#tbd-er17)) |
+| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#tbd-er11)) |
+| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#tbd-er29a)) |
+| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#tbd-er29b)) |
+| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#tbd-er32)) |
+| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#tbd-er33)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6330,7 +6336,7 @@ corrected, with no behaviour change: on `FsStore` a page read returns each secti
 and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
 commit per section.
 
-## TBD-ER17. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
+## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
 
 **What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
 the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
@@ -6719,7 +6725,7 @@ give the two sections the same settings, or different names.
 - **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
   the floor row in `docs/design/contracts-receipts.md` §8.
 
-## TBD-ER11. The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under the state's KV form (unreleased, engineering review ER11)
+## 151. The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under the state's KV form (unreleased, engineering review ER11)
 
 **What changes.** Seven writers applied and gossiped without handing the record to the WAL: the state machine's three
 (`agent/{node}/state`, `agent/{node}/task/{id}/turn|calls`, `agent/{node}/policy`), the gateway's three overlay doors
@@ -6749,7 +6755,7 @@ the opacity marks.
   `state_machine::tests::a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back`,
   `mcp::tests::a_tools_withdrawals_reach_the_wal`, `http::log_read_tests::the_log_doors_writes_survive_an_abrupt_exit`.
 
-## TBD-ER29a. A blackboard predicate's constraints on one key all hold (unreleased, engineering review ER29, R11-02)
+## 152. A blackboard predicate's constraints on one key all hold (unreleased, engineering review ER29, R11-02)
 
 **What changes.** `Predicate::eq` and `Predicate::present` on one key are conjunctive, like constraints on different
 keys: `eq` with `present` keeps the equality, in either order; the same `eq` twice is one; two different `eq`s match
@@ -6766,7 +6772,7 @@ Upgrade primaries before or with clients.
 - **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
   `store::tests::constraints_on_one_key_must_all_hold`.
 
-## TBD-ER29b. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (unreleased, engineering review ER29, R11-06)
+## 153. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (unreleased, engineering review ER29, R11-06)
 
 **What changes.** A proposal that finds a live decision of **its own value**, with no lease to renew and not as a
 carry ballot, returns `AlreadyDecided { slot, ballot }` instead of `Superseded { slot, ballot }`. `Superseded` keeps
@@ -6786,7 +6792,7 @@ asks.
   `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
   `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).
 
-## TBD-ER32. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (unreleased, engineering review ER32)
+## 154. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (unreleased, engineering review ER32)
 
 **What changes.**
 - `mycelium explain --correlation` reconstructs a record into the chain only when its `operation_id` **and**
@@ -6809,7 +6815,7 @@ asks.
   `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
   `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.
 
-## TBD-ER33. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
+## 155. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
 
 **What changes** (`mycelium-sim` only; no shipped build uses it).
 - **R10-08.** `Bundle::write` into a used directory removes what the format owns first — `witness.json`, the known
