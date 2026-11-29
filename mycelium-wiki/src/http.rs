@@ -106,6 +106,10 @@ async fn gw_propose<S: WikiStore + 'static>(State(w): State<Arc<Wiki<S>>>, Json(
     if group_mismatch(&w, &b.group) {
         return bad_request("unknown group");
     }
+    // A path the store will refuse is answered here (400), not queued for the curator to drop (ER41).
+    if let Err(e) = w.check_proposal_path(&b.page, b.section.as_deref()) {
+        return err_response(&e);
+    }
     // No section: a creation, minted and marked as one in a single step (ER40) — two concurrent requests
     // never share an id, and a curator never merges a creation over a published section.
     let (section, key): (SectionId, String) = match b.section {

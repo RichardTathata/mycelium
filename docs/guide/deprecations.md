@@ -119,7 +119,7 @@ the notice.
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
-| TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
+| TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | TBD-ER42 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§TBD-ER42](#tbd-er42-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7010,8 +7010,11 @@ as a page whose manifest is a directory, and `a` became unreadable.
 Now `write_page`, `write_pages`, `write_section` and `update_manifest` refuse a `sec` component, a component of the
 form `{name}.v{N}.json`, and a section id `manifest` — each in any ASCII case, since on a case-insensitive
 filesystem (APFS, NTFS by default) `x/SEC` is the directory `x/sec` — with `WikiError::BadPath` (its message now reads "page path
-refused"; `POST /gateway/wiki/ingest` and the store answer it as before; the curator drops a proposal refused this
-way rather than retrying it at every drain). Reads and `remove_page` still take such a path: a page an older store
+refused"). `POST /gateway/wiki/propose` answers such a path (or section id) 400 and `wiki.propose` an error, before
+anything is queued — through `WikiStore::check_write_path`, a new trait method with an accepting default, which
+`FsStore` and `GitStore` implement with their syntactic checks; a proposal that reaches the curator anyway (from a
+node of an older release, or by a check that reads the store) is dropped rather than retried at every drain, and
+counted on `Wiki::path_refusals`. Reads and `remove_page` still take such a path: a page an older store
 wrote under `sec/` is read by name, listed, queried and erasable. Erasing a page deletes its manifest and its section
 objects and leaves every directory — every nested page — standing; rewriting it no longer collects a nested page's
 manifest. The on-disk layout is unchanged.
@@ -7049,7 +7052,8 @@ a write of page `x` where HEAD holds a directory `x.md/` of pages an older store
   `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`,
   `the_reserved_names_are_refused_in_any_case`, `a_page_path_that_differs_only_in_case_from_one_in_use_is_refused`
   (and the control `a_git_store_keeps_pages_that_differ_only_in_case_apart`); and
-  `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`);
+  `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`), `propose_handler_enqueues_and_registration_publishes_schemas`
+  (`mcp.rs`), `gateway_propose_apply_read_query_lifecycle` (`tests/gateway.rs`);
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
   `GitStore::rel_path_for_write`), `a_page_whose_file_would_replace_a_directory_of_pages_is_refused`
   (`GitStore::refuse_files_over_trees`); `a_section_id_that_is_not_one_path_component_is_refused`,

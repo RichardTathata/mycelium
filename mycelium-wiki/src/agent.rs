@@ -227,6 +227,8 @@ pub struct Wiki<S: WikiStore + 'static> {
     mint_seq:         AtomicU64,
     /// Create proposals the curator stored under a fresh id because their id was already in use (ER40).
     section_id_remints: AtomicU64,
+    /// Proposals the curator dropped because its store refused their page path or section id (ER41).
+    path_refusals:    AtomicU64,
     /// Long-lived tasks that outlive a single curatorship (the election / sentinel / reader watch).
     tasks:            Mutex<Vec<JoinHandle<()>>>,
     /// The current curatorship's loops (drain / lint / broker). Held separately from `tasks` so a
@@ -272,6 +274,7 @@ impl<S: WikiStore + 'static> Wiki<S> {
             candidate_reg:    Mutex::new(None),
             mint_seq:         AtomicU64::new(0),
             section_id_remints: AtomicU64::new(0),
+            path_refusals:    AtomicU64::new(0),
             tasks:            Mutex::new(Vec::new()),
             curator_tasks:    Mutex::new(Vec::new()),
         });
@@ -538,6 +541,17 @@ impl<S: WikiStore + 'static> Wiki<S> {
         attributes: BTreeMap<String, String>,
     ) -> String {
         self.enqueue(page, section, heading.into(), body.into(), attributes, true)
+    }
+
+    /// Proposals this node, as curator, dropped because the store refused their page path or section id (ER41) —
+    /// counted per section batch, as [`gate_refusals`](Self::gate_refusals) is.
+    pub fn path_refusals(&self) -> u64 { self.path_refusals.load(Ordering::Relaxed) }
+
+    /// Whether the store would refuse a proposal for `page` (and `section`) by its name — for a front door to
+    /// answer at once rather than queue a proposal the curator will drop (ER41). See
+    /// [`WikiStore::check_write_path`].
+    pub fn check_proposal_path(&self, page: &str, section: Option<&str>) -> Result<(), WikiError> {
+        self.store.check_write_path(page, section)
     }
 
     /// Create proposals this node, as curator, stored under a fresh id because theirs was in use (ER40).
@@ -832,6 +846,7 @@ impl<S: WikiStore + 'static> Wiki<S> {
                     } else if let WikiError::BadPath(path) = &e {
                         // The store refuses this page path or section id (ER41: a name its layout uses). Not a
                         // retry signal either — the same path refuses again — so the proposals are dropped.
+                        self.path_refusals.fetch_add(1, Ordering::Relaxed);
                         tracing::warn!(%page, section = %section, path,
                             "wiki: apply refused, the store does not take this path — proposals dropped");
                         for key in batch.keys {
@@ -1249,6 +1264,7 @@ mod tests {
         wiki.propose_new("regulators/sec/calendar", "Bulletin", "text", BTreeMap::new());
         drained(&agent).await;
         assert!(store.list_pages().unwrap().is_empty());
+        assert_eq!(wiki.path_refusals(), 1, "counted, as gate refusals are");
         wiki.shutdown().await;
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
     }

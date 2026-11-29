@@ -130,11 +130,7 @@ impl FsStore {
     /// `x/sec`'s manifest as an orphan section. Reads and [`remove_page`](WikiStore::remove_page) still take such a
     /// path, so a page an older store wrote there stays readable and erasable.
     fn page_dir_for_write(&self, page: &str) -> Result<PathBuf, WikiError> {
-        // In any case (review round 1): on a case-insensitive filesystem `x/SEC` is the directory `x/sec`.
-        if page.split('/').any(|c| c.eq_ignore_ascii_case(SEC) || parse_versioned(&c.to_ascii_lowercase()).is_some()) {
-            return Err(WikiError::BadPath(page.to_string()));
-        }
-        let dir = self.page_dir(page)?;
+        let dir = self.page_dir_syntax_for_write(page)?;
         // A component that differs only in ASCII case from an entry already beside it is refused, on every filesystem:
         // on a case-insensitive one (macOS's default) it is that entry, and `Notes` then `notes` replaced the first page
         // (found by the ER41 review). Unicode case and normalisation are not checked.
@@ -156,6 +152,15 @@ impl FsStore {
             parent.push(comp);
         }
         Ok(dir)
+    }
+
+    /// The syntactic half of [`page_dir_for_write`](Self::page_dir_for_write): reads nothing.
+    fn page_dir_syntax_for_write(&self, page: &str) -> Result<PathBuf, WikiError> {
+        // In any case (review round 1): on a case-insensitive filesystem `x/SEC` is the directory `x/sec`.
+        if page.split('/').any(|c| c.eq_ignore_ascii_case(SEC) || parse_versioned(&c.to_ascii_lowercase()).is_some()) {
+            return Err(WikiError::BadPath(page.to_string()));
+        }
+        self.page_dir(page)
     }
 
     /// A section id the store can hold (ER41): `manifest` is refused — in a section directory a `manifest` object is
@@ -346,6 +351,11 @@ impl FsStore {
 }
 
 impl WikiStore for FsStore {
+    fn check_write_path(&self, page: &str, section: Option<&str>) -> Result<(), WikiError> {
+        self.page_dir_syntax_for_write(page)?;
+        section.map_or(Ok(()), Self::check_section_id)
+    }
+
     fn location(&self) -> String {
         self.group_root.to_string_lossy().into_owned()
     }

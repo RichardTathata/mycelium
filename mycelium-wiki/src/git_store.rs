@@ -950,6 +950,10 @@ fn io_ctx(what: &'static str) -> impl Fn(io::Error) -> io::Error {
 // ── the trait ───────────────────────────────────────────────────────────────────
 
 impl WikiStore for GitStore {
+    fn check_write_path(&self, page: &str, _section: Option<&str>) -> Result<(), WikiError> {
+        self.rel_path_for_write(page).map(|_| ())
+    }
+
     fn location(&self) -> String {
         format!("{} @{}:{}", self.cfg.dir.to_string_lossy(), self.cfg.branch, self.cfg.subdir)
     }

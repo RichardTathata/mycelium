@@ -80,7 +80,9 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
 - **`FsStore` refuses a page path that names its own layout** (engineering review ER41): a `sec` component (the
   directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
-  `manifest`, in any case, are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
+  `manifest`, in any case, are refused at write (`WikiError::BadPath`). The propose route answers such a path 400
+  and the MCP tool an error, before anything is queued (`WikiStore::check_write_path`); a proposal that reaches the
+  curator anyway is dropped and counted (`Wiki::path_refusals`). A page an
   older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
   another page no longer deletes it. A page path that differs only in ASCII case from one in use (`notes` beside
   `Notes`, one directory on macOS's default filesystem, so the second write replaced the first) is refused too, and

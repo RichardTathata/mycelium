@@ -62,6 +62,14 @@ async fn gateway_propose_apply_read_query_lifecycle() {
     assert!(resp["proposal"].as_str().is_some(), "a proposal key came back");
     assert!(resp["section"].as_str().is_some(), "a section id was minted");
 
+    // ER41 review round 1: a path the store refuses is answered 400 at the route, not queued (and dropped later).
+    for (page, section) in [("decisions/sec/x", None), ("decisions/elm-street", Some("../manifest"))] {
+        let mut body = serde_json::json!({ "group": "council", "page": page, "body": "x" });
+        if let Some(s) = section { body["section"] = serde_json::json!(s); }
+        let r = http.post(format!("{url}/gateway/wiki/propose")).json(&body).send().await.unwrap();
+        assert_eq!(r.status(), reqwest::StatusCode::BAD_REQUEST, "{page} {section:?}");
+    }
+
     // The curator applies it; read via HTTP eventually shows the section (poll — structural, generous).
     let mut body = None;
     for _ in 0..100 {
