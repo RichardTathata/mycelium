@@ -117,6 +117,7 @@ the notice.
 | 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
 | 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
+| TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6953,3 +6954,35 @@ appointment fence on the push (`GitStoreConfig.mandate`, `authority`) is what ke
   `an_erasure_holds_at_the_tip_when_several_groups_publish_first`,
   `a_whole_tree_store_carries_its_removals_through_a_concurrent_publish`,
   `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`.
+
+## TBD-ER40. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
+
+`Wiki::new_section_id` hashed the group, the page, the node and a counter that only `propose` advanced and that
+started at 0 for each `Wiki` handle. Drafts minted before any was submitted shared one id; two concurrent
+`POST /gateway/wiki/propose` (or `wiki.propose` MCP) requests with no `section` could; and a node restarted with its
+identity re-minted the ids its predecessor had published. The curator groups proposals by section id, so such
+drafts were merged into one section: the bodies kept, the heading and attributes of the last. The proposal key
+`wiki/{group}/proposal/{node}-{n}` restarted at `-0` the same way, so a restarted node's first proposal overwrote
+one still queued (no curator reachable, or one without authority), or was tombstoned by a drain of the old one.
+
+Now an id is minted from the node's HLC, ticked (through the node's clock), a per-handle sequence and the node's
+hash, so no two calls on one node return the same id, and a restart does not while the wall clock has not stepped
+back past the previous process's last stamp. Proposal keys are `wiki/{group}/proposal/{node:x}-{hlc:x}-{seq}`; a
+key in the older form is still drained. `mint_section_id` itself is unchanged.
+
+`Wiki::propose_new(page, heading, body, attributes) -> (SectionId, key)` mints and proposes in one step, and marks
+the proposal `"create": true` — an additive field of the queued record, omitted when false; an older curator
+ignores it, and a record without it is an edit or a creation as before. Both routes use it when `section` is
+omitted. A curator that finds a creation's id already on the page, with text that does not hold the proposal's, or
+claimed by an earlier creation in the same drain, stores it under an id derived from the proposal key (so a re-drain
+lands on the same one) and counts it on `Wiki::section_id_remints`. The id the proposer was given then names the
+other section.
+
+- ***Check:*** call `new_section_id("p")` three times on one handle: three ids.
+- **Code:** `mycelium-wiki/src/agent.rs` (`fresh_stamp`, `new_section_id`, `propose_new`, `enqueue`,
+  `claim_new_section`), `mycelium-wiki/src/model.rs` (`mint_fresh_section_id`, `remint_section_id`), `http.rs`,
+  `mcp.rs`. Tests: `ids_minted_before_any_proposal_are_distinct`,
+  `three_drafts_minted_before_submission_land_as_three_sections`,
+  `a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key`,
+  `a_create_proposal_for_an_id_in_use_is_reminted_not_merged`, `an_older_proposers_record_is_still_applied`,
+  `mint_section_id_is_unchanged`.

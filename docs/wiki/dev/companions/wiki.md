@@ -69,7 +69,14 @@ location; one outside the allowlist is denied.
 ## The write path: propose → drain → reconcile → apply
 
 - **Evaporating proposal queue:** any agent (any role) `propose`s → an evaporating
-  `wiki/{group}/proposal/{id}` KV entry. Coordinator-free.
+  `wiki/{group}/proposal/{id}` KV entry. Coordinator-free. **Fresh ids and keys (ER40, 2026-11-29):** a section id
+  and a proposal key (`{node_hash:x}-{hlc:x}-{seq}`) are minted from the node's HLC, ticked, plus a per-handle
+  sequence — they used to come from a counter only `propose` advanced and that restarted per handle, so drafts
+  minted together, concurrent gateway/MCP creations and a restarted node shared an id (the curator merged them over
+  one published section's heading and attributes) and a restarted node's first key overwrote a queued proposal.
+  `propose_new` (and both routes, when no section is given) marks the proposal `create: true` — additive on the wire,
+  ignored by an older curator — and the curator stores a creation whose id the page already holds with other text
+  under an id derived from the proposal key (`section_id_remints`), so a re-drain lands on the same one.
 - **Single-writer apply:** only the curator drains, **grouping proposals by target section** so a
   same-section conflict reaches the reconcile as *one* batch — no CRDT. Tombstones the proposal only
   after the store write lands.

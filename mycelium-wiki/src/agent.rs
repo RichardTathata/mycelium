@@ -19,7 +19,7 @@ use mycelium::{CapFilter, Capability, CapabilityReg, GossipAgent, NodeId};
 
 use crate::broker::{AccessError, AccessReply, Membership, StoreGrant};
 use crate::lint::{structural_lint, LintReport, SemanticLinter};
-use crate::model::{mint_section_id, Page, Predicate, Section, SectionId, SectionRef, WikiError};
+use crate::model::{mint_fresh_section_id, remint_section_id, Page, Predicate, Section, SectionId, SectionRef, WikiError};
 use crate::reconcile::{DirectReconciler, ProposalEdit, Reconciler};
 use crate::store::WikiStore;
 
@@ -173,6 +173,12 @@ struct WireProposal {
     #[serde(default)]
     attributes: BTreeMap<String, String>,
     author:     String,
+    /// **Additive** (ER40): the proposer minted `section` for a new section. A curator that finds the id
+    /// already on the page with other text stores the proposal under a fresh id instead of merging it
+    /// over the published section. Omitted when false, and absent from an older proposer's record (read
+    /// as an edit, as before); an older curator ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    create:     bool,
 }
 
 /// One drain's worth of proposals for a single section: the KV keys to tombstone once applied, and the
@@ -216,7 +222,11 @@ pub struct Wiki<S: WikiStore + 'static> {
     is_curator:       AtomicBool,
     curator_reg:      Mutex<Option<CapabilityReg>>,
     candidate_reg:    Mutex<Option<CapabilityReg>>,
-    next_proposal_id: AtomicU64,
+    /// The per-handle mint sequence (ER40): with the node's HLC stamp, it makes every section id and
+    /// proposal key this handle mints fresh — across concurrent callers, and where the HLC saturates.
+    mint_seq:         AtomicU64,
+    /// Create proposals the curator stored under a fresh id because their id was already in use (ER40).
+    section_id_remints: AtomicU64,
     /// Long-lived tasks that outlive a single curatorship (the election / sentinel / reader watch).
     tasks:            Mutex<Vec<JoinHandle<()>>>,
     /// The current curatorship's loops (drain / lint / broker). Held separately from `tasks` so a
@@ -260,7 +270,8 @@ impl<S: WikiStore + 'static> Wiki<S> {
             is_curator:       AtomicBool::new(false),
             curator_reg:      Mutex::new(None),
             candidate_reg:    Mutex::new(None),
-            next_proposal_id: AtomicU64::new(0),
+            mint_seq:         AtomicU64::new(0),
+            section_id_remints: AtomicU64::new(0),
             tasks:            Mutex::new(Vec::new()),
             curator_tasks:    Mutex::new(Vec::new()),
         });
@@ -476,10 +487,24 @@ impl<S: WikiStore + 'static> Wiki<S> {
             .collect()
     }
 
-    /// Mint a fresh, stable section id for a **new** section on `page`.
+    /// A fresh `(stamp, seq)` pair (ER40): the node's HLC, ticked — strictly greater than every stamp the
+    /// node has handed out, so distinct across concurrent callers and across handles on one node, and
+    /// across a restart while the wall clock does not step back past the previous process — and this
+    /// handle's sequence. The tick goes through the node's clock (a prepared write's stamp; nothing is
+    /// written), never a direct clock read.
+    fn fresh_stamp(&self) -> (u64, u64) {
+        let op = mycelium::OperationId::new("wiki-mint");
+        let stamp = self.agent.kv().prepare_write(&op, "wiki-mint", &[]).stamp;
+        (stamp, self.mint_seq.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Mint a fresh, stable section id for a **new** section on `page`. Every call returns an id not
+    /// minted before on this node (ER40: it used to repeat until the next `propose`, and to restart per
+    /// handle). [`propose_new`](Self::propose_new) mints and proposes in one step and marks the proposal
+    /// as a creation, which a curator honours if the id turns out to be in use.
     pub fn new_section_id(&self, page: &str) -> SectionId {
-        let n = self.next_proposal_id.load(Ordering::Relaxed);
-        mint_section_id(&self.cfg.group, page, n, self.agent.node_id().id_hash())
+        let (stamp, seq) = self.fresh_stamp();
+        mint_fresh_section_id(&self.cfg.group, page, stamp, seq, self.agent.node_id().id_hash())
     }
 
     /// **Propose** an edit to `section` on `page` (a fresh id from [`new_section_id`](Self::new_section_id)
@@ -489,12 +514,40 @@ impl<S: WikiStore + 'static> Wiki<S> {
         &self, page: &str, section: SectionId, heading: impl Into<String>, body: impl Into<String>,
         attributes: BTreeMap<String, String>,
     ) -> String {
-        let id = self.next_proposal_id.fetch_add(1, Ordering::Relaxed);
-        // Globally-unique proposal id: node hash + local counter (two proposers never collide).
-        let key = format!("wiki/{}/proposal/{:x}-{}", self.cfg.group, self.agent.node_id().id_hash(), id);
+        self.enqueue(page, section, heading.into(), body.into(), attributes, false)
+    }
+
+    /// **Propose a new section** on `page`: mint its id and propose it as a creation (ER40). Returns the
+    /// minted id and the proposal key. The curator stores it under that id — or, if the page already
+    /// holds the id with other text (a collision from an older proposer, say), under a fresh one derived
+    /// from the proposal key, counted on [`section_id_remints`](Self::section_id_remints); it never merges
+    /// a creation over a published section.
+    pub fn propose_new(
+        &self, page: &str, heading: impl Into<String>, body: impl Into<String>, attributes: BTreeMap<String, String>,
+    ) -> (SectionId, String) {
+        let section = self.new_section_id(page);
+        let key = self.enqueue(page, section.clone(), heading.into(), body.into(), attributes, true);
+        (section, key)
+    }
+
+    /// Create proposals this node, as curator, stored under a fresh id because theirs was in use (ER40).
+    pub fn section_id_remints(&self) -> u64 { self.section_id_remints.load(Ordering::Relaxed) }
+
+    fn enqueue(
+        &self, page: &str, section: SectionId, heading: String, body: String, attributes: BTreeMap<String, String>,
+        create: bool,
+    ) -> String {
+        // Globally-unique proposal key: node hash + the node's HLC stamp + this handle's sequence — never
+        // a key an earlier handle or process used (ER40: `{node}-{counter}` restarted at `-0`, so a new
+        // handle's first proposal overwrote one still queued, or was tombstoned by a drain of the old one).
+        // An older proposer's `{node}-{n}` keys are still drained: the drain reads any key under the prefix.
+        let (stamp, seq) = self.fresh_stamp();
+        let key = format!(
+            "wiki/{}/proposal/{:x}-{stamp:x}-{seq}", self.cfg.group, self.agent.node_id().id_hash(),
+        );
         let p = WireProposal {
-            page: page.to_string(), section, heading: heading.into(), body: body.into(),
-            attributes, author: self.agent.node_id().to_string(),
+            page: page.to_string(), section, heading, body,
+            attributes, author: self.agent.node_id().to_string(), create,
         };
         if let Ok(bytes) = serde_json::to_vec(&p) {
             let _ = self.agent.kv().set(key.clone(), bytes);
@@ -728,11 +781,16 @@ impl<S: WikiStore + 'static> Wiki<S> {
     async fn drain_once(&self) {
         let prefix = format!("wiki/{}/proposal/", self.cfg.group);
         let mut groups: BTreeMap<(String, SectionId), SectionBatch> = BTreeMap::new();
+        let mut pages: BTreeMap<String, Option<Page>> = BTreeMap::new();
+        let mut created: std::collections::BTreeSet<(String, SectionId)> = Default::default();
         for (key, value) in self.agent.kv().scan_prefix(&prefix) {
-            let Ok(p) = serde_json::from_slice::<WireProposal>(&value) else {
+            let Ok(mut p) = serde_json::from_slice::<WireProposal>(&value) else {
                 let _ = self.agent.kv().delete(key); // undecodable → drop, don't wedge the queue
                 continue;
             };
+            if p.create {
+                self.claim_new_section(&key, &mut p, &mut pages, &mut created);
+            }
             let batch = groups.entry((p.page, p.section)).or_default();
             batch.keys.push(key);
             batch.edits.push(ProposalEdit { heading: p.heading, body: p.body, attributes: p.attributes, author: p.author });
@@ -797,6 +855,30 @@ impl<S: WikiStore + 'static> Wiki<S> {
                     "wiki: publish task failed"),
             }
         }
+    }
+
+    /// ER40's backstop, for a proposal that says it **creates** its section. Its id is in use when the page
+    /// already holds it with text that does not hold this proposal's (a proposal already applied and
+    /// re-drained after a crash is not a collision), or when an earlier creation in this drain claimed it.
+    /// Then the proposal moves to a fresh id derived from its own key, so a re-drain lands on the same one.
+    /// Detection at the one writer: the proposer is not trusted to have minted a fresh id, only to have
+    /// said it meant to create.
+    fn claim_new_section(
+        &self, key: &str, p: &mut WireProposal, pages: &mut BTreeMap<String, Option<Page>>,
+        created: &mut std::collections::BTreeSet<(String, SectionId)>,
+    ) {
+        let page = pages.entry(p.page.clone()).or_insert_with(|| self.store.read(&p.page).ok().flatten());
+        let on_page = page.as_ref().and_then(|pg| pg.sections.iter().find(|s| s.id == p.section));
+        let in_use = on_page.is_some_and(|s| !crate::reconcile::holds_edit(&s.body, &p.body))
+            || created.contains(&(p.page.clone(), p.section.clone()));
+        if in_use {
+            let fresh = remint_section_id(&self.cfg.group, &p.page, key, &p.section);
+            tracing::warn!(page = %p.page, taken = %p.section, fresh = %fresh,
+                "wiki: a new section's id is already in use — stored under a fresh id");
+            self.section_id_remints.fetch_add(1, Ordering::Relaxed);
+            p.section = fresh;
+        }
+        created.insert((p.page.clone(), p.section.clone()));
     }
 
     /// Reconcile one section's batch of proposals against its current text and write it back with a
@@ -958,6 +1040,175 @@ mod tests {
         }
         assert!(advanced, "a write triggers exactly one further lint pass");
 
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    // ── ER40: a minted section id, and a proposal key, are never reused ─────────────────────────────
+
+    async fn local_agent() -> Arc<GossipAgent> {
+        let port = mycelium::test_util::alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        agent.start().await.unwrap();
+        agent
+    }
+
+    fn wcfg(role: WikiRole) -> WikiConfig {
+        WikiConfig {
+            group: "ops".into(), role,
+            cap_refresh: Duration::from_millis(300), drain_interval: Duration::from_millis(50),
+            lint_interval: Duration::from_secs(60),
+        }
+    }
+
+    async fn drained(agent: &GossipAgent) {
+        for _ in 0..200 {
+            if agent.kv().scan_prefix("wiki/ops/proposal/").is_empty() { return; }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the curator never drained the queue");
+    }
+
+    /// R27 step 1: `new_section_id` read a counter only `propose` advanced, so drafts minted before any was submitted
+    /// shared one id.
+    #[tokio::test]
+    async fn ids_minted_before_any_proposal_are_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Reader), Arc::new(FsStore::open(dir.path(), "ops").unwrap())).await;
+        let ids: Vec<SectionId> = (0..3).map(|_| wiki.new_section_id("timetable")).collect();
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        assert_ne!(ids[0], ids[2]);
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// R27 step 2, the reviewer's history: three drafts minted, then submitted, land as three sections, each with its
+    /// own heading and attribute.
+    #[tokio::test]
+    async fn three_drafts_minted_before_submission_land_as_three_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Curator), Arc::clone(&store)).await;
+        let names = ["Atlas", "Beacon", "Coast"];
+        let ids: Vec<SectionId> = names.iter().map(|_| wiki.new_section_id("p")).collect();
+        for (id, n) in ids.iter().zip(names) {
+            wiki.propose("p", id.clone(), n, format!("{n} text"), BTreeMap::from([("draft".to_string(), n.to_string())]));
+        }
+        drained(&agent).await;
+        let page = store.read("p").unwrap().expect("the page");
+        // The drain applies sections in id order, so the page's order is not the submission order.
+        let mut headings: Vec<&str> = page.sections.iter().map(|s| s.heading.as_str()).collect();
+        headings.sort();
+        assert_eq!(headings, names, "three independent sections");
+        for s in &page.sections {
+            assert_eq!(s.body, format!("{} text", s.heading));
+            assert_eq!(s.attributes["draft"], s.heading);
+        }
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// R27 step 3 and its sibling: a new `Wiki` handle on the same node (a restart, in the part of it that was per
+    /// handle) re-minted its predecessor's first id, and its first proposal key (`{node}-0`) overwrote a proposal the
+    /// predecessor left queued.
+    #[tokio::test]
+    async fn a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        // A reader: nothing drains, so the first handle's proposal stays queued.
+        let first = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Reader), Arc::clone(&store)).await;
+        let atlas = first.new_section_id("p");
+        let k1 = first.propose("p", atlas.clone(), "Atlas", "atlas text", BTreeMap::new());
+        first.shutdown().await;
+        drop(first);
+
+        let second = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Reader), Arc::clone(&store)).await;
+        let beacon = second.new_section_id("p");
+        assert_ne!(beacon, atlas, "a fresh id, not the predecessor's");
+        let k2 = second.propose("p", beacon, "Beacon", "beacon text", BTreeMap::new());
+        assert_ne!(k2, k1, "a fresh proposal key");
+        let queued: WireProposal = serde_json::from_slice(&agent.kv().get(&k1).expect("still queued")).unwrap();
+        assert_eq!(queued.heading, "Atlas", "the predecessor's queued proposal is not overwritten");
+        second.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// The backstop for an id collision from any source (an older proposer, a clock that stepped back across a
+    /// restart): a proposal that says it creates a section, for an id the page already holds with other text, is
+    /// stored under a fresh id; it never merges over the published section's heading and attributes. Written as the
+    /// raw wire record, so it also shows an older curator's reading (the field is ignored, and the edit merges).
+    #[tokio::test]
+    async fn a_create_proposal_for_an_id_in_use_is_reminted_not_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Curator), Arc::clone(&store)).await;
+        let atlas = wiki.new_section_id("p");
+        wiki.propose("p", atlas.clone(), "Atlas", "atlas text", BTreeMap::from([("draft".into(), "atlas".into())]));
+        drained(&agent).await;
+
+        let colliding = serde_json::json!({
+            "page": "p", "section": atlas.as_ref(), "heading": "Beacon", "body": "beacon text",
+            "attributes": {"draft": "beacon"}, "author": "old-node", "create": true,
+        });
+        let key = "wiki/ops/proposal/feed-1";
+        let _ = agent.kv().set(key, serde_json::to_vec(&colliding).unwrap());
+        drained(&agent).await;
+        let page = store.read("p").unwrap().unwrap();
+        assert_eq!(page.sections.len(), 2, "two sections: {page:?}");
+        let a = page.sections.iter().find(|s| s.id == atlas).unwrap();
+        assert_eq!((a.heading.as_str(), a.body.as_str(), a.attributes["draft"].as_str()), ("Atlas", "atlas text", "atlas"));
+        let b = page.sections.iter().find(|s| s.id != atlas).unwrap();
+        assert_eq!((b.heading.as_str(), b.body.as_str(), b.attributes["draft"].as_str()), ("Beacon", "beacon text", "beacon"));
+        assert_eq!(wiki.section_id_remints(), 1);
+
+        // A re-drain of the same proposal (a crash before its tombstone) lands on the same fresh id: no third section.
+        let _ = agent.kv().set(key, serde_json::to_vec(&colliding).unwrap());
+        drained(&agent).await;
+        assert_eq!(store.read("p").unwrap().unwrap().sections.len(), 2, "the re-drain is idempotent");
+
+        // A create proposal re-drained after it was applied is not a collision.
+        let k = wiki.propose_new("p", "Coast", "coast text", BTreeMap::new()).1;
+        drained(&agent).await;
+        let coast = store.read("p").unwrap().unwrap().sections.iter().find(|s| s.heading == "Coast").unwrap().clone();
+        let replay = serde_json::json!({
+            "page": "p", "section": coast.id.as_ref(), "heading": "Coast", "body": "coast text",
+            "attributes": {}, "author": "me", "create": true,
+        });
+        let _ = agent.kv().set(k, serde_json::to_vec(&replay).unwrap());
+        drained(&agent).await;
+        assert_eq!(store.read("p").unwrap().unwrap().sections.len(), 3, "an applied create re-drained adds nothing");
+        assert_eq!(wiki.section_id_remints(), 2, "the first re-drain re-minted, the applied create did not");
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// Compatibility control: a proposal in the format of an older proposer (key `{node}-{n}`, no `create`) is read
+    /// and applied as before — an edit when its id is on the page.
+    #[tokio::test]
+    async fn an_older_proposers_record_is_still_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Curator), Arc::clone(&store)).await;
+        let old = |heading: &str, body: &str| serde_json::to_vec(&serde_json::json!({
+            "page": "p", "section": "s0123456789ab", "heading": heading, "body": body,
+            "attributes": {}, "author": "old-node",
+        })).unwrap();
+        let _ = agent.kv().set("wiki/ops/proposal/feed-0", old("Atlas", "first"));
+        drained(&agent).await;
+        let _ = agent.kv().set("wiki/ops/proposal/feed-1", old("Atlas, revised", "second"));
+        drained(&agent).await;
+        let page = store.read("p").unwrap().unwrap();
+        assert_eq!(page.sections.len(), 1, "an edit of the section its id names");
+        assert_eq!(page.sections[0].heading, "Atlas, revised");
+        assert_eq!(page.sections[0].body, "first\n\nsecond");
         wiki.shutdown().await;
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
     }

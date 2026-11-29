@@ -64,6 +64,15 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   `write_pages`, but one section for a curator's `write_section` — a multi-section proposal round is one commit per
   section, plus `update_manifest`, so it too can be read half-applied. An identical rewrite publishes nothing on
   either store.
+- **A new section's id is fresh** (engineering review ER40): `Wiki::new_section_id` mints from the node's HLC and a
+  per-handle sequence, so drafts minted before any is submitted, concurrent `propose` requests with no `section`, and
+  a node restarted with its identity get distinct ids; proposal keys are minted the same way, so a restart does not
+  overwrite a proposal still queued. `Wiki::propose_new` — and both routes when `section` is omitted — marks the
+  proposal as a creation (`create: true`, an additive wire field an older curator ignores); a curator that finds the
+  id already on the page with other text stores it under a fresh id derived from the proposal key and counts it
+  (`section_id_remints`), and never merges a creation over a published section. The id the route returned then names
+  the other section; an edit sent by that id edits it. Uniqueness across a restart holds while the wall clock does not
+  step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
 - **A `GitStore` publish states only its own part of the tree** (engineering review ER39): when another writer pushed
   first, a store scoped to a `subdir` replaces that subtree with its own, removals included, so a page it erased or
   retired stays gone at the tip; a whole-tree store carries only what it changed since the common ancestor. A second

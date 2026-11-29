@@ -704,6 +704,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `publish` returned `Ok`. A scoped store now replaces its subtree, removals included; a whole-tree store carries what
   it changed since the common ancestor, and no longer reverts another writer's edit of a page it did not touch.
   Upgrade note: `deprecations.md` §TBD-ER39.
+- **A new wiki section gets an id no other section has; a restarted node overwrites no queued proposal**
+  (engineering review ER40, R27 wiki). `Wiki::new_section_id` read a counter only `propose` advanced and that
+  restarted per handle, so drafts minted together, concurrent route calls and a restarted node shared an id, and the
+  curator merged them into one section's heading and attributes; the proposal key restarted at `-0` and overwrote a
+  queued proposal. Ids and keys are now minted from the node's HLC and a per-handle sequence. `Wiki::propose_new`
+  (used by both routes when no section is given) marks a creation with an additive `create` field, and a curator
+  stores a creation whose id is in use under a fresh one (`Wiki::section_id_remints`). Upgrade note:
+  `deprecations.md` §TBD-ER40.
 
 ### Security
 

@@ -61,11 +61,15 @@ pub(crate) fn handle_propose<S: WikiStore + 'static>(w: &Arc<Wiki<S>>, args: Val
     let page = args["page"].as_str().ok_or("missing string field 'page'")?;
     let heading = args["heading"].as_str().unwrap_or("");
     let body = args["body"].as_str().ok_or("missing string field 'body'")?;
-    let section: SectionId = match args["section"].as_str() {
-        Some(s) => Arc::from(s),
-        None    => w.new_section_id(page),
+    let attributes = attrs_from_json(&args["attributes"]);
+    // No section: a creation, minted and marked as one in a single step (ER40).
+    let (section, key): (SectionId, String) = match args["section"].as_str() {
+        Some(s) => {
+            let section: SectionId = Arc::from(s);
+            (section.clone(), w.propose(page, section, heading, body, attributes))
+        }
+        None => w.propose_new(page, heading, body, attributes),
     };
-    let key = w.propose(page, section.clone(), heading, body, attrs_from_json(&args["attributes"]));
     Ok(json!({ "proposal": key, "section": section.as_ref() }))
 }
 

@@ -106,11 +106,15 @@ async fn gw_propose<S: WikiStore + 'static>(State(w): State<Arc<Wiki<S>>>, Json(
     if group_mismatch(&w, &b.group) {
         return bad_request("unknown group");
     }
-    let section: SectionId = match b.section {
-        Some(s) => Arc::from(s.as_str()),
-        None    => w.new_section_id(&b.page),
+    // No section: a creation, minted and marked as one in a single step (ER40) — two concurrent requests
+    // never share an id, and a curator never merges a creation over a published section.
+    let (section, key): (SectionId, String) = match b.section {
+        Some(s) => {
+            let section: SectionId = Arc::from(s.as_str());
+            (section.clone(), w.propose(&b.page, section, b.heading, b.body, b.attributes))
+        }
+        None => w.propose_new(&b.page, b.heading, b.body, b.attributes),
     };
-    let key = w.propose(&b.page, section.clone(), b.heading, b.body, b.attributes);
     Json(json!({ "proposal": key, "section": section.as_ref() })).into_response()
 }
 

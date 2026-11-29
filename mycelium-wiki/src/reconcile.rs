@@ -83,7 +83,7 @@ impl DirectReconciler {
         for p in proposals {
             let piece = p.body.trim();
             // Idempotency + dedup: skip a body already contained (a crash-replayed or duplicate edit).
-            if piece.is_empty() || body.contains(piece) { continue; }
+            if piece.is_empty() || holds_edit(&body, &p.body) { continue; }
             if body.is_empty() { body = piece.to_string(); }
             else               { body.push_str("\n\n"); body.push_str(piece); }
         }
@@ -93,6 +93,12 @@ impl DirectReconciler {
             attributes: merge_attributes(current, proposals),
         }
     }
+}
+
+/// Whether `body` already holds the edit `edit_body` — the append-merge's dedupe, and the curator's test
+/// for "this create proposal was already applied" (ER40).
+pub(crate) fn holds_edit(body: &str, edit_body: &str) -> bool {
+    body.contains(edit_body.trim())
 }
 
 #[async_trait::async_trait]
