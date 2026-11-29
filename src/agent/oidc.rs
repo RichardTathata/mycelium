@@ -675,8 +675,11 @@ mod tests {
     /// past it refused. Seen failing first: with `jsonwebtoken` reading the system clock, the instant was ignored.
     #[test]
     fn a_bearers_expiry_is_read_at_the_given_instant() {
-        let tok = mint(valid_claims(), Algorithm::RS256, "test-kid", TEST_PRIV);
-        let exp_ms = (now() + 3600) * 1_000;
+        // `exp` is read from the claims the token carries: a second `now()` here could land a second later and put
+        // "59 s past exp" at exactly the leeway (seen in CI, PR #852).
+        let claims = valid_claims();
+        let exp_ms = claims["exp"].as_u64().expect("exp is a number") * 1_000;
+        let tok = mint(claims, Algorithm::RS256, "test-kid", TEST_PRIV);
         assert!(validate_token_at(&cfg(), &keys(), &tok, exp_ms + 59_000).is_ok(), "inside the leeway");
         assert_eq!(validate_token_at(&cfg(), &keys(), &tok, exp_ms + 61_000), Err(OidcError::Invalid), "past it");
         let mut c = valid_claims();
