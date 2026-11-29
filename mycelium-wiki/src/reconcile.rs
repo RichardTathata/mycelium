@@ -105,12 +105,21 @@ impl DirectReconciler {
 /// paragraphs must appear in `body` as a run of whole paragraphs, exactly. A substring test dropped any
 /// proposal whose text occurred inside the body — a statement quoted in an earlier notice, "Open." inside
 /// a longer sentence — while the drain reported it applied.
+///
+/// The comparison (only) ignores trailing whitespace on each line and a `\r\n` line end (review round 1), so a retry
+/// that differs only there adds nothing; indentation counts, and the stored text is the proposer's as given.
 pub(crate) fn holds_edit(body: &str, edit_body: &str) -> bool {
-    let edit = paragraphs(edit_body);
+    let edit: Vec<String> = paragraphs(edit_body).into_iter().map(normalised).collect();
     if edit.is_empty() {
         return true; // nothing to add
     }
-    paragraphs(body).windows(edit.len()).any(|run| run == edit.as_slice())
+    let body: Vec<String> = paragraphs(body).into_iter().map(normalised).collect();
+    body.windows(edit.len()).any(|run| run == edit.as_slice())
+}
+
+/// A paragraph as `holds_edit` compares it: each line without its trailing whitespace (`\r` included), joined by `\n`.
+fn normalised(paragraph: &str) -> String {
+    paragraph.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n")
 }
 
 /// `text`'s paragraphs: maximal runs of non-blank lines (a blank line is empty or whitespace only), each
@@ -346,5 +355,20 @@ mod tests {
         let out = LlmReconciler::new(Arc::new(Down))
             .reconcile("p", &"s1".into(), Some(&sec("s1", quoted)), &[edit("open.")]).await;
         assert_eq!(out.body, format!("{quoted}\n\nopen."));
+    }
+
+    /// ER42 review round 1: the comparison ignores trailing whitespace on a line and a `\r\n` line end, so a retry
+    /// that differs only there adds nothing; the text is stored as given.
+    #[tokio::test]
+    async fn a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing() {
+        for (cur, e) in [("foo", "foo "), ("a\nb", "a \nb"), ("a\nb", "a\r\nb"), ("a\r\nb", "a\nb")] {
+            let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", cur)), &[edit(e)]).await;
+            assert_eq!(r.body, cur, "{cur:?} + {e:?}");
+        }
+        // Indentation still counts, and a new paragraph is stored exactly.
+        let r = DirectReconciler.reconcile("p", &"s1".into(), Some(&sec("s1", "code")), &[edit("    code")]).await;
+        assert_eq!(r.body, "code\n\n    code");
+        let r = DirectReconciler.reconcile("p", &"s1".into(), None, &[edit("line one  \r\nline two")]).await;
+        assert_eq!(r.body, "line one  \r\nline two");
     }
 }

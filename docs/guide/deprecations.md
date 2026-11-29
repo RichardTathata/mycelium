@@ -7067,7 +7067,8 @@ proposal when its trimmed text occurred anywhere in the section's body. A statem
 (`The previous notice read "East desk open." …`, then `East desk open.` as a current notice), or a short statement
 inside a longer sentence, was dropped — the heading and attributes still applied, and the drain counted it applied.
 Now a proposal is skipped only when the body holds its paragraphs (runs of non-blank lines) as a run of whole
-paragraphs, exactly; a re-drained or repeated proposal still adds nothing. The stored text was trimmed, so a first
+paragraphs; a re-drained or repeated proposal still adds nothing. The comparison ignores trailing whitespace on each
+line and `\r\n` line ends (a retry that differs only there adds nothing); indentation counts. The stored text was trimmed, so a first
 line's indentation (a four-space Markdown code block) and a last line's trailing spaces were lost; now only blank
 lines before and after it are removed, and a blank proposal is still no edit. `LlmReconciler` stores the model's
 output the same way (it was trimmed). A proposal queued before the upgrade whose text begins with spaces, if
@@ -7079,4 +7080,5 @@ re-drained into a body the old merge wrote, is appended once more (the stored co
   `strip_blank_lines`, `LlmReconciler::reconcile`). Tests: `a_proposal_quoted_inside_an_earlier_paragraph_is_appended`,
   `a_short_statement_inside_a_longer_one_in_the_same_batch_is_kept`,
   `a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs`, `a_proposals_leading_indentation_is_kept`,
-  `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`.
+  `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`,
+  `a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing`.
