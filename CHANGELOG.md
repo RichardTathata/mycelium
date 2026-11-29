@@ -146,7 +146,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *applied here, the gossip hand-off refused*, so a line the catalogue held was reported unwritten. It now writes through
   the receipt path `POST /gateway/kv` uses: a `200` carries `operation_id`, `application`, `local_durability` and
   `queued_for_gossip`, and `503 not written` names why nothing was applied or a newer value kept the key
-  ([deprecations §TBD-ER12](docs/guide/deprecations.md)).
+  ([deprecations §TBD-ER12](docs/guide/deprecations.md)). A line a newer value already holds is `409 superseded`, not
+  `503`. Both SDKs document the receipt fields and the `superseded` (409) and `not written` (503) refusals, the two
+  409s told apart by `kind` (`mycelium-ts`'s `PublishReceipt` gains the fields; `mycelium-py` documents its receipt
+  dict; no version bump).
 
 - **The artifact tools no longer advertise object stores they cannot open** (ER22, decision D8; R19 store
   backends). `mycelium-wasm-host` builds `object_store` with `aws` and `gcp` only, yet `mycelium-artifact`'s help, the
