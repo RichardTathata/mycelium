@@ -80,7 +80,10 @@ class Wiki(PoolOwner):
         attributes: Optional[dict[str, str]] = None,
     ) -> dict:
         """Propose an edit; the curator applies it (single writer of record). Omit ``section`` to mint a
-        new one, or pass an existing id to edit it. Returns ``{"proposal": key, "section": id}``."""
+        new one, or pass an existing id to edit it. Returns ``{"proposal": key, "section": id}``, where
+        ``section`` is the id *proposed*: for a new section, a curator that finds the id already in use
+        stores it under a fresh one instead (counted on the curator's ``section_id_remints``), and the
+        returned id then names the other section."""
         payload = {
             "group": self._group,
             "page": page,

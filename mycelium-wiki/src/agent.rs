@@ -519,15 +519,25 @@ impl<S: WikiStore + 'static> Wiki<S> {
 
     /// **Propose a new section** on `page`: mint its id and propose it as a creation (ER40). Returns the
     /// minted id and the proposal key. The curator stores it under that id — or, if the page already
-    /// holds the id with other text (a collision from an older proposer, say), under a fresh one derived
-    /// from the proposal key, counted on [`section_id_remints`](Self::section_id_remints); it never merges
-    /// a creation over a published section.
+    /// holds the id with other content (an id another node minted badly, an id a client chose, or a
+    /// restart whose wall clock stepped back), under a fresh one derived from the proposal key, counted on
+    /// [`section_id_remints`](Self::section_id_remints); it never merges a creation over a published section.
     pub fn propose_new(
         &self, page: &str, heading: impl Into<String>, body: impl Into<String>, attributes: BTreeMap<String, String>,
     ) -> (SectionId, String) {
         let section = self.new_section_id(page);
-        let key = self.enqueue(page, section.clone(), heading.into(), body.into(), attributes, true);
+        let key = self.propose_create(page, section.clone(), heading, body, attributes);
         (section, key)
+    }
+
+    /// **Propose a creation under an id minted earlier** (a draft that took its id from
+    /// [`new_section_id`](Self::new_section_id) before it was submitted): as [`propose`](Self::propose), but marked
+    /// `create`, so the curator re-mints rather than merges if the id turns out to be in use. Returns the proposal key.
+    pub fn propose_create(
+        &self, page: &str, section: SectionId, heading: impl Into<String>, body: impl Into<String>,
+        attributes: BTreeMap<String, String>,
+    ) -> String {
+        self.enqueue(page, section, heading.into(), body.into(), attributes, true)
     }
 
     /// Create proposals this node, as curator, stored under a fresh id because theirs was in use (ER40).
@@ -1266,6 +1276,23 @@ mod tests {
         let a = page.sections.iter().find(|s| s.id == atlas).unwrap();
         assert_eq!((a.heading.as_str(), a.attributes["draft"].as_str()), ("Atlas", "atlas"));
         assert_eq!(wiki.section_id_remints(), 1);
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// `propose_create`: the drafts path (mint, then submit later) can mark its proposal as a creation.
+    #[tokio::test]
+    async fn a_draft_minted_earlier_can_be_proposed_as_a_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Reader), Arc::new(FsStore::open(dir.path(), "ops").unwrap())).await;
+        let id = wiki.new_section_id("p");
+        let key = wiki.propose_create("p", id.clone(), "Atlas", "text", BTreeMap::new());
+        let queued: WireProposal = serde_json::from_slice(&agent.kv().get(&key).unwrap()).unwrap();
+        assert!(queued.create && queued.section == id);
+        let edit = wiki.propose("p", id, "Atlas", "more", BTreeMap::new());
+        let queued: WireProposal = serde_json::from_slice(&agent.kv().get(&edit).unwrap()).unwrap();
+        assert!(!queued.create, "a plain propose is not a creation");
         wiki.shutdown().await;
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
     }
