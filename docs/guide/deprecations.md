@@ -7005,6 +7005,12 @@ wrote under `sec/` is read by name, listed, queried and erasable. Erasing a page
 objects and leaves every directory — every nested page — standing; rewriting it no longer collects a nested page's
 manifest. The on-disk layout is unchanged.
 
+A section id must also be one path component on `FsStore` — not empty, `.` or `..`, and no `/` or `\` — at
+`write_section`, `write_page` and in `update_manifest`'s order: the id is joined into a file name, and `../manifest`
+made the write link a file outside the page (another version of the page's own manifest, or a file in another
+group's pages) before the head check rolled it back and answered `Conflict`. An id with `/` never stored (its
+directory did not exist), so no stored page is affected.
+
 `GitStore` has no `sec` directory (one file per page), but its page files and directories met the same way: page `x`
 is the file `x.md`, and writing page `x.md/y` committed a directory in place of that file — page `x` was gone from
 HEAD — and then answered `Err`. A `GitStore` write now refuses a directory component ending in `.md` (a final one
@@ -7019,4 +7025,5 @@ may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_pag
   `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`; and
   `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`);
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
-  `GitStore::rel_path_for_write`).
+  `GitStore::rel_path_for_write`); `a_section_id_that_is_not_one_path_component_is_refused`,
+  `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there` (`fs/tests.rs`).

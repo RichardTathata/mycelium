@@ -128,8 +128,12 @@ impl FsStore {
 
     /// A section id the store can hold (ER41): `manifest` is refused — in a section directory a `manifest` object is
     /// the manifest of a page an older store nested there, never a section.
+    ///
+    /// And an id is one path component (found while building ER41): not empty, `.` or `..`, and no `/` or `\` —
+    /// the id is joined into a file name, and `../manifest` linked a file outside the page before the head check rolled
+    /// it back.
     fn check_section_id(id: &str) -> Result<(), WikiError> {
-        if id == MANIFEST {
+        if id == MANIFEST || id.is_empty() || id == "." || id == ".." || id.contains('/') || id.contains('\\') {
             return Err(WikiError::BadPath(format!("section id {id:?}")));
         }
         Ok(())
@@ -377,6 +381,9 @@ impl WikiStore for FsStore {
         let _guard = self.mutate.lock().unwrap_or_else(|e| e.into_inner());
         self.authorize()?;
         let dir = self.page_dir_for_write(page)?;
+        for id in order {
+            Self::check_section_id(id)?;
+        }
         let manifest = Manifest { order: order.to_vec(), attributes: attributes.clone() };
         self.write_object_cas(&dir, "manifest", expected, &serde_json::to_vec_pretty(&manifest)?)
     }

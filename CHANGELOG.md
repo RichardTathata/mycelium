@@ -719,7 +719,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`WikiError::BadPath`; the curator drops such a proposal); a page an older store wrote there is still read, listed,
   queried and erasable, and no other page's erase or rewrite touches it. `GitStore`: writing page `x.md/y` replaced
   page `x`'s file `x.md` with a directory, so `x` was lost; a directory component ending in `.md` is now refused at
-  write. Upgrade note: `deprecations.md` §TBD-ER41.
+  write. An `FsStore` section id must be one path component (`../manifest` had linked a file outside the page, rolled
+  back as a `Conflict`). Upgrade note: `deprecations.md` §TBD-ER41.
 
 ### Security
 

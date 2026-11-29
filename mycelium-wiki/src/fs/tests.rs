@@ -620,3 +620,43 @@ fn a_section_id_named_manifest_is_refused() {
     assert!(matches!(s.write_page("p", std::slice::from_ref(&m), &BTreeMap::new()), Err(WikiError::BadPath(_))));
     assert!(matches!(s.write_section("p", &m, None), Err(WikiError::BadPath(_))));
 }
+
+// ── found while building ER41: a section id is one path component ──────────────────────────────────────
+//
+// A section object is the file `{page}/sec/{id}.v{n}.json`, and the id was joined unchecked, so an id with `/` or
+// `..` (a proposal's `section` is any member's to write) made the write link a file outside the page — `../manifest`
+// a new version of the page's own manifest holding a section's bytes, or a path into another group's pages. The
+// head check (which scans the page's own `sec/`) then rolled it back and answered `Conflict`, so nothing stayed, but a
+// reader in between read the foreign file, and a proposal carrying such an id was retried at every drain.
+
+#[test]
+fn a_section_id_that_is_not_one_path_component_is_refused() {
+    let (_d, s) = store();
+    s.write_page("p", &[sec("s-a", "H", "b", &[])], &BTreeMap::new()).unwrap();
+    for id in ["../manifest", "a/b", "..", ".", "", "a\\b"] {
+        let bad = sec(id, "H", "x", &[]);
+        assert!(matches!(s.write_section("p", &bad, Some(1)), Err(WikiError::BadPath(_))), "write_section({id:?})");
+        assert!(matches!(s.write_page("q", std::slice::from_ref(&bad), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({id:?})");
+        assert!(matches!(s.update_manifest("p", &[Arc::from(id)], &BTreeMap::new(), Some(1)), Err(WikiError::BadPath(_))),
+            "update_manifest({id:?})");
+    }
+    assert_eq!(s.read("p").unwrap().expect("p still reads").sections.len(), 1);
+}
+
+/// A control (passes before and after): reads never left the page — an object is found by scanning the page's own
+/// `sec/` for its name, so a manifest naming a path outside it reads nothing from there.
+#[test]
+fn a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = FsStore::open(dir.path(), "other").unwrap();
+    other.write_page("q", &[sec("s1", "Private", "the other group's text", &[("k", "v")])], &BTreeMap::new()).unwrap();
+    let s = FsStore::open(dir.path(), "ops").unwrap();
+    s.write_page("p", &[sec("s-a", "H", "b", &[])], &BTreeMap::new()).unwrap();
+    // A manifest an older store would have accepted (through `update_manifest`), written in place.
+    let m = serde_json::json!({ "order": ["s-a", "../../../../other/pages/q/sec/s1"], "attributes": {} });
+    std::fs::write(dir.path().join("ops/pages/p/manifest.v2.json"), serde_json::to_vec(&m).unwrap()).unwrap();
+    let page = s.read("p").unwrap().unwrap();
+    assert!(page.sections.iter().all(|x| x.body != "the other group's text"), "read: {page:?}");
+    assert!(s.query(&Predicate::new().with("k", "v")).unwrap().is_empty(), "query");
+}
