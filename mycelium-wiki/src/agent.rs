@@ -174,7 +174,7 @@ struct WireProposal {
     attributes: BTreeMap<String, String>,
     author:     String,
     /// **Additive** (ER40): the proposer minted `section` for a new section. A curator that finds the id
-    /// already on the page with other text stores the proposal under a fresh id instead of merging it
+    /// already on the page with other content stores the proposal under a fresh id instead of merging it
     /// over the published section. Omitted when false, and absent from an older proposer's record (read
     /// as an edit, as before); an older curator ignores it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -866,8 +866,8 @@ impl<S: WikiStore + 'static> Wiki<S> {
     }
 
     /// ER40's backstop, for a proposal that says it **creates** its section. Its id is in use when the page
-    /// already holds it with text that does not hold this proposal's (a proposal already applied and
-    /// re-drained after a crash is not a collision), or when an earlier creation in this drain claimed it.
+    /// already holds it and the section does not hold this proposal — its body as whole paragraphs, its
+    /// heading and its attributes (a proposal already applied and re-drained after a crash is not a collision), or when an earlier creation in this drain claimed it.
     /// Then the proposal moves to a fresh id derived from its own key, so a re-drain lands on the same one.
     /// Detection at the one writer: the proposer is not trusted to have minted a fresh id, only to have
     /// said it meant to create.
@@ -877,8 +877,15 @@ impl<S: WikiStore + 'static> Wiki<S> {
     ) {
         let page = pages.entry(p.page.clone()).or_insert_with(|| self.store.read(&p.page).ok().flatten());
         let on_page = page.as_ref().and_then(|pg| pg.sections.iter().find(|s| s.id == p.section));
-        let in_use = on_page.is_some_and(|s| !crate::reconcile::holds_edit(&s.body, &p.body))
-            || created.contains(&(p.page.clone(), p.section.clone()));
+        // Already applied means the section holds all of it: its body as whole paragraphs, its heading, and its
+        // attributes (review round 1: a body alone — boilerplate such as "TBD" — let a colliding creation's heading
+        // and attributes merge over the published section).
+        let applied = |s: &Section| {
+            crate::reconcile::holds_edit(&s.body, &p.body)
+                && s.heading == p.heading
+                && p.attributes.iter().all(|(k, v)| s.attributes.get(k) == Some(v))
+        };
+        let in_use = on_page.is_some_and(|s| !applied(s)) || created.contains(&(p.page.clone(), p.section.clone()));
         if in_use {
             let fresh = remint_section_id(&self.cfg.group, &p.page, key, &p.section);
             tracing::warn!(page = %p.page, taken = %p.section, fresh = %fresh,
@@ -1232,6 +1239,33 @@ mod tests {
         wiki.propose_new("regulators/sec/calendar", "Bulletin", "text", BTreeMap::new());
         drained(&agent).await;
         assert!(store.list_pages().unwrap().is_empty());
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// ER40 review round 1: a colliding creation whose body is already a paragraph of the published section (boilerplate
+    /// such as "TBD") was judged "already applied", and its heading and attributes merged over the section. Applied now
+    /// means the heading matches too and its attributes are already the section's.
+    #[tokio::test]
+    async fn a_colliding_create_with_a_contained_body_is_still_reminted() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Curator), Arc::clone(&store)).await;
+        let atlas = wiki.new_section_id("p");
+        wiki.propose("p", atlas.clone(), "Atlas", "TBD", BTreeMap::from([("draft".into(), "atlas".into())]));
+        drained(&agent).await;
+        let colliding = serde_json::json!({
+            "page": "p", "section": atlas.as_ref(), "heading": "Beacon", "body": "TBD",
+            "attributes": {"draft": "beacon"}, "author": "n", "create": true,
+        });
+        let _ = agent.kv().set("wiki/ops/proposal/feed-9", serde_json::to_vec(&colliding).unwrap());
+        drained(&agent).await;
+        let page = store.read("p").unwrap().unwrap();
+        assert_eq!(page.sections.len(), 2, "{page:?}");
+        let a = page.sections.iter().find(|s| s.id == atlas).unwrap();
+        assert_eq!((a.heading.as_str(), a.attributes["draft"].as_str()), ("Atlas", "atlas"));
+        assert_eq!(wiki.section_id_remints(), 1);
         wiki.shutdown().await;
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
     }

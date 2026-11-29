@@ -75,7 +75,7 @@ location; one outside the allowlist is denied.
   minted together, concurrent gateway/MCP creations and a restarted node shared an id (the curator merged them over
   one published section's heading and attributes) and a restarted node's first key overwrote a queued proposal.
   `propose_new` (and both routes, when no section is given) marks the proposal `create: true` — additive on the wire,
-  ignored by an older curator — and the curator stores a creation whose id the page already holds with other text
+  ignored by an older curator — and the curator stores a creation whose id the page already holds with other content (body, heading or attributes)
   under an id derived from the proposal key (`section_id_remints`), so a re-drain lands on the same one.
 - **Single-writer apply:** only the curator drains, **grouping proposals by target section** so a
   same-section conflict reaches the reconcile as *one* batch — no CRDT. Tombstones the proposal only

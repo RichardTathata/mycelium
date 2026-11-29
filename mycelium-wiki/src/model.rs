@@ -255,7 +255,7 @@ pub(crate) fn mint_fresh_section_id(group: &str, page: &str, stamp: u64, seq: u6
 }
 
 /// The id a curator gives a proposal that says it **creates** a section whose id the page already holds
-/// with other text (ER40's backstop): derived from the proposal's own key, so a re-drain of the same
+/// with other content (ER40's backstop): derived from the proposal's own key, so a re-drain of the same
 /// proposal lands on the same id and the append-merge makes it a no-op.
 #[cfg(feature = "control-plane")]
 pub(crate) fn remint_section_id(group: &str, page: &str, proposal_key: &str, taken: &str) -> SectionId {

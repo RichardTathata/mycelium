@@ -6982,7 +6982,7 @@ key in the older form is still drained. `mint_section_id` itself is unchanged.
 `Wiki::propose_new(page, heading, body, attributes) -> (SectionId, key)` mints and proposes in one step, and marks
 the proposal `"create": true` — an additive field of the queued record, omitted when false; an older curator
 ignores it, and a record without it is an edit or a creation as before. Both routes use it when `section` is
-omitted. A curator that finds a creation's id already on the page, with text that does not hold the proposal's, or
+omitted. A curator that finds a creation's id already on the page, in a section that does not hold the proposal (its body as whole paragraphs, its heading and its attributes — review round 1: the body alone let boilerplate such as "TBD" pass as applied), or
 claimed by an earlier creation in the same drain, stores it under an id derived from the proposal key (so a re-drain
 lands on the same one) and counts it on `Wiki::section_id_remints`. The id the proposer was given then names the
 other section.
@@ -6993,7 +6993,8 @@ other section.
   `mcp.rs`. Tests: `ids_minted_before_any_proposal_are_distinct`,
   `three_drafts_minted_before_submission_land_as_three_sections`,
   `a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key`,
-  `a_create_proposal_for_an_id_in_use_is_reminted_not_merged`, `an_older_proposers_record_is_still_applied`,
+  `a_create_proposal_for_an_id_in_use_is_reminted_not_merged`, `a_colliding_create_with_a_contained_body_is_still_reminted`,
+  `an_older_proposers_record_is_still_applied`,
   `mint_section_id_is_unchanged`.
 
 ## TBD-ER41. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)

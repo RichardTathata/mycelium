@@ -74,7 +74,7 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   a node restarted with its identity get distinct ids; proposal keys are minted the same way, so a restart does not
   overwrite a proposal still queued. `Wiki::propose_new` — and both routes when `section` is omitted — marks the
   proposal as a creation (`create: true`, an additive wire field an older curator ignores); a curator that finds the
-  id already on the page with other text stores it under a fresh id derived from the proposal key and counts it
+  id already on the page, holding other content (body, heading or attributes), stores it under a fresh id derived from the proposal key and counts it
   (`section_id_remints`), and never merges a creation over a published section. The id the route returned then names
   the other section; an edit sent by that id edits it. Uniqueness across a restart holds while the wall clock does not
   step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
