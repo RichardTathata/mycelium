@@ -50,7 +50,7 @@ end-to-end run is a test in [`mycelium-core/src/persistence.rs`](../../mycelium-
 - **A snapshot does not carry its own opacity mark** (`sys/load/{self}/persistence`, raised around the snapshot and
   never handed to the WAL): it is left out of the snapshot, so a restart from it does not find the node opaque (the ER11
   enumeration's F3).
-- **A node's own opacity marks do not survive its restart**: a requirement's and the opacity governor's
+- **A node's own opacity marks are not replayed from its own disk**: a requirement's and the opacity governor's
   `sys/load/{self}/…` marks are soft state with no WAL record, and a snapshot can catch one raised; at start, after
   replay and before the startup snapshot, the node clears every `sys/load/{self}/…` it holds and lets the owners derive
   them again (F1). A mark written before `start()` is cleared with them.

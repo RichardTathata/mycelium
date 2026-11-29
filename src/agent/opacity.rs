@@ -707,6 +707,39 @@ mod restart_tests {
     use crate::signal::{encode_load_state, kv_ns, LoadState};
     use std::sync::Arc;
 
+    /// F1's review (2026-11-29, finding a): a requirement declared **before** `start()` on a persisting node keeps its
+    /// opacity mark. The watcher, spawned at `declare_requirement`, writes the mark at once; `start()` then clears the
+    /// node's own marks, and before the fix the watcher — which wrote only on a transition — never wrote it again, so
+    /// the node read transparent while the requirement was unwired. The watcher now reconciles: a mark it holds and
+    /// does not find live is written again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_requirement_declared_before_start_keeps_its_mark() {
+        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        let port = crate::test_util::alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let base = std::env::temp_dir().join(format!("mycelium-f1-declared-early-{port}"));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000,
+            snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse,
+        });
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg));
+        let _req = a.capabilities().declare_requirement(crate::CapFilter::new("f1", "unwired"), std::time::Duration::from_secs(3600));
+        a.start().await.unwrap();
+        let key = format!("{}{}/req/f1/unwired", kv_ns::LOAD, id);
+        let mut live = false;
+        for _ in 0..200 {
+            if a.kv().get(&key).is_some() && super::is_self_opaque(&a.task_ctx.kv_state, &id) { live = true; break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(live, "an unwired requirement declared before start must keep the node's mark raised after start");
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// F1 of the ER11 enumeration (the maintainer's decision of 2026-11-28): a node clears **its own** opacity marks
     /// at start and lets its watchers derive them again, so it states only what it observes now. Before the fix a
     /// mark a snapshot caught raised — a requirement's, the governor's — was replayed after an abrupt exit and read

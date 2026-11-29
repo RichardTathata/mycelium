@@ -206,7 +206,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   2026-11-28). A requirement's or the governor's `sys/load/{self}/…` mark caught raised by a snapshot was replayed
   after an abrupt exit and read unaged by `is_self_opaque` (`is_overloaded`, `SelfDegraded`, consensus abstention),
   though the new process had raised nothing. At start, after replay, the node clears every `sys/load/{self}/…` it holds;
-  the owners derive them again. Another node's marks are untouched.
+  the owners derive them again. Another node's marks are untouched. The requirement watcher **reconciles** its marks on
+  every pass (and on any change to `sys/load/{self}/req/…`): one it wants and does not find live is written, one it does
+  not want and finds live is cleared — so a requirement declared before `start()` keeps its mark through the clear, and
+  a peer's stale copy of a requirement mark the node no longer wants is cleared. *Not covered:* a mark no watcher on this
+  node holds (a peer repairing back a mark for a requirement this process never declared) is still inherited.
 - **A snapshot does not carry its own opacity mark** (F3 of the ER11 enumeration). The snapshot raises
   `sys/load/{self}/persistence` before it scans the store and lowers it in memory after, so it persisted the mark
   raised, and a node restarted from that snapshot read itself opaque (`is_self_opaque` does not age it) until its next

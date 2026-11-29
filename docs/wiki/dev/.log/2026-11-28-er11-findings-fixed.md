@@ -16,3 +16,10 @@ The maintainer's amendment of 2026-11-28 (significant sibling defects are fixed 
   live; control: another node's mark survives).
 - **F2, listed (not significant).** A stale emergent `grp/{g}/{self}` can replay; admission is local, so peers forward
   group signals a node then does not admit — bounded waste, no wrong delivery.
+
+**F1, review round 1 (2026-11-29).** (a) A requirement declared before `start()` lost its mark to the start-time clear,
+because the watcher wrote only on a transition: the watcher now reconciles each pass (want vs live) and wakes on any
+change under `sys/load/{self}/req/` — test `a_requirement_declared_before_start_keeps_its_mark` (failed first). (b) A
+peer repairing an own mark that no watcher holds is still inherited (with or without persistence): stated as not built;
+the fix is one reconciler over every own-mark writer (requirement watcher, group requirements, the governor; the
+snapshot's mark is core's and F3's), which is more than this row.
