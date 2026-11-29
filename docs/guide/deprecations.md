@@ -106,12 +106,6 @@ the notice.
 | 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 | 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
 | 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
-| TBD-ER17 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§TBD-ER17](#tbd-er17)) |
-| TBD-ER11 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§TBD-ER11](#tbd-er11)) |
-| TBD-ER29a | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§TBD-ER29a](#tbd-er29a)) |
-| TBD-ER29b | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§TBD-ER29b](#tbd-er29b)) |
-| TBD-ER32 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§TBD-ER32](#tbd-er32)) |
-| TBD-ER33 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§TBD-ER33](#tbd-er33)) |
 | 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#tbd-er17)) |
 | 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#tbd-er11)) |
 | 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#tbd-er29a)) |
@@ -6472,139 +6466,6 @@ member's to write.
   `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
   `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
   `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
-## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
-
-**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
-the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
-key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
-the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
-each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
-tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
-still loses.
-
-**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
-state. An old node still wakes its own watchers on the re-send.
-
-**Will the compiler tell me?** No.
-
-**Was the old sort a panic?** §7 of the review asked whether `sort_by` could panic on the old comparator. Not seen:
-400 mixed providers sorted in both directions came back without a panic, and out of order
-(`a_large_mixed_ranking_comes_back_sorted`, seen failing first on the order, not on a panic).
-
-- ***Check:*** resolve a ranked filter over providers advertising `7`, `7.5` and `NaN` for the ranked attribute;
-  ascending answers `7`, `7.5`, then the NaN.
-- **Code:** `src/agent/wiring.rs` (`cmp_optional_capvalues`, `rank_cmp`, `better_value`), `src/capability.rs`
-  (`CapConstraint::matches`). Tests: `src/agent/wiring.rs` (`an_integer_and_a_float_rank_by_value`,
-  `a_nan_sorts_after_every_comparable_value_in_either_order`,
-  `mixed_types_rank_by_a_fixed_type_order_and_missing_is_last`,
-  `the_ranking_comparator_is_a_total_order_on_a_wide_mix`, `a_large_mixed_ranking_comes_back_sorted`,
-  `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
-  (`a_ne_across_types_fails_like_every_type_cross_constraint`).
-
-## 147. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
-
-*Numbered by the release: the medium rows of the engineering review land in parallel.*
-
-**Before.** A skill template whose DELETE failed was forgotten, and the next tick read the tree as unchanged while
-the gateway kept serving it. A tick whose second PUT failed forgot the first skill it had written (R10-02). A 5xx on
-`POST /gateway/units/declare` was a `rejected`, remembered with the tree, so a valid unit stayed undeclared until a
-file changed (R10-05). An edit retracted the unit's old handle before declaring the new text, so a gateway that failed
-the new declaration and the put-back left a healthy unit undeclared. `retract` (Ctrl-C) dropped units only, and every
-skill template outlived it. A template written `{{ input }}`, or with only context variables, was warned it would
-answer verbatim (R10-12).
-
-**After.** The watch keeps every template it wrote until the gateway confirms its deletion. A failed PUT or DELETE,
-and a gateway that does not answer or answers 5xx, 408 or 429, make the tick an `error` naming what failed. Nothing is
-marked seen, and the next tick tries again with no file changed. A PUT the gateway refused is not recorded; one it did
-not answer may have landed, and is. An edit declares the new text first and retracts the previous handle after: since
-ER10 ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10))
-the newer registration survives either order, so there is no gap, and a failed declaration leaves the old one
-standing. A `rejected` now says *its previous declaration stands, and the rest is declared*: a refused unit no
-longer stops the tick before the other units, the removed units and the skills (it returned early and marked the tree
-seen). `retract` deletes the templates too. The
-`retracted` event gains `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`, and exit 1 when a
-template's deletion was not confirmed. The placeholder warning reads a template as `render_template` does.
-
-**Review round 1.** A gone unit's handle, and an edited unit's previous one, whose DELETE the gateway did not confirm
-is kept and tried again at every tick, an unchanged one included, until confirmed or answered 404, and at Ctrl-C; it
-was a warning, and forgotten. It does not keep the tree unseen, and a retry declares only a unit not yet declared, so a
-DELETE that keeps failing re-declares nothing (round 2). A heartbeat forgets a handle only on a 404: a 503 used to forget a live handle, so the next tick declared a
-second registration and Ctrl-C left the first advertising. `Tick::Rejected` carries the tick's `not_enforced` and
-`warnings`, and the `rejected` event gains both (additive). A PUT answered 502 or 504 is recorded as possibly landed.
-
-**The limit, stated.** The record is the process's memory. A restarted watch does not know what its predecessor
-declared. Its units lapse with their lease under `--watch`, and live until the node restarts when declared once. A
-template whose file was removed while no watch ran stays at the gateway. The watch never deletes a template it did
-not write, since another writer may own the name.
-
-- ***Check:*** under `--watch`, remove a skill file while the gateway is down. The tick prints an `error` naming the
-  skill. Once the gateway is back, the next tick deletes the template with no file touched.
-- **Code:** `src/declare.rs` (`Watch::tick`, `Watch::retract`, `GatewayError::is_transient`, `placeholder_warning`).
-  Tests: `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
-  `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
-  `a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
-  `retract_deletes_the_skill_templates_too`,
-  `the_placeholder_warning_reads_the_template_as_the_renderer_does`.
-
-## 148. A standing watch learns of an expiry (unreleased, engineering review ER15)
-
-*Numbered by the release: the medium rows of the engineering review land in parallel.*
-
-**Before.** An advertisement expires at the reader (`CapEntry::is_fresh`, rule `kv.expiry`): nothing is written when
-its writer goes quiet. The four watch loops woke only on a key change under their prefixes. A provider that stopped
-refreshing stayed in `watch_capabilities`' view, `watch_wiring`'s `Wired`, `watch_requirement`'s `Satisfied` and
-`watch_demand`'s providers. `resolve` had dropped it. The watches caught up only when another provider of the name
-wrote (R10-07).
-
-**After.** Each loop also wakes at the next instant an entry it reads changes freshness. That is a fresh entry's first
-millisecond past its window, or an entry stamped ahead of the window's first millisecond inside it. It then re-reads
-as it does on a change. A quiet provider is `Removed` once, and the statuses follow. A refresh moves the boundary, so
-nothing is reported for a provider that keeps refreshing. The wake goes through `mycelium_core::sim_seam::sleep_ms`
-(streams `capabilities/`, `requirement/`, `wiring/` and `demand/watch-expiry`). It is recomputed after every re-read,
-is at least 10 ms and at most a day, and costs one scan of the prefix the loop already reads. A timer wake publishes
-only a change; a key change publishes as before. Where a loop also drops an entry older than the filter's `max_age`
-(`watch_requirement`, a requirement's opacity), it wakes at that boundary too (review round 1). A requirement's opacity (`declare_requirement`'s watcher, stream
-`requirement/opacity-expiry`) and an emergent group's `requires` opacity (`group/requires-expiry`) wake the same way:
-a need whose last provider goes quiet is opaque once the window passes, where it stayed unwritten until another
-write.
-
-- ***Check:*** advertise with a 1 s interval from one node, watch from another, and stop the first ungracefully.
-  About 3 s later the watch reports the provider removed, with nothing else written.
-- **Code:** `src/agent/capability_handle.rs` (the four `watch_*`), `src/agent/capability_ops.rs`
-  (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`, `run_consolidated_opacity_watcher`),
-  `src/agent/emergent_groups.rs`. Tests: `src/agent/watch_expiry_tests.rs`.
-
-## 149. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
-
-*Numbered by the release: the medium rows of the engineering review land in parallel.*
-
-**Before.** `TuningGovernor::apply_fleet` wrote the params an intent named and left the rest as the previous intent
-set them. A narrower intent, the writer's floor alone after one that also bounded the inbound rate, left the inbound
-bound applied for as long as the newer intent was fresh. The master switch behaved the same way (R9-03). The timing
-governor did the same with a `0` or out-of-bound field. `docs/operations/tuning.md` says "a lock/ratchet is just the
-currently-winning intent, lifted by a newer one", and the code did not keep that. `diagnose_fleet` escalated every
-conflicting governed group to `governed_group_thrash` when the fleet's flap count was above zero, so one group's
-flapping made a steady group read as a thrash (R9-06). A membership intent with `min > max` was published by both
-publishers and acted on by every reader (R9-10).
-
-**After.** A tuning intent replaces the previous one. A param it does not name is unconstrained, and a switch it
-leaves `None` is on, which is the state an evaporated intent leaves. A timing intent's `0` or out-of-bound field is
-the node's own value (`0`, use config). Local pins win, as before. The diagnosis reads each group's own flapping
-pairs: `GroupStatus.flaps` is new on `GET /gateway/fleet`, and the fleet-wide gauges are unchanged. An inverted band
-is refused at `publish_membership_intent` (`false`, a warning, nothing written) and at
-`POST /gateway/govern/membership` (400). Every reader reads one as absent: the governor's pass, the governed-group
-check, the conflict detector, the fleet snapshot and `declared_electorate_min`. The governor counts each pass that
-finds one (`membership_intents_inverted` on `/stats`), as detection rather than prevention, because the key is any
-member's to write.
-
-- ***Check:*** publish `GovernIntent::bound(WriterDepth, Some(10), Some(100), Up)` plus an inbound floor, then
-  `GovernIntent::bound(WriterDepth, Some(20), None, Off)`. `tuning_governor()` shows the inbound param unconstrained.
-- **Code:** `src/agent/tuning_governor.rs` (`apply_fleet`), `src/agent/timing_governor.rs` (`apply`),
-  `src/agent/emergent.rs` (`diagnose_fleet`, `FlapTracker::flapping_by_group`, `GroupStatus.flaps`),
-  `src/agent/membership_governor.rs` (`MembershipIntent::band_is_valid`, `converge`, `publish_membership_intent`),
-  `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
-  `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
-  `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
 ## 141. The artifact publish route answers with its receipt (unreleased, ER12)
 
 *Numbered by the release: rows of the engineering review land in parallel.*
@@ -6856,6 +6717,21 @@ give the two sections the same settings, or different names.
 - **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
   Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
   `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).
+## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
+
+**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
+the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
+key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
+the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
+each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
+tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
+still loses.
+
+**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
+state. An old node still wakes its own watchers on the re-send.
+
+**Will the compiler tell me?** No.
+
 - ***Check:*** subscribe to a prefix over a deleted key on a two-node fleet whose stores differ elsewhere: the receiver's
   `has_changed()` stays `false` across anti-entropy rounds.
 - **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
