@@ -73,6 +73,11 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   (`section_id_remints`), and never merges a creation over a published section. The id the route returned then names
   the other section; an edit sent by that id edits it. Uniqueness across a restart holds while the wall clock does not
   step back past the previous process's last stamp (the HLC is not persisted); the curator's check is the backstop.
+- **`FsStore` refuses a page path that names its own layout** (engineering review ER41): a `sec` component (the
+  directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
+  `manifest` are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
+  older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
+  another page no longer deletes it.
 - **A `GitStore` publish states only its own part of the tree** (engineering review ER39): when another writer pushed
   first, a store scoped to a `subdir` replaces that subtree with its own, removals included, so a page it erased or
   retired stays gone at the tip; a whole-tree store carries only what it changed since the common ancestor. A second

@@ -206,7 +206,8 @@ did), with the curator-authorized entry `Wiki::erase_page` (curator-local by des
 RPC, not a gateway route — erasure authorization must not ride an open surface). Semantics are
 each store's **honest ceiling**: `FsStore` deletes the object bytes (strict, error-propagating —
 unlike GC — and manifest-first so the page disappears before its bodies; nested sub-pages
-survive); `GitStore` commits a **redaction at tip** (`0 <null-sha>` index-info splice through the
+survive, including one an older store let a page path nest inside `sec/` — ER41, 2026-11-29: the erase had
+`remove_dir_all`ed `sec/`, and a write now refuses a `sec` or object-shaped component and a section id `manifest`); `GitStore` commits a **redaction at tip** (`0 <null-sha>` index-info splice through the
 same private-index CAS path) — history retains the content *by design*, which is the E1 envelope
 restated as an API doc. The change sink is deliberately **not** notified: a tip-removal commit in
 a mirror would misrepresent erasure; the projection step stays delete-the-mirror + `rebuild()`

@@ -515,3 +515,108 @@ fn an_identical_rewrite_publishes_no_new_version() {
     assert_eq!(changed.sections["s-a"].0, before.sections["s-a"].0 + 1);
     assert_eq!(changed.sections["s-b"].0, before.sections["s-b"].0);
 }
+
+// ── ER41: a page and a page's section objects do not share a name ───────────────────────────────
+//
+// A page's sections live in `{page}/sec/`, and a page path could name `sec` as an ordinary component, so the two
+// namespaces met: the walk skipped every `sec` directory (a page under one was missing from list and query), erasing
+// page `a` erased every page under `a/sec/`, and rewriting page `x` garbage-collected page `x/sec`'s manifest as an
+// orphan section named `manifest`. A `sec` component is now refused at write; a page written under one before (a
+// "legacy" page, made here by moving a page's directory into place) is still read, listed, queried and erasable, and
+// no deletion of another page touches it.
+
+/// A page at `path` with the on-disk layout an older store wrote (it accepted `sec` as a component).
+fn legacy_page(d: &tempfile::TempDir, s: &FsStore, path: &str, body: &str) {
+    s.write_page("legacy-staging", &[sec("s-l", "Bulletin", body, &[("series", "bulletin")])], &BTreeMap::new())
+        .unwrap();
+    let pages = d.path().join("ops").join("pages");
+    let to = pages.join(path);
+    std::fs::create_dir_all(&to).unwrap(); // may already be another page's `sec` directory
+    for e in std::fs::read_dir(pages.join("legacy-staging")).unwrap() {
+        let e = e.unwrap();
+        std::fs::rename(e.path(), to.join(e.file_name())).unwrap();
+    }
+    std::fs::remove_dir(pages.join("legacy-staging")).unwrap();
+}
+
+#[test]
+fn a_sec_component_in_a_page_path_is_refused_at_write() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    for page in ["regulators/sec/calendar", "sec", "x/sec"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+        assert!(matches!(s.write_section(page, &a, None), Err(WikiError::BadPath(_))), "write_section({page})");
+        assert!(matches!(s.update_manifest(page, std::slice::from_ref(&a.id), &BTreeMap::new(), None), Err(WikiError::BadPath(_))),
+            "update_manifest({page})");
+    }
+    assert!(s.list_pages().unwrap().is_empty(), "nothing was written");
+    // `secretary`, `sec.md`, `sections`: only the exact component is reserved.
+    s.write_page("regulators/secretary", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+}
+
+/// A component shaped like a stored object (`manifest.v1.json`) made its parent look like a page whose manifest is a
+/// directory: the parent became unreadable.
+#[test]
+fn a_page_component_shaped_like_a_stored_object_is_refused() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "b", &[]);
+    s.write_page("a", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    assert!(matches!(s.write_page("a/manifest.v9.json", std::slice::from_ref(&a), &BTreeMap::new()),
+        Err(WikiError::BadPath(_))));
+    assert!(s.read("a").unwrap().is_some(), "page a still reads");
+}
+
+#[test]
+fn a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read() {
+    let (d, s) = store();
+    s.write_page("regulators/fca/calendar", &[sec("s-f", "Bulletin", "fca", &[("series", "bulletin")])], &BTreeMap::new())
+        .unwrap();
+    legacy_page(&d, &s, "regulators/sec/calendar", "sec");
+    let s = FsStore::open(d.path(), "ops").unwrap(); // a fresh reader
+    assert_eq!(s.read("regulators/sec/calendar").unwrap().unwrap().sections[0].body, "sec");
+    assert_eq!(s.list_pages().unwrap(), vec!["regulators/fca/calendar", "regulators/sec/calendar"]);
+    let mut hits: Vec<String> =
+        s.query(&Predicate::new().with("series", "bulletin")).unwrap().into_iter().map(|r| r.page).collect();
+    hits.sort();
+    assert_eq!(hits, vec!["regulators/fca/calendar", "regulators/sec/calendar"]);
+}
+
+#[test]
+fn erasing_a_page_leaves_the_pages_under_its_sec_directory() {
+    let (d, s) = store();
+    s.write_page("regulators", &[sec("s-r", "Index", "the regulators", &[])], &BTreeMap::new()).unwrap();
+    legacy_page(&d, &s, "regulators/sec/calendar", "sec bulletin");
+    assert!(s.remove_page("regulators", "erasure").unwrap());
+    assert_eq!(s.read("regulators").unwrap(), None);
+    assert_eq!(s.read("regulators/sec/calendar").unwrap().expect("the nested page survives").sections[0].body,
+        "sec bulletin");
+    // The erased page's own section objects are gone.
+    let sec_dir = d.path().join("ops/pages/regulators/sec");
+    let files: Vec<String> = std::fs::read_dir(&sec_dir).unwrap()
+        .filter_map(|e| e.ok()).filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(files.is_empty(), "the erased page's section objects remain: {files:?}");
+    // And the legacy page itself is erasable by name.
+    assert!(s.remove_page("regulators/sec/calendar", "erasure").unwrap());
+    assert_eq!(s.read("regulators/sec/calendar").unwrap(), None);
+}
+
+#[test]
+fn rewriting_a_page_keeps_the_page_named_after_its_sec_directory() {
+    let (d, s) = store();
+    s.write_page("x", &[sec("s-1", "One", "first", &[])], &BTreeMap::new()).unwrap();
+    legacy_page(&d, &s, "x/sec", "the nested page");
+    s.write_page("x", &[sec("s-2", "Two", "second", &[])], &BTreeMap::new()).unwrap(); // GC of x's sections runs
+    assert_eq!(s.read("x/sec").unwrap().expect("x/sec survives x's rewrite").sections[0].body, "the nested page");
+    let vp = s.read_versioned("x").unwrap().expect("x reads versioned");
+    assert!(vp.sections.keys().all(|id| &**id != "manifest"), "x/sec's manifest is not one of x's sections");
+}
+
+#[test]
+fn a_section_id_named_manifest_is_refused() {
+    let (_d, s) = store();
+    let m = sec("manifest", "H", "b", &[]);
+    assert!(matches!(s.write_page("p", std::slice::from_ref(&m), &BTreeMap::new()), Err(WikiError::BadPath(_))));
+    assert!(matches!(s.write_section("p", &m, None), Err(WikiError::BadPath(_))));
+}

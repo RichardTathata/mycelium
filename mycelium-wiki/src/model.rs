@@ -79,7 +79,10 @@ impl Predicate {
 pub enum WikiError {
     Io(std::io::Error),
     Serde(serde_json::Error),
-    /// A page path that escapes the store root (`..`, absolute) — rejected.
+    /// A page path (or section id) the store refuses: one that escapes the store root (`..`, absolute,
+    /// an empty component), or, at a write, one that names what the store's own layout uses (`FsStore`:
+    /// a `sec` component or an object-shaped one, a section id `manifest` — ER41). Not a retry signal: the
+    /// curator drops a proposal refused this way.
     BadPath(String),
     /// A compare-and-swap write lost the race: the object's on-store version moved since the
     /// `expected` version the caller read (or the object already exists for an `expected = None`
@@ -95,7 +98,7 @@ impl std::fmt::Display for WikiError {
         match self {
             WikiError::Io(e)      => write!(f, "wiki store io: {e}"),
             WikiError::Serde(e)   => write!(f, "wiki store serde: {e}"),
-            WikiError::BadPath(p) => write!(f, "wiki store: unsafe page path {p:?}"),
+            WikiError::BadPath(p) => write!(f, "wiki store: page path refused {p:?}"),
             WikiError::Conflict   => write!(f, "wiki store: compare-and-swap version conflict (re-read and retry)"),
         }
     }

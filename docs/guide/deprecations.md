@@ -118,6 +118,7 @@ the notice.
 | 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
 | TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 | TBD-ER40 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§TBD-ER40](#tbd-er40-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
+| TBD-ER41 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath` ([§TBD-ER41](#tbd-er41-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6986,3 +6987,29 @@ other section.
   `a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key`,
   `a_create_proposal_for_an_id_in_use_is_reminted_not_merged`, `an_older_proposers_record_is_still_applied`,
   `mint_section_id_is_unchanged`.
+
+## TBD-ER41. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)
+
+`FsStore` keeps a page's section objects in `{page}/sec/` and accepted `sec` as an ordinary page-path component, so
+the two namespaces met. A page under a `sec` directory (`regulators/sec/calendar`) was written and read by name but
+missing from `list_pages` and `query`; erasing page `regulators` deleted the whole `regulators/sec/` tree, and with it
+every page nested there; and rewriting page `x` collected page `x/sec`'s manifest as an orphan section named
+`manifest`, so `x/sec` vanished. A component shaped like a stored object (`a/manifest.v9.json`) made page `a` read
+as a page whose manifest is a directory, and `a` became unreadable.
+
+Now `write_page`, `write_pages`, `write_section` and `update_manifest` refuse a `sec` component, a component of the
+form `{name}.v{N}.json`, and a section id `manifest`, with `WikiError::BadPath` (its message now reads "page path
+refused"; `POST /gateway/wiki/ingest` and the store answer it as before; the curator drops a proposal refused this
+way rather than retrying it at every drain). Reads and `remove_page` still take such a path: a page an older store
+wrote under `sec/` is read by name, listed, queried and erasable. Erasing a page deletes its manifest and its section
+objects and leaves every directory — every nested page — standing; rewriting it no longer collects a nested page's
+manifest. The on-disk layout is unchanged. `GitStore` has no `sec` directory (one file per page).
+
+- ***Check:*** `FsStore::write_page("regulators/sec/calendar", …)` is `Err(BadPath)`.
+- **Code:** `mycelium-wiki/src/fs.rs` (`page_dir_for_write`, `check_section_id`, `highest`, `section_ids`,
+  `walk_pages`, `remove_page`), `mycelium-wiki/src/agent.rs` (`drain_once`). Tests (`mycelium-wiki/src/fs/tests.rs`):
+  `a_sec_component_in_a_page_path_is_refused_at_write`, `a_page_component_shaped_like_a_stored_object_is_refused`,
+  `a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read`,
+  `erasing_a_page_leaves_the_pages_under_its_sec_directory`,
+  `rewriting_a_page_keeps_the_page_named_after_its_sec_directory`, `a_section_id_named_manifest_is_refused`; and
+  `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`).

@@ -712,6 +712,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (used by both routes when no section is given) marks a creation with an additive `create` field, and a curator
   stores a creation whose id is in use under a fresh one (`Wiki::section_id_remints`). Upgrade note:
   `deprecations.md` §TBD-ER40.
+- **`FsStore`: a page under a `sec` directory is not lost, hidden or erased with its parent** (engineering review ER41,
+  R23 wiki). A page's sections live in `{page}/sec/`, and a page path could name `sec`: such a page was missing from
+  `list_pages` and `query`, erasing its parent deleted it, and rewriting page `x` deleted page `x/sec`'s manifest. A
+  write now refuses a `sec` component, an object-shaped component (`manifest.v1.json`) and a section id `manifest`
+  (`WikiError::BadPath`; the curator drops such a proposal); a page an older store wrote there is still read, listed,
+  queried and erasable, and no other page's erase or rewrite touches it. Upgrade note: `deprecations.md` §TBD-ER41.
 
 ### Security
 

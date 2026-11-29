@@ -819,6 +819,14 @@ impl<S: WikiStore + 'static> Wiki<S> {
                         for key in batch.keys {
                             let _ = self.agent.kv().delete(key);
                         }
+                    } else if let WikiError::BadPath(path) = &e {
+                        // The store refuses this page path or section id (ER41: a name its layout uses). Not a
+                        // retry signal either — the same path refuses again — so the proposals are dropped.
+                        tracing::warn!(%page, section = %section, path,
+                            "wiki: apply refused, the store does not take this path — proposals dropped");
+                        for key in batch.keys {
+                            let _ = self.agent.kv().delete(key);
+                        }
                     } else if let Some(reason) = e.as_authority_refused() {
                         // A1: this curator holds no present authority. The content is not at
                         // fault, so the proposals stay queued for a curator that does; and every
@@ -1209,6 +1217,21 @@ mod tests {
         assert_eq!(page.sections.len(), 1, "an edit of the section its id names");
         assert_eq!(page.sections[0].heading, "Atlas, revised");
         assert_eq!(page.sections[0].body, "first\n\nsecond");
+        wiki.shutdown().await;
+        agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+    }
+
+    /// ER41: a proposal for a page path the store refuses (`FsStore`: a `sec` component) is dropped, not retried at
+    /// every drain for ever.
+    #[tokio::test]
+    async fn a_proposal_for_a_refused_page_path_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = local_agent().await;
+        let store = Arc::new(FsStore::open(dir.path(), "ops").unwrap());
+        let wiki = Wiki::new(Arc::clone(&agent), wcfg(WikiRole::Curator), Arc::clone(&store)).await;
+        wiki.propose_new("regulators/sec/calendar", "Bulletin", "text", BTreeMap::new());
+        drained(&agent).await;
+        assert!(store.list_pages().unwrap().is_empty());
         wiki.shutdown().await;
         agent.shutdown_with_timeout(Duration::from_secs(5)).await;
     }
