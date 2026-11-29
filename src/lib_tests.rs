@@ -2956,6 +2956,8 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
     let k0 = c.identity_public_key().unwrap();
     let k1 = c.rotate_identity_on_compromise(Duration::from_millis(500)).await.unwrap();
     let seen = revocation_seen(&b, &nc, k0, k1).await;
+    let cert_key = format!("sys/identity-cert/{nc}/{}", hex_key(&k0));
+    let original = b.kv().get(&cert_key);
     let c_cfg = c.config.clone();
     c.shutdown().await;
     drop(c);
@@ -2963,11 +2965,25 @@ async fn a_revoked_key_restored_at_its_node_does_not_regain_trust_at_a_peer() {
     let c = GossipAgent::new(nc.clone(), c_cfg);
     let started = c.start().await.is_ok();
     let _ = within_3s(|| !c.peers().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    // The attack has to reach B (#835's review of the siblings): C's re-issued certificate for k0 did not reach B on
+    // its own in 5 of 5 probed runs (B still held the original 4 s after C's restart), so `!k0_trusted` held whatever
+    // B's fold did with it. A certificate record proves itself and any member may write any key, so A carries C's
+    // re-issued record to B, B is shown to hold it, and a fold that has seen it is waited for before trust is read.
+    let reissued = { let _ = within_3s(|| c.kv().get(&cert_key).is_some_and(|v| Some(&v) != original.as_ref())).await; c.kv().get(&cert_key) };
+    let is_reissue = reissued.is_some() && reissued != original;
+    let carried = match &reissued {
+        Some(v) => {
+            let _ = a.kv().set(cert_key.clone(), v.to_vec());
+            within_3s(|| b.kv().get(&cert_key).as_deref() == Some(v.as_ref())).await
+        }
+        None => false,
+    };
+    crate::agent::revocation::refresh_through_for_test(&b.task_ctx);
     let k0_trusted = crate::agent::helpers::known_verifying_keys(&b.task_ctx, &nc).contains(&k0);
     a.shutdown().await; b.shutdown().await; c.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     assert!(seen && started, "B saw k0 revoked; C restarted with its old key");
+    assert!(is_reissue && carried, "C re-issued a certificate for k0 ({is_reissue}), and B holds it ({carried})");
     assert!(!k0_trusted, "RE-ISSUE: a restored revoked key verifies again at B");
 }
 
