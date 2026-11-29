@@ -96,6 +96,10 @@ the notice.
 | TBD-ER13 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§TBD-ER13](#tbd-er13-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
 | TBD-ER15 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§TBD-ER15](#tbd-er15-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
 | TBD-ER31 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§TBD-ER31](#tbd-er31-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
+| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
+| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
+| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
+| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6315,6 +6319,7 @@ and is not a snapshot across sections; on `GitStore` a read is one commit, and a
 commit per section.
 
 ## TBD-ER14. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
+## 146. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6346,7 +6351,7 @@ unaffected.
   `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
   (`a_ne_across_types_fails_like_every_type_cross_constraint`).
 
-## TBD-ER13. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
+## 147. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6391,7 +6396,7 @@ not write, since another writer may own the name.
   `retract_deletes_the_skill_templates_too`,
   `the_placeholder_warning_reads_the_template_as_the_renderer_does`.
 
-## TBD-ER15. A standing watch learns of an expiry (unreleased, engineering review ER15)
+## 148. A standing watch learns of an expiry (unreleased, engineering review ER15)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6419,7 +6424,7 @@ write.
   (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`, `run_consolidated_opacity_watcher`),
   `src/agent/emergent_groups.rs`. Tests: `src/agent/watch_expiry_tests.rs`.
 
-## TBD-ER31. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
+## 149. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 

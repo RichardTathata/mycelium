@@ -18,4 +18,4 @@ returned them misordered.
 
 Pages: none in the wiki. Outside it: `docs/features/capability-discovery.md`, `docs/reference/unit-file.md`, the rule
 catalogue (`cap.match` rev 4, `.md` and `.json`, edited by hand to the generator's form), `docs/guide/deprecations.md`
-§TBD-ER14, `CHANGELOG.md`.
+§146, `CHANGELOG.md`.

@@ -18,5 +18,5 @@ rejected, since an agent promises only its own behaviour and another writer may 
 was rejected too, since the tool runs outside every recording and owns no project state.
 
 Pages: none in the wiki. Outside it: `docs/features/declare.md`, `docs/reference/cli-json.md` and the two
-`declare-watch-*` goldens (additive fields), `docs/guide/00-concepts.md`, `docs/guide/deprecations.md` §TBD-ER13,
+`declare-watch-*` goldens (additive fields), `docs/guide/00-concepts.md`, `docs/guide/deprecations.md` §147,
 `CHANGELOG.md`.

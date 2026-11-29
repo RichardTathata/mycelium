@@ -17,5 +17,5 @@ The durable rules:
   `MembershipIntent::band_is_valid`. The governor counts it (`membership_intents_inverted`).
 
 Pages: `docs/wiki/dev/diagnostics.md` is unchanged (P2 is still the fleet gauge). Outside the wiki: `docs/operations/diagnostics.md`,
-`docs/operations/tuning.md`, `docs/features/governed-membership.md`, `docs/guide/deprecations.md` §TBD-ER31,
+`docs/operations/tuning.md`, `docs/features/governed-membership.md`, `docs/guide/deprecations.md` §149,
 `CHANGELOG.md`.

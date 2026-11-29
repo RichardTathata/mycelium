@@ -15,4 +15,4 @@ an emergent group's `requires` opacity loop (`emergent_groups.rs`) re-read only 
 reassert ticker that does not re-judge.
 
 Pages: none in the wiki. Outside it: `docs/features/capability-discovery.md`, `docs/guide/deprecations.md`
-§TBD-ER15, `CHANGELOG.md`.
+§148, `CHANGELOG.md`.
