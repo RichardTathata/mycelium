@@ -329,6 +329,11 @@ pub struct Routed {
     pub refused: Vec<(NodeId, String)>,
 }
 
+/// The failure string an attempt records, **exactly**, when a provider's reply carries no `output` — what the routes
+/// compare an [`RouteError::Exhausted`] failure with. Equality, not a prefix: a provider's own error is recorded as
+/// `"{error}: {detail}"`, and one named `no_outputs_quota` is not a missing answer (ER24, review round 2).
+pub const NO_OUTPUT_FAILURE: &str = "no_output: the provider's reply carries no output";
+
 /// Why routing failed.
 #[derive(Debug)]
 pub enum RouteError {
@@ -851,6 +856,10 @@ impl InferenceRouter {
                                 return Err(RouteError::Cancelled { provider: node.clone(), detail: format!("{e}: {detail}"), failures });
                             }
                             format!("{e}: {detail}")
+                        } else if !v["output"].is_string() {
+                            // ER24, review round 1: a reply with no output is a failed attempt — another provider may
+                            // answer — never a completion with empty content the provider did not give.
+                            NO_OUTPUT_FAILURE.to_string()
                         } else {
                             let output = v["output"].as_str().unwrap_or_default().to_owned();
                             let model_used = v["model_used"].as_str().unwrap_or_default().to_owned();

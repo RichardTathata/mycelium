@@ -34,7 +34,9 @@ fn usage() -> ! {
              --library <dir | url>      read artifact bytes from this directory, or from an object store by URL\n\
                                         (s3://…, gs://…, file:///…; needs the object_store feature; default: mesh pull)\n\
              --manifest-source <url>    with --librarian: read the manifest from the store at this URL, not a file\n\
-             --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage)\n\
+             --stage-dir <dir>          where a mesh pull stages what it fetches (default: <placement_root>/stage-<node>; a\n\
+                                        librarian over a store: $TMPDIR/mycelium-librarian-stage-<node>). One stage\n\
+                                        directory per process: opening it removes an earlier run's half-written files\n\
              --librarian <manifest>     also take the librarian role over --library and this manifest\n\
              --publisher ed25519:<hex>  the manifest's publisher key (with --librarian)\n\
              --tick-ms <n>              provisioner tick (default 500)\n\
@@ -193,20 +195,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let publisher = librarian_publisher.expect("checked above");
                     let egress = agent.egress_policy().clone();
                     let store = Arc::new(mycelium_wasm_host::ObjectStoreFetcher::from_url(l, egress.clone())?);
-                    let stage_dir = stage_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("mycelium-librarian-stage"));
+                    // ER18, review round 1: the default is this node's own (its id in the name), so two stems on one host
+                    // do not share a stage — opening a stage sweeps an earlier run's half-written parts, which in a
+                    // shared directory would be the other stem's in-flight pull.
+                    let stage_dir = stage_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
+                        let node: String = agent.node_id().to_string().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+                        std::env::temp_dir().join(format!("mycelium-librarian-stage-{node}"))
+                    });
                     let staged = Arc::new(mycelium_wasm_host::DiskStagedSource::open(Arc::clone(&store) as Arc<_>, &stage_dir)?
                         .with_max_stage_bytes(mycelium_wasm_host::DEFAULT_MAX_STAGE_BYTES));
                     let manifest_url = manifest_source.clone().unwrap_or_else(|| l.clone());
                     let manifest_store: Arc<dyn mycelium_wasm_host::ManifestSource> =
                         Arc::new(mycelium_wasm_host::ObjectStoreFetcher::from_url(&manifest_url, egress)?);
-                    // Mirror: every sync, stage what the manifest names, so this node answers for it.
-                    let (mirror_store, mirror_staged) = (Arc::clone(&store), Arc::clone(&staged));
+                    // Mirror: every sync, stage what the manifest names, so this node answers for it. The manifest is
+                    // read from the one source reconciliation reads (`--manifest-source`, else the library), so the
+                    // stage holds what the catalogue announces (ER18, R13-01: it read the library's own manifest).
+                    let (mirror_manifest, mirror_staged) = (Arc::clone(&manifest_store), Arc::clone(&staged));
                     tokio::spawn(async move {
                         // Through the timer seam (item 6), one stream for the mirror.
                         let mut tick = mycelium::sim_seam::interval_ms("librarian/mirror", 5_000, tokio::time::MissedTickBehavior::Skip);
                         loop {
                             tick.tick().await;
-                            if let Ok(m) = mirror_store.read_manifest().await {
+                            if let Ok(m) = mirror_manifest.load_manifest().await {
                                 // Each under its entry's size hint and the stage's ceiling: the
                                 // store's size answer is bounded before a byte is pulled.
                                 let wanted: Vec<_> = m.entries().iter().map(|e| (e.artifact, e.size_bytes)).collect();

@@ -14,8 +14,10 @@
 //! for real on hosts that list the reviewer. A forged acceptance fails `verify` by name.
 //!
 //! A library is a directory, or — built with the `object_store` feature — a store URL:
-//! `s3://bucket/prefix`, `gs://bucket/prefix`, `az://…`, `https://host/prefix`, `file:///dir`,
-//! with the builders' credentials taken from the environment. The signed manifest stays the
+//! `s3://bucket/prefix`, `gs://bucket/prefix` or `file:///dir` (an `https://` URL only where
+//! `object_store` reads it as S3: a host ending `amazonaws.com` or `r2.cloudflarestorage.com`),
+//! with the builders' credentials taken from the environment. Azure and plain HTTPS stores are not
+//! built (ER22): such a URL is refused when the store is opened. The signed manifest stays the
 //! library's truth (in the store, at `<prefix>/manifest`); the description is what a reviewer
 //! reads, and this tool derives the one from the other. `verify` exits 1 with every problem named.
 
@@ -34,8 +36,8 @@ fn usage() -> ! {
          \x20 mycelium-artifact accept  <library-dir|url> <ns/name | artifact-hex> (--key <seed-file> | --key-env <VAR>)\n\
          \x20 mycelium-artifact --version\n\
          \n\
-         A library is a directory or, with the object_store feature, a store URL (s3://, gs://, az://, https://, file://)\n\
-         whose credentials come from the environment. A signing key is a 32-byte Ed25519 seed as 64 hex characters.\n\
+         A library is a directory or, with the object_store feature, a store URL (s3://, gs://, file://)\n\
+         whose credentials come from the environment; Azure and plain HTTPS stores are not built. A signing key is a 32-byte Ed25519 seed as 64 hex characters.\n\
          Exit 0 on success, 1 when verify finds a problem, 2 on a usage or file error."
     );
     std::process::exit(2)

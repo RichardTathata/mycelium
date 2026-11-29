@@ -33,6 +33,12 @@ This feature is turned on in code; `/mcp` needs `gateway` and an `http_port`.
   dropping the old handle. On one node the newest registration's schema is the one `tools/{name}/{node}` carries and
   its handler the only one that serves the name; dropping the old handle writes nothing, dropping the newest writes the
   older one's schema back, and only the last tombstones the key. A bridged server's tools take part in the same way.
+- **The `tools/` value is the arguments' JSON Schema**, its top-level `description` the tool's. A WASM host before
+  ER23 (R22) wrote a `{description, inputSchema}` envelope there; `tools/list` lists what such an envelope wraps, so a
+  mixed fleet lists both right (`test_mcp_tools_list_unwraps_an_older_hosts_envelope`). A hosted tool's result is
+  classed by how its call ended, never by its first bytes (R12-04). A bridged MCP server's tool registers the same
+  shape: its `inputSchema`, with the server's own `description` for the tool at the top level, so `tools/list` shows it
+  (`a_bridged_servers_tool_keeps_its_description`).
 - `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs).
 
 ## See it work

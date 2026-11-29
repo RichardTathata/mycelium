@@ -57,7 +57,7 @@ landed.
 | `stem` | the binaries `mycelium-stem` (a node that declares and provisions from a unit file) and `mycelium-artifact` (`publish \| list \| verify \| accept` over a library) |
 | `gateway` | `POST /gateway/artifacts/publish` (scope `artifact:publish`), mounted by the stem when its `[hosts]` names trusted publishers |
 | `llm` | `[[serve]]`: a stem registers a routable model skill while a local install is live; without it a stem with a `[[serve]]` section refuses to start |
-| `object_store` | `ObjectStoreFetcher`: a library in `s3://`, `gs://`, `az://`, `https://` or `file://` for `mycelium-artifact` and the librarian API |
+| `object_store` | `ObjectStoreFetcher`: a library in `s3://`, `gs://` or `file://` for `mycelium-artifact` and the librarian API (Azure and plain HTTPS stores are not built) |
 | `compliance` | mycelium's `compliance` (with its `gateway` and `tls`): a stem takes named and scoped gateway tokens, `[oidc]` and `[authority]` — each refused at start without it — the gateway checks each route's scope (`artifact:publish` included), and `[tls]` lets the stem join an mTLS fleet |
 
 ```bash

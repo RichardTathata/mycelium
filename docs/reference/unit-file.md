@@ -243,11 +243,12 @@ Present only for a unit that runs a provisioner. These are the provisioner's own
 | `headroom` | float | absent (the provisioner's `0.8`) | Fraction of available resources an install may use. Refused outside `(0, 1]`. |
 | `trusted_publishers` | array of strings | empty | Publisher keys, `ed25519:<64 hex>`, whose entries this host installs. **Empty is refused** (`hosts.trusted_publishers`): with no key, any entry any peer gossips installs here with no provenance. To run that way on purpose, set `accept_unsigned = true`. A stem refuses a key in any other form. |
 | `accept_unsigned` | boolean | `false` | Say on purpose that this host installs entries with no provenance: it lets an empty `trusted_publishers` validate, and the stem warns once at start. Refused beside a non-empty `trusted_publishers` (one or the other names the policy). Never set it on a host that can reach a network any other party can publish into. |
-| `placement_root` | string | absent (a stem uses `artifacts`, relative to its working directory) | Where blobs are placed. |
+| `placement_root` | string | absent (a stem uses `artifacts`, relative to its working directory) | Where blobs are placed. A mesh- or store-sourced stem stages its pulls under `stage-<node>` here, its own: two stems may share a placement root, never a stage directory. |
 | `fuel_per_call` | integer | absent | Fuel budget, in wasm instructions, for each call into an entry signed by an agent (a trusted key not in `operator_publishers`). `0` is refused. |
 | `operator_publishers` | array of strings | empty | The operator's own keys. Each must also be in `trusted_publishers`; refused otherwise, and refused when `trusted_publishers` is empty. |
 | `operator_fuel_per_call` | integer | absent (unbounded) | Fuel budget for entries signed by an operator key. `0` is refused. |
 | `call_deadline_ms` | integer | absent (the host's `5000`) | Wall-clock bound, in milliseconds, on each call into a hosted component (and on its instantiation), whoever signed it: a call past it is interrupted and recorded as *deadline exceeded*. Unlike fuel it needs no metering and applies to the operator's entries too. `0` is refused. |
+| `install_deadline_secs` | integer | absent (the provisioner's `3600`) | Bound, in seconds, on each install — pull, verify, placement and activation. An install still running at it fails (`prov.install` records `deadline`), and the capability name it held is free for a later round. `0` is refused. |
 | `trusted_reviewers` | array of strings | empty | Reviewer keys whose acceptance promotes a proposed entry from the shadow lane to a real load. Empty means a proposed entry never loads for real here. See [shadow → accept](../guide/00-concepts.md#shadow). |
 
 ```toml
@@ -689,6 +690,11 @@ ns   = "llm"
 name = "storyteller-deploy"
 ```
 
+**Two sections of one name.** A node serves one prompt skill per `ns/name`. Two `[[serve]]` sections of one name may
+wait for different installs (`while_live`) with the same settings; a stem refuses to start, naming both sections,
+when their `endpoint`, `model`, key, `max_tokens` or `temperature` differ. The loader and `wire-check` accept such a
+file.
+
 **Keys.** A keyed endpoint names its variable — `api_key_env = "OPENAI_API_KEY"` — and the stem reads it
 once at start, so the unit file carries no secret and stays safe to commit
 ([capability-lifecycle.md](../operations/capability-lifecycle.md) §1). A host where the variable is unset
@@ -713,6 +719,10 @@ A component whose description provides `ns = "tool"` (kind `wasm-component`) is 
 on the node that hosts it: a stem built with `gateway` registers `{name}` under `tools/{name}/{node}`
 in KV and forwards `tools/call` to the component over `mcp.invoke`, and the tool disappears with the
 install. A component that answers kind `describe` with `{"description": …, "inputSchema": …}`
-publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. There is no
+publishes **its own** schema; one that does not gets the generic `{"type": "object"}`. What
+`tools/{name}/{node}` carries is the `inputSchema` itself, with the `description` as its top-level
+`description` unless the schema states one of its own, which is kept (ER23; a host before ER23 wrote the pair as an envelope, which the gateway's `tools/list`
+unwraps). A completed call's output is the tool's result whatever text it begins with; only a
+component error, a trap or a host failure is an MCP error. There is no
 tool section in the unit file — the artifact description is the declaration (zero-gaps Z4;
 `examples/units/llm_agent/artifacts/tool-*.toml`, `mycelium-wasm-host/tests/fixtures/*-tool-component/`).

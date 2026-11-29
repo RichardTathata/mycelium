@@ -96,6 +96,16 @@ the notice.
 | 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
 | 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
 | 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
+| 141 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied; `409 superseded` that a newer value holds the key — do not retry blindly | **No** — additive fields, and a `503` that was wrong is a `200` ([§141](#141-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
+| 142 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§142](#142-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
+| 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
+| 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
+| 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
+| 156 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§156](#156-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
+| 157 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§157](#157-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
+| 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
+| 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
+| 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6450,3 +6460,254 @@ member's to write.
   `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
   `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
   `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
+## 141. The artifact publish route answers with its receipt (unreleased, ER12)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `POST /gateway/artifacts/publish` wrote the line with `kv.set` and answered `503 not written` when it
+returned `false`. That `false` also means *applied here, the gossip hand-off refused* (a full queue), so a line the
+KV held, and that anti-entropy would carry, was reported unwritten (R15-01).
+
+**Now.** The route writes through the receipt path `POST /gateway/kv` uses (`KvHandle::set_with_receipt`). A `200`
+carries, beside the fields it had, `operation_id`, `application` (`applied` or `already_current`), `local_durability`
+(`on_disk` · `buffered` · `not_configured` · `failed`, with `local_durability_error`) and `queued_for_gossip`. A `503
+not written` names why: refused before anything was applied (an oversized line) or the store at its entry cap. A line
+a newer value already holds is `409 superseded` (review round 1): the receipts ADR reads `Superseded` as not lost and
+not failed, and a 503 would invite a retry whose fresh stamp overwrites the newer value. It claims no rung above local
+application.
+
+**Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.
+
+## 142. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (unreleased, ER23)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A `tool/{name}` WASM component was registered with a `{description, inputSchema}` envelope as its schema,
+against `src/lib.rs`'s namespace table (`tools/{name}/{node}`: JSON Schema bytes); the gateway's `tools/list` wrapped
+it again, so an MCP client saw the arguments one level too deep (R22). A completed call whose output began
+`component-error:` or `host-error:` was answered as an MCP error (R12-04).
+
+**Now.** The host registers the component's `inputSchema` itself, with the tool's description as its top-level
+`description` unless the schema states its own (kept, review round 1) (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
+mixed fleet lists both right. A bridged call is an error only when its call did not complete (a component error, a
+trap, a host failure); a completed output is the result whatever it begins with. The mesh's `cap.invoke` answer is
+unchanged: its prefixes are that wire's convention.
+
+**Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
+`provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).
+
+## 143. An LLM reply with no content is an error, not an empty answer (unreleased, ER24)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `OpenAiBackend::complete` read `choices[0].message.content` and answered `Ok("")` when there was no choice,
+or when `content` was null — which is how a provider's refusal reads. The gateway's `/gateway/llm/stream` turned a
+reply with no `output` into a `done` event with an empty output; `/gateway/llm/call` answered `200` with `output: null`.
+The bridge reported answers the provider had not given (R20).
+
+**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices` (whose null-`content`
+final choice is `NoContent` since review round 1); a first choice with
+no `content` is `LlmError::Api` naming its `finish_reason`. The provider's own empty string is still its answer. A
+provider reply without a string `output` is `502 {"error": "no_output"}` at `/gateway/llm/call` and the error event
+`no_output` at `/gateway/llm/stream`, as `call_prompt_skill` already refused it. Relaying a refusal as such, in a field
+beside the content, is D7's second PR, decided with the SDKs.
+
+**Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
+`neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).
+
+## 144. The demand pass installs the line a requirement asks for (unreleased, ER20)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** The provisioner's demand pass read demand through a filter of the line's name alone, so every requirement
+of the name counted as wanting every line of it: the first catalogue line was installed whatever edition or attribute
+was asked for, and its advertisement then counted as the provider, so the matching line was never installed (R12-02).
+
+**Now.** The pass reads each fresh requirement's own filter (`CapabilitiesHandle::requirement_filters(ns, name)`) and
+considers a line only for the requirements it satisfies; it is unmet when one of them has no provider that satisfies
+it. A line no requirement of its name asks for is traced `no_matching_demand` (`prov.demand_response` rev 3). One build
+per name (ER4) still holds, so two editions of one name are not live on one node at once; one artifact is still not
+served under two names (aliasing, not built).
+
+**Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.
+
+## 145. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (unreleased, ER18)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A librarian loaded a missing manifest file, or a store with no `<prefix>/manifest`, as an empty manifest and
+tombstoned every catalogue row its publisher key had signed — so deleting the manifest withdrew the catalogue, and so
+did a wrong path or an unmounted volume (R13-02). A stem's store mirror read the library's own manifest while
+reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.part` file for good (R13-03).
+
+**Now.**
+- An **absent** manifest, while the catalogue holds the publisher's rows, skips the pass: warned and counted
+  (`mycelium_artifact_librarian_manifest_absent_total`), nothing tombstoned. To withdraw everything, publish an **empty**
+  manifest — an existing empty one still withdraws.
+- The mirror reads the manifest reconciliation reads. A key on two manifest lines is read as its last line.
+- A part is named `.part-{hex}-{nonce}-{seq}`, the nonce drawn once per process (`sim_seam`); opening a stage removes
+  every part without this process's nonce — a restart that reuses the pid included (review round 1) — counted as
+  `mycelium_artifact_stage_parts_swept_total`. One stage directory belongs to one process; the default for a librarian
+  over a store is now per node, `$TMPDIR/mycelium-librarian-stage-<node>`, and so is a mesh- or store-sourced stem's,
+  `<placement_root>/stage-<node>` (review round 2; it was `<placement_root>/stage`, which two stems on one placement root
+  shared). A stem upgraded over an existing `<placement_root>/stage` pulls what it needs again into its own; the old
+  directory can be removed.
+
+**Check:** `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws`,
+`opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
+`review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
+
+## 156. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (unreleased, engineering-review follow-up ER4-F1)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** Nothing bounded an install: neither the runtime nor the provisioner set a deadline, so an install that
+never resolved — a custom `ArtifactSource` or `ArtifactRuntime` that blocks, or an activation hook that hangs — held
+its `{ns}/{name}` on the node until restart since ER4 (§135), and every sibling line deferred
+`capability_already_held` all that time. Every in-tree source reads locally (a library directory, the stage); a stem
+pulls remote artifacts before it installs, in its staging step. The HTTP object-store source's client, which that
+step can use, had no timeout either.
+
+**Now.**
+- Every install a `Provisioner` starts runs against a deadline: `DEFAULT_INSTALL_DEADLINE`, **3 600 s**, unless set
+  with `Provisioner::set_install_deadline` or a stem's new `[hosts].install_deadline_secs` (`0` is refused at load).
+  An install still running at it **fails**: `prov.install` records `deadline` (rule revision 2),
+  `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks, and its reservation leaves the map, which frees
+  the name. The deadline sleeps on the replay seam's timer (stream `wasm_host.install_deadline`).
+- The blob runtime's pull checks, between pieces, whether its install was abandoned, and stops and removes its
+  temporary file if so; its rename into place now runs on the pull's thread, after the pull. An entry activation that
+  finishes after its install was abandoned has its result refused: its health flag is cleared and the install fails;
+  what its command did is not undone (a unit declares no unload).
+- `HttpLibrarySource` connects within `DEFAULT_HTTP_CONNECT_TIMEOUT` (10 s) and waits at most
+  `DEFAULT_HTTP_READ_TIMEOUT` (30 s) for any one read — the response's head, or the next piece of its body; a body
+  that keeps arriving is never cut off. `with_read_timeout` changes the read bound.
+
+**What did not change.** No wire, key, value or unit-file field other than the new one. A failed install is retried by
+a later round, as every failed install is. Work an install handed to a blocking thread — a component's compile, a
+source read that blocks inside one call — is not stopped at the deadline; it runs to its end and its result is
+discarded. An abandoned pull that had already finished leaves its placed file on disk (verified; the next install
+reuses it). **Not bounded:** a stem's staging pull (`try_stage`, in its tick loop) runs before any install; one that
+hangs stalls that stem's provision round until it returns — the mesh fetcher's timeout and the object-store client's
+bound it, and the HTTP source's per-read timeout does from now on; a bound of its own is a follow-up.
+
+***Check:*** an install that legitimately runs longer than an hour (a very large model over a slow link) now fails and
+is retried from the start: raise `[hosts].install_deadline_secs` above your longest install. A store that pauses
+more than 30 s mid-body needs `with_read_timeout`. A `HostsDecl` built as a struct literal needs
+`..Default::default()` (or the new field).
+- **Code:** `mycelium-wasm-host/src/provisioner.rs` (`DEFAULT_INSTALL_DEADLINE`, `set_install_deadline`, the install
+  task's deadline, `release_reservation`), `mycelium-wasm-host/src/runtime.rs` (`pull_to_temp`, `BlobRuntime::install`),
+  `mycelium-wasm-host/src/http_source.rs` (`client_for`, `with_read_timeout`), `mycelium-wasm-host/src/stem.rs`,
+  `src/capability_config.rs` (`HostsDecl::install_deadline_secs`). Tests:
+  `an_install_past_its_deadline_fails_and_frees_its_name`, `a_blob_pull_past_its_deadline_leaves_no_temporary_file`
+  (`provisioner.rs`), `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs`).
+
+
+## 157. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (unreleased, engineering-review follow-up ER4-F2)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A catalogue line providing `x.shadow` was installed like any other, under the name the shadow lane serves a
+proposal of `x` under (`shadow_name`); since ER4 (§135) the two held one name and blocked each other. An install task
+that panicked outside `spawn_blocking` left its entry `Installing`, holding its resources, its install right and —
+since ER4 — its name until restart.
+
+**Now.**
+- `InstallableCatalog::from_kv` refuses a line whose capability name ends `.shadow`, counted
+  (`mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and logged at debug; `provision_round`
+  refuses one in a catalogue built in code, and a `[[presence]]` floor on such a name, as `reserved_name`
+  (`prov.demand_response` rev 4, `prov.presence_floor` rev 5). New: `catalog::SHADOW_SUFFIX`,
+  `catalog::names_the_shadow_lane`.
+- An install task releases its reservation however it ends: one whose task panics (as tokio reports it) records
+  `prov.install` `panicked` and ticks `mycelium_artifact_installs_failed_total{stage="panicked"}` — recorded by a
+  watcher that awaits the task and sees its panic, so a runtime shut down with an install in flight records nothing; its name is free for a
+  later round. The provisioner reads its lock through a poison.
+
+**What did not change.** No wire, key, value or unit-file format. A proposal's shadow name is still `{name}.shadow`.
+The publish routes still accept a `.shadow` line; it is refused where it would be installed.
+
+***Check:*** a capability you publish whose name ends `.shadow` is no longer installed anywhere: rename it. A trace
+consumer pinned to the earlier revisions of the two rules updates.
+- **Code:** `mycelium-wasm-host/src/catalog.rs` (`from_kv`, `names_the_shadow_lane`),
+  `mycelium-wasm-host/src/provisioner.rs` (`provision_round`, `InstallTaskGuard`, `Provisioner::hosted`). Tests:
+  `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`,
+  `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs`).
+
+
+## 158. A stale blob install removes only the file it owns (unreleased, engineering-review follow-up ER5-F2)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A blob install withdrawn while it pulled, whose artifact was then reserved again, finished late, found its
+reservation superseded and was uninstalled — which removed `{place}/{hex}`, the file the newer reservation had placed
+or was reusing. The newer install went live with no file until its next probe withdrew it.
+
+**Now.** `BlobRuntime` keeps, per placed path, the token of the install that owns it — the newest that started for
+it or placed it — and `uninstall` removes the file only for its owner, the check and the removal in one hold of a
+new leaf lock (lock-order row 84). The newer install's `uninstall` (a withdraw, a shed, a probe failure) removes it as
+before.
+
+**What did not change.** No public API, key, wire or unit-file format. `retire` still keeps the file. Ownership is per
+`BlobRuntime` instance: two provisioners on one placement directory (two stems) do not see each other's claims — a
+stale install across them is retired (it keeps the file) rather than uninstalled, so it removes nothing.
+
+***Check:*** nothing to change.
+- **Code:** `mycelium-wasm-host/src/runtime.rs` (`BlobRuntime::placements`, `claim_placement`,
+  `BlobInstalled::uninstall`). Test: `a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`
+  (`provisioner.rs`).
+
+
+## 159. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (unreleased, engineering-review follow-up ER5-F1)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** The WASM runtime registered an install's receiver, spawned its serve loop and, for a `tool/{name}`
+component, registered its MCP tool inside `install`, before the provisioner's completion hold had decided whether the
+install was still wanted. A late install — its provisioner shut down (a stem stopped with an install in flight and
+replaced, D5a), or its reservation withdrawn — served for the moment before the hold retired it, and its MCP tool
+registration re-wrote `tools/{name}/{node}` beside the replacement build's.
+
+**Now.**
+- `Installed` gains `fn activate(&mut self)`, defaulted to doing nothing. The provisioner's completion hold calls it —
+  then advertises — only when the reservation is still the install's own and the provisioner open; a stale install is
+  retired or uninstalled without being activated, so it never serves.
+- The WASM runtime's install does its pull, verify, compile, instantiation and `describe` call in `install` as before,
+  and starts serving — the receiver on `cap.invoke/{ns}/{name}`, the serve loop, the MCP tool — in `activate`. Its
+  probe is false until then. The blob runtime keeps the default: a placed blob is served by its advertisement, which
+  the same hold makes.
+- `ArtifactRuntime::install`'s doc now says the inbound path is live once `activate` returns, and that nothing the
+  install returns may serve before it.
+
+**What did not change.** No key, wire, unit-file or trace-reason change. `activate` runs under the provisioner's lock,
+as the advertisement already did: it registers and spawns, and never blocks or awaits.
+
+***Check:*** code that calls `WasmComponentRuntime::install` (or another runtime's) directly and expected the result
+to serve calls `installed.activate()` first. An `Installed` implemented outside this crate that starts serving in
+`install` should move that into `activate`; one that does not still works, but serves before its reservation is
+confirmed, as before.
+- **Code:** `mycelium-wasm-host/src/runtime.rs` (`Installed::activate`, `WasmInstalled`, `PendingServe`),
+  `mycelium-wasm-host/src/provisioner.rs` (the completion hold). Test:
+  `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs`).
+
+
+## 160. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (unreleased, engineering review, bucket C)
+
+*Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
+
+**Before.** A unit could declare two `[[serve]]` sections of one `ns/name` with different settings. The node holds one
+prompt skill per name, with the newest registration's template and backend, so while both sections' installs were
+live the newer section's `max_tokens`, `temperature`, `endpoint`, `model` and key answered calls the older one
+declared.
+
+**Now.** `Stem::start` refuses such a unit before it declares anything, with the sentence of the new
+`NodeCapabilityConfig::serve_settings_conflict()` — it names both sections and the fields compared, never a key. The
+settings compared are `endpoint`, `model`, `api_key`, `api_key_env`, `credential`, `max_tokens` and `temperature`;
+`while_live` is not one, so two sections with the same settings waiting for different installs are accepted, as
+before.
+
+**What did not change.** The loader and `wire-check` still accept such a file. No wire, key or value format.
+
+***Check:*** a stem that now refuses to start with *"[[serve]] [i] … is declared at [j] with different settings"*:
+give the two sections the same settings, or different names.
+- **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
+  Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
+  `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).

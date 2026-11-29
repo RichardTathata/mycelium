@@ -444,9 +444,15 @@ impl Manifest {
     /// Load from `path`. A missing file is an empty manifest (a new library); a malformed one is
     /// an error.
     pub fn load(path: &std::path::Path) -> Result<Self, ManifestError> {
+        Ok(Self::load_present(path)?.unwrap_or_default())
+    }
+
+    /// [`load`](Self::load), telling a missing file (`None`) from an empty one — what a librarian needs,
+    /// since an absent manifest is not a library that withdrew everything (ER18, R13-02).
+    pub fn load_present(path: &std::path::Path) -> Result<Option<Self>, ManifestError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
+            Ok(text) => Self::parse(&text).map(Some),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(ManifestError::Io(e)),
         }
     }
@@ -492,20 +498,56 @@ impl Manifest {
         }
     }
 
+    /// [`upsert`](Self::upsert) for a **republish** (ER21, R19 publish retry): when the row this entry replaces
+    /// carries a reviewer's acceptance and the new entry is the same signed content byte for byte, the acceptance is
+    /// carried onto it — after it is verified again over the new entry — so re-running a publish does not undo a
+    /// review. Any other change drops the acceptance, as it must: the reviewer accepted other content. Returns the
+    /// reviewer whose acceptance was kept.
+    pub fn upsert_republished(&mut self, entry: InstallableEntry) -> Option<[u8; 32]> {
+        let key = entry.kv_key();
+        let carried = match self.entries.iter().find(|e| e.kv_key() == key) {
+            Some(old) if entry.acceptance.is_none() => old.acceptance.as_ref().and_then(|a| {
+                let mut bare = old.clone();
+                bare.acceptance = None;
+                if bare.encode() != entry.encode() {
+                    return None;
+                }
+                let mut carried = entry.clone();
+                carried.acceptance = Some(a.clone());
+                carried.verify_acceptance(&[a.reviewer]).then_some(carried)
+            }),
+            _ => None,
+        };
+        let kept = carried.as_ref().and_then(|c| c.acceptance.as_ref().map(|a| a.reviewer));
+        // A republished row moves to the end, so the manifest's last row of a capability is the one published last —
+        // what `verify --descriptions` reads as the newest, a rollback (v1, v2, v1 again) included (ER21, review round 1).
+        self.entries.retain(|e| e.kv_key() != key);
+        self.entries.push(carried.unwrap_or(entry));
+        kept
+    }
+
     /// Diff two manifest revisions into the librarian's sync actions:
     /// `(to_publish, to_tombstone)`. An entry is *published* when its KV key is new **or** its
     /// encoded value changed (LWW republish overwrites in place); *tombstoned* when its key
-    /// disappeared. Keys are [`InstallableEntry::kv_key`].
+    /// disappeared. Keys are [`InstallableEntry::kv_key`]. A key `new` carries on more than one line is
+    /// read as its **last** line, as the KV keeps the last write (ER18, R13-05): until ER18 every line was
+    /// published, the KV kept the last, and the next pass saw the first differ and published again, every pass.
     pub fn diff(old: &Manifest, new: &Manifest) -> (Vec<InstallableEntry>, Vec<InstallableEntry>) {
         use std::collections::HashMap;
         let old_by_key: HashMap<String, &InstallableEntry> =
             old.entries.iter().map(|e| (e.kv_key(), e)).collect();
-        let new_keys: std::collections::HashSet<String> =
-            new.entries.iter().map(|e| e.kv_key()).collect();
+        let mut new_by_key: HashMap<String, &InstallableEntry> = HashMap::new();
+        let mut new_order: Vec<String> = Vec::new();
+        for e in &new.entries {
+            if new_by_key.insert(e.kv_key(), e).is_none() {
+                new_order.push(e.kv_key());
+            }
+        }
+        let new_keys: std::collections::HashSet<&String> = new_by_key.keys().collect();
 
-        let to_publish = new
-            .entries
+        let to_publish = new_order
             .iter()
+            .map(|k| new_by_key[k])
             .filter(|e| old_by_key.get(&e.kv_key()).is_none_or(|o| o.encode() != e.encode()))
             .cloned()
             .collect();
@@ -574,6 +616,16 @@ fn hex_nibble(c: u8) -> Option<u8> {
 /// v0 is an in-memory set (an embedder populates it, or it is built from the cluster's gossiped
 /// `installable` entries — that population path is the integration follow-up). The resolver logic
 /// is identical regardless of how the catalog was filled.
+/// The suffix the shadow lane serves a proposal under (`provisioner::shadow_name`, D20).
+pub const SHADOW_SUFFIX: &str = ".shadow";
+
+/// Does `name` end with the shadow lane's suffix (ER4-F2)? Such a name is reserved: a catalogue line providing `x.shadow`
+/// would hold the name a proposal of `x` is served under, so the two would block each other. Refused at
+/// [`InstallableCatalog::from_kv`] and by `provision_round`.
+pub fn names_the_shadow_lane(name: &str) -> bool {
+    name.ends_with(SHADOW_SUFFIX)
+}
+
 #[derive(Default, Clone)]
 pub struct InstallableCatalog {
     entries: Vec<InstallableEntry>,
@@ -597,10 +649,21 @@ impl InstallableCatalog {
     /// Build a catalog from the cluster's gossiped installable entries (the `installable/` KV
     /// prefix). This is the real, cluster-wide catalog: it reflects whatever any node has published
     /// via [`publish_installable`], decoded from the local gossip view.
+    ///
+    /// A line whose capability name ends `.shadow` is **refused here, by name** (ER4-F2): that suffix is the shadow
+    /// lane's ([`names_the_shadow_lane`]), so such a line would hold the name a proposal of `x` is served under. It is
+    /// counted (`mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and logged at debug — a stem
+    /// reloads the catalogue every tick — and `provision_round` refuses one in a catalogue built in code.
     pub fn from_kv(kv: &KvHandle) -> Self {
         let mut cat = Self::new();
         for (_key, bytes) in kv.scan_prefix(INSTALLABLE_PREFIX) {
             if let Some(entry) = InstallableEntry::decode(&bytes) {
+                if names_the_shadow_lane(&entry.provides.name) {
+                    metrics::counter!("mycelium_artifact_catalog_lines_refused_total", "reason" => "shadow_name").increment(1);
+                    tracing::debug!(ns = %entry.provides.namespace, name = %entry.provides.name, artifact = %entry.artifact,
+                        "catalogue line refused: a name ending `.shadow` is the shadow lane's");
+                    continue;
+                }
                 cat.add(entry);
             }
         }
@@ -958,6 +1021,20 @@ mod tests {
         hexline.replace_range(0..2, "ff"); // unknown format version
         assert!(Manifest::parse(&format!("{hexline}\n")).is_err(),
             "an undecodable entry line is an error, not a skip");
+    }
+
+    #[test]
+    fn a_repeated_manifest_key_is_read_as_its_last_line_and_settles() {
+        // ER18 (R13-05): two lines with one KV key (one artifact, two cost hints). The KV keeps the last write, so
+        // the diff reads the last line too. Seen failing first: both lines were published on every pass.
+        let first = InstallableEntry::new(cap("llm", "summarize"), art(b"x.wasm")).with_cost(1, 1);
+        let last = InstallableEntry::new(cap("llm", "summarize"), art(b"x.wasm")).with_cost(2, 2);
+        let manifest = Manifest::from_entries(vec![first.clone(), last.clone()]);
+        let (publish, tombstone) = Manifest::diff(&Manifest::new(), &manifest);
+        assert_eq!(publish.iter().map(|e| e.encode()).collect::<Vec<_>>(), vec![last.encode()], "one write, the last line");
+        assert!(tombstone.is_empty());
+        let (publish, tombstone) = Manifest::diff(&Manifest::from_entries(vec![last]), &manifest);
+        assert!(publish.is_empty() && tombstone.is_empty(), "settled: the next pass writes nothing");
     }
 
     #[test]

@@ -255,7 +255,13 @@ impl McpHandle {
                 Some(n) => n,
                 None    => continue,
             };
-            let schema = tool.get("inputSchema").cloned().unwrap_or(json!({}));
+            let mut schema = tool.get("inputSchema").cloned().unwrap_or(json!({}));
+            // The server's own description of the tool, as the schema's top-level `description` — where `tools/list`
+            // reads a tool's description, and the shape a hosted WASM tool registers (ER23). Without it a bridged
+            // tool was listed with none.
+            if let (Some(description), Some(obj)) = (tool.get("description").and_then(|d| d.as_str()), schema.as_object_mut()) {
+                obj.insert("description".into(), json!(description));
+            }
             let kv_key: Arc<str> = Arc::from(format!("tools/{name}/{node_id}").as_str());
             // A registration of the name, as a native tool's is (ER10).
             held.push(mycelium_core::kv_persist::HeldKey::register_written(

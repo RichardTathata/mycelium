@@ -67,14 +67,19 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   one (`a_restarted_stem_dispatches_only_to_the_current_build`, `a_dropped_stem_stops_serving_its_installs`, in
   [`stem.rs`](../../mycelium-wasm-host/src/stem.rs)).
   - **Placed bytes are kept on a stop**, so the next start reuses a placed blob; they are removed only on a withdraw,
-    a shed or a probe failure (`a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it`).
+    a shed or a probe failure (`a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it`) — and only by the
+    install that owns the file (ER5-F2): an install withdrawn while it pulled, which finishes after a newer reservation
+    of the same artifact placed or reused `{place}/{hex}`, leaves that file where it is
+    (`a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`).
   - **A call already running when its install retires finishes and is answered**, bounded by the host's call deadline.
     What was still queued at the retiring install is answered three ways (D5c): a request still awaiting a deferred
     provider check (a `gateway` build with `tls`) is refused `authority_not_established`; a bridged MCP tool call gets
     an immediate error, *the component is no longer served*; a mesh request already queued at the receiver is not
     answered, and its caller times out — `DeliveryUnknown`, never a negative — and may ask again.
   - **An install still in flight at the stop is not waited for** (D5a): its `{ns}/loading` tier is withdrawn at the
-    stop and the rest of its pull advertises nothing; when it finishes it is not advertised and not served, and a
+    stop and the rest of its pull advertises nothing — and a stopped tier withdraws only its own step, never a live
+    sibling's (every install in a namespace advertises one `cap/{node}/{ns}/loading` key; ER5-F3,
+    `a_stopped_loading_tier_does_not_mask_a_live_siblings`); when it finishes it is not advertised and not served, and a
     blob keeps the file it placed (`an_install_that_finishes_after_shutdown_is_not_advertised_or_served`,
     `a_blob_pulling_at_shutdown_stops_its_loading_tier_and_keeps_its_file`, in
     [`provisioner.rs`](../../mycelium-wasm-host/src/provisioner.rs)).
@@ -88,11 +93,18 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   `capability_already_held`, until the first build goes; one call runs on one build. The stem ticks every 500 ms, so
   the earlier one-round guard let the next tick start the sibling. Per stem: two stems on one node hold names
   separately. No upgrade is built yet — see [demand-driven provisioning](demand-provisioning.md).
+- **An install is bounded** (ER4-F1): `[hosts].install_deadline_secs`, an hour when absent, bounds each install;
+  one still running at it fails, `deadline`, and frees its name — see
+  [demand-driven provisioning](demand-provisioning.md). On the mesh and store paths a stem stages each entry before
+  the provisioner installs it, and the staging pull is bounded by its fetcher: the mesh fetcher's timeout, the object
+  store client's own, and for the HTTP source 10 s to connect and 30 s per read.
 - **One requirement per name on a node** (ER10, R21): a unit with two `[[requirement]]`s of one `ns/name` and different
   filters (two schema editions) is refused at start, by name, before anything is declared — the node publishes one
   `req/` record per name, so the fleet would see one edition only. `wire-check` still reads such a file. Two installs
   of one `tool/{name}` on the node (two stems, or a stopped stem's late install) no longer withdraw each other's
   `tools/{name}/{node}` entry ([§137](../guide/deprecations.md)).
+- **One set of `[[serve]]` settings per name:** two sections of one name with different settings are refused at start,
+  by name — see [model serving](model-serving.md).
 - **Not built:** the catalogue is the supply chain, so `[hosts].trusted_publishers` is the posture to review; a stem's
   placement is decided at runtime, never by the file; a stem built without `llm` refuses a unit file with a `[[serve]]`.
 - **Evidence:** the ledger row

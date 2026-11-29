@@ -48,6 +48,12 @@ CI runs it.
   accepted, or no longer in the catalogue, withdrawn (`accepted_withdraw_shadow`), or `still_proposed`.
 - **One shadow per name** (ER4, R12-01): the shadow lane holds `{name}.shadow` like any name, so two proposals for one
   name load one shadow and the second waits, `capability_already_held`. A shadow never holds the incumbent's name.
+- **A name ending `.shadow` is the shadow lane's** (ER4-F2): a catalogue line providing `x.shadow` is refused at load
+  (`InstallableCatalog::from_kv`; `mycelium_artifact_catalog_lines_refused_total{reason="shadow_name"}`) and, in a
+  catalogue built in code, by `provision_round` (`prov.demand_response` rev 4 and `prov.presence_floor` rev 5,
+  `reserved_name`), so it never holds the name a proposal of `x` is shadowed under
+  (`a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`). Not built: the publish routes still accept such a
+  line; it is refused where it would be installed.
 - **Not built:** acceptance is per host — a host with a different reviewer list decides differently; reviewers are a
   separate key set from publishers, so the review is only as strong as who holds those keys; an accepted entry's fuel
   is still its signer's ([guide 16 § Agent-authored functions](../guide/16-guardrails.md#agent-authored-functions-the-legitimate-uses-of-dynamic-load)).

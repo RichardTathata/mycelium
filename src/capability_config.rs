@@ -142,7 +142,7 @@
 //! lane or rule with an empty name or field; a mandate with an empty holder or scope, or one that
 //! enumerates nothing; a presence floor of zero or a ceiling below it; a `[hosts]` table naming an
 //! unknown kind, a headroom outside `(0, 1]`, a `fuel_per_call`, `operator_fuel_per_call` or
-//! `call_deadline_ms` of `0`,
+//! `call_deadline_ms` or `install_deadline_secs` of `0`,
 //! or `operator_publishers` that are not all in `trusted_publishers`; an `[[activation]]` with an
 //! empty `command`, `timeout_secs = 0`, a placeholder outside `{path} {dir} {artifact} {ns} {name}
 //! {rendered}`, `{rendered}` without `resolve_artifact_refs = true`, or in a unit whose `[hosts]`
@@ -1130,6 +1130,11 @@ pub struct HostsDecl {
     /// *deadline exceeded*. Absent = the wasm host's default (5 s). `0` is refused.
     #[serde(default)]
     pub call_deadline_ms: Option<u64>,
+    /// ER4-F1: the bound, in seconds, on each install — the pull, the verify, the placement and the activation —
+    /// after which it fails and the capability name it held is free for a later round. Absent = the provisioner's
+    /// default (`mycelium_wasm_host::DEFAULT_INSTALL_DEADLINE`, 3 600 s). `0` is refused.
+    #[serde(default)]
+    pub install_deadline_secs: Option<u64>,
     /// D20: the reviewer keys whose acceptance promotes a proposed entry from the shadow lane
     /// to a real load. Absent = a proposal never loads for real on this host.
     #[serde(default)]
@@ -1187,6 +1192,29 @@ impl NodeCapabilityConfig {
                 return Some(format!(
                     "requirement [{i}] {}/{} is declared at [{j}] with a different filter — a node publishes one requirement per capability name (req/{{node}}/{}/{}), so only one filter would be seen; declare one [[requirement]] per name on a node",
                     r.ns, r.name, r.ns, r.name
+                ));
+            }
+        }
+        None
+    }
+
+    /// **Two `[[serve]]` sections of one `ns/name` whose serving settings differ**, named — `None` when there are none
+    /// (the engineering review's bucket C, beside ER10's R21). A node holds one prompt skill per name, and its template
+    /// and backend are the newest registration's, so while both sections' installs are live the newer section's
+    /// `endpoint`, `model`, key, `max_tokens` and `temperature` would serve calls the older one declared. The settings
+    /// compared are those; `while_live` is not one — two sections of one name with the same settings and two
+    /// installs to wait for keep the skill while either is live. A stem's `Stem::start` refuses such a unit with this
+    /// sentence; the loader does not (`wire-check` reads the file as shapes). Only field names are said, never a key.
+    pub fn serve_settings_conflict(&self) -> Option<String> {
+        let settings = |s: &ServeDecl| (
+            s.endpoint.clone(), s.model.clone(), s.api_key.clone(), s.api_key_env.clone(), s.credential.clone(),
+            s.max_tokens, s.temperature.map(f32::to_bits),
+        );
+        for (i, s) in self.serves.iter().enumerate() {
+            if let Some(j) = self.serves[..i].iter().position(|t| t.ns == s.ns && t.name == s.name && settings(t) != settings(s)) {
+                return Some(format!(
+                    "[[serve]] [{i}] {}/{} is declared at [{j}] with different settings (endpoint, model, key, max_tokens or temperature) — a node serves one prompt skill per name, with the newest registration's template and backend, so one section's settings would answer the other's calls; give both sections the same settings, or different names",
+                    s.ns, s.name
                 ));
             }
         }
@@ -1303,6 +1331,9 @@ impl NodeCapabilityConfig {
             }
             if h.call_deadline_ms == Some(0) {
                 return Err(invalid("hosts.call_deadline_ms", "a deadline of 0 stops every call before its first instruction"));
+            }
+            if h.install_deadline_secs == Some(0) {
+                return Err(invalid("hosts.install_deadline_secs", "a deadline of 0 fails every install before it starts"));
             }
             if !h.operator_publishers.is_empty() && h.trusted_publishers.is_empty() {
                 return Err(invalid(
@@ -1762,6 +1793,26 @@ max_providers = 4
         assert_eq!(distinct.requirement_filters_conflict(), None, "distinct names");
     }
 
+    /// Bucket C (beside R21): **two `[[serve]]` sections of one name whose settings differ are named** for the declaring
+    /// door, in both orders; the same settings with two installs to wait for are not a conflict, and neither are two
+    /// names. Seen failing first: no such check existed, and the newer section's `max_tokens` and `temperature` served
+    /// both.
+    #[test]
+    fn two_serve_sections_of_one_name_with_different_settings_are_named() {
+        let serve = |max_tokens: u32, while_live: &str| format!(
+            "[[serve]]\nname = \"chat\"\nendpoint = \"http://127.0.0.1:1/v1\"\nmodel = \"m\"\nmax_tokens = {max_tokens}\nwhile_live = {{ ns = \"llm\", name = \"{while_live}\" }}\n");
+        for (a, b) in [(256, 1024), (1024, 256)] {
+            let cfg = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(a, "weights-a"), serve(b, "weights-b"))).expect("the loader loads it");
+            let why = cfg.serve_settings_conflict().unwrap_or_else(|| panic!("{a}/{b}: two settings of llm/chat not named"));
+            assert!(why.contains("llm/chat") && why.contains("different settings"), "{a}/{b}: {why}");
+        }
+        let same = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(256, "weights-a"), serve(256, "weights-b"))).unwrap();
+        assert_eq!(same.serve_settings_conflict(), None, "the same settings with two installs to wait for");
+        let other = serve(1024, "weights-b").replace("name = \"chat\"", "name = \"chat-long\"");
+        let distinct = NodeCapabilityConfig::from_toml_str(&format!("{}{}", serve(256, "weights-a"), other)).unwrap();
+        assert_eq!(distinct.serve_settings_conflict(), None, "distinct names");
+    }
+
     /// The plan's §3 example loads, and its requirement — through `CapFilter::matches`, the
     /// mesh's own rule — accepts the capability it names and refuses the ones it does not.
     #[test]
@@ -2010,6 +2061,9 @@ max_providers = 4
 
         let e = refused("[hosts]\ncall_deadline_ms = 0\n");
         assert!(e.contains("hosts.call_deadline_ms") && e.contains("deadline of 0"), "{e}");
+
+        let e = refused("[hosts]\ninstall_deadline_secs = 0\n");
+        assert!(e.contains("hosts.install_deadline_secs") && e.contains("deadline of 0"), "{e}");
 
         let e = refused("[hosts]\noperator_publishers = [\"ed25519:aa\"]\n");
         assert!(e.contains("hosts.operator_publishers") && e.contains("trusted_publishers is empty"), "{e}");

@@ -253,6 +253,14 @@ pub trait Installed: Send {
     /// construction — its serve loop ends when the install's retire channel closes — and a call it is
     /// running is still answered.
     fn retire(self: Box<Self>) {}
+
+    /// **Start serving** (ER5-F1): called once, by the provisioner's completion hold, only when the reservation this
+    /// install was made for is still its own and the provisioner open — so an install that finishes after a withdraw,
+    /// a supersession or a shutdown is never activated and never serves, not even for a moment. Called under the
+    /// provisioner's lock (lock-order row 21): register and spawn, never block or await. The default does nothing,
+    /// for an install that serves through what [`install`](ArtifactRuntime::install) already did (a placed blob is
+    /// served by its advertisement, which the same hold makes).
+    fn activate(&mut self) {}
 }
 
 /// How one [`ArtifactKind`] is installed and torn down on this node.
@@ -271,10 +279,11 @@ pub trait ArtifactRuntime: Send + Sync {
 
     /// Pull (from `source`), verify, and bring the artifact live. May be long-running (a
     /// multi-GB blob) — the provisioner runs it as a background task against an `Installing`
-    /// reservation, never blocking the provision tick. The runtime must have a live inbound
-    /// path (serve handler, probing runtime) *before* returning: the provisioner advertises
-    /// the declared-provide on success, and a resolvable capability must always have a
-    /// receiver behind it.
+    /// reservation, never blocking the provision tick. The returned install must have a live inbound
+    /// path (serve handler, probing runtime) once [`Installed::activate`] returns: the provisioner
+    /// activates and then advertises the declared-provide in one hold, and a resolvable capability
+    /// must always have a receiver behind it. Nothing the install returns may serve before
+    /// `activate` (ER5-F1) — a direct caller of `install` calls it to start serving.
     async fn install(
         &self,
         entry: InstallableEntry,
@@ -382,7 +391,42 @@ fn outcome_label(outcome: &InvocationOutcome) -> &'static str {
 #[cfg(feature = "gateway")]
 struct BridgedCall {
     payload: Vec<u8>,
-    reply:   tokio::sync::oneshot::Sender<Vec<u8>>,
+    /// The component's answer: `Ok` its output when the call completed, `Err` the error text otherwise. Classed by
+    /// the call's outcome, never by the bytes (ER23, R12-04): a completed output may begin with any text.
+    reply:   tokio::sync::oneshot::Sender<Result<Vec<u8>, Vec<u8>>>,
+}
+
+/// The value a bridged tool registers under `tools/{name}/{node}` (ER23, R22): **the JSON Schema of its arguments**
+/// itself, as `src/lib.rs`'s namespace table and `register_mcp_tool` say, with the tool's description as the
+/// schema's own top-level `description` — where the gateway's `tools/list` reads it. Until ER23 this was a
+/// `{description, inputSchema}` envelope, which the gateway then wrapped again, so a client saw the arguments one
+/// level too deep. Flat here, so a gateway of any version lists it right. A component that describes no schema
+/// gets `{"type": "object"}`; one whose `inputSchema` is not an object keeps the generic schema.
+#[cfg(feature = "gateway")]
+fn tool_schema(described: Option<&serde_json::Value>, generic: String) -> serde_json::Value {
+    let mut schema = match described.map(|d| &d["inputSchema"]) {
+        Some(s @ serde_json::Value::Object(_)) => s.clone(),
+        _ => serde_json::json!({"type": "object"}),
+    };
+    // The component schema's own top-level `description` is kept; the tool's fills it only when absent (ER23, review
+    // round 1) — a schema's words about its arguments are the component's to state.
+    if schema.get("description").and_then(|d| d.as_str()).is_none() {
+        let description = described.and_then(|d| d.get("description")).and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic);
+        schema["description"] = serde_json::Value::String(description);
+    }
+    schema
+}
+
+/// A bridged call's answer as the MCP tool's result (ER23, R12-04): classed by the call's outcome, never by its
+/// first bytes — a completed output is the tool's result whatever text it begins with. JSON when it parses, the
+/// text otherwise.
+#[cfg(feature = "gateway")]
+fn bridged_result(out: Result<Vec<u8>, Vec<u8>>) -> Result<serde_json::Value, String> {
+    match out {
+        Ok(out) => Ok(serde_json::from_slice::<serde_json::Value>(&out)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&out).into_owned()))),
+        Err(e) => Err(String::from_utf8_lossy(&e).into_owned()),
+    }
 }
 
 /// The receiving end of an install's bridge, when the install is bridged as an MCP tool.
@@ -420,17 +464,19 @@ enum Asked {
     Mesh(mycelium::RpcRequest),
     /// The MCP bridge, in process.
     #[cfg(feature = "gateway")]
-    Bridge(tokio::sync::oneshot::Sender<Vec<u8>>),
+    Bridge(tokio::sync::oneshot::Sender<Result<Vec<u8>, Vec<u8>>>),
 }
 
 impl Asked {
-    fn answer(self, agent: &GossipAgent, result: Vec<u8>) {
+    /// `completed`: the guest call returned its output. The mesh's answer is the bytes alone, its `component-error:`
+    /// and `host-error:` prefixes the `cap.invoke` wire convention; the bridge is told which it is.
+    fn answer(self, agent: &GossipAgent, result: Vec<u8>, #[allow(unused_variables)] completed: bool) {
         match self {
             Asked::Mesh(req) => agent.service().rpc_respond(&req, result),
             // The tool's handler was dropped (its call cancelled, or timed out): nobody is waiting.
             #[cfg(feature = "gateway")]
             Asked::Bridge(reply) => {
-                let _ = reply.send(result);
+                let _ = reply.send(if completed { Ok(result) } else { Err(result) });
             }
         }
     }
@@ -467,7 +513,7 @@ async fn serve_one(agent: &Arc<GossipAgent>, served: &Arc<Served>, slot: &mut Op
                     "the guest call's thread failed — the serve task stops; the probe will withdraw the install");
             }
             let outcome = InvocationOutcome::HostError(format!("guest call thread: {e}"));
-            asked.answer(agent, format!("host-error: guest call thread: {e}").into_bytes());
+            asked.answer(agent, format!("host-error: guest call thread: {e}").into_bytes(), false);
             record_invocation(&served.log, served.record(outcome));
             return false;
         }
@@ -482,8 +528,9 @@ async fn serve_one(agent: &Arc<GossipAgent>, served: &Arc<Served>, slot: &mut Op
         }
         _ => {}
     }
+    let completed = matches!(outcome, InvocationOutcome::Completed);
     record_invocation(&served.log, served.record(outcome));
-    asked.answer(agent, result);
+    asked.answer(agent, result, completed);
     *slot = next;
     slot.is_some()
 }
@@ -631,11 +678,19 @@ impl ArtifactRuntime for WasmComponentRuntime {
         // Components are small (well under the mesh frame cap): pull + verify + instantiate in
         // one step. Chunked/ranged pulls with incremental progress are the blob runtime's job.
         // The compiled component is kept so a trapped instance can be replaced without recompiling
-        // (see `Reinstantiate`).
-        let bytes = source
-            .fetch(&entry.artifact)
-            .ok_or_else(|| WasmHostError::Fetch(format!("no source holds artifact {}", entry.artifact)))?;
-        crate::artifact::verify_artifact(&bytes, &entry.artifact).map_err(|e| WasmHostError::Verify(e.to_string()))?;
+        // (see `Reinstantiate`). ER25 (R12-06): the source's read is synchronous (a file, a cache, a
+        // blocking HTTP fetch) and the hash is a pass over every byte, so both run on the blocking
+        // pool, never on a runtime worker.
+        let artifact = entry.artifact;
+        let bytes = tokio::task::spawn_blocking(move || {
+            let bytes = source
+                .fetch(&artifact)
+                .ok_or_else(|| WasmHostError::Fetch(format!("no source holds artifact {artifact}")))?;
+            crate::artifact::verify_artifact(&bytes, &artifact).map_err(|e| WasmHostError::Verify(e.to_string()))?;
+            Ok::<_, WasmHostError>(bytes)
+        })
+        .await
+        .map_err(|e| InstallError::Host(format!("read thread: {e}")))??;
         let budget = match &self.policy {
             Some(p) => p.budget_for(&entry.signer),
             None => self.host.fuel_per_call(),
@@ -682,10 +737,10 @@ impl ArtifactRuntime for WasmComponentRuntime {
             .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out).ok())
             .filter(|v| v.get("inputSchema").is_some());
 
-        // Register the inbound serve handler *before* returning, so the advertisement the
-        // provisioner makes on success always finds a live RPC receiver.
+        // ER5-F1: the receiver, the serve loop and the MCP tool are made in `activate`, which the provisioner calls
+        // only once the reservation is confirmed, just before it advertises — so a resolvable `cap/` entry still
+        // always has a live receiver behind it, and a stale install never has one.
         let invoke_kind = cap_invoke_kind(&entry.provides.namespace, &entry.provides.name);
-        let rx = ctx.agent.service().rpc_rx(invoke_kind);
         let provides = format!("{}/{}", entry.provides.namespace, entry.provides.name);
         let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let served = Served {
@@ -698,7 +753,53 @@ impl ArtifactRuntime for WasmComponentRuntime {
             gone: Arc::clone(&gone),
         };
         #[cfg(feature = "gateway")]
-        let (bridge_tx, bridged) = if bridge_tool {
+        let tool = if bridge_tool {
+            let generic = format!("{} — an installed WASM component, bridged over mcp.invoke", entry.provides.name);
+            let schema = tool_schema(described.as_ref(), generic);
+            Some((entry.provides.name.clone(), schema))
+        } else {
+            None
+        };
+        Ok(Box::new(WasmInstalled {
+            pending: Some(PendingServe {
+                agent: Arc::clone(&ctx.agent),
+                invoke_kind,
+                instance,
+                served,
+                #[cfg(feature = "gateway")]
+                tool,
+            }),
+            serve: None,
+            _retire: None,
+            gone,
+            #[cfg(feature = "gateway")]
+            _mcp_tool: None,
+        }))
+    }
+}
+
+/// What a WASM install starts serving with when it is activated (ER5-F1): built by `install`, consumed by
+/// [`Installed::activate`]. Dropped unactivated — a stale install — it serves nothing.
+struct PendingServe {
+    agent:       Arc<GossipAgent>,
+    invoke_kind: String,
+    instance:    Instance,
+    served:      Served,
+    /// A `tool/{name}` install's MCP tool name and schema (gateway builds).
+    #[cfg(feature = "gateway")]
+    tool:        Option<(Arc<str>, serde_json::Value)>,
+}
+
+impl WasmInstalled {
+    /// Register the receiver, spawn the serve loop, and — for a `tool/{name}` component — register its MCP tool, in that
+    /// order (what `install` did before ER5-F1). Synchronous: called under the provisioner's lock.
+    fn start_serving(&mut self, pending: PendingServe) {
+        let PendingServe { agent, invoke_kind, instance, served, .. } = pending;
+        #[cfg(feature = "gateway")]
+        let tool = pending.tool;
+        let rx = agent.service().rpc_rx(invoke_kind);
+        #[cfg(feature = "gateway")]
+        let (bridge_tx, bridged) = if tool.is_some() {
             let (tx, rx) = tokio::sync::mpsc::channel::<BridgedCall>(BRIDGE_QUEUE);
             (Some(tx), Some(rx))
         } else {
@@ -707,24 +808,17 @@ impl ArtifactRuntime for WasmComponentRuntime {
         #[cfg(not(feature = "gateway"))]
         let bridged = ();
         let (retire, retired) = tokio::sync::oneshot::channel::<()>();
-        let serve = tokio::spawn(serve_loop(Arc::clone(&ctx.agent), instance, rx, served, bridged, retired));
+        self.serve = Some(tokio::spawn(serve_loop(Arc::clone(&agent), instance, rx, served, bridged, retired)));
+        self._retire = Some(retire);
         #[cfg(feature = "gateway")]
-        let mcp_tool = if let Some(bridge_tx) = bridge_tx {
-            let generic = format!("{} — an installed WASM component, bridged over mcp.invoke", entry.provides.name);
-            let schema = match described {
-                Some(d) => serde_json::json!({
-                    "description": d.get("description").and_then(|s| s.as_str()).map(str::to_string).unwrap_or(generic),
-                    "inputSchema": d["inputSchema"].clone(),
-                }),
-                None => serde_json::json!({ "description": generic, "inputSchema": {"type": "object"} }),
-            };
+        if let (Some((name, schema)), Some(bridge_tx)) = (tool, bridge_tx) {
             // The tool's handler runs only after the MCP tool loop has verified the caller and — at an enforcing
             // provider — decided the call as that caller (`run_mcp_tool_task`). It hands the admitted arguments to
             // this install's serve loop in process (see `serve_loop`): the call is decided once, as the client.
-            let tool: Arc<str> = Arc::from(entry.provides.name.as_ref());
+            let tool: Arc<str> = Arc::clone(&name);
             // A begun guest call is never interrupted (#788), so dropping this handler stops nothing: registered as a tool
             // that cannot stop, so a cancellable rule refuses a call to it rather than claim a stop (I4, 2026-11-15).
-            Some(ctx.agent.mcp().register_mcp_tool_unstoppable(entry.provides.name.clone(), schema, move |args: serde_json::Value| {
+            self._mcp_tool = Some(agent.mcp().register_mcp_tool_unstoppable(name, schema, move |args: serde_json::Value| {
                 let bridge_tx = bridge_tx.clone();
                 let tool = Arc::clone(&tool);
                 async move {
@@ -741,23 +835,10 @@ impl ArtifactRuntime for WasmComponentRuntime {
                             return Err(format!("bridge: {}", mycelium::RpcError::Timeout));
                         }
                     };
-                    if out.starts_with(b"component-error:") || out.starts_with(b"host-error:") {
-                        return Err(String::from_utf8_lossy(&out).into_owned());
-                    }
-                    Ok(serde_json::from_slice::<serde_json::Value>(&out)
-                        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&out).into_owned())))
+                    bridged_result(out)
                 }
-            }))
-        } else {
-            None
-        };
-        Ok(Box::new(WasmInstalled {
-            serve,
-            _retire: retire,
-            gone,
-            #[cfg(feature = "gateway")]
-            _mcp_tool: mcp_tool,
-        }))
+            }));
+        }
     }
 }
 
@@ -765,10 +846,12 @@ impl ArtifactRuntime for WasmComponentRuntime {
 /// goes with it, and the serve loop returns before its next request — however the install leaves
 /// (`uninstall`, `retire`, or a plain drop), and never by an abort, so a call it is running is answered.
 struct WasmInstalled {
-    /// Read by the probe only: the serve task ends by itself once `_retire` is dropped.
-    serve: tokio::task::JoinHandle<()>,
+    /// What [`activate`](Installed::activate) starts serving with; `None` once activated (ER5-F1).
+    pending: Option<PendingServe>,
+    /// Read by the probe only: the serve task ends by itself once `_retire` is dropped. `None` until activated.
+    serve: Option<tokio::task::JoinHandle<()>>,
     /// The serve loop's retire channel; never sent on — dropping it is the signal.
-    _retire: tokio::sync::oneshot::Sender<()>,
+    _retire: Option<tokio::sync::oneshot::Sender<()>>,
     /// Shared with the serve loop's `Served::gone`: set as the install goes, so a call still running
     /// on its blocking thread does not replace its instance.
     gone:  Arc<std::sync::atomic::AtomicBool>,
@@ -780,8 +863,15 @@ struct WasmInstalled {
 }
 
 impl Installed for WasmInstalled {
+    /// Serving: activated, and the serve loop still runs.
     fn probe(&self) -> bool {
-        !self.serve.is_finished()
+        self.serve.as_ref().is_some_and(|s| !s.is_finished())
+    }
+
+    fn activate(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.start_serving(pending);
+        }
     }
 
     /// Nothing is placed, so this is the drop; `retire` (the default) is the same.
@@ -813,6 +903,22 @@ pub struct BlobRuntime {
     probe:       Arc<ProbeFn>,
     activate:    Option<Arc<ActivateFn>>,
     entry_activate: Option<Arc<EntryActivateFn>>,
+    /// Which install owns each placed path (ER5-F2): the newest install token that started for it or placed it.
+    /// `uninstall` removes the file only for its owner, so a withdrawn install that finishes late never deletes the
+    /// file a newer reservation of the same artifact placed or reuses. Lock-order row (`BlobRuntime::placements`): a
+    /// leaf, taken alone.
+    placements:  Placements,
+}
+
+/// Per placed path, the install token that owns it ([`BlobRuntime`]'s `placements`).
+type Placements = Arc<Mutex<std::collections::HashMap<std::path::PathBuf, u64>>>;
+
+/// Record `token` as `path`'s owner unless a newer install already is: install tokens rise, so the newest
+/// reservation wins whichever order its task and an older one's reach this.
+fn claim_placement(placements: &Placements, path: &std::path::Path, token: u64) {
+    let mut owners = placements.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = owners.entry(path.to_path_buf()).or_insert(token);
+    *owner = (*owner).max(token);
 }
 
 /// Post-placement activation that sees the whole entry (X2) — see
@@ -841,6 +947,7 @@ impl BlobRuntime {
             probe:       Arc::new(|path| path.exists()),
             activate:    None,
             entry_activate: None,
+            placements:  Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 
@@ -889,14 +996,19 @@ impl BlobRuntime {
 /// Pull `id` from `source` into `tmp`, hashing as it goes: streamed in `chunk_bytes` ranges
 /// when the source supports it (progress per chunk), whole-bytes otherwise (one progress
 /// tick). The hash must equal the content address or the temp file is removed and the pull
-/// fails — the source is untrusted either way.
+/// fails — the source is untrusted either way. Once `abandoned` is set — the install's future was dropped, at its
+/// deadline (ER4-F1) — the pull stops at its next piece and removes the temp file, rather than finishing one nobody
+/// will place.
 fn pull_to_temp(
     source: &(dyn ArtifactSource + Send + Sync),
     id: &crate::artifact::ArtifactId,
     chunk_bytes: u64,
     tmp: &std::path::Path,
     progress: &ProgressFn,
+    abandoned: &std::sync::atomic::AtomicBool,
 ) -> Result<(), InstallError> {
+    let gone = || abandoned.load(std::sync::atomic::Ordering::Acquire);
+    let abandon = || InstallError::Fetch("the install was abandoned (its deadline passed): the pull stops here".into());
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
@@ -918,6 +1030,9 @@ fn pull_to_temp(
                         "source returned an empty range at {fetched}/{total}"
                     )));
                 }
+                if gone() {
+                    return Err(abandon());
+                }
                 hasher.update(&chunk);
                 file.write_all(&chunk).map_err(|e| InstallError::Place(format!("write temp: {e}")))?;
                 fetched += chunk.len() as u64;
@@ -931,6 +1046,9 @@ fn pull_to_temp(
             let bytes = source
                 .fetch(id)
                 .ok_or_else(|| InstallError::Fetch(format!("no source holds artifact {id}")))?;
+            if gone() {
+                return Err(abandon());
+            }
             crate::artifact::verify_artifact(&bytes, id)
                 .map_err(|e| InstallError::Verify(e.to_string()))?;
             std::fs::write(tmp, &bytes).map_err(|e| InstallError::Place(format!("write temp: {e}")))?;
@@ -966,6 +1084,10 @@ impl ArtifactRuntime for BlobRuntime {
         std::fs::create_dir_all(&self.place_dir)
             .map_err(|e| InstallError::Place(format!("create place dir: {e}")))?;
         let dest = self.place_dir.join(entry.artifact.to_hex());
+        // ER5-F2: this install owns the path from its start, so an older install of the same artifact — withdrawn
+        // while it pulled, finishing late — leaves the file this one places, or reuses, where it is.
+        claim_placement(&self.placements, &dest, ctx.install_token);
+        let token = ctx.install_token;
 
         // Fail fast before a multi-GB pull if the declared footprint provably can't land.
         // Advisory only (time-of-check): the eligibility gate applies headroom *policy*; this
@@ -987,6 +1109,16 @@ impl ArtifactRuntime for BlobRuntime {
             }
         }
 
+        // Set when this future is dropped — the provisioner's install deadline (ER4-F1): work this install handed to a
+        // blocking thread (the pull, the entry activation) sees it and undoes or refuses what it would leave behind.
+        struct Abandon(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Abandon {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let abandoned = Abandon(Arc::new(std::sync::atomic::AtomicBool::new(false)));
+
         if dest.exists() {
             // Content-addressed name ⇒ already placed and verified; reactivate only.
             progress(entry.size_bytes, entry.size_bytes);
@@ -999,30 +1131,59 @@ impl ArtifactRuntime for BlobRuntime {
                 TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             ));
             // The pull is synchronous I/O (ranged reads + file writes + hashing) — run it on
-            // the blocking pool so a multi-GB stream never stalls the async workers.
+            // the blocking pool so a multi-GB stream never stalls the async workers. The rename is on that
+            // thread too, after the pull (ER4-F1): if this future is dropped — the provisioner's install deadline —
+            // the thread runs on, sees `abandoned` at its next piece and removes its temp file, and a pull that had
+            // already finished still places its verified file (content-addressed: the next install reuses it).
+            // Before, the rename followed the await here, so a dropped future left the finished temp file behind.
             let pull = {
                 let source = Arc::clone(&source);
                 let id = entry.artifact;
                 let chunk = self.chunk_bytes;
-                let tmp = tmp.clone();
+                let (tmp, dest) = (tmp.clone(), dest.clone());
                 let progress = Arc::clone(&progress);
+                let abandoned = Arc::clone(&abandoned.0);
+                let placements = Arc::clone(&self.placements);
                 tokio::task::spawn_blocking(move || {
-                    pull_to_temp(&*source, &id, chunk, &tmp, &progress)
+                    pull_to_temp(&*source, &id, chunk, &tmp, &progress, &abandoned)?;
+                    std::fs::rename(&tmp, &dest).map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
+                    // A stale install that places after a newer one's claim stays a non-owner; one that places after
+                    // the owner's uninstall owns what it placed, so its own uninstall removes it.
+                    claim_placement(&placements, &dest, token);
+                    Ok::<(), InstallError>(())
                 })
             };
             pull.await.map_err(|e| InstallError::Host(format!("pull task: {e}")))??;
-            std::fs::rename(&tmp, &dest)
-                .map_err(|e| InstallError::Place(format!("place blob: {e}")))?;
         }
 
+        // ER25 (R21): the path-only hook runs on the blocking pool, as the entry hook below does — it
+        // hands a file to a local runtime (a model load), which may take as long as it takes.
         if let Some(activate) = &self.activate {
-            activate(&dest).map_err(InstallError::Activation)?;
+            let (activate, dest) = (Arc::clone(activate), dest.clone());
+            tokio::task::spawn_blocking(move || activate(&dest))
+                .await
+                .map_err(|e| InstallError::Host(format!("activation task: {e}")))?
+                .map_err(InstallError::Activation)?;
         }
         let health = match &self.entry_activate {
             Some(activate) => {
                 let (activate, entry, dest) = (Arc::clone(activate), entry.clone(), dest.clone());
                 let actx = ActivationCtx { install_token: ctx.install_token, trace: ctx.trace.clone() };
-                tokio::task::spawn_blocking(move || activate(&entry, &dest, &actx))
+                let abandoned = Arc::clone(&abandoned.0);
+                // A hook still running when the install is abandoned (its deadline) runs to its end — a command
+                // cannot be taken back — but what it hands back is refused: its health flag is cleared, so nothing
+                // re-probes it as live (a stem's watch list drops an entry whose flag nobody else holds), and no
+                // `Installed` holds it. The local runtime keeps what the command loaded (no unload is declared).
+                tokio::task::spawn_blocking(move || {
+                    let health = activate(&entry, &dest, &actx)?;
+                    if abandoned.load(std::sync::atomic::Ordering::Acquire) {
+                        if let Some(h) = &health {
+                            h.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        return Err("the install was abandoned (its deadline passed) while its activation ran: refused".to_string());
+                    }
+                    Ok(health)
+                })
                     .await
                     .map_err(|e| InstallError::Host(format!("activation task: {e}")))?
                     .map_err(InstallError::Activation)?
@@ -1030,7 +1191,7 @@ impl ArtifactRuntime for BlobRuntime {
             None => None,
         };
 
-        Ok(Box::new(BlobInstalled { path: dest, probe: Arc::clone(&self.probe), health }))
+        Ok(Box::new(BlobInstalled { path: dest, probe: Arc::clone(&self.probe), health, token, placements: Arc::clone(&self.placements) }))
     }
 }
 
@@ -1039,6 +1200,9 @@ struct BlobInstalled {
     path:   std::path::PathBuf,
     probe:  Arc<ProbeFn>,
     health: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// This install's token and the runtime's owners: `uninstall` removes the file only while this install owns it.
+    token:      u64,
+    placements: Placements,
 }
 
 impl Installed for BlobInstalled {
@@ -1046,8 +1210,16 @@ impl Installed for BlobInstalled {
         (self.probe)(&self.path) && self.health.as_ref().is_none_or(|h| h.load(std::sync::atomic::Ordering::Relaxed))
     }
 
+    /// Removes the placed file only while this install owns it (ER5-F2): a withdrawn install that finished after a
+    /// newer reservation of the same artifact started leaves the newer one's file. The check and the removal sit in
+    /// one hold of the owners' lock, so a newer install's claim lands either before (the file stays) or after (it
+    /// finds no file and pulls).
     fn uninstall(self: Box<Self>) {
-        std::fs::remove_file(&self.path).ok();
+        let mut owners = self.placements.lock().unwrap_or_else(|e| e.into_inner());
+        if owners.get(&self.path) == Some(&self.token) {
+            owners.remove(&self.path);
+            std::fs::remove_file(&self.path).ok();
+        }
     }
 
     /// A stop keeps the placed file: the next install of this artifact reuses it (`dest.exists()` in
@@ -1166,7 +1338,8 @@ mod tests {
         let id = source.insert(SPIN_COMPONENT.to_vec());
         let entry = InstallableEntry::new(Capability::new("text", "spin"), id);
         let ctx = RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: 0, shadow: false };
-        let installed = runtime.install(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
+        let mut installed = runtime.install(entry, Arc::new(source), ctx, Arc::new(|_, _| {})).await.expect("install");
+        installed.activate();
         assert_eq!(host.instantiations(), 1);
 
         let caller = Arc::clone(&agent);
@@ -1216,8 +1389,10 @@ mod tests {
         let source: Arc<dyn ArtifactSource + Send + Sync> = Arc::new(source);
         let entry = InstallableEntry::new(Capability::new("tool", "echo"), id);
         let ctx = |token| RuntimeCtx { agent: Arc::clone(&agent), trace: None, install_token: token, shadow: false };
-        let first = runtime.install(entry.clone(), Arc::clone(&source), ctx(1), Arc::new(|_, _| {})).await.expect("first install");
-        let second = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("second install");
+        let mut first = runtime.install(entry.clone(), Arc::clone(&source), ctx(1), Arc::new(|_, _| {})).await.expect("first install");
+        first.activate();
+        let mut second = runtime.install(entry, Arc::clone(&source), ctx(2), Arc::new(|_, _| {})).await.expect("second install");
+        second.activate();
         let key = format!("tools/echo/{}", agent.node_id());
         assert!(agent.kv().get(&key).is_some(), "the tool is registered");
         first.retire();
@@ -1239,6 +1414,95 @@ mod tests {
         }
         assert!(gone, "the last retirement removes the tool");
         agent.shutdown().await;
+    }
+
+    /// A blocking call that needs the executor to make progress: it spawns a task on `handle` and waits
+    /// (up to five seconds) for that task to signal it. On a current-thread runtime the task can run only
+    /// if the call is **off** the executor; inline, the executor is blocked under it and the wait times out.
+    fn needs_the_executor(handle: &tokio::runtime::Handle) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        handle.spawn(async move {
+            tx.send(()).ok();
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+    }
+
+    /// ER25 (R21): **the path-only activation hook runs off the executor**, as the entry hook does.
+    /// Seen failing first: inline, the hook blocked the only worker for its five seconds and the
+    /// install failed with "the executor was blocked under the hook".
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_path_only_activation_hook_runs_off_the_executor() {
+        let lib_dir = scratch_dir("lib-hook");
+        let place_dir = scratch_dir("place-hook");
+        let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+        let id = lib.store(b"weights the hook loads").unwrap();
+        let entry = InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob);
+        let handle = tokio::runtime::Handle::current();
+        let runtime = BlobRuntime::new(&place_dir).with_activation(move |_| {
+            if needs_the_executor(&handle) { Ok(()) } else { Err("the executor was blocked under the hook".into()) }
+        });
+        let installed = runtime.install(entry, lib as Arc<_>, idle_ctx(), Arc::new(|_, _| {})).await;
+        assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
+        std::fs::remove_dir_all(&lib_dir).ok();
+        std::fs::remove_dir_all(&place_dir).ok();
+    }
+
+    /// ER23 (R22): a described tool registers its arguments' JSON Schema itself, the description at its top level —
+    /// not the `{description, inputSchema}` envelope the gateway then wrapped again. A pin over the value; the end to
+    /// end check is `provisioner::tests` (the bridged `calculate` tool's `tools/` value), changed in the open.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_tools_registration_is_its_arguments_schema() {
+        let d = serde_json::json!({"description": "Add", "inputSchema": {"type": "object", "properties": {"a": {"type": "number"}}}});
+        let s = tool_schema(Some(&d), "generic".into());
+        assert_eq!((s["type"].as_str(), s["properties"]["a"]["type"].as_str(), s["description"].as_str()), (Some("object"), Some("number"), Some("Add")), "{s}");
+        assert!(s.get("inputSchema").is_none(), "{s}");
+        let g = tool_schema(None, "generic".into());
+        assert_eq!(g, serde_json::json!({"type": "object", "description": "generic"}));
+        // ER23, review round 1: a component schema's own top-level `description` is kept; the tool's fills it only
+        // when absent. Seen failing first: the schema's own description was overwritten with the tool's.
+        let own = serde_json::json!({"description": "Add", "inputSchema": {"type": "object", "description": "Two addends"}});
+        assert_eq!(tool_schema(Some(&own), "generic".into())["description"], "Two addends");
+        let bad = tool_schema(Some(&serde_json::json!({"inputSchema": "not an object"})), "generic".into());
+        assert_eq!(bad, g, "a schema that is not an object keeps the generic one");
+    }
+
+    /// ER23 (R12-04): a bridged call's answer is classed by how the call ended, never by its first bytes. A pin over
+    /// the classifier: no fixture component returns non-JSON text, and JSON cannot begin with a prefix, so the old
+    /// inline check could not be driven to fail through a shipped fixture.
+    #[cfg(feature = "gateway")]
+    #[test]
+    fn a_completed_output_is_a_result_whatever_it_begins_with() {
+        assert_eq!(bridged_result(Ok(b"component-error: none found".to_vec())), Ok(serde_json::json!("component-error: none found")));
+        assert_eq!(bridged_result(Ok(b"{\"x\":1}".to_vec())), Ok(serde_json::json!({"x": 1})));
+        assert_eq!(bridged_result(Err(b"component-error: bad json".to_vec())), Err("component-error: bad json".to_string()));
+    }
+
+    /// A component source whose read needs the executor (`needs_the_executor`) — a source that blocks.
+    struct BlockingSource {
+        inner:  crate::InMemorySource,
+        handle: tokio::runtime::Handle,
+    }
+
+    impl ArtifactSource for BlockingSource {
+        fn fetch(&self, id: &crate::artifact::ArtifactId) -> Option<Bytes> {
+            needs_the_executor(&self.handle).then(|| self.inner.fetch(id)).flatten()
+        }
+    }
+
+    /// ER25 (R12-06): **a component source's read and verify run off the executor.** Seen failing first:
+    /// inline, the read blocked the only worker, timed out and the install failed `no source holds artifact`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_component_sources_read_runs_off_the_executor() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let runtime = WasmComponentRuntime::new(Arc::clone(&host));
+        let mut inner = crate::InMemorySource::new();
+        let id = inner.insert(ECHO_COMPONENT.to_vec());
+        let source = Arc::new(BlockingSource { inner, handle: tokio::runtime::Handle::current() });
+        let entry = InstallableEntry::new(Capability::new("text", "echo"), id);
+        let installed = runtime.install(entry, source as Arc<_>, idle_ctx(), Arc::new(|_, _| {})).await;
+        assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
     }
 
     #[tokio::test]

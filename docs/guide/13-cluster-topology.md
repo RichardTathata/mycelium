@@ -171,7 +171,7 @@ mycelium-stem --units host.toml --library /lib                    # a directory 
 mycelium-stem --units host.toml --library s3://bucket/prefix      # an object store, by URL (feature object_store)
 ```
 
-All three stage what they pull to disk under `<placement_root>/stage` (`--stage-dir` overrides) and
+All three stage what they pull to disk under `<placement_root>/stage-<node>` (`--stage-dir` overrides) and
 verify it before the runtime reads it: a component arrives in one `artifact.fetch`, a blob past the
 10 MiB frame cap arrives in `artifact.fetch_range` pieces of 4 MiB, so a model host no longer needs a
 mounted library. A host that staged something re-serves it to peers — in ranges too — so one node

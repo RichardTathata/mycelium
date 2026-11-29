@@ -236,8 +236,15 @@ pub(super) async fn gw_llm_call(
                 // Provider-side failure forwarded to the caller: upstream error.
                 return (StatusCode::BAD_GATEWAY, axum::Json(v)).into_response();
             }
+            // ER24 (R20): an answer with no output is an upstream failure, never `output: null` at `200` — the
+            // bridge reports only what the provider gave (`call_prompt_skill` already refuses it so).
+            let Some(output) = v["output"].as_str() else {
+                return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({
+                    "error": "no_output", "detail": "the provider's reply carries no output",
+                }))).into_response();
+            };
             axum::Json(serde_json::json!({
-                "output":   v["output"],
+                "output":   output,
                 "provider": provider_str,
             })).into_response()
         }
@@ -401,7 +408,11 @@ pub(super) async fn llm_stream_event(
                 }
                 return Event::default().data(event.to_string());
             }
-            let output = v["output"].as_str().unwrap_or("").to_owned();
+            // ER24 (R20): no output is the stream's error event, as at `/gateway/llm/call` — never `done` with "".
+            let Some(output) = v["output"].as_str() else {
+                let data = serde_json::json!({"type":"error","error":"no_output","detail":"the provider's reply carries no output"}).to_string();
+                return Event::default().data(data);
+            };
             let data = serde_json::json!({"type":"done","output":output}).to_string();
             Event::default().data(data)
         }

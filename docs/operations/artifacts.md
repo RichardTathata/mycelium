@@ -119,7 +119,7 @@ run is recorded yet; this page will carry the dates when they are.
 - **Metrics.** The provisioner/librarian emit Prometheus-ready counters through the `metrics`
   facade (visible on `/metrics` when the `metrics` feature's recorder is installed):
   `mycelium_artifact_installs_{started,completed}_total`,
-  `mycelium_artifact_installs_failed_total{stage=fetch|verify|place|activation|resources|host}`,
+  `mycelium_artifact_installs_failed_total{stage=fetch|verify|place|activation|resources|host|deadline|panicked}`,
   `mycelium_artifact_ineligible_skips_total{reason=kind_not_declared|no_runtime|budget|memory|disk}` (the
   resource-election tripwire — a storm here means the fleet can't fit an artifact),
   `mycelium_artifact_probe_withdrawals_total`, and
@@ -218,12 +218,17 @@ mycelium-artifact verify /srv/mycelium-library --trusted ed25519:<hex> --descrip
 ```
 
 `publish` stores the bytes content-addressed, builds and signs the entry, and appends the manifest
-line (idempotent: the same bytes are one line and one blob). The manifest (`manifest` in the
+line (idempotent: the same bytes are one line and one blob). Re-running a publish of the same signed content keeps a
+reviewer's acceptance, verified again over the new entry; any change to the content drops it, since the review was of
+other content (ER21). A blob already at the address is checked — its size, then its hash, streamed — and replaced if
+damaged, at the cost of one more read of it (the publish already read and hashed the source bytes). The manifest (`manifest` in the
 library directory) is **line-hex**: one signed `InstallableEntry` per line, the lowercase hex of its
 canonical encoding, signature included. A malformed line is an error, not a skip. `list` renders every line back into the
-description shape with the content address and the signer shown. `verify` exits 1 naming each
+description shape with the content address and the signer shown, as TOML a description reader parses back (keys
+quoted where TOML needs it, strings escaped as TOML spells them). `verify` exits 1 naming each
 problem: a signer outside the trusted keys, bytes missing from the library or not hashing to their
-address, and — with `--descriptions` — a description whose bytes changed under an unchanged manifest,
+address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability (the one published last: a
+republished row moves to the end of the manifest, so a rollback to an earlier version reads as the newest),
 which is the check a CI job runs so the reviewable file and the signed truth cannot drift. The tool is
 the `mycelium-artifact` binary of `mycelium-wasm-host` (feature `stem`). The same in code, for a
 pipeline that already has the types: store the bytes in the library, describe them, sign, append:
@@ -279,8 +284,8 @@ node-local staging directory, and served to the blob runtime from disk; peak mem
 whatever the size, and a store that ignores `Range` gets its `200` dropped unread. Implement
 `BlobFetcher` (and `RangedBlobFetcher` for large artifacts) for a vendor SDK, or use the shipped
 **object-store adapter** (`ObjectStoreFetcher`, feature `object_store`): one URL selects the store —
-`s3://bucket/prefix`, `gs://bucket/prefix`, `az://…` (only with an empty allow-list — below),
-`https://host/prefix`, `file:///dir` — and the
+`s3://bucket/prefix`, `gs://bucket/prefix` or `file:///dir`, and an `https://` URL only where
+`object_store` reads it as S3 (a host ending `amazonaws.com` or `r2.cloudflarestorage.com`) — and the
 credentials are the node's cloud identity from the environment (an instance or task role, or
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`; `AWS_ENDPOINT` + `AWS_ALLOW_HTTP=true` for an
 S3-compatible store), never a file this project defines. It is ranged, so a model
@@ -291,8 +296,13 @@ host it dials** — not the bucket name — before a client is built (2.23.0, `d
 |---|---|
 | `s3://bucket/…` | `AWS_ENDPOINT_URL_S3`'s host, else `AWS_ENDPOINT`'s; otherwise `s3.<region>.amazonaws.com`, the region from `AWS_REGION` / `AWS_DEFAULT_REGION`, default **`us-east-1`** — or `<bucket>.s3.<region>.amazonaws.com` under `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=true`. `.amazonaws.com` (leading dot) covers both. S3 Express is refused |
 | `gs://bucket/…` | `storage.googleapis.com`, or `GOOGLE_BASE_URL`'s host |
-| `https://host/…` | the URL's host, **and** any endpoint variable above that is set |
-| `az://…` | refused under any non-empty allow-list — its endpoint is not modelled |
+| `https://<s3 host>/…` | the URL's host, **and** any endpoint variable above that is set |
+
+**Azure and plain HTTPS stores are not built** (ER22, decision D8): the adapter is compiled with
+`object_store`'s `aws` and `gcp` features only, so `az://…`, an `https://` URL on a
+`*.core.windows.net` host, and an `https://` URL on any host `object_store` does not read as S3 are
+refused when the store is opened (`feature for … not enabled`), with or without an allow-list. Blobs on
+a plain HTTP(S) server are read by `HttpLibrarySource`, above.
 
 A store that does not pass is refused with `egress policy denies <url>: the store dials <host>`; an
 endpoint that cannot be derived, with `egress policy cannot gate <url>: …`. **The manifest lives in the store too**, at `<prefix>/manifest`: a
@@ -311,7 +321,19 @@ manifest names to its stage, so peers without credentials pull from it) or a mes
 librarian (`StemSource::Library`, `StemSource::Mesh`); the mesh
 pull **stages to disk** through the same `DiskStagedSource` — a component in one `artifact.fetch`, a
 blob past the frame cap in `artifact.fetch_range` pieces of 4 MiB (`MeshRangedFetcher`, zero-gaps Z3)
-— under `<placement_root>/stage` (`--stage-dir`), and re-serves what it staged in ranges too.
+— under `<placement_root>/stage-<node>` (`--stage-dir`), and re-serves what it staged in ranges too.
+
+**What the librarian does with its manifest** (ER18). The mirror that stages a store's blobs reads the manifest
+reconciliation reads — `--manifest-source` when given, else the library's own — so the stage holds what the catalogue
+announces. An **absent** manifest (a wrong path, an unmounted volume, a store manifest not yet written) is not a
+library that withdrew everything: while the catalogue holds the publisher's rows the pass is skipped, warned and counted
+(`mycelium_artifact_librarian_manifest_absent_total`), and nothing is tombstoned; an *empty* manifest that exists still
+withdraws them. A key the manifest carries on two lines is read as its last line, so the pass settles instead of
+republishing every time. Opening a stage directory removes the `.part` files an earlier run left half-written (a
+shutdown mid-mirror) — any part without this process's boot nonce, so a restart that reuses the pid is still an
+earlier run — counted as `mycelium_artifact_stage_parts_swept_total`; one stage directory belongs to one process, and a
+librarian over a store defaults to its own, `$TMPDIR/mycelium-librarian-stage-<node>`. To withdraw a whole catalogue,
+publish an empty manifest: an absent one is not a withdrawal.
 
 **The tool against a store.** `mycelium-artifact` opens a store URL only when built with the
 `object_store` feature, beside the `stem` feature the binary needs:

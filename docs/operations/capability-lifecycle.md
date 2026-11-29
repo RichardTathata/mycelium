@@ -104,7 +104,7 @@ reads bytes from a **library directory** on the node (`--library <dir>`, a local
 volume), **over the mesh** from a librarian (no `--library`), or from an **object store** by URL
 (`--library s3://bucket/prefix`, feature `object_store`; credentials from the environment, the URL
 gated by the node's egress policy). Every path stages what it pulls to disk under
-`<placement_root>/stage` and verifies it; a blob past the 10 MiB frame cap crosses the mesh in 4 MiB
+`<placement_root>/stage-<node>` (its own) and verifies it; a blob past the 10 MiB frame cap crosses the mesh in 4 MiB
 ranges (v2.22.0), so a model host no longer needs a mounted library, and a host re-serves what it
 staged. A librarian over a store reads its manifest from there (`--manifest-source <url>`) and mirrors
 what it names ([artifacts.md](artifacts.md) § Remote blob stores). A fleet
@@ -151,7 +151,7 @@ when the unit file has a `[[serve]]` section.
 | `--host <ip>` | from the config | bind address |
 | `-r, --peers <ip:port,…>` | from the config | bootstrap peers |
 | `--library <dir \| url>` | none: pull over the mesh (5 s per fetch; a blob past the frame cap in 4 MiB ranges) | read artifact bytes from this directory, or from an object store by URL (`s3://`, `gs://`, `file://`; feature `object_store`, credentials from the environment) |
-| `--stage-dir <dir>` | `<placement_root>/stage` | where a mesh or store pull stages what it fetches, verified, before the runtime reads it |
+| `--stage-dir <dir>` | `<placement_root>/stage-<node>` | where a mesh or store pull stages what it fetches, verified, before the runtime reads it; one directory per process — opening it removes an earlier run's half-written parts |
 | `--librarian <manifest>` | off | also take the librarian role over `--library` and this manifest file; needs `--library` and `--publisher` |
 | `--manifest-source <url>` | off | with `--librarian`: read the manifest from the store at this URL instead of the file; with a URL `--library`, the librarian also mirrors what the manifest names to its stage |
 | `--publisher ed25519:<hex>` | none | the manifest's publisher key (with `--librarian`) |

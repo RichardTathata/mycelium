@@ -67,14 +67,15 @@ pub use confine::{confine_key, confine_kind, ConfinementError, COMPONENT_KV_PREF
 pub use host::{HostState, Instance, Request, Response, WasmHost, WasmHostError, DEFAULT_MEMORY_LIMIT_BYTES};
 pub use http_source::{
     BlobFetcher, DiskStagedSource, HttpLibrarySource, PrefetchingSource, RangedBlobFetcher,
-    StageOutcome, DEFAULT_MAX_IN_MEMORY_BYTES, DEFAULT_MAX_STAGE_BYTES, DEFAULT_RANGE_CHUNK_BYTES,
+    StageOutcome, DEFAULT_HTTP_CONNECT_TIMEOUT, DEFAULT_HTTP_READ_TIMEOUT, DEFAULT_MAX_IN_MEMORY_BYTES, DEFAULT_MAX_STAGE_BYTES,
+    DEFAULT_RANGE_CHUNK_BYTES,
 };
 pub use librarian::{
     librarian_filter, spawn_librarian, LibrarianConfig, LibrarianHandle, ManifestSource, LIBRARIAN_NAME,
     LIBRARIAN_NS,
 };
 pub use mesh_source::{pull_artifact, serve_artifacts, MeshArtifactSource, ARTIFACT_FETCH_KIND, MeshRangedFetcher, ARTIFACT_SIZE_KIND, ARTIFACT_RANGE_KIND, MESH_RANGE_CHUNK_BYTES};
-pub use provisioner::{shadow_name, verify_published_head, InstallRights, Provisioner, SupervisionPolicy};
+pub use provisioner::{shadow_name, verify_published_head, InstallRights, Provisioner, SupervisionPolicy, DEFAULT_INSTALL_DEADLINE};
 pub use stem::{resolve_serve_key, start_egress_proxies, start_egress_proxies_on, Stem, StemError, StemOptions, StemSource};
 pub mod activation;
 /// Confined activations (post-360 row M): an `[[activation]]` run under its `[activation.confine]` profile.

@@ -365,7 +365,9 @@ fn register(
     params:      Value,
     handler:     ToolHandler,
 ) -> McpToolHandle {
-    let schema = json!({ "description": description, "inputSchema": params });
+    // The arguments' JSON Schema itself, the description at its top level — the `tools/{name}/{node}` shape (ER23).
+    let mut schema = params;
+    schema["description"] = json!(description);
     agent.mcp().register_mcp_tool(name, schema, move |args| {
         let h = Arc::clone(&handler);
         Box::pin(async move { h(args).await })
@@ -847,9 +849,13 @@ fn discover_tools(agent: &GossipAgent) -> Vec<(String, String, Value)> {
         let node_id_str  = parts[2].to_string();
         if !seen.insert(tool_name.clone()) { continue; }
         let Ok(schema) = serde_json::from_slice::<Value>(&schema_bytes) else { continue };
-        let input_schema = schema.get("inputSchema").cloned()
-            .unwrap_or_else(|| json!({"type":"object","properties":{}}));
         let description = schema["description"].as_str().unwrap_or("").to_string();
+        // The value is the arguments' schema (ER23); a node before ER23 wrote a `{description, inputSchema}` envelope.
+        let input_schema = match schema.get("inputSchema") {
+            Some(inner @ Value::Object(_)) => inner.clone(),
+            _ if schema.is_object() => schema.clone(),
+            _ => json!({"type":"object","properties":{}}),
+        };
         tools.push((tool_name.clone(), node_id_str, json!({
             "type": "function",
             "function": { "name": tool_name, "description": description, "parameters": input_schema }

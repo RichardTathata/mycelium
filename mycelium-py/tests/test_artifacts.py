@@ -77,6 +77,13 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
     assert e.value.kind == "insufficient scope"
     assert e.value.detail == "artifact:publish"
 
+    # ER12: the other 409, told apart by kind; and the 503 for a line nothing applied.
+    for status, kind in [(409, "superseded"), (503, "not written")]:
+        _Stub.status, _Stub.reply = status, {"error": kind, "detail": "x"}
+        with pytest.raises(ArtifactError) as e:
+            MyceliumAgent("127.0.0.1", port).artifacts().publish(LINE)
+        assert (e.value.kind, e.value.status) == (kind, status)
+
 
 @pytest.mark.asyncio
 async def test_the_async_verb_is_the_same_call(port):

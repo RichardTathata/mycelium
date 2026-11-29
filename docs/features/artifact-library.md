@@ -32,7 +32,11 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
 - [`MeshArtifactSource`](../../mycelium-wasm-host/src/mesh_source.rs): pull from whoever serves the content address.
 - [`artifact_router`](../../mycelium-wasm-host/src/gateway.rs) (`gateway`): `POST /gateway/artifacts/publish`, under
   `artifact:publish`; `mycelium-stem` mounts it when its `[hosts].trusted_publishers` is non-empty, served on its
-  `http_port`.
+  `http_port`. A written line is answered `200` with the write's receipt, as `POST /gateway/kv` answers: `operation_id`,
+  `application` (`applied`, `already_current`), `local_durability` and `queued_for_gossip` — `false` there is *applied
+  here, the gossip hand-off refused*, which anti-entropy carries. `503 not written` only when nothing was applied (an
+  oversized line, a store at its entry cap); `409 superseded` when a newer value already holds the key — not lost and
+  not failed, and a retry would overwrite that value with a fresh stamp, so read it first (ER12, R15-01).
   The scope is checked only in a build with `compliance`, which the published `mycelium-stem` carries
   (`stem,gateway,llm,object_store,compliance`, since the release after 2.39.0); a stem built without it admits any
   valid bearer (or anyone, on an open gateway with no token model) — either way the line's provenance is still checked
@@ -53,9 +57,15 @@ as two signed, content-addressed artifacts; it needs Ollama, so it is a manual r
 
 - No guarantee or rule id of its own: provenance is [`prov.provenance`](../reference/rule-catalogue.md#provprovenance)'s
   ([the signed catalogue](signed-catalogue.md)), and the content check is in every source.
-- **Not built:** a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
+- **The librarian reconciles to a manifest it can read** (ER18): an absent manifest skips the pass, counted, while the
+  catalogue holds the publisher's rows — only an existing manifest withdraws them; a repeated key is read as its last
+  line; the mirror stages from the manifest reconciliation reads; a stage directory's earlier-process `.part` files are
+  swept at open ([artifacts § librarian](../operations/artifacts.md)).
+- **Not built:** the blob-reuse gap of the engineering review (§1) — waiting on decision D4's reproduction, nothing
+  is claimed about it until it is observed; a real S3 or GCS bucket in CI — `s3://` is proved against S3Mock and `gs://` only against a real bucket
   when one is configured ([artifacts § Object stores](../operations/artifacts.md#object-stores-what-ci-proves-and-what-it-does-not));
-  redirects inside `object_store`'s own client are outside the egress check; a librarian reconciles only its own
+  redirects inside `object_store`'s own client are outside the egress check; Azure and plain HTTPS object stores (the
+  `object_store` crate is built with `aws` and `gcp` only, ER22); a librarian reconciles only its own
   signer's entries — scoped to the key, not the node, so a librarian on another node holding the same key with a
   different manifest tombstones what this one lists.
 - **Evidence:** the ledger rows

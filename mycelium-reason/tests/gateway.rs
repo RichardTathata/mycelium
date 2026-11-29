@@ -1927,3 +1927,80 @@ async fn a_client_route_passes_over_a_provider_whose_marker_is_not_held() {
     provider.shutdown_with_timeout(Duration::from_secs(5)).await;
     gateway.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
+
+/// ER24, review round 1: **a provider reply with no `output` is not an empty completion.** The router read a reply
+/// without `output` as `Ok(Routed { output: "" })`, and both façade routes answered it as a completion with empty
+/// content. Now the attempt fails `no_output` (another provider may answer), and when every attempt failed so, the
+/// routes answer `502 no_output` — as the gateway's own LLM doors do. Seen failing first: `200` with `content: ""`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reply_with_no_output_is_not_an_empty_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FsBlobStore::open(dir.path()).unwrap());
+    let (agent, _base, http_port) = start_gateway_node(store, None).await;
+    // A provider of `llm/hollow` that answers `llm.invoke` without an output.
+    let mut rx = agent.service().rpc_rx("llm.invoke");
+    let responder = Arc::clone(&agent);
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            responder.service().rpc_respond(&req, bytes::Bytes::from_static(br#"{"model_used":"m","tokens_used":0}"#));
+        }
+    });
+    let profile = ModelProfile::new("hollow");
+    let _ad = agent.capabilities().advertise_capability(mycelium::Capability::new("llm", "hollow"), Duration::from_secs(30));
+    let _meta = agent.capabilities().advertise_capability(profile.meta_capability(), Duration::from_secs(30));
+    let http = reqwest::Client::new();
+    let chat = serde_json::json!({ "model": "hollow", "messages": [{ "role": "user", "content": "hi" }] });
+    let mut answer = None;
+    for _ in 0..100 {
+        let resp = http.post(format!("http://127.0.0.1:{http_port}/gateway/reason/v1/chat/completions")).json(&chat).send().await.unwrap();
+        let status = resp.status().as_u16();
+        if status != 404 {
+            answer = Some((status, resp.json::<serde_json::Value>().await.unwrap_or_default()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, body) = answer.expect("the route resolved the provider");
+    assert_eq!((status, body["error"]["code"].as_str()), (502, Some("no_output")), "an empty completion the provider did not give: {body}");
+    let route = http.post(format!("http://127.0.0.1:{http_port}/gateway/reason/route"))
+        .json(&serde_json::json!({ "model": "hollow", "input": "hi" })).send().await.unwrap();
+    let status = route.status().as_u16();
+    let body: serde_json::Value = route.json().await.unwrap_or_default();
+    assert_eq!((status, body["error"].as_str()), (502, Some("no_output")), "/gateway/reason/route: {body}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
+/// ER24, review round 2: **only the router's own no-output failure is answered `no_output`.** The routes matched any
+/// attempt string starting `no_output`, so a provider's own error named `no_outputs_quota` was answered as a missing
+/// answer. Seen failing first: `502 no_output` for a provider that refused with `no_outputs_quota`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_error_named_like_no_output_is_exhausted_not_no_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FsBlobStore::open(dir.path()).unwrap());
+    let (agent, _base, http_port) = start_gateway_node(store, None).await;
+    let mut rx = agent.service().rpc_rx("llm.invoke");
+    let responder = Arc::clone(&agent);
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            responder.service().rpc_respond(&req, bytes::Bytes::from_static(br#"{"error":"no_outputs_quota","detail":"the account's output quota is spent"}"#));
+        }
+    });
+    let profile = ModelProfile::new("quota");
+    let _ad = agent.capabilities().advertise_capability(mycelium::Capability::new("llm", "quota"), Duration::from_secs(30));
+    let _meta = agent.capabilities().advertise_capability(profile.meta_capability(), Duration::from_secs(30));
+    let http = reqwest::Client::new();
+    let mut answer = None;
+    for _ in 0..100 {
+        let resp = http.post(format!("http://127.0.0.1:{http_port}/gateway/reason/route"))
+            .json(&serde_json::json!({ "model": "quota", "input": "hi" })).send().await.unwrap();
+        let status = resp.status().as_u16();
+        if status != 404 {
+            answer = Some((status, resp.json::<serde_json::Value>().await.unwrap_or_default()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (status, body) = answer.expect("the route resolved the provider");
+    assert_eq!((status, body["error"].as_str()), (502, Some("exhausted")), "a provider's own error read as no output: {body}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}

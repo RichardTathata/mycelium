@@ -147,7 +147,19 @@ pub struct HttpLibrarySource {
     egress_set: bool,
     client:    reqwest::Client,
     max_bytes: u64,
+    /// How long one read may wait for bytes — the response's head, or the next piece of its body — before the
+    /// request fails ([`DEFAULT_HTTP_READ_TIMEOUT`]; ER4-F1).
+    read_timeout: std::time::Duration,
 }
+
+/// How long [`HttpLibrarySource`] waits to connect before a request fails (ER4-F1).
+pub const DEFAULT_HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long [`HttpLibrarySource`] waits for any one read — the response's head, or the next piece of its body —
+/// before the request fails (ER4-F1). A read, not the whole request: a large body that keeps arriving is never cut
+/// off, and a server that accepts the connection and then sends nothing fails here instead of holding the pull for
+/// good. Change it with [`HttpLibrarySource::with_read_timeout`].
+pub const DEFAULT_HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The redirect policy for a client that knows the node's egress policy: every hop goes through
 /// [`EgressPolicy::redirect_verdict`] (realignment repairs R3). This crate builds its own clients —
@@ -175,28 +187,40 @@ impl HttpLibrarySource {
             headers:  Vec::new(),
             egress:   EgressPolicy::default(),
             egress_set: false,
-            client:   Self::client_for(None),
+            client:   Self::client_for(None, DEFAULT_HTTP_READ_TIMEOUT),
             max_bytes: DEFAULT_MAX_IN_MEMORY_BYTES,
+            read_timeout: DEFAULT_HTTP_READ_TIMEOUT,
         }
     }
 
     /// A client that follows **no** redirect unless the node's policy is known and no static header
     /// is attached; then every hop is re-checked. A static header may be a credential reqwest does
     /// not strip on a cross-host hop, so a source carrying one never follows (realignment repairs
-    /// R3).
-    fn client_for(policy: Option<&EgressPolicy>) -> reqwest::Client {
+    /// R3). Every request is bounded by [`DEFAULT_HTTP_CONNECT_TIMEOUT`] to connect and by `read_timeout` per read
+    /// (ER4-F1): until then the client had no timeout, so a pull from a server that never answered never ended.
+    fn client_for(policy: Option<&EgressPolicy>, read_timeout: std::time::Duration) -> reqwest::Client {
         let redirect = match policy {
             Some(p) => redirect_policy(p.clone()),
             None => reqwest::redirect::Policy::none(),
         };
-        reqwest::Client::builder().redirect(redirect).build().unwrap_or_else(|_| {
-            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("a plain client builds")
+        let bounded = || reqwest::Client::builder().connect_timeout(DEFAULT_HTTP_CONNECT_TIMEOUT).read_timeout(read_timeout);
+        bounded().redirect(redirect).build().unwrap_or_else(|_| {
+            bounded().redirect(reqwest::redirect::Policy::none()).build().expect("a plain client builds")
         })
     }
 
     fn rebuild_client(&mut self) {
         let policy = (self.egress_set && self.headers.is_empty()).then_some(&self.egress);
-        self.client = Self::client_for(policy);
+        self.client = Self::client_for(policy, self.read_timeout);
+    }
+
+    /// How long one read may wait — the response's head, or the next piece of its body — before the request fails
+    /// (default [`DEFAULT_HTTP_READ_TIMEOUT`]; floored at 1 ms). The connect bound is
+    /// [`DEFAULT_HTTP_CONNECT_TIMEOUT`].
+    pub fn with_read_timeout(mut self, read_timeout: std::time::Duration) -> Self {
+        self.read_timeout = read_timeout.max(std::time::Duration::from_millis(1));
+        self.rebuild_client();
+        self
     }
 
     /// The most bytes [`fetch_remote`](BlobFetcher::fetch_remote) will read for one artifact
@@ -349,6 +373,41 @@ pub struct DiskStagedSource {
     max_stage_bytes: u64,
 }
 
+/// This process's **boot nonce**: drawn once, through the replay seam, and written into every `.part` name this
+/// process stages, so a sweep can tell this run's parts from an earlier run's. The pid could not (ER18, review round 1):
+/// a container whose entrypoint restarts as pid 1 over a persistent stage directory reuses it, and its leftovers were
+/// never swept.
+fn boot_nonce() -> &'static str {
+    static NONCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NONCE.get_or_init(|| format!("{:016x}", mycelium::sim_seam::rng_u64_from("wasm_host.stage_boot_nonce", 1)))
+}
+
+/// Remove from `dir` every `.part-{hex}-{nonce}-{seq}` file whose nonce is not this process's [`boot_nonce`] — an
+/// earlier run's, whatever its pid, and a part named by a build before the nonce (`{pid}` in its place) (see
+/// [`DiskStagedSource::open`]). Returns how many were removed. A name that does not parse is left alone.
+fn sweep_parts(dir: &std::path::Path) -> usize {
+    let me = boot_nonce();
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut swept = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(".part-")) else { continue };
+        let mut parts = rest.split('-');
+        let (Some(hex), Some(run), Some(_seq), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        if hex.len() != 64 || run.is_empty() || !run.bytes().all(|b| b.is_ascii_hexdigit()) || run == me {
+            continue;
+        }
+        if std::fs::remove_file(entry.path()).is_ok() {
+            swept += 1;
+        }
+    }
+    if swept > 0 {
+        metrics::counter!("mycelium_artifact_stage_parts_swept_total").increment(swept as u64);
+        tracing::info!(dir = %dir.display(), swept, "removed the half-written stage files an earlier process left");
+    }
+    swept
+}
+
 /// How one staging attempt ended ([`DiskStagedSource::try_stage`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StageOutcome {
@@ -371,10 +430,20 @@ pub const DEFAULT_MAX_STAGE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 impl DiskStagedSource {
     /// A staged source over `dir` (created if absent), pulling in [`DEFAULT_RANGE_CHUNK_BYTES`]
     /// pieces, each artifact bounded by [`DEFAULT_MAX_STAGE_BYTES`].
+    ///
+    /// **Opening sweeps what an earlier process left half-written** (ER18, R13-03): a stage cancelled mid-pull —
+    /// the realistic case is a shutdown during a mirror — leaves its `.part-{hex}-{nonce}-{seq}` file, which no later
+    /// run renames or removes. A `.part` file of an earlier run — any nonce but this process's [`boot_nonce`], so a
+    /// restart that reuses the pid is still an earlier run — is removed here and counted
+    /// (`mycelium_artifact_stage_parts_swept_total`); this process's own are left to the stage that owns them. One
+    /// staging directory belongs to one process: a second live process staging into it loses its part, its rename
+    /// then fails, and its stage answers `Failed` and is retried — nothing unverified is ever served.
     pub fn open(fetcher: Arc<dyn RangedBlobFetcher>, dir: impl Into<std::path::PathBuf>) -> std::io::Result<Self> {
+        let stage = FsLibrarySource::open(dir)?;
+        sweep_parts(stage.dir());
         Ok(Self {
             fetcher,
-            stage: FsLibrarySource::open(dir)?,
+            stage,
             chunk_bytes: DEFAULT_RANGE_CHUNK_BYTES,
             max_stage_bytes: DEFAULT_MAX_STAGE_BYTES,
         })
@@ -445,7 +514,7 @@ impl DiskStagedSource {
         let tmp = self.stage.dir().join(format!(
             ".part-{}-{}-{}",
             id.to_hex(),
-            std::process::id(),
+            boot_nonce(),
             TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ));
         let result: Result<(), String> = async {
@@ -781,6 +850,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ER18 (R13-03): **opening a stage sweeps the half-written files an earlier process left.** A stage cancelled
+    /// mid-pull (a shutdown during a mirror) leaves its `.part` file; the next process's open removes it, and leaves
+    /// its own process's parts and anything else alone. Seen failing first: the earlier process's part survived.
+    #[test]
+    fn opening_a_stage_sweeps_an_earlier_processs_half_written_files() {
+        let dir = std::env::temp_dir().join(format!("mycelium-stage-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex = ArtifactId::of(b"a model cut off mid-pull").to_hex();
+        let earlier = dir.join(format!(".part-{hex}-4000000001-0"));
+        let ours = dir.join(format!(".part-{hex}-{}-7", boot_nonce()));
+        let other = dir.join("notes.txt");
+        for f in [&earlier, &ours, &other] {
+            std::fs::write(f, b"partial").unwrap();
+        }
+        let _staged = DiskStagedSource::open(Arc::new(HttpLibrarySource::new("http://127.0.0.1:1")), &dir).unwrap();
+        assert!(!earlier.exists(), "an earlier process's part file is swept at open");
+        assert!(ours.exists() && other.exists(), "this process's part, and anything else, are left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// REVIEW (ER18): a restarted process that gets the same pid as the one that left a part (a container whose
+    /// entrypoint is pid 1, with a persistent stage volume) never sweeps it.
+    #[test]
+    fn review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept() {
+        let dir = std::env::temp_dir().join(format!("mycelium-stage-sweep-review-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hex = ArtifactId::of(b"a model cut off mid-pull, same pid").to_hex();
+        // An earlier run with this pid staged 41 artifacts before it was killed mid-pull of the 42nd.
+        let left = dir.join(format!(".part-{hex}-{}-41", std::process::id()));
+        std::fs::write(&left, b"partial").unwrap();
+        let _staged = DiskStagedSource::open(Arc::new(HttpLibrarySource::new("http://127.0.0.1:1")), &dir).unwrap();
+        let survived = left.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!survived, "REVIEW pid reuse: an earlier same-pid run's part survived the open");
+    }
+
     /// The staging pull is bounded before its first byte: a peer that answers `artifact.size`
     /// with `u64::MAX` (or any size past the entry's hint or the stage's ceiling) is refused with
     /// no range requested and no partial file created — the size reply is a hint from an untrusted
@@ -945,5 +1052,32 @@ mod tests {
         let src = HttpLibrarySource::new(format!("http://localhost:{hop}")).with_egress(both).with_header("Authorization", "Bearer secret");
         let _ = fetch(src).await;
         assert_eq!(cred_hits.load(Ordering::SeqCst), 0, "a source carrying a header never follows");
+    }
+
+    /// ER4-F1: **a server that accepts the connection and never answers fails the request.** Until then the client
+    /// had no timeout, so such a pull never ended — and since ER4 it held its `{ns}/{name}` on the node until restart.
+    /// Seen failing first: with no read timeout on the client, the fetch was still waiting at the test's 5 s bound,
+    /// for the head (`fetch_remote`) and for a range (`fetch_range`).
+    #[tokio::test]
+    async fn a_server_that_never_answers_fails_the_request_at_the_read_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // Accepts, reads the request, and holds the connection open without a byte back.
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                held.push(stream);
+            }
+        });
+        let src = HttpLibrarySource::new(format!("http://{addr}")).with_read_timeout(std::time::Duration::from_millis(200));
+        let id = ArtifactId::of(b"never sent");
+        let bound = std::time::Duration::from_secs(5);
+        let whole = tokio::time::timeout(bound, src.fetch_remote(&id)).await;
+        assert!(matches!(whole, Ok(Err(_))), "the whole-object GET did not fail at its read timeout: {whole:?}");
+        let ranged = tokio::time::timeout(bound, src.fetch_range(&id, 0, 16)).await;
+        assert!(matches!(ranged, Ok(Err(_))), "the ranged GET did not fail at its read timeout: {ranged:?}");
     }
 }

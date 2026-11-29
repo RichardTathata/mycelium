@@ -346,7 +346,8 @@ async fn llm_agent(agent: Arc<GossipAgent>) -> Result<(), Box<dyn std::error::Er
         assert!(wait_until(120, || tool_offered(&agent, tool).is_some()).await, "the stem hosting tool/{tool} must install the component and bridge it as an MCP tool");
         if let Some(raw) = agent.kv().get(&format!("tools/{tool}/{}", tool_offered(&agent, tool).unwrap())) {
             let schema: serde_json::Value = serde_json::from_slice(&raw)?;
-            assert!(schema["inputSchema"]["properties"].is_object() && !schema["inputSchema"]["properties"].as_object().unwrap().is_empty(),
+            // The value is the arguments' JSON Schema itself (ER23; it was a `{description, inputSchema}` envelope).
+            assert!(schema["properties"].is_object() && !schema["properties"].as_object().unwrap().is_empty(),
                 "tool/{tool} publishes the schema it describes for itself, not the generic one: {schema}");
         }
     }

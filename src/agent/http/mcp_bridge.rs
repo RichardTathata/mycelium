@@ -69,6 +69,13 @@ pub(super) async fn mcp_handler(
                 let description = schema.get("description")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
+                // ER23 (R22): a WASM host before ER23 wrote a `{description, inputSchema}` envelope here, not the
+                // schema; listed whole, the arguments sat one level too deep. `inputSchema` is no JSON Schema keyword,
+                // so an object holding it as an object is that envelope: list what it wraps.
+                let schema = match schema.get("inputSchema") {
+                    Some(inner @ serde_json::Value::Object(_)) => inner.clone(),
+                    _ => schema,
+                };
                 let mut entry = json!({"name": name, "inputSchema": schema});
                 if let Some(desc) = description {
                     entry["description"] = json!(desc);

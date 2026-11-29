@@ -47,6 +47,9 @@ pub(crate) enum LlmError {
     Http(reqwest::Error),
     Parse(String),
     NoChoices,
+    /// The final choice carried neither tool calls nor content (a provider's refusal reads this way): no answer to
+    /// return, so none is invented (ER24, review round 1).
+    NoContent { finish_reason: String },
 }
 
 impl std::fmt::Display for LlmError {
@@ -55,6 +58,7 @@ impl std::fmt::Display for LlmError {
             LlmError::Http(e)   => write!(f, "HTTP error: {e}"),
             LlmError::Parse(s)  => write!(f, "parse error: {s}"),
             LlmError::NoChoices => write!(f, "no choices in LLM response"),
+            LlmError::NoContent { finish_reason } => write!(f, "the LLM response's final choice has no content (finish_reason: {finish_reason})"),
         }
     }
 }
@@ -285,9 +289,10 @@ where
             continue;
         }
 
-        // Model produced a final text response
-        let text = choice.message.content
-            .unwrap_or_default();
+        // Model produced a final text response — or none: no content is an error, never an empty answer (ER24).
+        let Some(text) = choice.message.content else {
+            return Err(LlmError::NoContent { finish_reason: finish });
+        };
         let output = serde_json::from_str::<Value>(&text)
             .unwrap_or(Value::String(text));
 
@@ -326,3 +331,43 @@ pub(crate) async fn call_simple(
     ).await
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One-shot HTTP server answering every request with `body` (JSON, 200).
+    async fn serve(body: &'static str) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+                    let mut buf = [0u8; 8192];
+                    let _ = sock.read(&mut buf).await;
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    /// ER24, review round 1: **a final choice with no content is an error, not an empty answer.** A null `content`
+    /// with no `tool_calls` (how a provider's refusal reads) became `Ok("")`. Seen failing first: `Ok` with output `""`.
+    #[tokio::test]
+    async fn a_final_choice_with_no_content_is_an_error() {
+        let port = serve(r#"{"choices":[{"message":{"content":null,"refusal":"no"},"finish_reason":"stop"}]}"#).await;
+        let config = LlmSection { endpoint: format!("http://127.0.0.1:{port}"), model: "m".into(), api_key: None, max_tokens: None, temperature: 0.0 };
+        let r = call_simple(&reqwest::Client::new(), &config, "sys", Value::String("hi".into())).await;
+        assert!(r.as_ref().is_err_and(|e| e.to_string().contains("no content")), "an answer the provider did not give: {:?}", r.map(|r| r.output));
+        let port = serve(r#"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#).await;
+        let config = LlmSection { endpoint: format!("http://127.0.0.1:{port}"), model: "m".into(), api_key: None, max_tokens: None, temperature: 0.0 };
+        let r = call_simple(&reqwest::Client::new(), &config, "sys", Value::String("hi".into())).await;
+        assert_eq!(r.expect("the provider's own empty answer").output, Value::String(String::new()));
+    }
+}

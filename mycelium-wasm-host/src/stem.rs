@@ -77,8 +77,11 @@ pub struct StemOptions {
     /// The decision trace (plan I5): a sink the provisioner records every round's decisions into,
     /// from values it already produced. `None` (the default) records nothing.
     pub trace:              Option<Arc<mycelium::decision::DecisionSink>>,
-    /// Where a mesh-sourced stem stages what it pulls (zero-gaps Z3); `None` is
-    /// `<placement_root>/stage`. Content-addressed and verified on read, so a stale stage is harmless.
+    /// Where a mesh- or store-sourced stem stages what it pulls (zero-gaps Z3); `None` is this node's own,
+    /// `<placement_root>/stage-<node>`. What is staged is content-addressed and verified on read, so a complete stale
+    /// file is never served wrong; but **one stage directory belongs to one process**: opening it removes an earlier
+    /// run's half-written `.part` files, so a directory two live stems share loses one's in-flight pull on the other's
+    /// restart.
     pub stage_dir:          Option<std::path::PathBuf>,
     /// The most one artifact may stage, in bytes (default
     /// [`DEFAULT_MAX_STAGE_BYTES`](crate::DEFAULT_MAX_STAGE_BYTES), 64 GiB). A holder's
@@ -308,6 +311,11 @@ impl Stem {
         if let Some(why) = units.requirement_filters_conflict() {
             return Err(StemError(why));
         }
+        // Beside R21: one prompt skill per name on a node carries one template and backend, so two `[[serve]]` sections
+        // of one name with different settings are refused before anything is declared.
+        if let Some(why) = units.serve_settings_conflict() {
+            return Err(StemError(why));
+        }
         // Adopter-surface Y2: refused before anything is declared, so a refused stem has advertised nothing.
         if !units.schedules.is_empty() {
             return Err(StemError("[[schedule]] is run by the application that embeds the node (mycelium::GossipAgent::run_schedule), which supplies the work: a stem has none to run".into()));
@@ -367,14 +375,11 @@ impl Stem {
                 let host = wasm_host_for(h)?;
                 // Zero-gaps Z3: the mesh path stages to disk through the same `DiskStagedSource` an
                 // object store fills — a component in one pull, a blob past the frame cap in ranges —
-                // under `<placement_root>/stage` (or `stage_dir`), so nothing pulled lives in memory
+                // under `<placement_root>/stage-<node>` (or `stage_dir`), so nothing pulled lives in memory
                 // and the provisioner streams it like a library blob.
                 let (source, mesh): (Arc<dyn ArtifactSource + Send + Sync>, Option<Arc<DiskStagedSource>>) = match &opts.source {
                     StemSource::Mesh { timeout } => {
-                        let stage_dir = opts.stage_dir.clone().unwrap_or_else(|| match &h.placement_root {
-                            Some(root) => std::path::Path::new(root).join("stage"),
-                            None => std::env::temp_dir().join(format!("mycelium-stem-stage-{}", agent.node_id().to_socket_addr().port())),
-                        });
+                        let stage_dir = opts.stage_dir.clone().unwrap_or_else(|| default_stage_dir(h.placement_root.as_deref(), agent.node_id()));
                         let fetcher = Arc::new(MeshRangedFetcher::resolving(Arc::clone(&agent), librarian_filter(), *timeout));
                         let staged = Arc::new(DiskStagedSource::open(fetcher, &stage_dir)
                             .map_err(|e| StemError(format!("stage {}: {e}", stage_dir.display())))?
@@ -386,10 +391,7 @@ impl Stem {
                     ), None),
                     #[cfg(feature = "object_store")]
                     StemSource::Store { url } => {
-                        let stage_dir = opts.stage_dir.clone().unwrap_or_else(|| match &h.placement_root {
-                            Some(root) => std::path::Path::new(root).join("stage"),
-                            None => std::env::temp_dir().join(format!("mycelium-stem-stage-{}", agent.node_id().to_socket_addr().port())),
-                        });
+                        let stage_dir = opts.stage_dir.clone().unwrap_or_else(|| default_stage_dir(h.placement_root.as_deref(), agent.node_id()));
                         let fetcher = Arc::new(
                             crate::object_store_source::ObjectStoreFetcher::from_url(url, agent.egress_policy().clone())
                                 .map_err(|e| StemError(format!("store {url}: {e}")))?,
@@ -441,6 +443,9 @@ impl Stem {
                 }
                 if let Some(b) = h.install_budget_bytes {
                     prov.set_install_budget(b);
+                }
+                if let Some(secs) = h.install_deadline_secs {
+                    prov.set_install_deadline(Duration::from_secs(secs));
                 }
                 if let Some(hr) = h.headroom {
                     prov.set_resource_policy(Arc::new(SystemResourceProbe::new()), hr);
@@ -760,8 +765,34 @@ fn wasm_host_for(h: &mycelium::HostsDecl) -> Result<WasmHost, StemError> {
     })
 }
 
+/// Where a mesh- or store-sourced stem stages when `StemOptions::stage_dir` is not set: **this node's own**,
+/// `<placement_root>/stage-<node>` (or `$TMPDIR/mycelium-stem-stage-<node>`). One stage directory belongs to one process —
+/// opening it sweeps an earlier run's half-written parts — so two stems on one placement root must not share one (ER18,
+/// review round 2; it was `<placement_root>/stage`, and before that the temp default named only the port).
+fn default_stage_dir(placement_root: Option<&str>, node: &mycelium::NodeId) -> std::path::PathBuf {
+    let node: String = node.to_string().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    match placement_root {
+        Some(root) => std::path::Path::new(root).join(format!("stage-{node}")),
+        None => std::env::temp_dir().join(format!("mycelium-stem-stage-{node}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// ER18, review round 2: **two stems sharing a placement root do not share a stage.** Opening a stage sweeps an
+    /// earlier run's half-written parts, so a shared default directory let one stem's restart delete the other's
+    /// in-flight pull. Seen failing first: both stems defaulted to `<placement_root>/stage`.
+    #[test]
+    fn two_stems_on_one_placement_root_stage_apart() {
+        let a = mycelium::NodeId::new("127.0.0.1", 7001).unwrap();
+        let b = mycelium::NodeId::new("127.0.0.1", 7002).unwrap();
+        let root = "/var/lib/mycelium/artifacts";
+        let (sa, sb) = (default_stage_dir(Some(root), &a), default_stage_dir(Some(root), &b));
+        assert_ne!(sa, sb, "two stems on one placement root share a stage");
+        assert!(sa.starts_with(root) && sb.starts_with(root), "each stage stays under the placement root: {sa:?} {sb:?}");
+        assert_ne!(default_stage_dir(None, &a), default_stage_dir(None, &b));
+    }
+
     /// Review finding 3: `[hosts].call_deadline_ms` reaches the host the stem builds; absent, the
     /// host's default stands. Planted: with the wiring removed the first assertion fails.
     #[test]
@@ -1086,6 +1117,27 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("library/hours") && err.contains("different filter"), "{err}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!watch.has_changed().unwrap_or(true), "nothing was declared");
+        node.shutdown().await;
+    }
+
+    /// Bucket C (beside R21): **a stem whose unit declares two `[[serve]]` sections of one name with different settings
+    /// refuses to start, by name, before it declares anything** — the skill would serve with the newer section's
+    /// `max_tokens` and `temperature` for both. Seen failing first: the stem started (without `llm`, it then refused
+    /// `[[serve]]` as a whole, with another sentence).
+    #[tokio::test]
+    async fn two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem() {
+        let serve = |max_tokens: u32| format!(
+            "[[serve]]\nname=\"chat\"\nendpoint=\"http://127.0.0.1:1/v1\"\nmodel=\"m\"\nmax_tokens={max_tokens}\n");
+        let units = NodeCapabilityConfig::from_toml_str(&format!("[[capability]]\nns=\"text\"\nname=\"echo\"\n{}{}", serve(256), serve(1024))).unwrap();
+        let node = agent(alloc_port(), None).await;
+        let watch = node.kv().subscribe_prefix(format!("cap/{}/", node.node_id()));
+        let err = match Stem::start(Arc::clone(&node), &units, stem_opts(&scratch("serve-settings"))) {
+            Ok(stem) => { stem.stop().await; panic!("a stem must refuse two settings of one [[serve]] name") }
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("llm/chat") && err.contains("different settings"), "{err}");
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!watch.has_changed().unwrap_or(true), "nothing was declared");
         node.shutdown().await;

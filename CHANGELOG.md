@@ -89,6 +89,114 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
   another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
   [§146](docs/guide/deprecations.md).
+- **A bridged MCP server's tool is listed with the server's description** (ER23 follow-up). `connect_mcp_server`
+  registered each tool's `inputSchema` alone, so `tools/list` showed no description for it; the server's `description`
+  is now the schema's top-level `description`, the shape a hosted WASM tool registers.
+
+- **The artifact tool keeps a review across a republish, verifies against the newest row, repairs a damaged blob and
+  writes TOML** (ER21; R19 publish retry, description verification, list keys; R20 damaged blob). Re-running `publish`
+  replaced an accepted row with an un-accepted one; the acceptance is now carried when the signed content is byte for
+  byte the same, verified again (`Manifest::upsert_republished`, directory and store alike). `verify --descriptions`
+  read the oldest row of a capability and failed after the first version bump; it reads the newest. A republish over a
+  truncated or altered blob answered success (`path.exists()`); the blob's size and streamed hash are checked and a
+  damaged one replaced. `list` wrote keys and strings with Rust's `{:?}`, which is not TOML; it escapes them as TOML.
+  The blob-reuse gap waits on decision D4.
+
+- **The librarian no longer tombstones its catalogue on an absent manifest, and its mirror reads the manifest it
+  reconciles to** (ER18, R13-01, R13-02, R13-03, R13-05). The stem's store mirror read the library's own manifest
+  while reconciliation read `--manifest-source`; both read one source now. An absent manifest loaded as an empty one and
+  tombstoned the publisher's rows; while the catalogue holds them the pass is now skipped, warned and counted
+  (`mycelium_artifact_librarian_manifest_absent_total`) — an existing empty manifest still withdraws them. A key on two
+  manifest lines was republished every pass; the last line is read, and the pass settles. Opening a stage directory
+  removes an earlier process's half-written `.part` files (`mycelium_artifact_stage_parts_swept_total`).
+  `ManifestSource::load_manifest_present` (defaulted), `Manifest::load_present` and
+  `ObjectStoreFetcher::read_manifest_present` are new.
+
+- **The provisioner installs the catalogue line a requirement asks for** (ER20, R12-02). The demand pass read demand
+  by name alone, so the first line of a name was installed whatever edition was asked for, and then kept the matching
+  line out. It now reads each requirement's filter, attributes included (`CapabilitiesHandle::requirement_filters`,
+  new), as the presence pass already read its floor; a line nobody asks for is `no_matching_demand`
+  (`prov.demand_response` rev 3). Serving one artifact under two names stays not built
+  ([deprecations §144](docs/guide/deprecations.md)).
+
+- **The LLM bridge no longer invents an answer** (ER24's first PR, decision D7; R20 missing completion). A completion
+  with no choice, or whose first choice has no `content` (a provider's refusal reads this way), was `Ok("")` from
+  `OpenAiBackend`; it is now `LlmError::Api`. `skillrunner` answers both cases as errors too (`NoChoices`, and since
+  review round 1 `NoContent`, where a null `content` was `Ok("")`), and `mycelium-reason`'s router fails an attempt
+  whose reply has no `output` (`no_output`), its routes answering `502 no_output` when every attempt did. A provider reply with no
+  `output` was a `done` event with an empty output at `/gateway/llm/stream` and `200 {"output": null}` at
+  `/gateway/llm/call`; both doors now answer `no_output` as an upstream failure. Relaying a refusal's text is D7's
+  second PR ([deprecations §143](docs/guide/deprecations.md)).
+
+- **A hosted WASM tool is listed with its arguments' schema, and its result is classed by how its call ended** (ER23,
+  R22 and R12-04). The host registered a `{description, inputSchema}` envelope under `tools/{name}/{node}` and the
+  gateway's `tools/list` wrapped it again, so a client saw the arguments one level too deep; the host now registers the
+  schema itself, its description at the top level, and the gateway unwraps an older host's envelope so a mixed fleet
+  lists both right. A completed output that began `component-error:` or `host-error:` was an MCP error; only a call
+  that did not complete is one now ([deprecations §142](docs/guide/deprecations.md)).
+
+- **A blob's path-only activation hook and a component's source read run off the async workers** (ER25, R21 and
+  R12-06). `BlobRuntime::with_activation`'s hook ran inline on a runtime worker, where the entry hook already used the
+  blocking pool; `WasmComponentRuntime`'s `source.fetch` and content check ran inline too. A hook loading a model, or
+  a source reading a file or a blocking HTTP fetch, stalled the worker (and, on a current-thread runtime, the node).
+  Both now run on `spawn_blocking`.
+
+- **The WASM host's artifact publish route answers with the write's receipt** (ER12, R15-01). `POST
+  /gateway/artifacts/publish` read `kv.set`'s `false` as *not written* and answered `503`, but that `false` also means
+  *applied here, the gossip hand-off refused*, so a line the catalogue held was reported unwritten. It now writes through
+  the receipt path `POST /gateway/kv` uses: a `200` carries `operation_id`, `application`, `local_durability` and
+  `queued_for_gossip`, and `503 not written` names why nothing was applied or a newer value kept the key
+  ([deprecations §141](docs/guide/deprecations.md)). A line a newer value already holds is `409 superseded`, not
+  `503`. Both SDKs document the receipt fields and the `superseded` (409) and `not written` (503) refusals, the two
+  409s told apart by `kind` (`mycelium-ts`'s `PublishReceipt` gains the fields; `mycelium-py` documents its receipt
+  dict; no version bump).
+
+- **The artifact tools no longer advertise object stores they cannot open** (ER22, decision D8; R19 store
+  backends). `mycelium-wasm-host` builds `object_store` with `aws` and `gcp` only, yet `mycelium-artifact`'s help, the
+  adapter's module doc, the crate README, `docs/operations/artifacts.md` and `what-is-proven.md` named Azure
+  (`az://`) and plain HTTPS stores. Those are refused when the store is opened (`feature for … not enabled`), with or
+  without an allow-list; the texts now say so, and a test pins it (`azure_and_plain_https_stores_are_refused_when_opened`).
+  An `https://` URL on an S3 host (`*.amazonaws.com`, `*.r2.cloudflarestorage.com`) still opens as S3. No code change.
+
+- **A stem refuses two `[[serve]]` sections of one name with different settings** (the engineering review's bucket C,
+  beside ER10's R21). The node serves one prompt skill per name with the newest registration's template and backend,
+  so the newer section's `max_tokens`, `temperature`, endpoint, model and key answered both sections' calls. The stem
+  now refuses such a unit at start, by name (`NodeCapabilityConfig::serve_settings_conflict`); sections with the same
+  settings waiting for different installs are accepted. See `docs/guide/deprecations.md` §160.
+- **A node re-serving artifacts reads its source off the executor** (the engineering review's bucket C, beside ER25).
+  `serve_artifacts` answered `artifact.fetch`, `artifact.size` and `artifact.fetch_range` with the source's synchronous
+  read inline in its task — a file, a staged blob — holding a runtime worker for as long as the read took (on a
+  current-thread runtime, every other task). Each read now runs on the blocking pool; requests are still answered one
+  at a time, in arrival order. No answer changes.
+- **An install that finishes after its provisioner closed, or after its reservation was withdrawn, never serves**
+  (engineering-review follow-up ER5-F1). The WASM runtime started serving — receiver, serve loop, MCP tool — inside
+  `install`, before the completion hold had confirmed the reservation, so a late install answered for a moment beside
+  its replacement and re-wrote `tools/{name}/{node}`. `Installed` gains a defaulted `activate`, which the hold calls
+  just before it advertises, and the WASM runtime starts serving there. Direct callers of `ArtifactRuntime::install`
+  call `activate()` to serve. See `docs/guide/deprecations.md` §159.
+- **A withdrawn blob install that finishes late no longer deletes the file a newer install of the same artifact
+  placed** (engineering-review follow-up ER5-F2). Its `uninstall` removed `{place}/{hex}` whoever had placed it since,
+  and the newer install went live with no file until its next probe. `BlobRuntime` now records which install owns each
+  placed path, and only the owner's `uninstall` removes it. See `docs/guide/deprecations.md` §158.
+- **A capability named `x.shadow` no longer blocks `x`'s shadow, and an install task that panics releases its name**
+  (engineering-review follow-up ER4-F2). A catalogue line whose name ends `.shadow` is refused at load and by
+  `provision_round` (`reserved_name`; `prov.demand_response` rev 4, `prov.presence_floor` rev 5), so it never holds the
+  name a proposal is shadowed under. An install task that panics outside `spawn_blocking` released nothing and held
+  its name until restart; it now releases its reservation and records `prov.install` `panicked`
+  (`installs_failed_total{stage="panicked"}`), from a watcher that sees the task's panic — a runtime shut down with an
+  install in flight records nothing. See `docs/guide/deprecations.md` §157.
+- **An install is bounded: one still running at its deadline fails and frees its capability name** (engineering-review
+  follow-up ER4-F1). Nothing bounded an install, so since ER4 an install that never resolved — a custom
+  `ArtifactSource` or `ArtifactRuntime` that blocks, or an activation hook that hangs — held `{ns}/{name}` on the node
+  until restart. (The in-tree sources read locally; a stem pulls remote artifacts before it installs, in its staging
+  step, which this deadline does not bound — a hung staging pull stalls the stem's provision round, a stated limit.)
+  Each install now runs against a deadline — an hour by default, `[hosts].install_deadline_secs` or
+  `Provisioner::set_install_deadline` — on the replay seam's timer; at it the install fails (`prov.install` rev 2,
+  reason `deadline`; `mycelium_artifact_installs_failed_total{stage="deadline"}`) and its reservation and name are
+  released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file, and an entry
+  activation that finishes after the deadline has its result refused (its health flag cleared).
+  `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
+  `docs/guide/deprecations.md` §156.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

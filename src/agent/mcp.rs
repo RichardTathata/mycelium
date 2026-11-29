@@ -793,6 +793,33 @@ pub(super) mod tests {
         agent.shutdown().await;
     }
 
+    /// **A bridged server's tool keeps the description the server gave it** (ER23 follow-up): `connect_mcp_server`
+    /// registered the tool's `inputSchema` alone, so `tools/list` showed no description for it. The description is now
+    /// the schema's top-level `description`, where the gateway reads it (the shape ER23 gave hosted tools). Seen failing
+    /// first: the `tools/` value carried no `description`.
+    #[cfg(feature = "gateway")]
+    #[tokio::test]
+    async fn a_bridged_servers_tool_keeps_its_description() {
+        let mock_tools = vec![serde_json::json!({
+            "name": "remote-search",
+            "description": "Search the operator's documents",
+            "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+        })];
+        let (mock_port, _mock_server) = spawn_mock_mcp_server(mock_tools).await;
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+        agent.start().await.unwrap();
+        let _handle = agent.mcp().connect_mcp_server(format!("http://127.0.0.1:{mock_port}/")).await.expect("connect");
+        let value = agent.kv().get(&format!("tools/remote-search/{id}")).expect("the bridged tool is registered");
+        let schema: serde_json::Value = serde_json::from_slice(&value).unwrap();
+        agent.shutdown().await;
+        assert_eq!(schema["description"], "Search the operator's documents", "{schema}");
+        assert_eq!(schema["properties"]["q"]["type"], "string", "the arguments' schema, flat: {schema}");
+    }
+
     /// WS3 egress gate: a non-empty `allow_hosts` that does not list the target
     /// host denies `connect_mcp_server` *before* any outbound request.
     #[cfg(feature = "gateway")]
