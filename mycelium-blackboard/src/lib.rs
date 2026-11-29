@@ -124,6 +124,13 @@ impl Predicate {
                 held.retain(|h| *h != AttrMatch::Present);
                 if !held.iter().any(|h| *h == AttrMatch::Equals(v.clone())) {
                     held.push(AttrMatch::Equals(v));
+                    // Sorted, so two predicates that say the same thing compare equal whatever the order of the calls.
+                    // Wire-neutral: the encoder sends a key's constraints in this order and the decoder rebuilds them
+                    // through this builder.
+                    held.sort_by(|a, b| match (a, b) {
+                        (AttrMatch::Equals(x), AttrMatch::Equals(y)) => x.cmp(y),
+                        _ => std::cmp::Ordering::Equal,
+                    });
                 }
             }
         }

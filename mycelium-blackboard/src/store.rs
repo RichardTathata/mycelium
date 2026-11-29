@@ -623,6 +623,8 @@ mod tests {
         assert!(!Predicate::new().eq("feeder", "9").eq("feeder", "4").matches(&f), "two equalities on one key: nothing matches");
         assert!(!Predicate::new().eq("feeder", "4").eq("feeder", "9").matches(&f));
         assert!(Predicate::new().eq("feeder", "4").eq("feeder", "4").matches(&f), "the same equality twice is one");
+        assert_eq!(Predicate::new().eq("feeder", "9").eq("feeder", "4"), Predicate::new().eq("feeder", "4").eq("feeder", "9"),
+            "two predicates that say the same thing compare equal, whatever the order of the calls");
         for p in [
             Predicate::new().eq("feeder", "9").present("feeder"),
             Predicate::new().eq("feeder", "9").eq("feeder", "4"),
