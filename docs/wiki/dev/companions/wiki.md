@@ -185,7 +185,8 @@ claim-check reference travels, never the payload; byte-identical to a serial wri
 no-op; **a batch = one meeting** is the sizing contract) · `WikiStore::write_pages` (one commit per
 batch — the per-meeting boundary commit) · `refresh`/`publish` (**failover**: pull-on-promote — a
 curator that cannot refresh never serves — and push-per-round with a worktree-free subtree-splice
-merge + divergence tripwire; the ≤1-round un-published-tail residual is tested, not hidden) ·
+merge — the scope *replaced*, removals included, or for a whole-tree store the changes since the common ancestor
+(ER39, 2026-11-29: an overlay can only add, and brought an erased page back) — + divergence tripwire; the ≤1-round un-published-tail residual is tested, not hidden) ·
 the persistent `cat-file --batch` read child (**measured 330 ms / 600-page query**) · jittered
 exponential backoff (**measured ten-council run: 5.5/3.0 batches/s, zero spurious failures**) ·
 the pluggable **`PageFormat`** codec (a deployment's own entity format plugs in — proven end-to-end

@@ -1128,14 +1128,16 @@ impl WikiStore for GitStore {
     }
 
     /// P6.3/P6.4 — make local commits visible to other nodes' clones: push the branch, with a
-    /// **worktree-free subtree splice** retry on a non-fast-forward: their head's tree + this
-    /// store's scope files (from our head), a two-parent commit, CAS our ref, push again.
+    /// **worktree-free subtree splice** retry on a non-fast-forward: their head's tree with this
+    /// store's scope replaced by ours (from our head, removals included — see `splice_changes`), a
+    /// two-parent commit, CAS our ref, push again.
     ///
     /// Why a splice and not a merge: the P6.4 cold-start measurement **falsified** the first cut
     /// (`merge-tree --write-tree`) — ten councils bootstrapping one empty origin create *unrelated
     /// root commits*, and a merge-base merge cannot exist. The splice needs no ancestor and is
     /// merge-*correct* for scoped stores: my `subdir` is mine alone (the topology rule), so
-    /// "their tree with my subtree's current files spliced in" IS the merge. Caveat (documented):
+    /// "their tree with my subtree replaced by mine" IS the merge. Replaced, not overlaid: an overlay
+    /// can only add, so a page this store erased came back from their copy (ER39). Caveat (documented):
     /// a clone hosting several groups' stores publishes the whole local branch's *history* even
     /// though each store splices only its own scope's tree — clone-per-group is the deployed shape.
     /// After a successful push the **divergence tripwire** asks whether the remote head still
@@ -1191,17 +1193,18 @@ impl WikiStore for GitStore {
                     (_, true)  => {}
                     (_, false) => return Err(WikiError::Io(io::Error::other("publish: read-tree failed"))),
                 }
-                // …and our scope's current files splice over it (`ls-tree -r -z` output is a valid
-                // `update-index -z --index-info` input).
-                let mut ls_args = vec!["ls-tree", "-r", "-z", &local];
-                let scope;
-                if !self.cfg.subdir.is_empty() {
-                    scope = self.cfg.subdir.clone();
-                    ls_args.push("--");
-                    ls_args.push(&scope);
+                // …then what this store promises about its own part of the tree replaces theirs. Laying our files
+                // over theirs can only add or replace, so a path we removed must be removed explicitly (ER39).
+                let (removals, entries) = self.splice_changes(&local, &theirs)?;
+                if !removals.is_empty() {
+                    match self.git_env(
+                        &["update-index", "-z", "--force-remove", "--stdin"], Some(&removals), &index_env,
+                    )? {
+                        (_, true)  => {}
+                        (_, false) => return Err(WikiError::Io(io::Error::other("publish: index removal failed"))),
+                    }
                 }
-                let listing = self.git_ok(&ls_args, None)?;
-                match self.git_env(&["update-index", "-z", "--index-info"], Some(&listing), &index_env)? {
+                match self.git_env(&["update-index", "-z", "--index-info"], Some(&entries), &index_env)? {
                     (_, true)  => {}
                     (_, false) => return Err(WikiError::Io(io::Error::other("publish: index splice failed"))),
                 }
@@ -1233,6 +1236,50 @@ impl WikiStore for GitStore {
 }
 
 impl GitStore {
+    /// What `publish`'s splice lays over the remote head's tree, as two `-z` streams: the paths to remove from it
+    /// (`update-index --force-remove --stdin`) and the entries to lay over it (`update-index --index-info`).
+    ///
+    /// **A store states only its own part of the tree, including what it removed** (ER39).
+    /// - **Scoped** (`subdir` set): the subtree is this store's alone (the topology rule), so every path the remote
+    ///   holds under it is removed and this store's current files are laid in: the remote's subtree becomes exactly
+    ///   ours. Needs no common ancestor, so unrelated cold-start roots still splice.
+    /// - **Whole tree** (`subdir` empty): no part of the tree is ours alone, so the store carries only what it changed
+    ///   since the common ancestor (additions, edits and removals) and every other path keeps the remote's version.
+    ///   With no common ancestor (unrelated roots) nothing was removed relative to the remote, and all our files are
+    ///   laid over theirs, as before.
+    fn splice_changes(&self, local: &str, theirs: &str) -> Result<(Vec<u8>, Vec<u8>), WikiError> {
+        if !self.cfg.subdir.is_empty() {
+            let scope = self.cfg.subdir.as_str();
+            let removals = self.git_ok(&["ls-tree", "-r", "-z", "--name-only", theirs, "--", scope], None)?;
+            let entries = self.git_ok(&["ls-tree", "-r", "-z", local, "--", scope], None)?;
+            return Ok((removals, entries));
+        }
+        let base = match self.git_raw(&["merge-base", local, theirs], None)? {
+            (out, true) => String::from_utf8_lossy(&out).trim().to_string(),
+            (_, false)  => return Ok((Vec::new(), self.git_ok(&["ls-tree", "-r", "-z", local], None)?)),
+        };
+        // `diff-tree -r -z --no-renames` raw output: `:<old mode> <new mode> <old oid> <new oid> <status>\0<path>\0`.
+        let raw = self.git_ok(&["diff-tree", "-r", "-z", "--no-renames", &base, local], None)?;
+        let (mut removals, mut entries) = (Vec::new(), Vec::new());
+        let mut fields = raw.split(|b| *b == 0).filter(|f| !f.is_empty());
+        while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+            let meta = String::from_utf8_lossy(meta);
+            let parts: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
+            let [_, new_mode, _, new_oid, status] = parts[..] else {
+                return Err(WikiError::Io(io::Error::other(format!("publish: unreadable diff-tree line {meta:?}"))));
+            };
+            if status.starts_with('D') {
+                removals.extend_from_slice(path);
+                removals.push(0);
+            } else {
+                entries.extend_from_slice(format!("{new_mode} {new_oid}\t").as_bytes());
+                entries.extend_from_slice(path);
+                entries.push(0);
+            }
+        }
+        Ok((removals, entries))
+    }
+
     /// The post-push tripwire's question: after a successful push of `local`, does the remote's
     /// head say something went wrong? `Some(remote head)` when it does.
     ///

@@ -698,6 +698,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hold it, the fallback is the old rule and the model finds the old counterexample — the statement above, as a
   trace.
 
+- **A wiki page removed from a Git store stays removed when another group publishes first** (engineering review ER39,
+  R23 wiki). `GitStore::publish`'s retry after a non-fast-forward push laid this store's files over the remote's tree,
+  which can only add, so a page `remove_page` had erased (or a curator had retired) came back at the tip, and
+  `publish` returned `Ok`. A scoped store now replaces its subtree, removals included; a whole-tree store carries what
+  it changed since the common ancestor, and no longer reverts another writer's edit of a page it did not touch.
+  Upgrade note: `deprecations.md` §TBD-ER39.
+
 ### Security
 
 - **Release assets carry build provenance, verified before they are attached** (security-operations SO3;

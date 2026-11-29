@@ -116,6 +116,7 @@ the notice.
 | 162 | code or dashboards that write a live `grp/` entry with an empty value and expect the governor or the fleet snapshot not to count it; a reader that expects no `sys/load/{self}/group-req/…` tombstone for a requirement never opaque | unreleased (engineering review ER9-F2) | write a tombstone to leave; ignore the extra tombstone | **No** — a behaviour change only ([§162](#162-a-groups-projection-keys-are-registrations-a-live-empty-grp-value-is-a-member-everywhere-unreleased-engineering-review-er9-f2)) |
 | 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
 | 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
+| TBD-ER39 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or (a whole-tree store, `subdir` empty) laying every one of its files over the remote's | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§TBD-ER39](#tbd-er39-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6927,3 +6928,28 @@ and below the next millisecond's.
   (`mycelium-core/src/sim_seam.rs`, `--features sim`).
 - **Code:** `mycelium-tuple-space/src/store.rs`, `mycelium-blackboard/src/store.rs` (`fresh_id_base`, `id_after`,
   `ID_LIMIT`), `mycelium-core/src/sim_seam.rs` (`kernel_epoch`).
+## TBD-ER39. A Git store's publish keeps its removals, and the other writer's edits (unreleased, engineering review ER39)
+
+`GitStore::publish` retries a non-fast-forward push by building a tree from the remote's head and laying this store's
+part over it. Laying files can only add or replace, so a page this store had removed (`remove_page`, the erasure verb,
+or a retirement) was still in the remote's copy, and the merged tip served it again whenever another group had
+published in between; `publish` returned `Ok`. Now a **scoped** store (`subdir` set, as `GitStoreConfig::for_group`
+makes) replaces its subtree: every path the remote holds under `subdir` is removed before this store's files are laid
+in, so the published subtree is exactly this store's. A **whole-tree** store (`subdir` empty) owns no part of the tree
+alone, so it carries only what it changed since the common ancestor with the remote — its additions, edits and
+removals — and every other path keeps the remote's version; before, it laid all its files over the remote's and so
+also reverted another writer's later edit of a page it had not touched. With no common ancestor (unrelated roots) a
+whole-tree store lays all its files, as before. Paths outside a scoped store's subtree are untouched, as before.
+
+A scoped store's subtree is its own (the topology rule): a second writer to the same subtree — a curator that has lost
+its appointment, say — now removes the other's pages from the tip where before it reverted their edits. The
+appointment fence on the push (`GitStoreConfig.mandate`, `authority`) is what keeps a second writer off the remote.
+
+- ***Check:*** two clones of one bare remote, `for_group(…, "north")` and `for_group(…, "south")`. North removes a
+  page; south publishes; north publishes. A fresh clone does not serve the page, and south's page is there.
+- **Code:** `mycelium-wiki/src/git_store.rs` (`publish`, `splice_changes`). Tests (`mycelium-wiki/tests/git_store.rs`):
+  `a_page_retired_by_one_group_stays_retired_after_a_concurrent_publish`,
+  `a_page_created_by_one_group_survives_a_concurrent_publish`, `a_page_revised_by_one_group_survives_a_concurrent_publish`,
+  `an_erasure_holds_at_the_tip_when_several_groups_publish_first`,
+  `a_whole_tree_store_carries_its_removals_through_a_concurrent_publish`,
+  `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`.

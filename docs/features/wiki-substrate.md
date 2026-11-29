@@ -64,6 +64,10 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   `write_pages`, but one section for a curator's `write_section` — a multi-section proposal round is one commit per
   section, plus `update_manifest`, so it too can be read half-applied. An identical rewrite publishes nothing on
   either store.
+- **A `GitStore` publish states only its own part of the tree** (engineering review ER39): when another writer pushed
+  first, a store scoped to a `subdir` replaces that subtree with its own, removals included, so a page it erased or
+  retired stays gone at the tip; a whole-tree store carries only what it changed since the common ancestor. A second
+  writer to the same subtree is kept off the remote by the appointment fence, not by the merge.
 - **Not built:** a revision-consistent read on `FsStore` (the manifest pinning section versions, an on-disk format
   change that would need its own plan); an object-store `WikiStore` — the trait admits one and none ships; a node-independent store of its own —
   provisioning one is yours; garbage collection of orphaned
