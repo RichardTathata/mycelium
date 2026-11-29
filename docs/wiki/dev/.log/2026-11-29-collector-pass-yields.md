@@ -22,3 +22,23 @@ pass begins must run with records still in the KV; unfixed it ran with 0 of 400 
 re-assertion's lagged path (`start_reassertion`: every held term re-signed with no yield, reached when more than
 `REASSERT_QUEUE` (4 096) writes under its own `call/…/checkpoint` keys queue between its wakes) and its drain of up to
 4 096 queued keys, each re-signing a held term; `ExecutionAuthority::sweep`'s reclaim (measured at 89 ms, lock-order row 43).
+
+**Beside #838 (open: the cancel-forward on the control lane).** On main the forward still rides the data path. The
+lane gives it its own connection, writer and reader, which removes waits on the connection (O13's queue order). It
+does not stop a long synchronous pass holding a runtime worker, which delays any task queued on that worker,
+whichever connection it writes to. The probe did not establish which task was held behind the pass, so whether the
+lane alone would have avoided these four failures is open. The yield removes the cause either way, and the two
+changes are independent. #838 does not touch `call_issuer::collect`.
+
+**The carrier flake (`lib_tests::a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_record`,
+CI 2026-11-29, ballot 2 `Timeout { ballots_tried: 1, votes_last_ballot: 0 }`): not this family.** Each test has its
+own runtime and no collector runs in it. It was reproduced twice locally, in about 250 runs of the six carrier
+tests, three processes at once beside other builds, and both times at a one-ballot step. One failure was ballot 1:
+no promise quorum, N1 holding nothing. The other was ballot 2, after 30.1 s: N2 **held the acceptance (2, v0)**, but
+its vote was not counted at N0, and the ballot key was 2 at both. Frames dropped and signals dropped were 0 on every
+node, and no slot was withheld. One candidate fits the second failure: the receiver's load-shed of Group-scope
+signals (`connection.rs`: admitted with probability 1 − max(handler fill, outbound shard fill), and not counted
+anywhere). A consensus vote and a prepare are Group-scope, they are sent once per ballot, and their relayed copy is
+then eaten by the seen-set. A probe on that shed saw 0 sheds in 168 later runs, none of which failed, so it is **not
+confirmed**. The helper's failure messages now print the elapsed time, both nodes' acceptor state, withheld slots,
+the ballot key and every node's drop counters, so the next CI failure can tell the candidates apart.
