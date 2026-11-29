@@ -1259,3 +1259,24 @@ fn a_git_store_keeps_pages_that_differ_only_in_case_apart() {
     assert_eq!(s.read("notes").unwrap().unwrap().sections[0].body, "lower");
     assert_eq!(s.list_pages().unwrap(), vec!["Notes", "notes"]);
 }
+
+/// ER41 review round 1: the reverse of the `.md` directory collision. A page `x.md/y` an older store wrote makes a
+/// directory where page `x`'s file would be; a write of `x` is refused by name, and `x.md/y` survives — through the
+/// single-page and the batch paths alike.
+#[test]
+fn a_page_whose_file_would_replace_a_directory_of_pages_is_refused() {
+    let (d, s) = store();
+    let a = sec("s-a", "H", "nested", &[]);
+    // The layout an older store accepted, committed by hand.
+    std::fs::create_dir_all(d.path().join("councils/testville/x.md")).unwrap();
+    s.write_page("staging", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    git(d.path(), &["reset", "-q"]); // the store commits through a private index; bring the user's index to HEAD
+    git(d.path(), &["mv", "councils/testville/staging.md", "councils/testville/x.md/y.md"]);
+    git(d.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "legacy x.md/y"]);
+    assert!(s.read("x.md/y").unwrap().is_some());
+    assert!(matches!(s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))));
+    let batch = [mycelium_wiki::PageWrite { path: "x".into(), attributes: BTreeMap::new(), sections: vec![a.clone()] }];
+    assert!(matches!(s.write_pages(&batch, "b"), Err(WikiError::BadPath(_))), "write_pages");
+    assert!(matches!(s.write_section("x", &a, None), Err(WikiError::BadPath(_))), "write_section");
+    assert_eq!(s.read("x.md/y").unwrap().expect("the nested page survives").sections[0].body, "nested");
+}

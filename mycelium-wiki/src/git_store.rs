@@ -498,6 +498,24 @@ impl GitStore {
         Ok(rel)
     }
 
+    /// The other half of `rel_path_for_write` (ER41 review round 1): a write whose file would land where `head` holds
+    /// a directory — page `x` beside a page `x.md/y` an older store wrote — is refused by name, before git can resolve
+    /// the file/directory conflict by dropping the directory's pages. One `ls-tree` per write.
+    fn refuse_files_over_trees(&self, head: &str, rels: &[&str]) -> Result<(), WikiError> {
+        let mut args = vec!["ls-tree", "-z", head, "--"];
+        args.extend_from_slice(rels);
+        let out = self.git_ok(&args, None)?;
+        for entry in out.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+            let entry = String::from_utf8_lossy(entry);
+            if let Some((meta, path)) = entry.split_once('\t')
+                && meta.split(' ').nth(1) == Some("tree")
+            {
+                return Err(WikiError::BadPath(format!("{path} (a directory of pages is there)")));
+            }
+        }
+        Ok(())
+    }
+
     /// Resolve + validate a page path to its repo-relative file path.
     fn rel_path(&self, page: &str) -> Result<String, WikiError> {
         for comp in page.split('/') {
@@ -819,6 +837,9 @@ impl GitStore {
         let rel = self.rel_path_for_write(page)?;
         self.with_ref_cas(|| {
             let head = self.head()?;
+            if let Some(h) = &head {
+                self.refuse_files_over_trees(h, std::slice::from_ref(&rel.as_str()))?;
+            }
             let current = match &head {
                 Some(h) => self.load_at_spawned(h, &rel)?, // flat: no cat_file under write_lock
                 None    => None,
@@ -1106,6 +1127,10 @@ impl WikiStore for GitStore {
         let refs: Vec<(&str, &str)> = files.iter().map(|(r, c)| (r.as_str(), c.as_str())).collect();
         self.with_ref_cas(|| {
             let head = self.head()?;
+            if let Some(h) = &head {
+                let rels: Vec<&str> = refs.iter().map(|(r, _)| *r).collect();
+                self.refuse_files_over_trees(h, &rels)?;
+            }
             if self.cfg.validate_cmd.is_some() {
                 self.gate_check_batch(&refs)?; // one gate run per batch; refusal refuses it all
             }

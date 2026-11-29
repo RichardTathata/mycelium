@@ -7034,7 +7034,9 @@ are not checked. Two such pages written before this release on a case-sensitive 
 `GitStore` has no `sec` directory (one file per page), but its page files and directories met the same way: page `x`
 is the file `x.md`, and writing page `x.md/y` committed a directory in place of that file — page `x` was gone from
 HEAD — and then answered `Err`. A `GitStore` write now refuses a directory component ending in `.md` (a final one
-may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_page` still take such a path.
+may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_page` still take such a path. The reverse —
+a write of page `x` where HEAD holds a directory `x.md/` of pages an older store wrote — is refused by name as well
+(one `ls-tree` per write), so git cannot resolve the conflict by dropping the directory's pages.
 
 - ***Check:*** `FsStore::write_page("regulators/sec/calendar", …)` is `Err(BadPath)`.
 - **Code:** `mycelium-wiki/src/fs.rs` (`page_dir_for_write`, `check_section_id`, `highest`, `section_ids`,
@@ -7047,7 +7049,8 @@ may: its file is `name.md.md`), with `WikiError::BadPath`; reads and `remove_pag
   (and the control `a_git_store_keeps_pages_that_differ_only_in_case_apart`); and
   `a_proposal_for_a_refused_page_path_is_dropped` (`agent.rs`);
   `a_page_whose_directory_would_replace_another_page_is_refused` (`mycelium-wiki/tests/git_store.rs`,
-  `GitStore::rel_path_for_write`); `a_section_id_that_is_not_one_path_component_is_refused`,
+  `GitStore::rel_path_for_write`), `a_page_whose_file_would_replace_a_directory_of_pages_is_refused`
+  (`GitStore::refuse_files_over_trees`); `a_section_id_that_is_not_one_path_component_is_refused`,
   `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there` (`fs/tests.rs`).
 
 ## TBD-ER42. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
