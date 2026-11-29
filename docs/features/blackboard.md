@@ -64,7 +64,7 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
   no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
-  post (`BlackboardError::IdSpaceExhausted`) rather than post an id a mirror would refuse (ER3-F1).
+  post (`BlackboardError::IdSpaceExhausted`) rather than post an id a mirror would refuse (ER3-F1). **Limits (ER3-F1, stated):** only the primary names the refusal — over RPC it is the generic error status, so a remote client sees `BlackboardError::Rpc("board primary returned error")` (an HTTP 502 at the gateway), not the exhaustion; a named status is a follow-up (a wire change, for a decision). And the edge is reachable by any member that can send a replicate: one forged record at `ID_LIMIT - 2` (2^53 − 2) moves a mirror's counter there, and once that mirror is promoted the namespace issues nothing new for good — availability, not integrity (no id is reissued); recovery (a new namespace, or a WAL rewritten below the edge) is not documented.
 - **A failover does not bring back, or reuse, what was completed** (ER6). The primary remembers the ids it acked (up
   to 100 000 in memory, the newest 16 384 through a compaction and a reopen) and sends them, with the id it issues
   next, on the snapshot a mirror syncs from. The mirror discards a fact the primary names acked — one completed while

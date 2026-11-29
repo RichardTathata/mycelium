@@ -65,7 +65,7 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming an id with no next id below 2^53 is refused and
   counted, and a store whose counter reaches that edge refuses to issue (`TupleError::IdSpaceExhausted`) rather than
   issue an id a mirror would refuse (ER3-F1)
-  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
+  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). **Limits (ER3-F1, stated):** only the primary names the refusal — over RPC it is the generic error status, so a remote client sees `TupleError::Rpc("primary returned error status")` (an HTTP 502 at the gateway), not the exhaustion; a named status is a follow-up (a wire change, for a decision). And the edge is reachable by any member that can send a replicate: one forged record at `ID_LIMIT - 2` (2^53 − 2) moves a mirror's counter there, and once that mirror is promoted the namespace issues nothing new for good — availability, not integrity (no id is reissued); recovery (a new namespace, or a WAL rewritten below the edge) is not documented.
 - **A promoted mirror does not reissue an id the primary acked** (ER6-T, the fence half). A mirror fences its ids past
   every id a replicated or replayed record names — an `Ack`, a `Take`, a `Complete`'s old id — not only a `Put`'s, and
   a transient primary's last state chunk ends with a lone `Take` naming the last id it issued — a record that changes
