@@ -2,6 +2,7 @@
   "correlation": "run-1",
   "counts": {
     "captured": 4,
+    "other_attempt": 0,
     "other_correlation": 0,
     "reconstructed": 1,
     "records": 5,
