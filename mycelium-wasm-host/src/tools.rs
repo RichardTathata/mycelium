@@ -492,6 +492,25 @@ mem_bytes = 67108864
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// REVIEW (ER21): a rollback — publish v1, v2, then v1 again — leaves v1's row in place (upsert keeps position),
+    /// so "the newest row" (the manifest's last) is v2 and verify reports v1's description as changed.
+    #[test]
+    fn review_verify_after_a_rollback_republish() {
+        let dir = scratch("rollback");
+        let descriptions = dir.join("artifacts");
+        std::fs::create_dir_all(&descriptions).unwrap();
+        std::fs::write(descriptions.join("optimizer.toml"), DESCRIPTION).unwrap();
+        let lib = dir.join("library");
+        let key = signing_key_from_hex(&"cd".repeat(32)).unwrap();
+        for bytes in [b"v1 bytes".as_slice(), b"v2 bytes", b"v1 bytes"] {
+            std::fs::write(descriptions.join("optimizer.wasm"), bytes).unwrap();
+            publish(&descriptions.join("optimizer.toml"), &lib, &key).unwrap();
+        }
+        let r = verify(&lib, &[key.verifying_key().to_bytes()], &[], Some(&descriptions)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(r.problems.is_empty(), "REVIEW rollback: {:?}", r.problems);
+    }
+
     /// ER21 (R20 damaged blob): **a republish repairs a damaged blob** rather than answer success over it. Seen
     /// failing first: the truncated file stayed, because `path.exists()` was the whole check.
     #[test]

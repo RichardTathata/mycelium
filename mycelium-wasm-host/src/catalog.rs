@@ -519,7 +519,10 @@ impl Manifest {
             _ => None,
         };
         let kept = carried.as_ref().and_then(|c| c.acceptance.as_ref().map(|a| a.reviewer));
-        self.upsert(carried.unwrap_or(entry));
+        // A republished row moves to the end, so the manifest's last row of a capability is the one published last —
+        // what `verify --descriptions` reads as the newest, a rollback (v1, v2, v1 again) included (ER21, review round 1).
+        self.entries.retain(|e| e.kv_key() != key);
+        self.entries.push(carried.unwrap_or(entry));
         kept
     }
 

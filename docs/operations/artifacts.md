@@ -227,7 +227,8 @@ canonical encoding, signature included. A malformed line is an error, not a skip
 description shape with the content address and the signer shown, as TOML a description reader parses back (keys
 quoted where TOML needs it, strings escaped as TOML spells them). `verify` exits 1 naming each
 problem: a signer outside the trusted keys, bytes missing from the library or not hashing to their
-address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability,
+address, and — with `--descriptions` — a description whose bytes differ from the **newest** row of its capability (the one published last: a
+republished row moves to the end of the manifest, so a rollback to an earlier version reads as the newest),
 which is the check a CI job runs so the reviewable file and the signed truth cannot drift. The tool is
 the `mycelium-artifact` binary of `mycelium-wasm-host` (feature `stem`). The same in code, for a
 pipeline that already has the types: store the bytes in the library, describe them, sign, append:
