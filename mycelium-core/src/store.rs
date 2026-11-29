@@ -245,6 +245,16 @@ fn prefix_seg(key: &str) -> Option<&str> {
     key.find('/').map(|i| &key[..i])
 }
 
+/// The prefix-index bucket that holds **every** key starting with `prefix`: its first path segment, when `prefix`
+/// contains a `/` — every such key then has that same first segment. `None` for a prefix with no `/`: the keys under
+/// `"grp"` are in the `grp`, `grpx`, … buckets and, with no `/` at all, in none, so only a full scan sees them all
+/// (ER16, R8-02: the slash-less prefix used to read the one bucket named like it). Every scan that reads the index
+/// for a caller's prefix asks here.
+#[inline]
+pub fn indexed_segment(prefix: &str) -> Option<&str> {
+    prefix.find('/').map(|i| &prefix[..i])
+}
+
 /// Inserts `key` into the `seg` bucket, creating the bucket if absent.
 pub fn prefix_index_insert(index: &PrefixIndex, key: Arc<str>) {
     let Some(seg) = prefix_seg(&key) else { return };
@@ -576,8 +586,11 @@ pub fn bucket_for_key(key: &str) -> usize {
 /// LWW comparison: does the incoming write replace the current entry?
 ///
 /// - Different timestamps: strictly newer wins (unchanged).
-/// - Equal timestamps, incoming tombstone: tombstone wins (unchanged — deletes
+/// - Equal timestamps, incoming tombstone over **live data**: tombstone wins (unchanged — deletes
 ///   are never resurrected by a concurrent same-timestamp data write).
+/// - Equal timestamps, incoming tombstone over **the same tombstone**: nothing to replace — it is
+///   the same record (ER17, R8-06). Before, it "won", so anti-entropy's re-send of a divergent
+///   bucket's tombstones reported `Applied` and woke every watcher over those keys each round.
 /// - Equal timestamps, current entry is a tombstone: data loses (unchanged).
 /// - Equal timestamps, **data vs data: lexicographically greater value wins.**
 ///   This tiebreak is deterministic and order-independent, so two nodes that
@@ -592,7 +605,7 @@ pub(crate) fn lww_wins(incoming_ts: u64, incoming_tombstone: bool, incoming_val:
     if incoming_ts != curr.timestamp {
         return incoming_ts > curr.timestamp;
     }
-    if incoming_tombstone { return true; }
+    if incoming_tombstone { return curr.data.is_some(); }
     match (&curr.data, incoming_val) {
         (None, _)          => false,    // tie against a tombstone: data never resurrects
         (Some(c), Some(v)) => v > c,    // deterministic concurrent-data tiebreak
@@ -959,8 +972,9 @@ fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate) -> crate::receipt
 
 /// Returns all live (non-tombstone) key-value pairs whose key starts with `prefix`.
 ///
-/// Uses the prefix index for O(|bucket|) access when the first path segment is
-/// known; falls back to a full O(|store|) scan for unknown prefixes.
+/// Uses the prefix index for O(|bucket|) access when `prefix` names a whole first path segment — it contains a
+/// `/` ([`indexed_segment`]); a prefix with no `/` (`"grp"`, `""`) is a full O(|store|) scan, since the keys it
+/// covers span many buckets (`grp/…`, `grpx/…`) and include keys with no `/`, which no bucket holds (ER16).
 ///
 /// Exposed as a free function so modules that hold only `Arc<KvState>` (e.g. HTTP
 /// handlers) can perform prefix scans without going through `GossipAgent`.
@@ -977,10 +991,9 @@ pub fn scan_kv_prefix(kv: &KvState, prefix: &str) -> Vec<(Arc<str>, Bytes)> {
 
 /// [`scan_kv_prefix`] in the store's iteration order, which follows its per-process hasher.
 fn scan_kv_prefix_unordered(kv: &KvState, prefix: &str) -> Vec<(Arc<str>, Bytes)> {
-    let seg         = prefix.find('/').map_or(prefix, |i| &prefix[..i]);
     let store_guard = kv.store.pin();
     let idx_guard   = kv.prefix_index.pin();
-    if let Some(bucket) = idx_guard.get(seg) {
+    if let Some(bucket) = indexed_segment(prefix).and_then(|seg| idx_guard.get(seg)) {
         bucket.pin().iter()
             .filter_map(|(key, _)| {
                 if !key.starts_with(prefix) { return None; }
@@ -1066,6 +1079,59 @@ mod tests {
         assert!(rx.has_changed().unwrap_or(false), "a write under the prefix after the subscribe must notify it");
         let registered = kv.prefix_watchers.pin().get("log/s/").map(|tx| tx.receiver_count());
         assert_eq!(registered, Some(1), "the subscriber's receiver is on the registered sender");
+    }
+
+    /// ER16 (R8-02): a prefix with no `/` is not a first segment. `"grp"` must see `grp/a`, `grpx/b` (another
+    /// bucket of the index) and the slash-less keys `grp` and `grpz` (in no bucket) — before the fix it read the
+    /// `grp` bucket alone. A `/`-bearing prefix still reads its one bucket, and the empty prefix reads everything.
+    #[test]
+    fn a_slashless_prefix_scan_sees_every_key_under_it() {
+        let kv = KvState::new(0);
+        let hlc = crate::hlc::Hlc::new();
+        let id = crate::node_id::NodeId::new("127.0.0.1", 1).unwrap();
+        let keys = ["grp/a", "grpx/b", "grp", "grpz", "/lead", "other/c"];
+        for key in keys {
+            apply_and_notify(&kv, &crate::framing::make_gossip_update(&id, 60, Arc::from(key), Bytes::from_static(b"v"), false, &hlc));
+        }
+        let scan = |prefix: &str| scan_kv_prefix(&kv, prefix).into_iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>();
+        assert_eq!(scan("grp"), ["grp", "grp/a", "grpx/b", "grpz"], "a slash-less prefix spans buckets and unindexed keys");
+        assert_eq!(scan("grp/"), ["grp/a"]);
+        assert_eq!(scan("gr"), ["grp", "grp/a", "grpx/b", "grpz"]);
+        assert_eq!(scan("").len(), keys.len(), "the empty prefix is every live key, the one under `/` included");
+        assert_eq!(scan("/"), ["/lead"]);
+    }
+
+    /// ER17 (R8-06): re-applying the identical tombstone — the anti-entropy re-send of a divergent bucket's
+    /// tombstones, every round — is `AlreadyCurrent` and wakes no watcher. Before the fix an equal-stamp
+    /// tombstone always won, so it reported `Applied` and bumped every prefix watcher over the key each round.
+    /// **The pin this moves** (`docs/design/contracts-receipts.md` §8): an identical tombstone's local-application
+    /// receipt was `Applied`; it is `AlreadyCurrent`, as an identical data write's has been since 2026-09-15.
+    /// Controls: an equal-stamp tombstone over live data still wins (deletes are never resurrected), and an
+    /// equal-stamp data write still loses to the tombstone.
+    #[test]
+    fn an_identical_tombstone_is_already_current_and_wakes_no_watcher() {
+        use crate::receipt::LocalApplication;
+        let kv = KvState::new(0);
+        let id = crate::node_id::NodeId::new("127.0.0.1", 1).unwrap();
+        let at = |key: &str, tomb: bool, ts: u64| crate::framing::make_gossip_update_stamped(
+            &id, 60, Arc::from(key), if tomb { Bytes::new() } else { Bytes::from_static(b"v") }, tomb, ts);
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", false, 10)), LocalApplication::Applied);
+        let mut rx = subscribe_prefix_watch(&kv, Arc::from("app/"));
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 10)), LocalApplication::Applied,
+            "control: an equal-stamp tombstone over live data wins");
+        assert!(rx.has_changed().unwrap());
+        rx.mark_unchanged();
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 10)), LocalApplication::AlreadyCurrent,
+            "the identical tombstone again: nothing changed");
+        assert!(!rx.has_changed().unwrap(), "an identical tombstone must not wake a prefix watcher");
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", false, 10)), LocalApplication::Superseded,
+            "control: an equal-stamp data write never resurrects the delete");
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 9)), LocalApplication::Superseded);
+        assert_eq!(apply_and_notify_reporting(&kv, &at("app/k", true, 11)), LocalApplication::Applied,
+            "a newer tombstone is a new change");
+        // The store-level rule the WAL merge and replay share (`persistence::sync_entry_wins`).
+        let held = StoreEntry { data: None, timestamp: 11 };
+        assert!(!lww_wins(11, true, &None, &held), "an identical tombstone does not replace the held one");
     }
 
     #[test]

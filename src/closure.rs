@@ -15,8 +15,13 @@
 //! handed to the reader a third. The reader names the hole and never fills it.
 //!
 //! **Three words, the trace's own.** A line is *captured* when the record carries the field itself; *reconstructed*
-//! when the reader joined it by `operation_id` to a record of the same attempt that carries it (an execution record
-//! beside its decision); *unattributable* when the record carries no id the reader can use.
+//! when the reader joined it by `operation_id` **and `attempt_id`** to a record of the same attempt that carries it (an
+//! execution record beside its decision); *unattributable* when the record carries no id the reader can use. A record
+//! of the same operation and another attempt — a retry, or one naming no attempt beside one that names it — is not
+//! joined: it is counted beside the chain (ER32, R7-02; the join read `operation_id` alone before).
+//!
+//! **A record's index** is its position in its file, from 0 — a trace's line, a journal's frame — counting every line
+//! or frame, parsed or not (ER32, R7-08; it counted accepted records before, so one unparsed line shifted the rest).
 //!
 //! **Order.** By event time where a record has one (`at_ms`), by file order where it has none; the output says
 //! which. No clock is read here.
@@ -66,7 +71,8 @@ pub struct Record {
     pub source: SourceKind,
     /// The file it was read from, as given.
     pub file: String,
-    /// Its position in that file, from 0.
+    /// Its position in that file, from 0: a trace's line (blank lines included), a journal's frame — every one counted,
+    /// parsed or not, duplicate or not.
     pub index: usize,
     /// The content hash of its bytes as written.
     pub hash: String,
@@ -85,6 +91,16 @@ pub struct Record {
     pub enforcement_point: Option<String>,
     /// One line of what it says.
     pub summary: String,
+}
+
+/// One run's chain as [`Corpus::chain_rows`] finds it.
+struct ChainRows {
+    /// Each row's record index and mark.
+    rows: Vec<(usize, &'static str)>,
+    /// Records of the chain's operations carrying a different correlation.
+    other_correlation: usize,
+    /// Records of the chain's operations, carrying no correlation, of an attempt no captured record names (ER32).
+    other_attempt: usize,
 }
 
 /// A file the reader loaded.
@@ -136,14 +152,14 @@ impl Corpus {
     /// A trace from its text (one record per line); `dropped` is the sink's counters when known.
     pub fn add_trace(&mut self, file: &str, text: &str, dropped: Option<BTreeMap<String, u64>>) {
         let (mut n, mut unparsed, mut duplicates) = (0usize, 0usize, 0usize);
-        for line in text.lines() {
+        for (at, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
                 continue;
             }
             match serde_json::from_str::<Value>(line) {
                 Ok(v) if v.is_object() => {
                     let hash = content_hash(line.as_bytes());
-                    if self.push(record_of(SourceKind::Trace, file, n, hash, &v)) { n += 1 } else { duplicates += 1 }
+                    if self.push(record_of(SourceKind::Trace, file, at, hash, &v)) { n += 1 } else { duplicates += 1 }
                 }
                 _ => unparsed += 1,
             }
@@ -154,11 +170,11 @@ impl Corpus {
     /// A journal from its frames (each the exact bytes one append wrote).
     pub fn add_journal(&mut self, file: &str, frames: &[Vec<u8>]) {
         let (mut n, mut unparsed, mut duplicates) = (0usize, 0usize, 0usize);
-        for frame in frames {
+        for (at, frame) in frames.iter().enumerate() {
             match serde_json::from_slice::<Value>(frame) {
                 Ok(v) if v.is_object() => {
                     let hash = content_hash(frame);
-                    if self.push(record_of(SourceKind::Journal, file, n, hash, &v)) { n += 1 } else { duplicates += 1 }
+                    if self.push(record_of(SourceKind::Journal, file, at, hash, &v)) { n += 1 } else { duplicates += 1 }
                 }
                 _ => unparsed += 1,
             }
@@ -227,26 +243,31 @@ impl Corpus {
     }
 
     /// The rows of one run's chain, sorted: each record's index and its mark (`captured` when it carries the id,
-    /// `reconstructed` when it joins by operation id), and how many records of those operations carry another
-    /// correlation. [`chain`](Self::chain) and [`chain_json`](Self::chain_json) print this.
-    fn chain_rows(&self, correlation: &str) -> (Vec<(usize, &'static str)>, usize) {
-        // Captured: the record carries the id. Reconstructed: a record of the same operation that does not.
+    /// `reconstructed` when it joins by operation id **and attempt id**), how many records of those operations carry
+    /// another correlation, and how many are of another attempt (ER32). [`chain`](Self::chain) and
+    /// [`chain_json`](Self::chain_json) print this.
+    fn chain_rows(&self, correlation: &str) -> ChainRows {
+        // Captured: the record carries the id. Reconstructed: a record of the same attempt of the same operation that
+        // does not. An attempt is the pair; a record naming no attempt joins only a captured one naming none.
         let captured: Vec<usize> =
             (0..self.records.len()).filter(|&i| self.records[i].correlation.as_deref() == Some(correlation)).collect();
         let ops: HashSet<&str> = captured.iter().filter_map(|&i| self.records[i].operation_id.as_deref()).collect();
+        let attempts: HashSet<(&str, Option<&str>)> = captured.iter()
+            .filter_map(|&i| self.records[i].operation_id.as_deref().map(|o| (o, self.records[i].attempt_id.as_deref())))
+            .collect();
         let mut rows: Vec<(usize, &'static str)> = captured.iter().map(|&i| (i, "captured")).collect();
-        let mut other_correlation = 0usize;
+        let (mut other_correlation, mut other_attempt) = (0usize, 0usize);
         for (i, r) in self.records.iter().enumerate() {
-            if r.operation_id.as_deref().is_some_and(|o| ops.contains(o)) {
-                match &r.correlation {
-                    None => rows.push((i, "reconstructed")),
-                    Some(c) if c != correlation => other_correlation += 1,
-                    _ => {}
-                }
+            let Some(op) = r.operation_id.as_deref().filter(|o| ops.contains(o)) else { continue };
+            match &r.correlation {
+                None if attempts.contains(&(op, r.attempt_id.as_deref())) => rows.push((i, "reconstructed")),
+                None => other_attempt += 1,
+                Some(c) if c != correlation => other_correlation += 1,
+                _ => {}
             }
         }
         self.sort_rows(&mut rows);
-        (rows, other_correlation)
+        ChainRows { rows, other_correlation, other_attempt }
     }
 
     /// Records in the files that carry no id at all — no correlation, no operation id, no parent.
@@ -259,7 +280,7 @@ impl Corpus {
         let mut out = String::new();
         out.push_str(&format!("{SCHEMA} chain for correlation {correlation}\n"));
         self.head(&mut out);
-        let (rows, other_correlation) = self.chain_rows(correlation);
+        let ChainRows { rows, other_correlation, other_attempt } = self.chain_rows(correlation);
         if rows.is_empty() {
             out.push_str("  no record carries this correlation, and none joins to one by operation id\n");
             self.foot(&mut out);
@@ -279,6 +300,9 @@ impl Corpus {
         if other_correlation > 0 {
             out.push_str(&format!("{other_correlation} record(s) of these operations carry a different correlation and are not in this chain.\n"));
         }
+        if other_attempt > 0 {
+            out.push_str(&format!("{other_attempt} record(s) of these operations are of another attempt (or name none beside one that does) and are not in this chain.\n"));
+        }
         self.foot(&mut out);
         out
     }
@@ -287,7 +311,7 @@ impl Corpus {
     /// identity-and-lifecycle N3), schema [`SCHEMA`] with `"view": "chain"`: the files read, every row of the chain
     /// with its mark and the record's fields in full (hashes unshortened), and the same counts.
     pub fn chain_json(&self, correlation: &str) -> Value {
-        let (rows, other_correlation) = self.chain_rows(correlation);
+        let ChainRows { rows, other_correlation, other_attempt } = self.chain_rows(correlation);
         let records: Vec<Value> = rows.iter().map(|(i, mark)| self.record_json(&self.records[*i], mark, None)).collect();
         serde_json::json!({
             "schema": SCHEMA,
@@ -301,6 +325,8 @@ impl Corpus {
                 "reconstructed": rows.iter().filter(|(_, m)| *m == "reconstructed").count(),
                 "unattributable_in_files": self.unattributable_records(),
                 "other_correlation": other_correlation,
+                // ER32: additive — records of these operations of another attempt, not joined.
+                "other_attempt": other_attempt,
             },
             "order": ORDER_NOTE,
         })
@@ -840,6 +866,39 @@ mod tests {
         assert!(c.chain("run-8").contains("no record carries this correlation"));
     }
 
+    /// ER32 (R7-02): a record of the same operation but **another attempt** is not reconstructed into the chain —
+    /// the module's "same attempt" — and is counted beside it. Before the fix the join read `operation_id` alone, so
+    /// a retry's execution record joined the first attempt's correlation.
+    #[test]
+    fn a_record_of_another_attempt_of_the_operation_is_not_reconstructed() {
+        let mut c = Corpus::default();
+        let decided = evidence(10, "op-1", "decided", Some("run-7"), None, "gateway:mcp/tools/call");
+        let executed = evidence(11, "op-1", "execution", None, None, "gateway:mcp/tools/call");
+        let mut retry: Value = serde_json::from_str(&evidence(12, "op-1", "execution", None, None, "gateway:mcp/tools/call")).unwrap();
+        retry["attempt_id"] = json!("op-1/2");
+        c.add_journal("a.log", &[decided.into_bytes(), executed.into_bytes(), retry.to_string().into_bytes()]);
+        let out = c.chain("run-7");
+        assert!(out.contains("2 record(s) in the chain (1 captured, 1 reconstructed by operation id)"), "{out}");
+        assert!(out.contains("1 record(s) of these operations are of another attempt"), "{out}");
+        let j = c.chain_json("run-7");
+        assert_eq!(j["counts"]["records"], 2, "{j}");
+        assert_eq!(j["counts"]["other_attempt"], 1, "an additive count: {j}");
+    }
+
+    /// ER32 (R7-08): a record's `index` is its position in the file — a line of a trace, a frame of a journal —
+    /// whatever was skipped before it. Before the fix it counted accepted records, so one unparsed line (or a
+    /// duplicate) shifted every later index by one.
+    #[test]
+    fn a_records_index_is_its_position_in_the_file() {
+        let mut c = Corpus::default();
+        c.add_trace("d.jsonl", &format!("not json\n{}\n{}\n", decision(1, Some("r"), None), decision(2, Some("r"), None)), None);
+        let idx: Vec<usize> = c.records.iter().map(|r| r.index).collect();
+        assert_eq!(idx, [1, 2], "the line each record is on, from 0");
+        let ok = evidence(10, "op-1", "decided", Some("r"), None, "p");
+        c.add_journal("a.log", &[b"garbage".to_vec(), ok.into_bytes()]);
+        assert_eq!(c.records.last().map(|r| r.index), Some(1), "the frame it is, from 0");
+    }
+
     /// A closure names every dependent record and no independent one; a hole is named with the sink's counters;
     /// a federation edge is a boundary; a cycle terminates.
     #[test]
@@ -899,7 +958,7 @@ mod tests {
         let marks: Vec<&str> = chain["records"].as_array().unwrap().iter().map(|r| r["mark"].as_str().unwrap()).collect();
         assert_eq!(marks, ["captured", "reconstructed", "captured", "captured"], "{chain:#}");
         assert_eq!(chain["records"][0]["hash"], rh, "the full hash, not the text's prefix");
-        assert_eq!(chain["counts"], json!({ "records": 4, "captured": 3, "reconstructed": 1, "unattributable_in_files": 1, "other_correlation": 0 }));
+        assert_eq!(chain["counts"], json!({ "records": 4, "captured": 3, "reconstructed": 1, "unattributable_in_files": 1, "other_correlation": 0, "other_attempt": 0 }));
         assert_eq!(chain["files"][1], json!({ "path": "d.jsonl", "kind": "trace", "records": 1, "unparsed": 0, "duplicates": 0, "dropped": null }));
         assert!(c.chain_json("run-9")["records"].as_array().unwrap().is_empty());
 

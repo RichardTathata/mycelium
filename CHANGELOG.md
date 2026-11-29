@@ -197,6 +197,73 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   activation that finishes after the deadline has its result refused (its health flag cleared).
   `HttpLibrarySource` connects within 10 s and waits at most 30 s per read (`with_read_timeout`). See
   `docs/guide/deprecations.md` §156.
+- **A restarted node does not inherit its own opacity marks** (F1 of the ER11 enumeration, the maintainer's decision of
+  2026-11-28). A requirement's or the governor's `sys/load/{self}/…` mark caught raised by a snapshot was replayed
+  after an abrupt exit and read unaged by `is_self_opaque` (`is_overloaded`, `SelfDegraded`, consensus abstention),
+  though the new process had raised nothing. At start, after replay, the node clears every `sys/load/{self}/…` it holds;
+  the owners derive them again. Another node's marks are untouched. The requirement watcher **reconciles** its marks on
+  every pass (and on any change to `sys/load/{self}/req/…`): one it wants and does not find live is written, one it does
+  not want and finds live is cleared — so a requirement declared before `start()` keeps its mark through the clear, and
+  a peer's stale copy of a requirement mark the node no longer wants is cleared. *Not covered:* a mark no watcher on this
+  node holds (a peer repairing back a mark for a requirement this process never declared) is still inherited.
+- **A snapshot does not carry its own opacity mark** (F3 of the ER11 enumeration). The snapshot raises
+  `sys/load/{self}/persistence` before it scans the store and lowers it in memory after, so it persisted the mark
+  raised, and a node restarted from that snapshot read itself opaque (`is_self_opaque` does not age it) until its next
+  snapshot. The mark is now left out of the snapshot.
+- **The simulator's bundle writer** (engineering review ER33; R10-08, R10-09; `mycelium-sim`, test builds only). A bundle written into a directory a bundle already used **replaces** what the format owns
+  there (`witness.json`, the known attachments, `initial/`, `inputs/`) rather than leaving the old witness under the new
+  trace. A trace whose fields hold a line break, a carriage return or a tab is refused at write
+  (`TraceError::Unwritable`, `Trace::try_to_text`) instead of being written raw.
+- **The evidence readers keep the attempt, the position and the field** (engineering review ER32; R7-02, R7-08, the two
+  R22 replay items). `mycelium explain --correlation` reconstructed a record into a run's chain by `operation_id`
+  alone, so a retry's execution record joined the first attempt; it now joins on the operation **and** the attempt,
+  and counts the others (`other_attempt` in the JSON counts, additive). A record's `index` counted accepted records,
+  so one unparsed line shifted every later one; it is the record's line or frame in its file. `decision::compare`
+  compared a joined display string, so `("x | y", "z")` equalled `("x", "y | z")`; it compares the fields. And a
+  record whose decision point dropped inputs was called attributable on the inputs left; such a divergence is now
+  **indeterminate** — `Divergence::indeterminate`, `Comparison::indeterminate`, and `indeterminate` per step and in the
+  counts of `explain --format json`, all additive — and `reproduces()` fails closed on it. Nothing sets
+  `inputs_dropped` today, so no recorded trace changes.
+- **An identical consensus re-proposal is `AlreadyDecided`, not `Superseded`** (engineering review ER29, R11-06).
+  Re-proposing the value a live, unleased decision already holds returned `Superseded`, whose doc says another value
+  won. It now returns the new `ConsensusResult::AlreadyDecided { slot, ballot }` — nothing was proposed, so it is not
+  a fresh `Committed` either. The verbs on top read it as they read `Superseded`, unchanged: `consistent_set`,
+  `try_lock` and `distributed_lock` answer `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`,
+  the gateway `409 superseded`. A leased slot's same-value re-proposal is still a renewal. **A pin moves in the open:**
+  `consensus_handle::tests` asserted "even the same value is Superseded" for a permanent slot; it now asserts
+  `AlreadyDecided`.
+- **A blackboard predicate's constraints on one key all hold** (engineering review ER29, R11-02). `eq(k, v)` and
+  `present(k)` inserted into a one-constraint-per-key map, so the later replaced the earlier:
+  `eq("feeder", "9").present("feeder")` matched any fact with a feeder, and two different equalities on one key matched
+  the second. Now `eq` and `present` on one key keep the equality, in either order, and two different equalities match
+  nothing; the HTTP routes' `eq` map plus `present` list build the same predicate. *Check:* `POST /gateway/bb/read` with
+  `{"eq": {"feeder": "9"}, "present": ["feeder"]}` returns no fact whose feeder is 4.
+- **The agent's own records reach the WAL** (engineering review ER11; R7-03's siblings, R12-03, R8-04, ER10-F1). The
+  agent state machine's state, task counters and policy, the gateway's `overlay/log/append`, `overlay/log/compact` and
+  `overlay/consistent/set` writes, and what a registration's withdrawal leaves at its key (a successor's value or the
+  tombstone — an MCP tool's `tools/{name}/{node}` among them) were applied and gossiped but never handed to the WAL. A
+  node that exited without `shutdown()` restarted with whatever a snapshot had last caught: a completed task back at an
+  earlier state, an entry appended through the gateway gone, a compacted one back, a dropped tool live again. Each is
+  now appended after it is applied (the buffered rung, `append_try`, as the other ordinary writes). **A policy with a
+  timeout on a state that carries data** (`Invoking { tool }`, `Custom(..)`) was silently not published at all — JSON
+  object keys must be strings; the timeouts' keys are now written in the state's KV form (`"Invoking:search"`; a unit
+  state's key is spelt as before), and a policy that still fails to encode is logged by key. The enumeration of every
+  apply-and-gossip site, and which are soft state by design, is in the wiki (`dev/.log/2026-11-28-er11-own-records-wal.md`).
+  *Check:* with `[persistence]` on, `kill -9` a node mid-task and restart it: `agent/{node}/state` reads the last state.
+- **An identical tombstone is not a new change** (engineering review ER17, R8-06). Under last-writer-wins an
+  equal-stamp tombstone always won, the identical one included, and anti-entropy re-sends a divergent bucket's
+  tombstones every round, so held tombstones woke every key subscriber and prefix watcher over them each round, and a
+  relayed copy of a self-owned `sys/` delete counted again on the tripwire. The identical tombstone is now
+  `AlreadyCurrent`, as an identical data write has been since 2026-09-15; a tombstone over equal-stamp live data still
+  wins. **A pin moves in the open:** the local-application receipt of an identical tombstone was `Applied`
+  (`store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`, `contracts-receipts.md` §8). The
+  golden on-disk fixtures do not move: replay ends in the same state. *Check:* a prefix watcher over a deleted key
+  stays quiet across anti-entropy rounds.
+- **A prefix scan sees every key under its prefix** (engineering review ER16, R8-02). A prefix with no `/` that equals
+  a key's first segment — `scan_prefix("grp")`, `GET /gateway/kv/keys?prefix=orders` — read only that segment's index
+  bucket, so `grpx/…` and a key with no `/` at all (`grp`, `grpz`) were left out though they start with the prefix. A
+  prefix without a `/` is now a scan of the store; one with a `/` reads its one bucket as before, and every internal
+  caller passes one. *Check:* `GET /gateway/kv/keys?prefix=orders` lists `orders`, `orders/42` and `ordersx/1`.
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

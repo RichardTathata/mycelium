@@ -212,10 +212,10 @@ pub(super) fn scan_prefix_kv_with_ts(kv_state: &crate::store::KvState, prefix: &
 }
 
 fn scan_prefix_kv_with_ts_unordered(kv_state: &crate::store::KvState, prefix: &str) -> Vec<(Arc<str>, Bytes, u64)> {
-    let seg = prefix.find('/').map_or(prefix, |i| &prefix[..i]);
     let store_guard = kv_state.store.pin();
     let idx_guard   = kv_state.prefix_index.pin();
-    if let Some(bucket) = idx_guard.get(seg) {
+    // The bucket only for a prefix that names a whole first segment; a slash-less one scans the store (ER16).
+    if let Some(bucket) = crate::store::indexed_segment(prefix).and_then(|seg| idx_guard.get(seg)) {
         bucket.pin().iter()
             .filter_map(|(key, _)| {
                 if !key.starts_with(prefix) { return None; }
@@ -483,6 +483,9 @@ pub(super) async fn run_consolidated_opacity_watcher(
 
     let mut local: Vec<LocalEntry> = Vec::new();
     let mut cap_rx = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from("cap/"));
+    // The watcher's own marks (F1's review): a change to one — the start-time clear of replayed marks, a peer's
+    // stale copy repaired back by anti-entropy — wakes the scan below, which reconciles it.
+    let mut own_rx = subscribe_prefix_on_kv(&ctx.kv_state, Arc::<str>::from(format!("{}{}/req/", crate::signal::kv_ns::LOAD, ctx.node_id).as_str()));
 
     // Track, for each opacity key, its **newest live registration** — the one whose filter the `req/` record
     // carries (ER10; review round 1: the merge used to skip a key already tracked, and the first pass did not
@@ -542,6 +545,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             _ = await_shutdown(&mut shutdown_rx)  => break,
             _ = registry.notify.notified()        => {},
             r = cap_rx.changed() => { if r.is_err() { break; } }
+            r = own_rx.changed() => { if r.is_err() { break; } }
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
@@ -573,12 +577,18 @@ pub(super) async fn run_consolidated_opacity_watcher(
                 local.swap_remove(i);
                 continue;
             }
-            let satisfied = !resolve_filter_against_kv(&ctx.kv_state, &local[i].filter).is_empty();
-            match (local[i].opaque_written, satisfied) {
-                (false, false) => { write_opacity_key(&ctx, &local[i].opacity_key); local[i].opaque_written = true; }
-                (true,  true)  => { clear_opacity_key(&ctx, &local[i].opacity_key); local[i].opaque_written = false; }
+            // Reconcile, not only transitions (F1's review): the mark states what this node observes now. A mark the
+            // requirement wants and the store does not hold live — the start-time clear removed it, or it was never
+            // written — is written; one it does not want and the store holds — a peer's stale copy repaired back — is
+            // cleared. Read fresh on every pass; a change after the read wakes the next pass (`own_rx`).
+            let want = resolve_filter_against_kv(&ctx.kv_state, &local[i].filter).is_empty();
+            let live = ctx.kv_state.store.pin().get(local[i].opacity_key.as_ref()).is_some_and(|e| e.data.is_some());
+            match (want, live) {
+                (true, false) => write_opacity_key(&ctx, &local[i].opacity_key),
+                (false, true) => clear_opacity_key(&ctx, &local[i].opacity_key),
                 _ => {}
             }
+            local[i].opaque_written = want;
             i += 1;
         }
         wake_at = next_change(&local);

@@ -1414,7 +1414,7 @@ async fn do_snapshot(
     // return past the lowering, and the node stayed marked self-opaque: the timer branch defers on
     // that mark, so one failed snapshot silently stopped every timer snapshot after it, and the
     // mark went on telling the fleet the node was shedding (2026-10-09).
-    let result = snapshot_body(dir, kv_state, hlc, wal_file, cipher).await;
+    let result = snapshot_body(dir, kv_state, hlc, wal_file, cipher, &opacity_key).await;
 
     // 5. Lower opacity — tombstone the persistence key, on success and on failure alike. On
     // success the tombstone is stamped by `tick()` as it always was (a wall-clock read the corpus's
@@ -1445,12 +1445,17 @@ async fn snapshot_body(
     hlc:         &Arc<crate::hlc::Hlc>,
     wal_file:    &mut tfs::File,
     cipher:      Cipher<'_>,
+    own_mark:    &str,
 ) -> io::Result<()> {
-    // 2. Scan store.
+    // 2. Scan store — all of it but this snapshot's own opacity mark (`own_mark`, raised by `do_snapshot` around this
+    //    call and lowered in memory after it). Scanned, it would be persisted **raised**, and a node restarted from
+    //    this snapshot would read itself opaque — `is_self_opaque` does not age it — until its next snapshot (F3 of the
+    //    ER11 enumeration). The mark is node-local and never handed to the WAL, so leaving it out is its lowered state.
     let snapshot_hlc = hlc.current(); // C11: an ordering stamp, not a decision
     let mut entries: Vec<SyncEntry> = {
         let guard = kv_state.store.pin();
         guard.iter()
+            .filter(|(k, _)| k.as_ref() != own_mark)
             // Include TOMBSTONES, not just live entries. The in-memory store retains a tombstone for
             // a propagation window (the GC sweeps only older ones, tasks.rs), so a delete is remembered
             // long enough to reach every peer. The old `filter_map` on `v.data` dropped every tombstone
@@ -2179,6 +2184,27 @@ mod durability_tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(create_dir_all_synced(&file.join("under")).is_err(), "a file in the path is refused");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// F3 of the ER11 enumeration: a snapshot does not carry its own opacity mark. `do_snapshot` raises
+    /// `sys/load/{self}/persistence` before it scans the store and lowers it after, in memory only, so the snapshot held
+    /// the mark **raised** and a node restarted from it read itself opaque (`is_self_opaque` does not age the mark)
+    /// until its next snapshot. Before the fix the replayed store held the raised mark; the rest of the store replays.
+    #[tokio::test]
+    async fn a_snapshot_does_not_carry_its_own_raised_mark() {
+        let dir = unique_dir("own-mark");
+        let node = NodeId::new("127.0.0.1", 1).unwrap();
+        let hlc  = Arc::new(crate::hlc::Hlc::new());
+        let state = KvState::new(0);
+        apply_and_notify(&state, &make_gossip_update(&node, 1, Arc::from("k"), Bytes::from_static(b"v"), false, &hlc));
+        let mut wal = open_wal(&dir.join("wal.bin")).await.unwrap();
+        do_snapshot(&dir, &state, &node, &hlc, 1, &mut wal, None).await.unwrap();
+        let mark = format!("{}{}/persistence", crate::signal::kv_ns::LOAD, node);
+        assert_eq!(live_value(&state, &mark), None, "control: the running node lowered its mark");
+        let restored = replay_into_fresh_store(&dir).await;
+        assert_eq!(live_value(&restored, "k").as_deref(), Some(&b"v"[..]), "the store replays");
+        assert_eq!(live_value(&restored, &mark), None, "a restart from the snapshot must not find the snapshot's own mark raised");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

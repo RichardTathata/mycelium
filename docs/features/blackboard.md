@@ -50,6 +50,9 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
 
 ## What it guarantees, and what it does not
 
+- **A predicate is conjunctive, per key too**: `eq` and `present` on one key both hold (the equality implies the
+  presence), and two different equalities on one key match nothing (engineering review ER29).
+
 - No guarantee or rule id of its own; a claim door can hold work under the [exposure policy](exposure-policy.md).
 - **Not built:** exactly-once processing — one claimer wins, but a re-queued claim can be processed again, so the effect
   should be idempotent ([destination commit](destination-commit.md)); expiry or eviction of facts; durability of the

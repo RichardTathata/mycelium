@@ -63,12 +63,14 @@ The text form's explanation ([`explain_json`](../../mycelium-core/src/decision.r
 - `targets` — in first-seen order, each `{target, steps}`; a step is the record's `seq`, `node`, `rule`,
   `rule_revision`, `trigger`, `outcome`, `reason`, `effect` (`null` where the record has none — the text's `-`),
   `reads` (each input's `source`, `value`, `provenance`, `truncated`), `unattributable` (it read a gossiped or sampled
-  input), `inputs_truncated` and `inputs_dropped` (the inputs the sink dropped past its bound,
-  `completeness.inputs_dropped`; 0 where the record does not say — the text form does not print it). A step is the
-  record's fields, not the record: the record is in the trace.
+  input), `indeterminate` (every input it shows is seam-covered and it dropped some, so a replay cannot say whose a
+  difference is — neither attributable nor `unattributable`; engineering review ER32, added within `/1`),
+  `inputs_truncated` and `inputs_dropped` (the inputs the sink dropped past its bound, `completeness.inputs_dropped`;
+  0 where the record does not say — the text form does not print it). A step is the record's fields, not the record:
+  the record is in the trace.
 - `rules` — every rule used, `{id, summary}`; `summary` is the catalogue's, or `null` without one (`--catalogue`).
-- `counts` — `records`, `targets`, `unattributable`, `inputs_truncated`, `inputs_dropped` (summed), `unparsed` (lines
-  that did not parse).
+- `counts` — `records`, `targets`, `unattributable`, `indeterminate` (steps marked so), `inputs_truncated`,
+  `inputs_dropped` (summed), `unparsed` (lines that did not parse).
 - `dropped` — a sentence: what the sink dropped is in its counters, not in this document.
 
 ## `mycelium explain --correlation | --closure … --format json` — `mycelium.closure/1`
@@ -85,7 +87,9 @@ The schema id the text form already prints at its head is kept; `view` is `"chai
   `null` without a parent), `summary`; in a closure also `depth` and `boundary` (a federation edge: the leaf, not the
   end of the chain).
 - A chain's `correlation` and `counts`: `records`, `captured`, `reconstructed`, `unattributable_in_files` (records
-  with no id at all), `other_correlation`.
+  with no id at all), `other_correlation`, `other_attempt` (records of the chain's operations, with no correlation,
+  of an attempt no captured record names — not joined; ER32, added within `/1`). A record is *reconstructed* only
+  when its `operation_id` **and** `attempt_id` are a captured record's; its `index` is its line or frame in its file.
 - A closure's `root`, `root_found` (`false`: the root is in none of the files, and `records` is empty), `root_cited_by`
   (when not found), `root_parent_missing` (the root's own parent when no file holds it), `fleet` — `journals` (journal
   files with records of their own), `fleet` (`--fleet`, or `null`), `nodes_named` (every node a record names),

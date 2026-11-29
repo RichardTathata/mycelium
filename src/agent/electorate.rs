@@ -935,7 +935,7 @@ pub(crate) async fn declare_outcome(
             None => Err(ElectorateError::NotDecided(
                 "committed, but its certificate did not reach the store — the record was not adopted yet".into())),
         },
-        ConsensusResult::Superseded { .. } if after.is_some() =>
+        ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } if after.is_some() =>
             Ok(((*after.unwrap_or_else(|| Arc::new(next.clone()))).clone(), Declared::Adopted)),
         ConsensusResult::NotAMember { .. } => Err(ElectorateError::NotAMember),
         // A door refusal is a precondition a retry does not change (round 5, Q3).

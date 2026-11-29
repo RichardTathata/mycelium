@@ -52,6 +52,10 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 
 ## What it guarantees, and what it does not
 
+- **A re-proposal of the decided value is `AlreadyDecided`**, not `Superseded` (which means another value won) and
+  not `Committed` (no ballot ran); the locks, `consistent_set` and the receipt path read it as they read
+  `Superseded` (engineering review ER29).
+
 - **Guarantee:** [`cons.safety_profile`](../reference/guarantee-catalogue.md#cons.safety_profile) — an exclusive
   outcome is decided only by an electorate group.
 - **Rule:** [`cons.acceptor_memory`](../reference/rule-catalogue.md#consacceptor_memory) — detection, not

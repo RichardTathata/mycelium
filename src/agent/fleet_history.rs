@@ -351,7 +351,7 @@ pub(crate) async fn claim_seat(ctx: &Arc<TaskCtx>, c: &FleetCounter, point: &str
                 let env = Box::new(top.env.clone());
                 return Claim::Seat(SeatClaim::new(c.key.clone(), slot, seat, top.env.token, expires), env);
             }
-            ConsensusResult::Superseded { .. } => {} // another attempt took it
+            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {} // another attempt took it
             ConsensusResult::Timeout { ballots_tried, .. } => {
                 return Claim::NotEstablished(format!(
                     "no quorum decided seat {seat} ({ballots_tried} ballots); without a quorum the fleet count \

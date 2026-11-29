@@ -287,9 +287,7 @@ impl HeldKey {
         let Some(update) = self.take_withdrawal() else { return };
         let ctx = Arc::clone(&self.ctx);
         let msg = crate::framing::local_kv_wire_msg(&ctx, update.clone());
-        if update.is_tombstone {
-            apply_and_notify(&ctx.kv_state, &update);
-        } else if !ctx.soft_state_gate.write(|| apply_and_notify(&ctx.kv_state, &update)) {
+        if !apply_withdrawal(&ctx, &update) {
             return;
         }
         dispatch_gossip_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All).await;
@@ -302,14 +300,28 @@ impl std::fmt::Debug for HeldKey {
     }
 }
 
+/// Apply what a withdrawal leaves — a tombstone, or a successor's value through the soft-state gate — and hand it to
+/// the WAL, as [`HeldKey::register_written`] hands the first write (ER11 with ER10-F1: before, only that first write
+/// was appended, so a node that exited without `shutdown()` replayed a withdrawn registration's value, and a name
+/// dropped altogether came back live). `false` when the gate was closed and nothing was written.
+fn apply_withdrawal(ctx: &CoreCtx, update: &crate::framing::GossipUpdate) -> bool {
+    if update.is_tombstone {
+        apply_and_notify(&ctx.kv_state, update);
+    } else if !ctx.soft_state_gate.write(|| apply_and_notify(&ctx.kv_state, update)) {
+        return false;
+    }
+    if let Some(wal) = ctx.wal.get() {
+        wal.append_try(crate::framing::sync_entry_from(update));
+    }
+    true
+}
+
 impl Drop for HeldKey {
     fn drop(&mut self) {
         let Some(update) = self.take_withdrawal() else { return };
         let ctx = &self.ctx;
         let msg = crate::framing::local_kv_wire_msg(ctx, update.clone());
-        if update.is_tombstone {
-            apply_and_notify(&ctx.kv_state, &update);
-        } else if !ctx.soft_state_gate.write(|| apply_and_notify(&ctx.kv_state, &update)) {
+        if !apply_withdrawal(ctx, &update) {
             return;
         }
         dispatch_gossip_try_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames);

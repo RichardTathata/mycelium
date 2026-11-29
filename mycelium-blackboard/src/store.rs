@@ -608,6 +608,32 @@ mod tests {
         assert!(Predicate::new().matches(&f), "empty predicate matches all");
     }
 
+    /// ER29 (R11-02): constraints on one key are conjunctive, in either order. `eq(k, v)` then `present(k)` keeps
+    /// the equality (presence is implied by it); `present(k)` then `eq(k, v)` is the equality; two different
+    /// equalities on one key match nothing. Before the fix the later call replaced the earlier, so `eq("feeder",
+    /// "9").present("feeder")` matched feeder 4, and `eq("feeder","9").eq("feeder","4")` matched it too. The wire form
+    /// carries the same predicate (`rpc`'s encoder and decoder round-trip it).
+    #[test]
+    fn constraints_on_one_key_must_all_hold() {
+        let f = surplus("4", "3.2");
+        assert!(!Predicate::new().eq("feeder", "9").present("feeder").matches(&f), "a later presence must not drop the equality");
+        assert!(!Predicate::new().present("feeder").eq("feeder", "9").matches(&f));
+        assert!(Predicate::new().eq("feeder", "4").present("feeder").matches(&f));
+        assert!(Predicate::new().present("feeder").eq("feeder", "4").matches(&f));
+        assert!(!Predicate::new().eq("feeder", "9").eq("feeder", "4").matches(&f), "two equalities on one key: nothing matches");
+        assert!(!Predicate::new().eq("feeder", "4").eq("feeder", "9").matches(&f));
+        assert!(Predicate::new().eq("feeder", "4").eq("feeder", "4").matches(&f), "the same equality twice is one");
+        assert_eq!(Predicate::new().eq("feeder", "9").eq("feeder", "4"), Predicate::new().eq("feeder", "4").eq("feeder", "9"),
+            "two predicates that say the same thing compare equal, whatever the order of the calls");
+        for p in [
+            Predicate::new().eq("feeder", "9").present("feeder"),
+            Predicate::new().eq("feeder", "9").eq("feeder", "4"),
+            Predicate::new().eq("feeder", "4").present("kwh"),
+        ] {
+            assert_eq!(crate::rpc::predicate_round_trip(&p), Some(p.clone()), "the wire carries {p:?} whole");
+        }
+    }
+
     /// Item 4 PR 5: a bounded board refuses a `post` at the watermark, counts it beside the other
     /// counters, and admits again once a claim makes room; replication (`post_with_id`) is not
     /// admission and never refuses; an unbounded board (the default) never refuses.

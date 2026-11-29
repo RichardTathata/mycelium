@@ -9465,6 +9465,33 @@ async fn floor_committed_persisted_is_true_when_persistence_unconfigured() {
     a.shutdown().await;
 }
 
+/// ER29 (R11-06): re-proposing the value a slot is already decided for, with no lease, is a distinct outcome —
+/// `AlreadyDecided`, not `Superseded` (whose doc says *another* value won) and not a fresh `Committed` (nothing was
+/// proposed, so no commit receipt is owed). Before the fix it was `Superseded`. Controls: a different value is still
+/// `Superseded`; the wrappers keep reading it as they did, so `consistent_set` of the same value is still the
+/// `Superseded` error `try_lock` on a held lock relies on.
+#[cfg(feature = "consensus")]
+#[tokio::test]
+async fn an_identical_reproposal_is_already_decided_not_superseded() {
+    use crate::{ConsensusConfig, ConsensusResult};
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    a.start().await.unwrap();
+    let _listener = a.consensus().start_consensus_listener(ConsensusConfig::default());
+    let solo = || ConsensusConfig { quorum_size: 1, ..ConsensusConfig::default() };
+    let first = a.consensus().cluster_propose("er29/slot", Bytes::from_static(b"v"), solo()).await;
+    assert!(matches!(first, ConsensusResult::Committed { .. }), "{first:?}");
+    let again = a.consensus().cluster_propose("er29/slot", Bytes::from_static(b"v"), solo()).await;
+    assert!(!matches!(again, ConsensusResult::Superseded { .. }), "an identical re-proposal reported another value won: {again:?}");
+    assert!(!matches!(again, ConsensusResult::Committed { .. }), "an identical re-proposal must not read as a fresh commit: {again:?}");
+    assert!(format!("{again:?}").starts_with("AlreadyDecided"), "{again:?}");
+    let other = a.consensus().cluster_propose("er29/slot", Bytes::from_static(b"w"), solo()).await;
+    assert!(matches!(other, ConsensusResult::Superseded { .. }), "control: another value is superseded: {other:?}");
+    a.shutdown().await;
+}
+
 /// Review 2026-09-05 finding 3: consensus discarded the committed-slot WAL result and reported
 /// `Committed` regardless. With persistence on, the commit must report `persisted: true`, the
 /// forced-fsync append must actually land (`append_sync` in *Async* mode — the mode that used to

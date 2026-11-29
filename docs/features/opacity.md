@@ -45,6 +45,15 @@ dispatcher reads the trail and routes around the busy one, and the depot rejoins
   ([adaptive stability](adaptive-stability.md)). Resolution does not skip an opaque provider —
   [`cap.match`](../reference/rule-catalogue.md#capmatch) does not consult opacity — so routing around one is the
   reader's own choice, made with `is_node_opaque` or `peer_load`.
+- **A restarted node does not replay its own marks from its own disk**: at start, once persistence has replayed, it
+  clears its own `sys/load/{self}/…` marks and its watchers and governor derive them again; another node's marks are
+  left alone (the ER11 enumeration's F1, the maintainer's decision of 2026-11-28). The requirement watcher reconciles
+  on every pass — writes a mark it wants that is absent, clears one it does not want that is present — so a
+  requirement declared before `start()` keeps its mark.
+- **Not built:** a mark no watcher on this node holds can still come back from a peer — anti-entropy repairing an old
+  `sys/load/{self}/…` onto a node that did not raise it in this process (with or without persistence) — and the node
+  then reads itself opaque until something lowers it. Closing it needs every own-mark writer registered with one
+  reconciler that clears unheld marks (F1's review, finding b).
 - **Not built:** the pheromone is self-reported, so a node can under- or over-report; the trail is as fresh as gossip;
   a reader's routing is a hint it may ignore. Opacity is not inhibition: forwarding never stops
   ([signal mesh](signal-mesh.md)).

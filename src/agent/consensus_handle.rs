@@ -83,7 +83,9 @@ pub(crate) fn receipt_from(
         ConsensusResult::ElectorateNotGoverned { slot, group } => Err(CommitError::ElectorateNotGoverned { slot, group }),
         ConsensusResult::ElectorateStale { slot, group, epoch, seen_epoch } => Err(CommitError::ElectorateStale { slot, group, epoch, seen_epoch }),
         ConsensusResult::ElectorateMismatch { slot, group, detail } => Err(CommitError::ElectorateMismatch { slot, group, detail }),
-        ConsensusResult::Superseded { slot, ballot } => Err(CommitError::Superseded { slot, ballot }),
+        // ER29: a slot already decided for this value is, to the receipt path, a slot this call did not win.
+        ConsensusResult::Superseded { slot, ballot } | ConsensusResult::AlreadyDecided { slot, ballot } =>
+            Err(CommitError::Superseded { slot, ballot }),
         ConsensusResult::TopologyUnsatisfied { slot, distinct_domains, domains_required, .. } => {
             Err(CommitError::TopologyUnsatisfied {
                 slot,
@@ -479,7 +481,8 @@ impl ConsensusHandle {
             }
             ConsensusResult::Timeout { ballots_tried, .. } =>
                 Err(ConsistencyError::Timeout { ballots_tried }),
-            ConsensusResult::Superseded { .. } =>
+            // ER29: the verbs read an already-decided slot as they read a superseded one (`try_lock` relies on it).
+            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
                 Err(ConsistencyError::Superseded),
             ConsensusResult::TopologyUnsatisfied { .. } =>
                 Err(ConsistencyError::TopologyUnsatisfied),
@@ -588,7 +591,8 @@ impl ConsensusHandle {
                 lock_guard_after_commit(&self.ctx, name, &slot, value, started, ttl).await,
             ConsensusResult::Timeout { ballots_tried, .. } =>
                 Err(ConsistencyError::Timeout { ballots_tried }),
-            ConsensusResult::Superseded { .. } =>
+            // ER29: the verbs read an already-decided slot as they read a superseded one (`try_lock` relies on it).
+            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
                 Err(ConsistencyError::Superseded),
             ConsensusResult::TopologyUnsatisfied { .. } =>
                 Err(ConsistencyError::TopologyUnsatisfied),
@@ -706,7 +710,7 @@ impl ConsensusHandle {
                     None => Err(ConsistencyError::Superseded),
                 }
             }
-            ConsensusResult::Superseded { .. } =>
+            ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } =>
                 read_slot(self)
                     .map(|(leader, epoch)| Leadership { leader, epoch, basis: LeadershipBasis::Observed })
                     .ok_or(ConsistencyError::Superseded),
@@ -984,13 +988,14 @@ mod tests {
         }
         assert_eq!(c.consensus_get("lease/renew").as_deref(), Some(b"leader-a".as_slice()));
 
-        // Without a lease there is no renewal: even the same value is Superseded.
+        // Without a lease there is no renewal. The same value is `AlreadyDecided` (ER29; this pin read `Superseded`
+        // until then) — not a fresh commit, and not another value's win.
         match c.cluster_propose("perm/slot", Bytes::from_static(b"x"), crate::consensus::ConsensusConfig::default()).await {
             ConsensusResult::Committed { .. } => {}
             other => panic!("expected Committed, got {other:?}"),
         }
         match c.cluster_propose("perm/slot", Bytes::from_static(b"x"), crate::consensus::ConsensusConfig::default()).await {
-            ConsensusResult::Superseded { .. } => {}
+            ConsensusResult::AlreadyDecided { .. } => {}
             other => panic!("permanent slots must stay commit-once, got {other:?}"),
         }
         a.shutdown().await;

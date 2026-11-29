@@ -175,7 +175,22 @@ impl Trace {
         self.entries.push(choice);
     }
 
-    /// The trace's text form — one line per decision, the order *is* the content.
+    /// The trace's text form, **refusing a trace it cannot write faithfully** (ER33, R10-09): a field holding a line
+    /// break, a carriage return or a tab would be written raw, and the one-line, tab-separated form would read back as a
+    /// different trace — or not at all. [`Bundle::write`](crate::Bundle::write) writes through this.
+    pub fn try_to_text(&self) -> Result<String, TraceError> {
+        for e in &self.entries {
+            let fields = [("node", e.node.as_deref().unwrap_or("-")), ("stream", e.stream.as_str()),
+                          ("request", e.request.as_str()), ("result", e.result.as_str())];
+            if let Some((field, _)) = fields.iter().find(|(_, v)| v.contains(['\n', '\r', '\t'])) {
+                return Err(TraceError::Unwritable { seq: e.seq, field });
+            }
+        }
+        Ok(self.to_text())
+    }
+
+    /// The trace's text form — one line per decision, the order *is* the content. Writes what it is given:
+    /// [`try_to_text`](Self::try_to_text) is the form that refuses a field the format cannot carry.
     pub fn to_text(&self) -> String {
         let mut out = String::new();
         for e in &self.entries {
@@ -229,12 +244,21 @@ pub enum TraceError {
         /// The offending line.
         line: usize,
     },
+    /// A choice whose field holds a line break, a carriage return or a tab: the trace's form cannot carry it, so it is
+    /// refused at write (ER33).
+    Unwritable {
+        /// The choice's position in the trace.
+        seq: u64,
+        /// Which field.
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for TraceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TraceError::Malformed { line } => write!(f, "malformed trace at line {line}"),
+            TraceError::Unwritable { seq, field } => write!(f, "choice {seq}'s {field} holds a line break or a tab, which a trace cannot carry"),
         }
     }
 }

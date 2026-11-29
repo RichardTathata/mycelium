@@ -1,5 +1,6 @@
 {
   "counts": {
+    "indeterminate": 1,
     "inputs_dropped": 2,
     "inputs_truncated": 1,
     "records": 3,
@@ -29,6 +30,7 @@
       "steps": [
         {
           "effect": null,
+          "indeterminate": false,
           "inputs_dropped": 0,
           "inputs_truncated": false,
           "node": "127.0.0.1:7002",
@@ -43,6 +45,7 @@
         },
         {
           "effect": "start_install",
+          "indeterminate": false,
           "inputs_dropped": 0,
           "inputs_truncated": false,
           "node": "127.0.0.1:7002",
@@ -69,6 +72,7 @@
       "steps": [
         {
           "effect": null,
+          "indeterminate": true,
           "inputs_dropped": 2,
           "inputs_truncated": true,
           "node": "127.0.0.1:7002",

@@ -337,6 +337,20 @@ pub enum ConsensusResult {
         detail: Arc<str>,
     },
 
+    /// **The slot is already decided for exactly this value, so nothing was proposed** (engineering review ER29,
+    /// R11-06). A re-proposal of the value a live decision holds, with no lease to renew, used to be
+    /// [`Superseded`](Self::Superseded), whose doc says *another* value won — which none did. It is not
+    /// [`Committed`](Self::Committed) either: no ballot ran, so this call has no commit, no `persisted` and no receipt to
+    /// claim, and a retried exclusive verb must not read it as having won now. The value is readable via
+    /// [`consensus_get`](crate::GossipAgent::consensus_get). The verbs built on this result read it as they read
+    /// `Superseded`, so they are unchanged: `consistent_set`, `try_lock` and `distributed_lock` answer
+    /// `ConsistencyError::Superseded`, the receipt path `CommitError::Superseded`, the gateway's routes `409 superseded`.
+    /// A leased slot's same-value re-proposal is still a renewal, and a carry ballot never stops here.
+    AlreadyDecided {
+        slot:   Arc<str>,
+        ballot: u64,
+    },
+
     /// Quorum size was met but the Hard topology gate was not satisfied — too
     /// few distinct domains at `spread_depth`. The proposal is **not** committed.
     /// The caller decides whether to retry, wait for more diverse voters to
@@ -1998,10 +2012,8 @@ impl ConsensusEngine {
             }
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
-                    return ConsensusResult::Superseded {
-                        slot,
-                        ballot: self.read_ballot(&ballot_key),
-                    };
+                    let ballot = self.read_ballot(&ballot_key);
+                    return live_decision_refusal(slot, &existing, &value, ballot);
                 }
 
             // Early exit when all members are opaque — waiting for votes is futile.
@@ -2095,7 +2107,8 @@ impl ConsensusEngine {
             // the value this node actually owes its vote to.
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
-                    return ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) };
+                    let ballot = self.read_ballot(&ballot_key);
+                    return live_decision_refusal(slot, &existing, &value, ballot);
                 }
             let floor = self.floor(&slot);
             // And before this node's own vote: withheld since the prepare phase began means no vote (finding 5).
@@ -2230,10 +2243,8 @@ impl ConsensusEngine {
 
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
-                    return ConsensusResult::Superseded {
-                        slot,
-                        ballot: self.read_ballot(&ballot_key),
-                    };
+                    let ballot = self.read_ballot(&ballot_key);
+                    return live_decision_refusal(slot, &existing, &value, ballot);
                 }
 
             votes_last_ballot = voters.len();
@@ -3491,7 +3502,8 @@ impl ConsensusEngine {
 
         if let Some(existing) = self.live_digest(&slot)
             && !(lease_ms.is_some() && existing == value_digest(&value)) {
-                return ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) };
+                let ballot = self.read_ballot(&ballot_key);
+                return live_decision_refusal(slot, &existing, &value, ballot);
             }
 
         // Per-group state (rebuilt from KV once before the ballot loop).
@@ -3702,7 +3714,8 @@ impl ConsensusEngine {
 
             if let Some(existing) = self.live_digest(&slot)
                 && superseded_by_live(&existing, &value) {
-                    return ConsensusResult::Superseded { slot, ballot: self.read_ballot(&ballot_key) };
+                    let ballot = self.read_ballot(&ballot_key);
+                    return live_decision_refusal(slot, &existing, &value, ballot);
                 }
 
             ballot_retry_pause(config.ballot_retry_jitter_ms).await;
@@ -4292,6 +4305,19 @@ pub(crate) fn phase1_choice(current: &Bytes, reports: &[AcceptReport], carry: &C
 fn top_is_renewed_lineage(reports: &[AcceptReport], carry: &Carry) -> bool {
     let Some(top) = reports.iter().map(|r| r.0).max() else { return false };
     reports.iter().filter(|r| r.0 == top).all(|r| r.2.as_ref().is_some_and(|b| carry.renews(b)))
+}
+
+/// What a proposal that found a live decision of `existing` (its value's digest) reports: [`ConsensusResult::AlreadyDecided`]
+/// when that decision is of this proposal's own value — the caller's, inside its envelope or bare — and
+/// [`ConsensusResult::Superseded`] when it is another's (ER29, R11-06). Called only where the proposal stops at the live
+/// decision: never for a lease renewal or a carry ballot, which do not stop there.
+fn live_decision_refusal(slot: Arc<str>, existing: &[u8; 32], current: &Bytes, ballot: u64) -> ConsensusResult {
+    let raw = raw_of(current).unwrap_or_else(|| current.clone());
+    if value_digest(&raw) == *existing {
+        ConsensusResult::AlreadyDecided { slot, ballot }
+    } else {
+        ConsensusResult::Superseded { slot, ballot }
+    }
 }
 
 /// The caller's value inside a decision envelope; `None` for bytes that are not an envelope.

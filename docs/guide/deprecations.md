@@ -106,6 +106,12 @@ the notice.
 | 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
 | 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
 | 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
+| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#tbd-er17)) |
+| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#tbd-er11)) |
+| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#tbd-er29a)) |
+| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#tbd-er29b)) |
+| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#tbd-er32)) |
+| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#tbd-er33)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6711,3 +6717,132 @@ give the two sections the same settings, or different names.
 - **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
   Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
   `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).
+## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
+
+**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
+the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
+key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
+the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
+each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
+tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
+still loses.
+
+**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
+state. An old node still wakes its own watchers on the re-send.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** subscribe to a prefix over a deleted key on a two-node fleet whose stores differ elsewhere: the receiver's
+  `has_changed()` stays `false` across anti-entropy rounds.
+- **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
+  the floor row in `docs/design/contracts-receipts.md` §8.
+
+## 151. The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under the state's KV form (unreleased, engineering review ER11)
+
+**What changes.** Seven writers applied and gossiped without handing the record to the WAL: the state machine's three
+(`agent/{node}/state`, `agent/{node}/task/{id}/turn|calls`, `agent/{node}/policy`), the gateway's three overlay doors
+(`POST /gateway/overlay/log/append`, `…/log/compact`, `…/consistent/set`), and a registration's withdrawal
+(`HeldKey::withdraw` and its `Drop`: a successor's value or the tombstone). Each now appends after the apply, at the
+buffered rung (`append_try`), as `KvHandle::set` does. After an abrupt exit those keys replay as they were last written.
+
+**The policy's keys (R8-04).** `AgentPolicy::state_timeouts` serialises each key as `ExecutionState::to_kv_str` gives
+it. For a unit state (`Idle`, `Planning`, `Reflecting`, `Done`) that is the name serde derived, so every policy that was
+published before is published byte for byte the same. A timeout on `Invoking { tool }`, `Suspended { task_id }`,
+`Failed { reason }` or `Custom(..)` used to make the whole policy fail to encode, and it was silently not written; it is
+now written as `"Invoking:search"` and so on, and `AgentPolicy`'s `Deserialize` reads both.
+
+**Will the compiler tell me?** No: no signature changes.
+
+**A limit to know about.** A key first written by `HeldKey::register_written` (handed to the WAL) and later cleared
+through a path that does not reach the WAL can replay live after an abrupt exit. Today the only such keys are soft
+state (`tools/`), whose withdrawals this change hands to the WAL; after the `register_written` soft-state-gate fix
+(branch `e2-core-followups`) merges, a registration made after the sweep is not written at all, and F1's reconcile covers
+the opacity marks.
+
+- ***Check:*** `kv().get("agent/{node}/policy")` after `set_policy` with a timeout on `Invoking { tool: "x" }` holds
+  `"state_timeouts":{"Invoking:x":…}`.
+- **Code:** `src/agent/state_machine.rs` (`write_own`, `write_policy_kv`, `state_timeout_keys`),
+  `src/agent/http/overlay.rs` (`write_and_persist`), `mycelium-core/src/kv_persist.rs` (`apply_withdrawal`). Tests:
+  `state_machine::tests::the_state_machines_records_survive_an_abrupt_exit`,
+  `state_machine::tests::a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back`,
+  `mcp::tests::a_tools_withdrawals_reach_the_wal`, `http::log_read_tests::the_log_doors_writes_survive_an_abrupt_exit`.
+
+## 152. A blackboard predicate's constraints on one key all hold (unreleased, engineering review ER29, R11-02)
+
+**What changes.** `Predicate::eq` and `Predicate::present` on one key are conjunctive, like constraints on different
+keys: `eq` with `present` keeps the equality, in either order; the same `eq` twice is one; two different `eq`s match
+nothing. `Predicate::len` counts constraints after that normalisation. Before, the later call replaced the earlier.
+
+**Mixed fleets.** The RPC carries one entry per constraint (the count was one per key, and it still is for every
+predicate that names each key once). An older primary decodes a repeated key with the old rule: `eq` + `present`
+cannot reach it (the encoder sends the equality alone), but two different equalities on one key are read as the last.
+Upgrade primaries before or with clients.
+
+**Will the compiler tell me?** No.
+
+- ***Check:*** `Predicate::new().eq("k", "a").eq("k", "b").matches(..)` is `false` for every fact.
+- **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
+  `store::tests::constraints_on_one_key_must_all_hold`.
+
+## 153. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (unreleased, engineering review ER29, R11-06)
+
+**What changes.** A proposal that finds a live decision of **its own value**, with no lease to renew and not as a
+carry ballot, returns `AlreadyDecided { slot, ballot }` instead of `Superseded { slot, ballot }`. `Superseded` keeps
+its documented meaning: another value is decided. `AlreadyDecided` is not a success of this call — no ballot ran, so
+there is no `persisted`, no commit receipt and no win to report now.
+
+**What does not change.** Every verb built on the raw result maps it as it maps `Superseded`: `consistent_set`,
+`try_lock`, `distributed_lock` and `elect_leader` (`ConsistencyError::Superseded`, or the observed leader),
+`cluster_propose_receipt` / `group_propose_receipt` (`CommitError::Superseded`), the electorate declaration (adopted),
+the gateway's consistent and lock routes (`409 superseded`). So a `try_lock` on a held lock is still refused, whoever
+asks.
+
+**Will the compiler tell me?** No: `ConsensusResult` is `#[non_exhaustive]`; a `_` arm takes the new variant.
+
+- ***Check:*** `cluster_propose("s", v)` twice with no lease: `Committed`, then `AlreadyDecided`.
+- **Code:** `src/consensus.rs` (`AlreadyDecided`, `live_decision_refusal`). Tests:
+  `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
+  `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).
+
+## 154. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (unreleased, engineering review ER32)
+
+**What changes.**
+- `mycelium explain --correlation` reconstructs a record into the chain only when its `operation_id` **and**
+  `attempt_id` are a captured record's (a record naming no attempt joins only a captured one naming none). The others
+  are counted: a text line, and `counts.other_attempt` in the JSON (a new key; existing keys unchanged).
+- `Record::index` — the `index` field of each record in the JSON — is the record's position in its file from 0: a
+  trace's line (blank lines counted), a journal's frame. It was the count of records accepted before it.
+- `decision::compare` compares the canonical tuple's fields, not the joined string `canonical` prints.
+- `decision::attributable` is `false` for a record with `completeness.inputs_dropped > 0`; the new
+  `decision::indeterminate` is `true` for such a record whose shown inputs are all seam-covered. `Divergence` gains
+  `indeterminate`, `Comparison` gains `indeterminate` (a count), and `Comparison::reproduces` is `false` while any
+  divergence is indeterminate. `explain --format json` gains `indeterminate` per step and in `counts`; `unattributable`
+  keeps its meaning.
+
+**Will the compiler tell me?** For a `Divergence` or `Comparison` built as a literal, **yes**. Otherwise no.
+
+- ***Check:*** `mycelium explain --correlation <id> --format json <files>` has `counts.other_attempt`.
+- **Code:** `src/closure.rs` (`chain_rows`, `add_trace`, `add_journal`), `mycelium-core/src/decision.rs` (`compare`,
+  `attributable`, `indeterminate`, `explain_json`). Tests: `closure::tests::a_record_of_another_attempt_of_the_operation_is_not_reconstructed`,
+  `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
+  `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.
+
+## 155. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
+
+**What changes** (`mycelium-sim` only; no shipped build uses it).
+- **R10-08.** `Bundle::write` into a used directory removes what the format owns first — `witness.json`, the known
+  attachments, `initial/`, `inputs/` — then writes; other files are left. Not atomic.
+- **R10-09.** `Trace::try_to_text` refuses a choice whose node, stream, request or result holds `\n`, `\r` or `\t`
+  (`TraceError::Unwritable { seq, field }`), and `Bundle::write` writes through it. `to_text` is unchanged.
+
+**Not changed: R10-06.** A named random stream still yields one value per seed under the core adapter (the draw
+counter lives in the `Seams` built for each call). Making draws differ also needs the streams split per caller — the
+health monitor and the membership governor share `jitter`; `consensus.ballot_jitter`, `consensus/collect*` and
+`nonce` have several callers each — and that changes the paused-clock timer interleaving: `mycelium test --faults
+replay` over the co-op fixture diverged on every run. It waits for the replay harness's owner (the ER33 wiki entry).
+
+**Will the compiler tell me?** For an exhaustive `match` on `TraceError`, yes.
+
+- **Code:** `mycelium-sim/src/bundle.rs` (`write`), `mycelium-sim/src/trace.rs` (`try_to_text`,
+  `TraceError::Unwritable`). Tests: `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it`,
+  `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write`.

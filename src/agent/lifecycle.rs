@@ -583,6 +583,13 @@ impl GossipAgent {
                     },
                 }
 
+                // F1 (ER11): this node's own opacity marks state what the previous process observed; clear them, and
+                // let their owners derive them again. Before the startup snapshot below, which persists the clearing.
+                let cleared = super::opacity::clear_own_replayed_marks(&self.task_ctx.core, &self.node_id);
+                if cleared > 0 {
+                    tracing::info!(cleared, "persistence: cleared this node's replayed opacity marks; their owners derive them again");
+                }
+
                 // Critique plan row CR2: this node's own grant uses, read back before any door admits a call —
                 // a use made before the restart reads used whatever the gossip KV now holds at its marker.
                 #[cfg(all(feature = "gateway", feature = "tls"))]
