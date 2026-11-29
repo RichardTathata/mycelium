@@ -100,32 +100,38 @@ fn release_reservation(hosted: &Mutex<Hosted>, artifact: &ArtifactId, token: u64
 /// Releases an install's reservation however its task ends (ER4-F2). On every ordinary path the task has already
 /// made the entry `Live`, handed it back, or released it, and this finds nothing of its own; on a panic outside
 /// `spawn_blocking` (where tokio catches it and drops the task's future) the entry would otherwise stay `Installing`
-/// and hold its name until restart. Dropping it stops the loading tier, releases the reservation (token-ours only),
-/// and — when the task did not reach its end — counts and records the failure as `panicked`.
+/// and hold its name until restart. Dropping it stops the loading tier and releases the reservation (token-ours
+/// only). It records nothing: a dropped future is also what a runtime shutdown leaves, so the cause is read where it
+/// is observed — the task's `JoinHandle` ([`watch_install_task`]; E1 review, ADV-1).
 struct InstallTaskGuard {
     hosted:   Arc<Mutex<Hosted>>,
     artifact: ArtifactId,
     token:    u64,
     loading:  Loading,
-    trace:    Option<Arc<Trace>>,
-    trigger:  String,
-    target:   String,
-    finished: bool,
 }
 
 impl Drop for InstallTaskGuard {
     fn drop(&mut self) {
         stop_loading(&self.loading); // row 22 alone, before row 21
-        let released = release_reservation(&self.hosted, &self.artifact, self.token);
-        if !self.finished {
-            metrics::counter!("mycelium_artifact_installs_failed_total", "stage" => "panic").increment(1);
-            tracing::warn!(target = %self.target, token = self.token, released,
-                "provisioning failed: the install task ended without finishing (a panic) — its reservation and name are released");
-            if let Some(t) = &self.trace {
-                t.record("prov.install", self.trigger.clone(), OutcomeKind::Refusal, "panicked", self.target.clone(), Vec::new(), None);
+        release_reservation(&self.hosted, &self.artifact, self.token);
+    }
+}
+
+/// Await an install task and record a panic only when tokio reports one (`JoinError::is_panic`): `prov.install`
+/// `panicked`, `mycelium_artifact_installs_failed_total{stage="panicked"}`. The node records only a cause it observed:
+/// at a runtime shutdown this watcher is dropped with the task, and nothing is written (E1 review, ADV-1).
+fn watch_install_task(task: tokio::task::JoinHandle<()>, trace: Option<Arc<Trace>>, trigger: String, target: String) {
+    tokio::spawn(async move {
+        if let Err(e) = task.await
+            && e.is_panic()
+        {
+            metrics::counter!("mycelium_artifact_installs_failed_total", "stage" => "panicked").increment(1);
+            tracing::warn!(target = %target, "provisioning failed: the install task panicked — its reservation and name are released");
+            if let Some(t) = &trace {
+                t.record("prov.install", trigger, OutcomeKind::Refusal, "panicked", target, Vec::new(), None);
             }
         }
-    }
+    });
 }
 
 /// An in-flight install's `{ns}/loading` tier (lock-order row 22): the last step advertised, its registration,
@@ -978,14 +984,13 @@ impl Provisioner {
         let trace = self.trace.clone();
         let round = self.rounds;
         let deadline_ms = u64::try_from(self.install_deadline.as_millis()).unwrap_or(u64::MAX);
-        tokio::spawn(async move {
+        let (watch_trace, watch_trigger, watch_target) =
+            (trace.clone(), format!("round {round} · install token {token}"), cap_target(&entry));
+        let task = tokio::spawn(async move {
             let artifact = entry.artifact;
             let provides = entry.provides.clone();
             let target = format!("{}/{}", provides.namespace, provides.name);
-            let mut guard = InstallTaskGuard {
-                hosted: Arc::clone(&hosted), artifact, token, loading: Arc::clone(&loading), trace: trace.clone(),
-                trigger: format!("round {round} · install token {token}"), target: target.clone(), finished: false,
-            };
+            let _guard = InstallTaskGuard { hosted: Arc::clone(&hosted), artifact, token, loading: Arc::clone(&loading) };
             // `prov.install`'s record, after `hosted` is released (G7), from the outcome the task has.
             let record = |outcome: OutcomeKind, reason: &str, effect: Option<String>| {
                 if let Some(t) = &trace {
@@ -1040,7 +1045,6 @@ impl Provisioner {
                     "provisioning failed: the install did not resolve by its deadline — the name is released and a later round retries");
                 release_reservation(&hosted, &artifact, token);
                 record(OutcomeKind::Refusal, "deadline", None);
-                guard.finished = true;
                 return;
             };
 
@@ -1117,8 +1121,8 @@ impl Provisioner {
                     record(OutcomeKind::Refusal, e.stage(), None);
                 }
             }
-            guard.finished = true;
         });
+        watch_install_task(task, watch_trace, watch_trigger, watch_target);
         StartOutcome::Started
     }
 
@@ -4986,5 +4990,184 @@ mod tests {
         assert_eq!(off_streams, on_streams, "and the kernel saw the same draws: {off_streams:?} vs {on_streams:?}");
         assert_eq!(off_streams.iter().filter(|s| s.as_str() == "select").count(), 16);
         assert_eq!(sink.stats().recorded, 16, "every draw recorded, none drawn by the record");
+    }
+    // ── Adversarial review (E1) ───────────────────────────────────────────────────────────────────────────────
+
+    /// ADV-1: a runtime shutdown with an install in flight drops the task's future; the guard then
+    /// names it `panicked` though nothing panicked.
+    #[test]
+    fn adv_runtime_shutdown_with_an_install_in_flight_is_not_a_panic() {
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let kept = rt.block_on(async {
+            let agent = live_agent().await;
+            let mut source = InMemorySource::new();
+            let a = source.insert(b"weights, held".to_vec());
+            let mut catalog = InstallableCatalog::new();
+            catalog.add(blob_line("llm", "weights", a));
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            let mut prov = gated_blob_prov(&agent, catalog, source, &gate);
+            prov.with_decision_trace(Arc::clone(&sink));
+            prov.supervise(CapFilter::new("llm", "weights"), 1);
+            assert_eq!(prov.provision_round(), 1);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            (prov, agent, gate)
+        });
+        drop(rt);
+        let reasons: Vec<String> = sink.snapshot().into_iter().filter(|r| r.rule == "prov.install").map(|r| r.reason).collect();
+        drop(kept);
+        assert!(!reasons.contains(&"panicked".to_string()), "a runtime shutdown was recorded as a panic: {reasons:?}");
+    }
+
+    /// An install whose `activate` panics — inside the completion hold, row 21 held.
+    struct PanicOnActivate;
+    impl Installed for PanicOnActivate {
+        fn probe(&self) -> bool { true }
+        fn activate(&mut self) { panic!("activate panics under row 21"); }
+        fn uninstall(self: Box<Self>) {}
+    }
+    struct PanicOnActivateRuntime { activations: Arc<AtomicU64> }
+    #[async_trait::async_trait]
+    impl ArtifactRuntime for PanicOnActivateRuntime {
+        fn kind(&self) -> ArtifactKind { ArtifactKind::Blob }
+        async fn install(&self, _e: InstallableEntry, _s: Arc<dyn ArtifactSource + Send + Sync>, _c: RuntimeCtx, _p: ProgressFn)
+            -> Result<Box<dyn Installed>, crate::runtime::InstallError> {
+            if self.activations.fetch_add(1, Ordering::SeqCst) == 0 {
+                Ok(Box::new(PanicOnActivate))
+            } else {
+                Ok(Box::new(NoopInstalled))
+            }
+        }
+    }
+
+    /// ADV-2: a panic in `activate`, under row 21, poisons the lock; the guard releases the reservation,
+    /// later rounds read through the poison, and the next install goes live.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn adv_a_panic_in_activate_under_the_hold_releases_and_later_rounds_run() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let a = source.insert(b"weights a".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm", "weights", a));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(PanicOnActivateRuntime { activations: Arc::new(AtomicU64::new(0)) }));
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        for _ in 0..200 {
+            if builds(&prov) == 0 && sink.snapshot().iter().any(|r| r.reason == "panicked") { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(builds(&prov), 0, "the reservation was not released after activate panicked");
+        assert!(prov.hosted.is_poisoned(), "row 21 is poisoned by the panic (a precondition of this test)");
+        let advertised = agent.kv().get(&format!("cap/{}/llm/weights", agent.node_id())).is_some();
+        assert!(!advertised, "the panicked install was advertised");
+        assert_eq!(prov.provision_round(), 1, "a later round starts through the poison");
+        wait_live(&prov, 1).await;
+        prov.shutdown();
+        agent.shutdown().await;
+    }
+
+    /// A runtime that resolves after `delay` of tokio time (racing the deadline's own timer).
+    struct DelayedRuntime { delay_us: Arc<AtomicU64> }
+    #[async_trait::async_trait]
+    impl ArtifactRuntime for DelayedRuntime {
+        fn kind(&self) -> ArtifactKind { ArtifactKind::Blob }
+        async fn install(&self, _e: InstallableEntry, _s: Arc<dyn ArtifactSource + Send + Sync>, _c: RuntimeCtx, _p: ProgressFn)
+            -> Result<Box<dyn Installed>, crate::runtime::InstallError> {
+            tokio::time::sleep(Duration::from_micros(self.delay_us.load(Ordering::SeqCst))).await;
+            Ok(Box::new(NoopInstalled))
+        }
+    }
+
+    /// ADV-3: the deadline firing as the install resolves — every token ends exactly once, a `deadline`
+    /// never leaves a live entry, a `completed` always does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn adv_deadline_racing_completion_ends_each_install_once() {
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let a = source.insert(b"weights race".to_vec());
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(blob_line("llm", "weights", a));
+        let delay = Arc::new(AtomicU64::new(0));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(DelayedRuntime { delay_us: Arc::clone(&delay) }));
+        prov.set_install_deadline(Duration::from_millis(2));
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        let (mut completed, mut deadline) = (0, 0);
+        for i in 0..60u64 {
+            delay.store(1_000 + (i % 7) * 300, Ordering::SeqCst);
+            for _ in 0..400 {
+                if agent.capabilities().demand(&CapFilter::new("llm", "weights")).providers.is_empty() { break; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(prov.provision_round(), 1, "iteration {i}: the round starts an install");
+            for _ in 0..2500 {
+                if prov.installing_count() == 0 { break; }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            assert_eq!(prov.installing_count(), 0, "iteration {i}: the install never ended");
+            tokio::time::sleep(Duration::from_millis(20)).await; // well past the deadline
+            match prov.hosted_count() {
+                1 => { completed += 1; assert!(prov.withdraw(&a), "iteration {i}"); }
+                0 => { deadline += 1; }
+                n => panic!("iteration {i}: {n} live"),
+            }
+        }
+        eprintln!("ADV-3: completed={completed} deadline={deadline}");
+        prov.shutdown();
+        agent.shutdown().await;
+    }
+
+    /// ADV-4 (ER5-F2, the other order): the stale install places its file **before** the newer one starts —
+    /// it is held in its entry activation — so the newer install reuses the file; the stale one then lands
+    /// superseded and its uninstall must leave the file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn adv_a_stale_install_that_placed_first_leaves_the_file_a_newer_install_reused() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let place = std::env::temp_dir().join(format!("mycelium-adv-er5f2-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let agent = live_agent().await;
+        let host = Arc::new(WasmHost::new().expect("engine"));
+        let mut source = InMemorySource::new();
+        let id = source.insert(b"weights placed first by a stale install".to_vec());
+        let (calls, open) = (Arc::new(AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let runtime = {
+            let (calls, open) = (Arc::clone(&calls), Arc::clone(&open));
+            crate::runtime::BlobRuntime::new(&place).with_entry_activation(move |_, _, _| {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    while !open.load(Ordering::SeqCst) { std::thread::sleep(Duration::from_millis(5)); }
+                }
+                Ok(None)
+            })
+        };
+        let mut catalog = InstallableCatalog::new();
+        catalog.add(InstallableEntry::new(Capability::new("llm", "weights"), id).with_kind(ArtifactKind::Blob));
+        let mut prov = Provisioner::new(Arc::clone(&agent), host, catalog, Arc::new(source), 1.0);
+        prov.register_runtime(Arc::new(runtime));
+        let sink = Arc::new(mycelium::decision::DecisionSink::default());
+        prov.with_decision_trace(Arc::clone(&sink));
+        prov.supervise(CapFilter::new("llm", "weights"), 1);
+        assert_eq!(prov.provision_round(), 1);
+        for _ in 0..200 { if calls.load(Ordering::SeqCst) >= 1 { break; } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let placed = place.join(id.to_hex());
+        assert!(placed.exists(), "the first install placed its file before its activation");
+        assert!(prov.withdraw(&id), "withdrawn while its activation is held");
+        assert_eq!(prov.provision_round(), 1, "reserved again");
+        wait_live(&prov, 1).await;
+        open.store(true, Ordering::SeqCst);
+        for _ in 0..200 {
+            if sink.snapshot().iter().any(|r| r.rule == "prov.install" && r.reason == "superseded") { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let still = placed.exists();
+        prov.shutdown();
+        agent.shutdown().await;
+        std::fs::remove_dir_all(&place).ok();
+        assert!(still, "the stale install removed the file the live install reused");
     }
 }

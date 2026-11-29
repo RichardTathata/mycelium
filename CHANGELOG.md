@@ -183,11 +183,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `provision_round` (`reserved_name`; `prov.demand_response` rev 3, `prov.presence_floor` rev 5), so it never holds the
   name a proposal is shadowed under. An install task that panics outside `spawn_blocking` released nothing and held
   its name until restart; it now releases its reservation and records `prov.install` `panicked`
-  (`installs_failed_total{stage="panic"}`). See `docs/guide/deprecations.md` §TBD-ER4-F2.
+  (`installs_failed_total{stage="panicked"}`), from a watcher that sees the task's panic — a runtime shut down with an
+  install in flight records nothing. See `docs/guide/deprecations.md` §TBD-ER4-F2.
 - **An install is bounded: one still running at its deadline fails and frees its capability name** (engineering-review
-  follow-up ER4-F1). Nothing bounded an install, and the HTTP object-store source's client had no timeout, so since
-  ER4 a pull from a server that accepted the connection and never answered held `{ns}/{name}` on the node until
-  restart. Each install now runs against a deadline — an hour by default, `[hosts].install_deadline_secs` or
+  follow-up ER4-F1). Nothing bounded an install, so since ER4 an install that never resolved — a custom
+  `ArtifactSource` or `ArtifactRuntime` that blocks, or an activation hook that hangs — held `{ns}/{name}` on the node
+  until restart. (The in-tree sources read locally; a stem pulls remote artifacts before it installs, in its staging
+  step, which this deadline does not bound — a hung staging pull stalls the stem's provision round, a stated limit.)
+  Each install now runs against a deadline — an hour by default, `[hosts].install_deadline_secs` or
   `Provisioner::set_install_deadline` — on the replay seam's timer; at it the install fails (`prov.install` rev 2,
   reason `deadline`; `mycelium_artifact_installs_failed_total{stage="deadline"}`) and its reservation and name are
   released. A blob pull abandoned at the deadline stops at its next piece and leaves no temporary file, and an entry

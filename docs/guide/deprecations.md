@@ -6561,10 +6561,12 @@ reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.p
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
-**Before.** Nothing bounded an install. The HTTP object-store source's client had no timeout, and neither the runtime
-nor the provisioner set a deadline, so a pull from a server that accepted the connection and never sent the body
-never resolved. Since ER4 (§135) such an install held its `{ns}/{name}` on the node until restart, and every sibling
-line deferred `capability_already_held` all that time.
+**Before.** Nothing bounded an install: neither the runtime nor the provisioner set a deadline, so an install that
+never resolved — a custom `ArtifactSource` or `ArtifactRuntime` that blocks, or an activation hook that hangs — held
+its `{ns}/{name}` on the node until restart since ER4 (§135), and every sibling line deferred
+`capability_already_held` all that time. Every in-tree source reads locally (a library directory, the stage); a stem
+pulls remote artifacts before it installs, in its staging step. The HTTP object-store source's client, which that
+step can use, had no timeout either.
 
 **Now.**
 - Every install a `Provisioner` starts runs against a deadline: `DEFAULT_INSTALL_DEADLINE`, **3 600 s**, unless set
@@ -6583,7 +6585,10 @@ line deferred `capability_already_held` all that time.
 **What did not change.** No wire, key, value or unit-file field other than the new one. A failed install is retried by
 a later round, as every failed install is. Work an install handed to a blocking thread — a component's compile, a
 source read that blocks inside one call — is not stopped at the deadline; it runs to its end and its result is
-discarded.
+discarded. An abandoned pull that had already finished leaves its placed file on disk (verified; the next install
+reuses it). **Not bounded:** a stem's staging pull (`try_stage`, in its tick loop) runs before any install; one that
+hangs stalls that stem's provision round until it returns — the mesh fetcher's timeout and the object-store client's
+bound it, and the HTTP source's per-read timeout does from now on; a bound of its own is a follow-up.
 
 ***Check:*** an install that legitimately runs longer than an hour (a very large model over a slow link) now fails and
 is retried from the start: raise `[hosts].install_deadline_secs` above your longest install. A store that pauses
@@ -6612,8 +6617,9 @@ since ER4 — its name until restart.
   refuses one in a catalogue built in code, and a `[[presence]]` floor on such a name, as `reserved_name`
   (`prov.demand_response` rev 3, `prov.presence_floor` rev 5). New: `catalog::SHADOW_SUFFIX`,
   `catalog::names_the_shadow_lane`.
-- An install task releases its reservation however it ends: one that ends without finishing (a panic) records
-  `prov.install` `panicked` and ticks `mycelium_artifact_installs_failed_total{stage="panic"}`; its name is free for a
+- An install task releases its reservation however it ends: one whose task panics (as tokio reports it) records
+  `prov.install` `panicked` and ticks `mycelium_artifact_installs_failed_total{stage="panicked"}` — recorded by a
+  watcher that awaits the task and sees its panic, so a runtime shut down with an install in flight records nothing; its name is free for a
   later round. The provisioner reads its lock through a poison.
 
 **What did not change.** No wire, key, value or unit-file format. A proposal's shadow name is still `{name}.shadow`.

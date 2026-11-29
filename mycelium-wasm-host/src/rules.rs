@@ -151,7 +151,7 @@ pub static RULES: &[RuleDescriptor] = &[
         guards: &[Guard::Provenance], may_trigger: &["prov.activation", "prov.advertise"], may_inhibit: &[], depends_on: &["prov.rights_admission"],
         symbol: "provisioner::Provisioner::start_install_as", docs: "docs/operations/capability-lifecycle.md",
         tests: &["the_stem_fleet_fills_a_presence_floor_and_reheals", "an_installed_tool_component_is_bridged_as_an_mcp_tool", "an_install_past_its_deadline_fails_and_frees_its_name", "an_install_task_that_panics_releases_its_reservation_and_name"], trace: Instrumented,
-        summary: "Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. An install still running at its deadline fails as `deadline`, and a task that ends without finishing (a panic) as `panicked`; either releases its reservation and name (rev 2; rev 1 had no deadline, so a pull that never resolved held the name until restart).",
+        summary: "Fetch, verify, place and host the artifact under an install token; a superseded token tears its install down rather than advertising it. An install still running at its deadline fails as `deadline`, and a task that panics (as tokio reports it) as `panicked`; either releases its reservation and name (rev 2; rev 1 had no deadline, so a pull that never resolved held the name until restart).",
     },
     RuleDescriptor {
         id: "prov.activation", revision: 3, subsystem: "mycelium-wasm-host::activation", responsibilities: &[Response],

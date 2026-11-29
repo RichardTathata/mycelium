@@ -48,7 +48,7 @@ a credential binding is `a_served_skill_sends_its_binding_value_which_the_stem_n
   [provider enforcement](provider-enforcement.md)): the unit needs a `[[rule]]` that permits `llm.invoke` on
   `prompt:{namespace}/{name}` — a bare one is qualified to this node, as a bare `tool:` is — or every call to the
   served skill is refused there.
-- **One name, one set of settings on a node:** two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`,
+- **One name, one set of settings per unit:** two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`,
   key, `max_tokens` or `temperature` differ are refused at the stem's start, by name, before anything is declared — the
   node serves one prompt skill per name with the newest registration's template, so one section's settings would
   answer the other's calls (`two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem`). Sections

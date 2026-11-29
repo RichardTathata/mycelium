@@ -75,11 +75,13 @@ same way.
   whatever edition was asked for (`the_demand_pass_installs_the_edition_that_was_asked_for`). One build per name still
   holds: while one edition is live here, a requirement for another edition of the name waits `capability_already_held`.
 - **An install task that panics releases what it held** (ER4-F2): its reservation leaves the map and its name is
-  freed, `prov.install` records `panicked`, and `mycelium_artifact_installs_failed_total{stage="panic"}` ticks
+  freed; a watcher that sees the task's panic records `prov.install` `panicked` and ticks
+  `mycelium_artifact_installs_failed_total{stage="panicked"}` (a runtime shut down with an install in flight records
+  nothing)
   (`an_install_task_that_panics_releases_its_reservation_and_name`). A panic inside `spawn_blocking` was already an
   install error (`host`). The provisioner reads its lock through a poison, so a panic in an install's completion hold
   does not wedge later rounds.
-- **An install is bounded** (ER4-F1). Each install — pull, verify, placement, activation — runs against a deadline,
+- **An install is bounded** (ER4-F1). Each install — the source's read, verify, placement, activation — runs against a deadline,
   **an hour by default**, set by `[hosts].install_deadline_secs` ([unit-file § hosts](../reference/unit-file.md#hosts))
   or [`Provisioner::set_install_deadline`](../../mycelium-wasm-host/src/provisioner.rs). An install still running at
   it fails: `prov.install` records `deadline`, `mycelium_artifact_installs_failed_total{stage="deadline"}` ticks, and
@@ -90,9 +92,11 @@ same way.
   the deadline runs to its end — a command cannot be taken back — and what it hands back is refused: its health flag
   is cleared, so nothing re-probes it as live, and no install holds it
   (`an_activation_that_finishes_past_its_deadline_is_refused`); what the command loaded into the local runtime stays
-  loaded, since a unit declares no unload. The HTTP object-store source bounds each request: 10 s
-  to connect, 30 s per read (`HttpLibrarySource::with_read_timeout`), so a server that accepts the connection and
-  never sends the body fails the request rather than holding it
+  loaded, since a unit declares no unload. What the deadline bounds in practice is a custom `ArtifactSource` or
+  `ArtifactRuntime`, and an activation hook: the in-tree sources read locally, and a stem pulls remote artifacts
+  before it installs, in its staging step, which the deadline does not bound (below). The HTTP object-store source
+  bounds each request: 10 s to connect, 30 s per read (`HttpLibrarySource::with_read_timeout`), so a server that
+  accepts the connection and never sends the body fails the request rather than holding it
   (`a_server_that_never_answers_fails_the_request_at_the_read_timeout`).
 - **Not built:** serving one artifact under two names — hosted state is keyed by content address, so a second signed
   name for the same bytes is refused `artifact_hosted_as`, by name, rather than served (aliasing, a later decision; ER4,
@@ -101,7 +105,11 @@ same way.
   engineering review); one build per name across provisioners — two provisioners on one node (two stems) hold names
   separately; stopping the work at the deadline — the install's future is dropped, but work it handed to a blocking
   thread runs on until that thread returns (a WASM component's compile, or a source read that blocks inside one
-  call), and its result is discarded; a stopped stem's late *blob* install still runs its activation command (a
+  call), and its result is discarded; an abandoned pull that had already finished leaves its placed file on disk
+  (verified, reused by the next install); a stem's staging pull (`try_stage`, before any install) is not bounded by
+  the install deadline, so one that hangs stalls that stem's provision round until it returns (a follow-up); a stale
+  blob install — withdrawn, superseded or shut down while it ran — still runs its activation command before it is
+  retired; a stopped stem's late *blob* install still runs its activation command (a
   model load) before it is retired — a WASM install no longer serves at all until its hold activates it (ER5-F1, on
   [hosted components](hosted-components.md)); an exact count — self-election overshoots and corrects in later rounds; placement by anything but
   eligibility and the roll; install rights that bind under `Legacy`, `Observe` or `EnforceLocal` (they count what they
