@@ -22,16 +22,17 @@ export interface PublishReceipt {
   signer: string;
   kind: string;
   provides: { ns: string; name: string };
-  /** The write's receipt (the gateway's KV route's local rungs): the operation, as given back. */
-  operation_id: string;
+  /** The write's receipt (the gateway's KV route's local rungs): the operation, as given back. The receipt fields
+   *  are absent from a node that predates ER12, so each is optional. */
+  operation_id?: string;
   /** What became of the write in this node's store: `applied`, or `already_current`. */
-  application: "applied" | "already_current";
+  application?: "applied" | "already_current";
   /** The local-sync rung: `on_disk`, `buffered`, `not_configured` or `failed`. */
-  local_durability: "on_disk" | "buffered" | "not_configured" | "failed";
+  local_durability?: "on_disk" | "buffered" | "not_configured" | "failed";
   /** Why durability was not established — present only when `local_durability` is `failed`. */
   local_durability_error?: string;
   /** Whether the write was handed to gossip; `false` is applied here, carried later by anti-entropy. */
-  queued_for_gossip: boolean;
+  queued_for_gossip?: boolean;
 }
 
 /** A refusal, carrying the gateway's own name for it. */
