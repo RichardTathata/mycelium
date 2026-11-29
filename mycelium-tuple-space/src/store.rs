@@ -226,13 +226,18 @@ impl TupleStore {
             inflight: Mutex::new(HashMap::new()),
             // A WAL that names ids fences at its highest + 1; one that names none has no history,
             // so it starts fresh rather than at 0 (a deleted WAL must not recycle ids, ER3).
-            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit.
-            next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| id_after(m).unwrap_or(ID_LIMIT))),
+            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit: the
+            // store then issues nothing new (`IdSpaceExhausted`), loudly, rather than an id a mirror refuses.
+            next_id: AtomicU64::new(max_id.map_or_else(fresh_id_base, |m| id_after(m).unwrap_or(ID_LIMIT - 1))),
             refused_ids: AtomicU64::new(0),
             high_watermark,
             wal: Some(wal),
         };
         for (id, stage, payload, key) in live {
+            // A live record past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
+            if !store.admits_id(id) {
+                continue;
+            }
             let state = store.stage(&stage);
             // Direct enqueue: no waiters can exist yet, no WAL write needed
             // (the records being replayed are already in the log). A keyed item re-queues into the
@@ -275,7 +280,7 @@ impl TupleStore {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
             return Err(TupleError::Backpressure { retry_after_ms: 500 });
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.issue_id()?;
         // WAL once, before any dispatch decision — covers hot path and store
         // path with a single PutRecord regardless of how many dead waiters
         // the dispatch loop skips.
@@ -425,7 +430,7 @@ impl TupleStore {
             state.rejected_total.fetch_add(1, Ordering::Relaxed);
             return Err(TupleError::Backpressure { retry_after_ms: 500 });
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.issue_id()?;
         if let Some(wal) = &self.wal {
             // WAL v2: the key is persisted so a keyed in-flight item re-queues under its key across
             // a crash / promotion (G1b).
@@ -629,11 +634,12 @@ impl TupleStore {
         // Claim the old item first; if it already expired back to the queue
         // (worker overran worker_timeout_secs) the complete is refused and
         // the at-least-once re-queue path owns the item.
+        // The new id first (ER3-F1 review): an exhausted id space refuses before the old item is claimed.
+        let new_id = self.issue_id()?;
         let removed = self.inflight.lock().remove(&id);
         if removed.is_none() {
             return Err(TupleError::NotFound);
         }
-        let new_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Some(wal) = &self.wal {
             wal.append(&Record::Complete {
                 old_id: id,
@@ -664,11 +670,12 @@ impl TupleStore {
         key: Arc<str>,
         payload: Bytes,
     ) -> Result<u64, TupleError> {
+        // The new id first (ER3-F1 review): an exhausted id space refuses before the old item is claimed.
+        let new_id = self.issue_id()?;
         let removed = self.inflight.lock().remove(&id);
         if removed.is_none() {
             return Err(TupleError::NotFound);
         }
-        let new_id = self.next_id.fetch_add(1, Ordering::Relaxed);
         if let Some(wal) = &self.wal {
             wal.append(&Record::Complete {
                 old_id: id,
@@ -700,10 +707,10 @@ impl TupleStore {
     /// as taken-and-abandoned and requeues it once — at-least-once, as for any take (review N4).
     /// `n` at or below the current next id changes nothing and logs nothing.
     ///
-    /// An `n` past [`ID_LIMIT`] is refused and counted ([`refused_ids`](Self::refused_ids), ER3-F1): it would
-    /// leave the counter at the edge of `u64`, and the next id issued would wrap to 0.
+    /// An `n` at or past [`ID_LIMIT`] is refused and counted ([`refused_ids`](Self::refused_ids), ER3-F1): it would
+    /// leave the counter at the limit, or at the edge of `u64` where the next id issued wrapped to 0.
     pub(crate) fn fence_past(&self, n: u64) -> Result<bool, TupleError> {
-        if n > ID_LIMIT {
+        if n >= ID_LIMIT {
             self.refuse_id(n.saturating_sub(1));
             return Ok(false);
         }
@@ -715,6 +722,21 @@ impl TupleStore {
             wal.append(&Record::Take { id: n - 1, taken_at_ms: 0 })?;
         }
         Ok(true)
+    }
+
+    /// Issue the next id, or refuse (`IdSpaceExhausted`) when it has no next id below [`ID_LIMIT`] (ER3-F1 review):
+    /// never an id a mirror refuses, never a wrap.
+    fn issue_id(&self) -> Result<u64, TupleError> {
+        self.next_id.fetch_update(Ordering::Relaxed, Ordering::Relaxed, id_after).map_err(|_| TupleError::IdSpaceExhausted)
+    }
+
+    /// Whether a record naming `id` may be taken up; one that may not is counted and logged (ER3-F1).
+    pub(crate) fn admits_id(&self, id: u64) -> bool {
+        if id_after(id).is_some() {
+            return true;
+        }
+        self.refuse_id(id);
+        false
     }
 
     /// Count, and log, a record whose id is refused (ER3-F1).
@@ -1091,16 +1113,18 @@ thread_local! {
     static KERNEL_FRESH_BASE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// No id at or above this is held (ER3-F1): ids stay below 2^53, exact as JSON numbers, and the counter that issues
-/// them can never wrap.
+/// The id counter never reaches this (ER3-F1): every id held is below `ID_LIMIT - 1`, its next id below `ID_LIMIT` =
+/// 2^53, so ids stay exact as JSON numbers and the counter can never wrap.
 pub(crate) const ID_LIMIT: u64 = 1 << 53;
 
-/// The next id after `id`, `None` when it passes [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
-/// names passes here before it fences the store: a record naming `u64::MAX` overflowed the fence (a panic in a debug
-/// build) or saturated it, and the next id issued wrapped to 0 — reissuing every id. Such a record is refused and
-/// counted, never wrapped.
+/// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
+/// names passes here before it fences the store, and every id this store issues: a record naming `u64::MAX` overflowed
+/// the fence (a panic in a debug build) or saturated it, and the next id issued wrapped to 0 — reissuing every id; one
+/// naming `ID_LIMIT - 1` (review of ER3-F1) moved the counter to the limit, and the ids issued after it were refused by
+/// every mirror. Such a record is refused and counted, never wrapped; a store whose counter has no next id refuses to
+/// issue (`IdSpaceExhausted`).
 pub(crate) fn id_after(id: u64) -> Option<u64> {
-    id.checked_add(1).filter(|n| *n <= ID_LIMIT)
+    id.checked_add(1).filter(|n| *n < ID_LIMIT)
 }
 
 /// The first id of an id space with **no history** — a transient store, or a WAL that names no id
@@ -2844,9 +2868,29 @@ mod tests {
         let first = store.put("s", b("a")).unwrap();
         store.put_with_id("s", u64::MAX, b("x"), None).unwrap();
         assert!(!store.fence_past(u64::MAX).unwrap(), "a fence past the limit does not move");
-        assert_eq!(store.refused_ids(), 2, "both refusals are counted");
-        let next = store.put("s", b("a")).unwrap();
+        // At the edge (ER3-F1 review): the last id with no next id below the limit, and a fence at the limit itself.
+        store.put_with_id("s", ID_LIMIT - 1, b("x"), None).unwrap();
+        assert!(!store.fence_past(ID_LIMIT).unwrap(), "a fence at the limit does not move");
+        assert_eq!(store.refused_ids(), 4, "every refusal is counted");
+        let next = store.put("s", b("b")).unwrap();
         assert!(next > first && next < ID_LIMIT, "the next id {next} follows {first} below the limit");
+        // The edge itself: the last id is taken up, then the space refuses rather than issue one a mirror would refuse.
+        assert!(store.put_with_id("s", ID_LIMIT - 2, b("x"), None).is_ok());
+        assert!(matches!(store.put("s", b("c")), Err(TupleError::IdSpaceExhausted)), "no id at the limit is issued");
+    }
+
+    /// The reviewer's probe (ER3-F1 review): a replicated record at `ID_LIMIT - 1` moved the counter to the limit, the
+    /// primary issued 2^53, and every mirror refused it.
+    #[tokio::test]
+    async fn a_fence_at_the_limit_lets_no_local_put_pass_it() {
+        let primary = TupleStore::transient(500);
+        primary.put_with_id("s", ID_LIMIT - 1, b("x"), None).unwrap();
+        let a = primary.put("s", b("a")).unwrap();
+        let mirror = TupleStore::transient(500);
+        mirror.put_with_id("s", a, b("a"), None).unwrap();
+        assert!(a < ID_LIMIT, "the primary issued {a} (limit {ID_LIMIT}); the mirror refused {} record(s)",
+            mirror.refused_ids());
+        assert_eq!(mirror.refused_ids(), 0, "the mirror took up what the primary issued");
     }
 
     /// ER3-F1: two fresh starts in one millisecond — two new processes, each a mark of its own at 0 — start at

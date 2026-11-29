@@ -37,16 +37,18 @@ thread_local! {
     static KERNEL_FRESH_BASE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// No id at or above this is held (ER3-F1): ids stay below 2^53, exact as JSON numbers, and the counter that issues
-/// them can never wrap.
+/// The id counter never reaches this (ER3-F1): every id held is below `ID_LIMIT - 1`, its next id below `ID_LIMIT` =
+/// 2^53, so ids stay exact as JSON numbers and the counter can never wrap.
 pub(crate) const ID_LIMIT: u64 = 1 << 53;
 
-/// The next id after `id`, `None` when it passes [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
-/// names passes here before it fences the store: a record naming `u64::MAX` overflowed the fence (a panic in a debug
-/// build) or saturated it, and the next id issued wrapped to 0 — reissuing every id. Such a record is refused and
-/// counted, never wrapped.
+/// The next id after `id`, `None` when it reaches [`ID_LIMIT`] (ER3-F1). Every id a replicated or replayed record
+/// names passes here before it fences the store, and every id this store issues: a record naming `u64::MAX` overflowed
+/// the fence (a panic in a debug build) or saturated it, and the next id issued wrapped to 0 — reissuing every id; one
+/// naming `ID_LIMIT - 1` (review of ER3-F1) moved the counter to the limit, and the ids issued after it were refused by
+/// every mirror. Such a record is refused and counted, never wrapped; a store whose counter has no next id refuses to
+/// issue (`IdSpaceExhausted`).
 pub(crate) fn id_after(id: u64) -> Option<u64> {
-    id.checked_add(1).filter(|n| *n <= ID_LIMIT)
+    id.checked_add(1).filter(|n| *n < ID_LIMIT)
 }
 
 /// The first id of an id space with **no history** — a transient board, or a WAL that names no id
@@ -213,13 +215,19 @@ impl BoardStore {
         // A WAL that names ids fences at its highest + 1; one that names none keeps the fresh base
         // `with_wal` gave it (a deleted WAL must not recycle ids, ER3).
         if let Some(m) = max_id {
-            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit.
-            store.next_id.store(id_after(m).unwrap_or(ID_LIMIT), Ordering::Relaxed);
+            // A WAL naming an id at or past the limit (written before ER3-F1 refused one) fences at the limit: the
+            // board then issues nothing new (`IdSpaceExhausted`), loudly, rather than an id a mirror refuses.
+            store.next_id.store(id_after(m).unwrap_or(ID_LIMIT - 1), Ordering::Relaxed);
         }
         {
             let mut g = store.inner.lock();
             g.tombstones = tombstones;
             for (id, attributes, payload) in live {
+                // A live fact past the limit (a pre-ER3-F1 WAL) is refused and counted, as on the wire (ER3-F1 review).
+                if id_after(id).is_none() {
+                    store.refuse_id(id);
+                    continue;
+                }
                 g.available.insert(id, Fact { id, attributes, payload });
                 store.posted.fetch_add(1, Ordering::Relaxed);
             }
@@ -268,7 +276,8 @@ impl BoardStore {
                 return Err(BlackboardError::Backpressure { available, high_watermark });
             }
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.next_id.fetch_update(Ordering::Relaxed, Ordering::Relaxed, id_after)
+            .map_err(|_| BlackboardError::IdSpaceExhausted)?;
         if let Some(wal) = &self.wal {
             wal.append(&WalRecord::Post { id, attributes: attributes.clone(), payload: payload.clone() })?;
         }
@@ -355,9 +364,9 @@ impl BoardStore {
     /// (compaction keeps it a `Claim`, never a tombstone). Returns whether the fence moved; an `n` at
     /// or below the current next id changes nothing and logs nothing.
     ///
-    /// An `n` past [`ID_LIMIT`] is refused and counted (ER3-F1).
+    /// An `n` at or past [`ID_LIMIT`] is refused and counted (ER3-F1).
     pub fn fence_past(&self, n: u64) -> Result<bool, BlackboardError> {
-        if n > ID_LIMIT {
+        if n >= ID_LIMIT {
             self.refuse_id(n.saturating_sub(1));
             return Ok(false);
         }
@@ -1070,9 +1079,35 @@ mod tests {
         let first = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
         store.post_with_id(u64::MAX, surplus("9", "1.0"), Bytes::from("x")).unwrap();
         assert!(!store.fence_past(u64::MAX).unwrap(), "a fence past the limit does not move");
-        assert_eq!(store.refused_ids(), 2, "both refusals are counted");
+        // At the edge (ER3-F1 review): the last id with no next id below the limit, and a fence at the limit itself.
+        store.post_with_id(ID_LIMIT - 1, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        assert!(!store.fence_past(ID_LIMIT).unwrap(), "a fence at the limit does not move");
+        assert_eq!(store.refused_ids(), 4, "every refusal is counted");
         let next = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
         assert!(next > first && next < ID_LIMIT, "the next id {next} follows {first} below the limit");
+        // The edge itself: the last id is taken up, then the board refuses rather than issue one a mirror would refuse.
+        store.post_with_id(ID_LIMIT - 2, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        assert!(matches!(store.post(surplus("1", "1.0"), Bytes::from("c")), Err(BlackboardError::IdSpaceExhausted)),
+            "no id at the limit is issued");
+    }
+
+    /// The reviewer's probes (ER3-F1 review): a replicated fact at `ID_LIMIT - 1`, or a fence at the limit itself,
+    /// moved the counter to the limit; the primary posted 2^53 and on, and every mirror refused them.
+    #[test]
+    fn a_fence_at_the_limit_lets_no_local_post_pass_it() {
+        let primary = BoardStore::transient();
+        primary.post_with_id(ID_LIMIT - 1, surplus("9", "1.0"), Bytes::from("x")).unwrap();
+        let a = primary.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        let b = primary.post(surplus("1", "1.0"), Bytes::from("b")).unwrap();
+        let mirror = BoardStore::transient();
+        let oa = mirror.apply_with_id(a, surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        let ob = mirror.apply_with_id(b, surplus("1", "1.0"), Bytes::from("b")).unwrap();
+        assert!(a < ID_LIMIT && b < ID_LIMIT,
+            "the primary issued {a} and {b} (limit {ID_LIMIT}); a mirror answered {oa:?}, {ob:?}");
+        let store = BoardStore::transient();
+        let moved = store.fence_past(ID_LIMIT).unwrap();
+        let next = store.post(surplus("1", "1.0"), Bytes::from("a")).unwrap();
+        assert!(next < ID_LIMIT, "fence_past(ID_LIMIT) moved: {moved}; the next post is {next}");
     }
 
     /// ER3-F1: two fresh starts in one millisecond — two new processes, each a mark of its own at 0 — start at

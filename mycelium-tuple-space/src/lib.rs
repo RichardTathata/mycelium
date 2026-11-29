@@ -207,6 +207,9 @@ pub enum TupleError {
     /// the exposure gate refused it. Nothing was taken. Only [`take_in`](TupleSpace::take_in) and
     /// [`take_by_key_in`](TupleSpace::take_by_key_in) return it.
     Refused(mycelium::door::DoorRefusal),
+    /// This store has no next id below 2^53 (ER3-F1): it issues nothing new rather than an id a mirror would refuse,
+    /// or wrap its counter. Reached only through a record or a WAL naming an id at the edge.
+    IdSpaceExhausted,
 }
 
 /// What a take did, for the door's record: an item, nothing (it timed out), or unknown (a transport error — the
@@ -232,6 +235,7 @@ impl std::fmt::Display for TupleError {
             TupleError::Io(e) => write!(f, "wal io error: {e}"),
             TupleError::Rpc(s) => write!(f, "rpc error: {s}"),
             TupleError::Refused(r) => r.fmt(f),
+            TupleError::IdSpaceExhausted => write!(f, "id space exhausted: no next id below 2^53"),
         }
     }
 }
@@ -962,6 +966,10 @@ impl TupleSpace {
             }
             match rec {
                 Record::Put { id, stage, payload, key } => {
+                    // Refused (and counted) before it is admitted, so the mirror index holds no id the store refused.
+                    if !store.admits_id(*id) {
+                        continue;
+                    }
                     let fresh = self.mirror_stages.lock().admit(*id, stage);
                     if fresh && let Err(e) = store.put_with_id(stage, *id, payload.clone(), key.clone())
                     {
@@ -978,6 +986,9 @@ impl TupleSpace {
                     let old_stage = self.mirror_stages.lock().ack(*old_id);
                     if let Some(old_stage) = old_stage {
                         store.remove_queued(&old_stage, *old_id);
+                    }
+                    if !store.admits_id(*new_id) {
+                        continue;
                     }
                     let fresh = self.mirror_stages.lock().admit(*new_id, stage);
                     if fresh

@@ -62,8 +62,9 @@ and `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion`, in the 
   highest id + 1. **The limit**, as for the [tuple space](tuple-space.md): fresh starts within *N*/1024 ms of each
   other can overlap (*N* plus up to 1 023 for the discriminators), two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28), the in-process bump
   is 1 024 per board, and *N* boards created in one process put the last base about *N* ms ahead of the clock
-  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id at
-  or past 2^53 is refused and counted, never wrapped (ER3-F1).
+  ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)). A replicated record naming an id with
+  no next id below 2^53 is refused and counted, never wrapped, and a board whose counter reaches that edge refuses to
+  post (`BlackboardError::IdSpaceExhausted`) rather than post an id a mirror would refuse (ER3-F1).
 - **A failover does not bring back, or reuse, what was completed** (ER6). The primary remembers the ids it acked (up
   to 100 000 in memory, the newest 16 384 through a compaction and a reopen) and sends them, with the id it issues
   next, on the snapshot a mirror syncs from. The mirror discards a fact the primary names acked — one completed while

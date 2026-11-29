@@ -62,8 +62,9 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can overlap —
   a clock stepped back, or a device with no real-time clock booting at a repeatable time; two primaries of one namespace started in the same millisecond start at different ids (1 in 1 024 at the same one), and their ids overlap once either has issued as many as their discriminators are apart — under 1 024, about 341 on average; a reissued id then needs that double start and a healed split-brain, and is a stated limit, not fixed (ER3-F1, decided 2026-11-28); in one process the bump is 1 024 per store, so a store that issued
   more than 1 024 ids and is recreated within milliseconds can overlap, and *N* stores created in one process put the
-  last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming one past it is refused and counted
-  (ER3-F1)
+  last base about *N* ms ahead of the clock. Ids stay below 2^53: a record naming an id with no next id below 2^53 is refused and
+  counted, and a store whose counter reaches that edge refuses to issue (`TupleError::IdSpaceExhausted`) rather than
+  issue an id a mirror would refuse (ER3-F1)
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
 - **A promoted mirror does not reissue an id the primary acked** (ER6-T, the fence half). A mirror fences its ids past
   every id a replicated or replayed record names — an `Ack`, a `Take`, a `Complete`'s old id — not only a `Put`'s, and
