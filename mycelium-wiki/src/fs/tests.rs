@@ -714,3 +714,31 @@ fn a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated() {
     let bad: Vec<SectionId> = ["s-a", "Manifest", "s-b", "../x"].into_iter().map(Arc::from).collect();
     assert!(matches!(s.update_manifest("p", &bad, &BTreeMap::new(), Some(3)), Err(WikiError::BadPath(_))));
 }
+
+/// ER41 review round 3: on a case-sensitive filesystem (Linux) pages `Notes` and `notes` can both exist from before
+/// the case refusal, and every write to either was then refused. A component is accepted when an entry of exactly
+/// that name is there; only a case variant of a *different* entry is refused. **Skipped where the filesystem folds
+/// case** (macOS's default, detected at run time: the two cannot coexist there, so there is nothing to test); its
+/// evidence is the Linux CI run.
+#[test]
+fn pages_that_differ_only_in_case_and_both_exist_stay_writable() {
+    let (d, s) = store();
+    let pages = d.path().join("ops").join("pages");
+    std::fs::create_dir_all(pages.join("probe")).unwrap();
+    if pages.join("PROBE").exists() {
+        eprintln!("skipped: this filesystem folds case, so `Notes` and `notes` cannot both exist");
+        return;
+    }
+    std::fs::remove_dir(pages.join("probe")).unwrap();
+    // The pair, as a store on a case-sensitive filesystem wrote it before the refusal.
+    s.write_page("Notes", &[sec("s-1", "One", "upper", &[])], &BTreeMap::new()).unwrap();
+    s.write_page("staging", &[sec("s-2", "Two", "lower", &[])], &BTreeMap::new()).unwrap();
+    std::fs::rename(pages.join("staging"), pages.join("notes")).unwrap();
+
+    s.write_page("Notes", &[sec("s-1", "One", "upper, revised", &[])], &BTreeMap::new()).expect("Notes stays writable");
+    s.write_page("notes", &[sec("s-2", "Two", "lower, revised", &[])], &BTreeMap::new()).expect("notes stays writable");
+    assert_eq!(s.read("Notes").unwrap().unwrap().sections[0].body, "upper, revised");
+    assert_eq!(s.read("notes").unwrap().unwrap().sections[0].body, "lower, revised");
+    // A third spelling is a case variant of entries that are not it: still refused.
+    assert!(matches!(s.write_page("NOTES", &[sec("s-3", "T", "x", &[])], &BTreeMap::new()), Err(WikiError::BadPath(_))));
+}

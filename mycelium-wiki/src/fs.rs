@@ -141,13 +141,26 @@ impl FsStore {
                 Err(e) if e.kind() == ErrorKind::NotFound => break, // nothing deeper exists yet
                 Err(e) => return Err(e.into()),
             };
+            // An entry of exactly this name is this component: accepted, whatever case variants sit beside it (review
+            // round 3 — on a case-sensitive filesystem `Notes` and `notes` can both exist from before the refusal, and
+            // refusing froze both). Only a case variant of a *different* entry is refused; on a case-insensitive
+            // filesystem the two cannot coexist, so the protection there is unchanged.
+            let mut variant: Option<String> = None;
+            let mut exact = false;
             for entry in rd {
                 let name = entry?.file_name();
                 let name = name.to_string_lossy();
-                if name != comp && name.eq_ignore_ascii_case(comp) {
-                    self.case_refusals.fetch_add(1, Ordering::Relaxed);
-                    return Err(WikiError::BadPath(format!("{page} (differs only in case from {name:?})")));
+                if name == comp {
+                    exact = true;
+                    break;
                 }
+                if variant.is_none() && name.eq_ignore_ascii_case(comp) {
+                    variant = Some(name.into_owned());
+                }
+            }
+            if let (false, Some(name)) = (exact, variant) {
+                self.case_refusals.fetch_add(1, Ordering::Relaxed);
+                return Err(WikiError::BadPath(format!("{page} (differs only in case from {name:?})")));
             }
             parent.push(comp);
         }
