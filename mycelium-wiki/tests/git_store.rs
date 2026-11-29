@@ -1199,3 +1199,25 @@ fn an_erasure_holds_at_the_tip_when_several_groups_publish_first() {
         assert_eq!(o.read("minutes").unwrap().unwrap().sections[0].body, g, "{g}'s page survives");
     }
 }
+
+// ── found while building ER41: a GitStore page and a directory of pages must not share a file name ──────────
+//
+// Page `x` is the file `x.md`; page `x.md/y` needs a directory `x.md`. Writing the second committed the directory in
+// place of the file — page `x` was gone from HEAD — and then answered `Err` (the worktree sync hit the old file).
+#[test]
+fn a_page_whose_directory_would_replace_another_page_is_refused() {
+    let (_d, s) = store();
+    let a = sec("s-a", "H", "the page x", &[]);
+    s.write_page("x", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+    for page in ["x.md/y", "notes/x.md/y"] {
+        assert!(matches!(s.write_page(page, std::slice::from_ref(&a), &BTreeMap::new()), Err(WikiError::BadPath(_))),
+            "write_page({page})");
+        assert!(matches!(s.write_section(page, &a, None), Err(WikiError::BadPath(_))), "write_section({page})");
+        let batch = [mycelium_wiki::PageWrite { path: page.into(), attributes: BTreeMap::new(), sections: vec![a.clone()] }];
+        assert!(matches!(s.write_pages(&batch, "b"), Err(WikiError::BadPath(_))), "write_pages({page})");
+    }
+    assert_eq!(s.read("x").unwrap().expect("page x is still there").sections[0].body, "the page x");
+    assert_eq!(s.list_pages().unwrap(), vec!["x"]);
+    // A final component may end in `.md`: its file is `x.md.md`, beside the directory of no page.
+    s.write_page("notes/readme.md", std::slice::from_ref(&a), &BTreeMap::new()).unwrap();
+}

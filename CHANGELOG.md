@@ -717,7 +717,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `list_pages` and `query`, erasing its parent deleted it, and rewriting page `x` deleted page `x/sec`'s manifest. A
   write now refuses a `sec` component, an object-shaped component (`manifest.v1.json`) and a section id `manifest`
   (`WikiError::BadPath`; the curator drops such a proposal); a page an older store wrote there is still read, listed,
-  queried and erasable, and no other page's erase or rewrite touches it. Upgrade note: `deprecations.md` §TBD-ER41.
+  queried and erasable, and no other page's erase or rewrite touches it. `GitStore`: writing page `x.md/y` replaced
+  page `x`'s file `x.md` with a directory, so `x` was lost; a directory component ending in `.md` is now refused at
+  write. Upgrade note: `deprecations.md` §TBD-ER41.
 
 ### Security
 

@@ -77,7 +77,8 @@ transaction, or does neither. [`wiki_council_viz`](../../examples/README.md#the-
   directory of a page's sections), a component shaped like a stored object (`manifest.v1.json`), and a section id
   `manifest` are refused at write (`WikiError::BadPath`, 400 at the route; the curator drops such a proposal). A page an
   older store wrote under `sec/` is still read by name, listed, queried and erasable, and erasing or rewriting
-  another page no longer deletes it.
+  another page no longer deletes it. `GitStore` likewise refuses a directory component ending in `.md` (page `x.md/y`
+  had replaced page `x`'s file).
 - **A `GitStore` publish states only its own part of the tree** (engineering review ER39): when another writer pushed
   first, a store scoped to a `subdir` replaces that subtree with its own, removals included, so a page it erased or
   retired stays gone at the tip; a whole-tree store carries only what it changed since the common ancestor. A second

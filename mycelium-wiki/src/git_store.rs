@@ -484,6 +484,20 @@ impl GitStore {
             .filter(|s| !s.is_empty()))
     }
 
+    /// [`rel_path`](Self::rel_path) for a **write**: also refuse a directory component ending in `.md`. Page `x` is
+    /// the file `x.md`, so a page `x.md/y` needs a directory where page `x`'s file is; git replaced the file with the
+    /// directory and page `x` was gone from HEAD (found while building ER41). A final component may end in `.md`
+    /// (its file is `name.md.md`). Reads and `remove_page` still take such a path.
+    fn rel_path_for_write(&self, page: &str) -> Result<String, WikiError> {
+        let rel = self.rel_path(page)?;
+        let mut comps = page.split('/');
+        comps.next_back();
+        if comps.any(|c| c.ends_with(".md")) {
+            return Err(WikiError::BadPath(page.to_string()));
+        }
+        Ok(rel)
+    }
+
     /// Resolve + validate a page path to its repo-relative file path.
     fn rel_path(&self, page: &str) -> Result<String, WikiError> {
         for comp in page.split('/') {
@@ -802,7 +816,7 @@ impl GitStore {
     where
         F: FnMut(&mut PageFile) -> Result<u64, WikiError>,
     {
-        let rel = self.rel_path(page)?;
+        let rel = self.rel_path_for_write(page)?;
         self.with_ref_cas(|| {
             let head = self.head()?;
             let current = match &head {
@@ -1078,7 +1092,7 @@ impl WikiStore for GitStore {
         // side effect (batch atomicity starts at validation, not at the commit).
         let mut files: Vec<(String, String)> = Vec::with_capacity(pages.len());
         for p in pages {
-            let rel = self.rel_path(&p.path)?;
+            let rel = self.rel_path_for_write(&p.path)?;
             let pf = PageFile {
                 manifest: Some(Manifest {
                     order:      p.sections.iter().map(|s| s.id.clone()).collect(),
