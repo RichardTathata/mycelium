@@ -1551,11 +1551,11 @@ mod replay {
                         format!("; {} recorded choice(s) at the end not reached by the replay's run (shutdown), the first: `{first}`", recorded.trace.len().saturating_sub(r.position))
                     };
                     check(rep, &t, &name_check, Some(ok), format!(
-                        "{} of {} choice(s) consumed; {} decision(s) compared, {} divergence(s), {} unattributable{tail}",
-                        r.position, recorded.trace.len(), cmp.compared, cmp.divergences.len(), cmp.unattributable
+                        "{} of {} choice(s) consumed; {} decision(s) compared, {} divergence(s), {} unattributable, {} indeterminate{tail}",
+                        r.position, recorded.trace.len(), cmp.compared, cmp.divergences.len(), cmp.unattributable, cmp.indeterminate
                     ));
                     if let Some(d) = cmp.divergences.first() {
-                        rep.notes.push(format!("unit `{name}`: first decision divergence at {}: recorded {:?}, replayed {:?}{}", d.index, d.left, d.right, if d.attributable { "" } else { " (unattributable: a gossiped input)" }));
+                        rep.notes.push(format!("unit `{name}`: first decision divergence at {}: recorded {:?}, replayed {:?}{}", d.index, d.left, d.right, if d.attributable { "" } else if d.indeterminate { " (indeterminate: the record dropped inputs)" } else { " (unattributable: a gossiped input)" }));
                     }
                 }
                 Ok(Err(reason)) => check(rep, &t, &name_check, Some(false), reason),
