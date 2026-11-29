@@ -59,6 +59,16 @@ goes offline, and a member is killed; the governors self-elect and heal the coun
   `ConsensusConfig` its votes are unaffected; under `abstain_when_opaque` a member with an unwired `requires` abstains
   on every ballot, an electorate group's included, up to `max_abstain_ballots`, and under `count_opaque_as_absent` it
   is counted out of a non-electorate group's quorum.
+- **An inverted band governs nothing** (ER31, R9-10): `publish_membership_intent` refuses `min > max` (`false`,
+  nothing published) and `POST /gateway/govern/membership` answers 400. Any member can write the key, so every reader
+  reads such an intent as absent — the governor (which counts it, `membership_intents_inverted` on `/stats`), the
+  governed-group check behind the gateway's refusals, the conflict detector, the fleet snapshot and the electorate
+  floor (`an_inverted_membership_band_is_refused_and_read_as_absent`). Absent means not governed: a forged inverted
+  intent ungoverns a group as a forged tombstone of the key would, which the soft state already permits.
+- **A thrash is diagnosed per group** (ER31, R9-06): `diagnose_fleet` escalates a conflicting group to
+  `governed_group_thrash` only on its own flapping pairs (`GroupStatus.flaps`), not on the fleet's
+  (`only_the_flapping_group_is_escalated_to_a_thrash`). The `/stats` and Prometheus gauges stay fleet-wide totals, so an
+  alert joining the two (`docs/operations/diagnostics.md`) can still pair one group's conflict with another's flaps.
 - **Not built:** the band is a target the governors reach, not an invariant at every instant — a count can sit
   outside it while moves settle; a group is self-joined by filter, so a node that matches and misbehaves is not kept
   out; in-process `join_group` and `leave_group`, and in-process or gossiped `grp/` writes (the HTTP KV routes refuse `grp/`, 403 `protected_key`), are not checked against governance. The

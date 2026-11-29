@@ -466,7 +466,23 @@ async fn run_group_membership_task(
     );
     ticker.tick().await; // Consume the immediate first tick — we just wrote.
 
+    // Each requirement's satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` or
+    // `gcap/` entry of a required name changes freshness — a member whose only provider goes quiet turns opaque once
+    // its window passes, with nothing written (ER15's sibling). No requirement, no timer.
+    let next_change = || {
+        if requires.is_empty() { return None; }
+        let now = super::capability_ops::now_ms();
+        let ends: Vec<String> = requires.iter().map(|f| format!("/{}/{}", f.namespace, f.name)).collect();
+        let contains: Vec<String> = requires.iter().map(|f| format!("/{}/{}/", f.namespace, f.name)).collect();
+        [
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "cap/", |k| ends.iter().any(|n| k.ends_with(n.as_str())), None, now),
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), None, now),
+        ].into_iter().flatten().min()
+    };
+    let mut wake_at = next_change();
+
     'main: loop {
+        let sleep = wake_at.map(|at| super::capability_ops::expiry_sleep_ms(at, super::capability_ops::now_ms()));
         tokio::select! { biased;
             _ = &mut cancel_rx                   => break 'main,
             _ = await_shutdown(&mut shutdown_rx) => break 'main,
@@ -478,6 +494,7 @@ async fn run_group_membership_task(
             }
             r = cap_rx.changed()  => { if r.is_err() { break 'main; } }
             r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
+            _ = mycelium_core::sim_seam::sleep_ms("group/requires-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
         // Coalesce: drain further cap/gcap fires for the debounce window
         // before recomputing every requirement's satisfaction once.
@@ -497,6 +514,7 @@ async fn run_group_membership_task(
                 _ => {}
             }
         }
+        wake_at = next_change();
     }
 
     // Tombstone every gcap projection (use ordered send so the final

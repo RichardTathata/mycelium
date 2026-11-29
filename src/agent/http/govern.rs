@@ -781,6 +781,9 @@ pub(super) async fn gw_govern_membership(
     };
 
     let mut intent = MembershipIntent::new(group, min, max).with_drain(drain);
+    if !intent.band_is_valid() {
+        return bad_request(format!("`min` ({min}) is above `max` ({}): the band is empty, so it would govern nothing", max.unwrap_or(0)));
+    }
     if let Some(t) = target {
         intent = intent.for_node(t);
     }

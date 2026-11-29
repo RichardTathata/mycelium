@@ -93,6 +93,70 @@ pub(super) fn decode_cap_entry(bytes: &[u8]) -> Option<CapEntry> {
         .or_else(|| Capability::decode(bytes).map(|cap| CapEntry { capability: cap, refresh_interval_ms: 60_000 }))
 }
 
+/// When an entry written at `written_ms` with `interval_ms` next changes freshness as `CapEntry::is_fresh` /
+/// `ReqEntry::is_fresh` read it at `now_ms`: the first millisecond past its window if it is fresh, the first of its
+/// window if it is stamped further ahead than the window, never if it is already stale (ER15, R10-07).
+pub(super) fn freshness_change_ms(written_ms: u64, interval_ms: u64, now_ms: u64) -> Option<u64> {
+    let window = 3u64.saturating_mul(interval_ms);
+    if written_ms.saturating_sub(now_ms) > window {
+        Some(written_ms - window)
+    } else if now_ms.saturating_sub(written_ms) <= window {
+        Some(written_ms.saturating_add(window).saturating_add(1))
+    } else {
+        None
+    }
+}
+
+/// When an entry written at `written_ms` next crosses a filter's `max_age` as [`is_stale`] reads it at `now_ms`: the
+/// first millisecond past it, or never once it is past (a stamp ahead of `now_ms` is not stale, and crosses later).
+pub(super) fn max_age_change_ms(written_ms: u64, max_age_ms: u64, now_ms: u64) -> Option<u64> {
+    (now_ms.saturating_sub(written_ms) <= max_age_ms).then(|| written_ms.saturating_add(max_age_ms).saturating_add(1))
+}
+
+/// The earliest wall instant at which an entry under `prefix` whose key passes `pick` changes freshness — the moment
+/// a standing watch over those keys must look again, though nothing was written (ER15, R10-07). `cap/` and `gcap/`
+/// values decode as [`CapEntry`] (legacy bare encodings included), `req/` as [`crate::capability::ReqEntry`]. When the
+/// reader also drops an entry older than a filter's `max_age` ([`resolve_filter_at`]), pass it: that boundary counts
+/// too (ER15, review round 1). One scan of the prefix, the same as the watch's own evaluation; `None` when no entry
+/// will change.
+pub(super) fn next_freshness_change_ms(
+    kv_state: &crate::store::KvState,
+    prefix:   &str,
+    pick:     impl Fn(&str) -> bool,
+    max_age:  Option<Duration>,
+    now_ms:   u64,
+) -> Option<u64> {
+    use crate::capability::{CapFilter, ReqEntry};
+    scan_prefix_kv_with_ts_unordered(kv_state, prefix)
+        .into_iter()
+        .filter(|(key, _, _)| pick(key))
+        .filter_map(|(_, bytes, hlc_ts)| {
+            let interval = if prefix.starts_with("req/") {
+                ReqEntry::decode(&bytes).map(|e| e.refresh_interval_ms)
+                    .or_else(|| CapFilter::decode(&bytes).map(|_| 60_000))?
+            } else {
+                decode_cap_entry(&bytes)?.refresh_interval_ms
+            };
+            let written = crate::hlc::physical_ms(hlc_ts);
+            let window = freshness_change_ms(written, interval, now_ms);
+            let aged = max_age.and_then(|ma| max_age_change_ms(written, ma.as_millis() as u64, now_ms));
+            window.into_iter().chain(aged).min()
+        })
+        .min()
+}
+
+/// How long a watch sleeps before looking again at `at`: never less than [`EXPIRY_WAKE_FLOOR_MS`], so a boundary read
+/// on the wrong side of a millisecond cannot spin the loop, and never more than [`EXPIRY_WAKE_CEILING_MS`], so a far
+/// stamp costs one wake a day rather than an unbounded timer.
+pub(super) fn expiry_sleep_ms(at: u64, now_ms: u64) -> u64 {
+    at.saturating_sub(now_ms).clamp(EXPIRY_WAKE_FLOOR_MS, EXPIRY_WAKE_CEILING_MS)
+}
+
+/// The shortest sleep a watch takes before re-reading for an expiry.
+pub(super) const EXPIRY_WAKE_FLOOR_MS: u64 = 10;
+/// The longest; the watch recomputes on waking.
+pub(super) const EXPIRY_WAKE_CEILING_MS: u64 = 24 * 60 * 60 * 1000;
+
 pub(super) fn parse_cap_key_or_warn(prefix: &str, key: &str) -> Option<(NodeId, Arc<str>, Arc<str>)> {
     let parsed = parse_cap_key(prefix, key);
     if parsed.is_none() {
@@ -459,11 +523,26 @@ pub(super) async fn run_consolidated_opacity_watcher(
     // Initial pass: pick up any entries registered before the task started.
     adopt_newest(&ctx, &registry, &mut local);
 
+    // Satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` advertisement of a
+    // tracked name changes freshness — a requirement whose last provider goes quiet turns opaque once its window
+    // passes, with nothing written (ER15's sibling).
+    // Each tracked filter's own `max_age` counts (review round 1), so one scan per tracked name — the cost the
+    // satisfaction pass already pays.
+    let next_change = |local: &[LocalEntry]| {
+        let now = now_ms();
+        local.iter().filter_map(|l| {
+            let needle = format!("/{}/{}", l.filter.namespace, l.filter.name);
+            next_freshness_change_ms(&ctx.kv_state, "cap/", |k| k.ends_with(needle.as_str()), l.filter.max_age, now)
+        }).min()
+    };
+    let mut wake_at = next_change(&local);
     loop {
+        let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown_rx)  => break,
             _ = registry.notify.notified()        => {},
             r = cap_rx.changed() => { if r.is_err() { break; } }
+            _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
         // Merge entries added since last wake.
@@ -502,6 +581,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             }
             i += 1;
         }
+        wake_at = next_change(&local);
     }
 
     // Shutdown: clear all remaining opacity keys so KV is left clean.

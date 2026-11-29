@@ -129,6 +129,10 @@ Management constrains the auto-tuner through **intents, never commands** (see th
   (local always wins) and **only while it is fresh** — re-publish within `GOVERN_INTENT_TTL_MS`
   (5 min) or it evaporates and the node self-heals to its own derivation. Nothing is ever
   permanently locked: a lock/ratchet is just the currently-winning intent, lifted by a newer one.
+  A newer intent **replaces** the older: a param it does not name returns to unconstrained and a
+  master switch it leaves unset returns to on, as if the old intent had evaporated (ER31; until
+  then the old fields stayed applied). The timing intent (`sys/govern/timing`) is the same — a
+  field it leaves at `0`, or sets outside the bound, is the node's own value again.
 
 #### Operator surface — HTTP gateway (WS-C Track 3)
 

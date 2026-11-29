@@ -135,7 +135,9 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   auto-join keeps re-adding nodes, so the count oscillates with no steady state.
 - **Read:** gauge `mycelium_emergent_governed_group_conflicts` (> 0) and
   `mycelium_emergent_membership_flaps` (> 0 ⇒ thrash); snapshot `governed_groups[]` (`min`/`max` vs
-  `observed`); `explain` shows the onset event naming the group and band.
+  `observed`, and `flaps`, the group's own flapping pairs); `explain` shows the onset event naming the group and band.
+  The diagnosis escalates a group on its own `flaps` (ER31); the two gauges are fleet-wide, so the alert pair below
+  can match one group's conflict with another's flapping — read `governed_groups[].flaps` before acting.
 - **Do:** align the governor intent with the intended size, or pause auto-join for that group. A
   *steady* conflict (no flap) is usually a stale intent — reconcile it.
 

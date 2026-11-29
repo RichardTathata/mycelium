@@ -53,6 +53,13 @@ impl MembershipIntent {
         Self { group: group.into(), min, max, drain: Vec::new(), written_at_ms: 0, target: None }
     }
     /// Names nodes that must leave (and stay out) — cooperative self-removal, not eviction.
+    /// Whether the band is one: `min <= max` (or no `max`). An inverted band governs nothing — no group size is in
+    /// it — so the publishers refuse it and every reader reads one as absent (ER31, R9-10): any member can write the
+    /// key, so a reader does not trust it for being there.
+    pub fn band_is_valid(&self) -> bool {
+        self.max.is_none_or(|max| self.min <= max)
+    }
+
     pub fn with_drain(mut self, nodes: Vec<NodeId>) -> Self {
         self.drain = nodes;
         self
@@ -92,6 +99,9 @@ fn fresh_intent_groups(ctx: &TaskCtx, now_ms: u64, for_: GovernedFor<'_>) -> imp
         let intent = mycelium_core::serde_fixint::from_slice::<MembershipIntent>(&bytes).ok()?;
         if now_ms.saturating_sub(intent.written_at_ms) > MEMBERSHIP_INTENT_TTL_MS {
             return None; // evaporated — not governed
+        }
+        if !intent.band_is_valid() {
+            return None; // an inverted band governs nothing (ER31); the governor counts it
         }
         if let GovernedFor::Node(me) = for_
             && intent.target.as_ref().is_some_and(|t| t != me)
@@ -265,6 +275,13 @@ fn converge(ctx: &Arc<TaskCtx>, kv: &KvHandle, spec: &ControlSpec, groups: &mut 
         let Some(intent) =
             super::intent::read_fresh_intent::<MembershipIntent>(kv, &key, me, MEMBERSHIP_INTENT_TTL_MS)
         else { continue };
+        if !intent.band_is_valid() {
+            // Read as absent, and counted each pass that finds it (ER31, R9-10): detection, not prevention — the
+            // key is any member's to write, and the publishers refuse one.
+            ctx.membership_intents_inverted.fetch_add(1, Ordering::Relaxed);
+            debug!(group = %intent.group, min = intent.min, max = ?intent.max, "membership: an inverted band governs nothing");
+            continue;
+        }
         let group = intent.group.as_str();
         // An electorate group (P2) moves only through governance: the governor does not roll on it — not
         // toward the band, not even to honour a drain — so a slot never sees its electorate resized.
@@ -406,7 +423,15 @@ impl GossipAgent {
     /// in force (it evaporates otherwise — self-heal to emergent membership). Intent, not command.
     ///
     /// [`start_membership_governor`]: Self::start_membership_governor
+    ///
+    /// An inverted band (`min > max`) governs nothing: it is refused, nothing is published, and `false` is returned
+    /// (ER31, R9-10).
     pub fn publish_membership_intent(&self, intent: MembershipIntent) -> bool {
+        if !intent.band_is_valid() {
+            tracing::warn!(group = %intent.group, min = intent.min, max = ?intent.max,
+                "publish_membership_intent: min is above max; nothing is published");
+            return false;
+        }
         let key = format!("{MEMBERSHIP_PREFIX}{}", intent.group);
         super::intent::publish_intent(&self.kv(), &key, intent)
     }
@@ -463,6 +488,33 @@ impl GossipAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R9-10: an inverted band (`min > max`) governs nothing. The publisher refuses it; and since any member can write
+    /// the key, every reader reads one as absent — the governor, the governed-group check, the conflict detector, the
+    /// fleet snapshot and the electorate floor. Seen failing first: the intent was published, and read as governing.
+    #[tokio::test]
+    async fn an_inverted_membership_band_is_refused_and_read_as_absent() {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = crate::GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        assert!(!agent.publish_membership_intent(MembershipIntent::new("inverted", 3, Some(1))), "refused");
+        assert!(agent.kv().get(&format!("{MEMBERSHIP_PREFIX}inverted")).is_none(), "nothing published");
+        // A member writes one anyway.
+        let mut bad = MembershipIntent::new("forged", 3, Some(1));
+        bad.written_at_ms = mycelium_core::sim_seam::wall_now_ms();
+        assert!(agent.kv().set(format!("{MEMBERSHIP_PREFIX}forged"), mycelium_core::serde_fixint::to_vec(&bad).unwrap()));
+        let ctx = &agent.task_ctx;
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        assert!(!is_governed(ctx, "forged", now, GovernedFor::Fleet), "not governed");
+        assert!(super::super::emergent::governed_group_statuses(&ctx.kv_state, now).is_empty(), "not in the snapshot");
+        assert!(super::super::emergent::detect_governed_group_conflicts(&ctx.kv_state, now).is_empty(), "no conflict");
+        #[cfg(any(feature = "consensus", feature = "gateway"))]
+        assert_eq!(super::super::helpers::declared_electorate_min(ctx, "forged"), 0, "no electorate floor");
+        // A band of one, and an unbounded one, are bands.
+        assert!(agent.publish_membership_intent(MembershipIntent::new("one", 1, Some(1))));
+        assert!(agent.publish_membership_intent(MembershipIntent::new("open", 3, None)));
+    }
 
     /// **A dead node is not eligible.** Its `cap/` entry is never tombstoned; it evaporates at the
     /// reader (`CapEntry::is_fresh`, rule `kv.expiry`). `resolve_eligible` never asked, so a crashed

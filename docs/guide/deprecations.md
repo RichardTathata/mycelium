@@ -92,6 +92,10 @@ the notice.
 | 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
 | 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
 | 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
+| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
+| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
+| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
+| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -6310,3 +6314,139 @@ corrected, with no behaviour change: on `FsStore` a page read returns each secti
 and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
 commit per section.
 
+## 146. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** A ranked resolve (`CapFilter::with_ranking`, a unit's `[requirement.ranking]`, wiring) compared two
+values with `partial_cmp_cap` and read *incomparable* as *equal*. Incomparable covered a `Float(NaN)` and any two
+values of different types — `latency = 7` beside `latency = 7.5` among them. Equality that is not transitive is not
+an order: a NaN could stay first, and measured providers could come back out of order around it (R10-11). A group's
+best value was kept by the same rule, so a NaN contributor held its group's place. Separately, `ne` matched any value
+of another type, against the type's own doc that a type-cross constraint always fails (R7-07).
+
+**After.** The ranking is a total order: numbers by value (an `Integer` and a `Float` compared exactly), then
+versions, text and booleans — each type in the requested direction, the type order fixed — then a NaN, then a
+missing attribute. Ties keep scan order. A group's best value is chosen by the same order. `ne` across types does not
+match, like every other constraint. Constraints still treat `Integer` and `Float` as different types: `gte = 8192`
+does not match `8192.0`. `wire-check` already reported a type-cross `ne` as an error, so a unit that passes it is
+unaffected.
+
+**Was the old sort a panic?** §7 of the review asked whether `sort_by` could panic on the old comparator. Not seen:
+400 mixed providers sorted in both directions came back without a panic, and out of order
+(`a_large_mixed_ranking_comes_back_sorted`, seen failing first on the order, not on a panic).
+
+- ***Check:*** resolve a ranked filter over providers advertising `7`, `7.5` and `NaN` for the ranked attribute;
+  ascending answers `7`, `7.5`, then the NaN.
+- **Code:** `src/agent/wiring.rs` (`cmp_optional_capvalues`, `rank_cmp`, `better_value`), `src/capability.rs`
+  (`CapConstraint::matches`). Tests: `src/agent/wiring.rs` (`an_integer_and_a_float_rank_by_value`,
+  `a_nan_sorts_after_every_comparable_value_in_either_order`,
+  `mixed_types_rank_by_a_fixed_type_order_and_missing_is_last`,
+  `the_ranking_comparator_is_a_total_order_on_a_wide_mix`, `a_large_mixed_ranking_comes_back_sorted`,
+  `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
+  (`a_ne_across_types_fails_like_every_type_cross_constraint`).
+
+## 147. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** A skill template whose DELETE failed was forgotten, and the next tick read the tree as unchanged while
+the gateway kept serving it. A tick whose second PUT failed forgot the first skill it had written (R10-02). A 5xx on
+`POST /gateway/units/declare` was a `rejected`, remembered with the tree, so a valid unit stayed undeclared until a
+file changed (R10-05). An edit retracted the unit's old handle before declaring the new text, so a gateway that failed
+the new declaration and the put-back left a healthy unit undeclared. `retract` (Ctrl-C) dropped units only, and every
+skill template outlived it. A template written `{{ input }}`, or with only context variables, was warned it would
+answer verbatim (R10-12).
+
+**After.** The watch keeps every template it wrote until the gateway confirms its deletion. A failed PUT or DELETE,
+and a gateway that does not answer or answers 5xx, 408 or 429, make the tick an `error` naming what failed. Nothing is
+marked seen, and the next tick tries again with no file changed. A PUT the gateway refused is not recorded; one it did
+not answer may have landed, and is. An edit declares the new text first and retracts the previous handle after: since
+ER10 ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10))
+the newer registration survives either order, so there is no gap, and a failed declaration leaves the old one
+standing. A `rejected` now says *its previous declaration stands, and the rest is declared*: a refused unit no
+longer stops the tick before the other units, the removed units and the skills (it returned early and marked the tree
+seen). `retract` deletes the templates too. The
+`retracted` event gains `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`, and exit 1 when a
+template's deletion was not confirmed. The placeholder warning reads a template as `render_template` does.
+
+**Review round 1.** A gone unit's handle, and an edited unit's previous one, whose DELETE the gateway did not confirm
+is kept and tried again at every tick, an unchanged one included, until confirmed or answered 404, and at Ctrl-C; it
+was a warning, and forgotten. It does not keep the tree unseen, and a retry declares only a unit not yet declared, so a
+DELETE that keeps failing re-declares nothing (round 2). A heartbeat forgets a handle only on a 404: a 503 used to forget a live handle, so the next tick declared a
+second registration and Ctrl-C left the first advertising. `Tick::Rejected` carries the tick's `not_enforced` and
+`warnings`, and the `rejected` event gains both (additive). A PUT answered 502 or 504 is recorded as possibly landed.
+
+**The limit, stated.** The record is the process's memory. A restarted watch does not know what its predecessor
+declared. Its units lapse with their lease under `--watch`, and live until the node restarts when declared once. A
+template whose file was removed while no watch ran stays at the gateway. The watch never deletes a template it did
+not write, since another writer may own the name.
+
+- ***Check:*** under `--watch`, remove a skill file while the gateway is down. The tick prints an `error` naming the
+  skill. Once the gateway is back, the next tick deletes the template with no file touched.
+- **Code:** `src/declare.rs` (`Watch::tick`, `Watch::retract`, `GatewayError::is_transient`, `placeholder_warning`).
+  Tests: `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`,
+  `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`, `a_skill_delete_the_gateway_fails_is_retried`,
+  `a_skill_written_in_a_failed_tick_is_still_tracked`, `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`,
+  `retract_deletes_the_skill_templates_too`,
+  `the_placeholder_warning_reads_the_template_as_the_renderer_does`.
+
+## 148. A standing watch learns of an expiry (unreleased, engineering review ER15)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** An advertisement expires at the reader (`CapEntry::is_fresh`, rule `kv.expiry`): nothing is written when
+its writer goes quiet. The four watch loops woke only on a key change under their prefixes. A provider that stopped
+refreshing stayed in `watch_capabilities`' view, `watch_wiring`'s `Wired`, `watch_requirement`'s `Satisfied` and
+`watch_demand`'s providers. `resolve` had dropped it. The watches caught up only when another provider of the name
+wrote (R10-07).
+
+**After.** Each loop also wakes at the next instant an entry it reads changes freshness. That is a fresh entry's first
+millisecond past its window, or an entry stamped ahead of the window's first millisecond inside it. It then re-reads
+as it does on a change. A quiet provider is `Removed` once, and the statuses follow. A refresh moves the boundary, so
+nothing is reported for a provider that keeps refreshing. The wake goes through `mycelium_core::sim_seam::sleep_ms`
+(streams `capabilities/`, `requirement/`, `wiring/` and `demand/watch-expiry`). It is recomputed after every re-read,
+is at least 10 ms and at most a day, and costs one scan of the prefix the loop already reads. A timer wake publishes
+only a change; a key change publishes as before. Where a loop also drops an entry older than the filter's `max_age`
+(`watch_requirement`, a requirement's opacity), it wakes at that boundary too (review round 1). A requirement's opacity (`declare_requirement`'s watcher, stream
+`requirement/opacity-expiry`) and an emergent group's `requires` opacity (`group/requires-expiry`) wake the same way:
+a need whose last provider goes quiet is opaque once the window passes, where it stayed unwritten until another
+write.
+
+- ***Check:*** advertise with a 1 s interval from one node, watch from another, and stop the first ungracefully.
+  About 3 s later the watch reports the provider removed, with nothing else written.
+- **Code:** `src/agent/capability_handle.rs` (the four `watch_*`), `src/agent/capability_ops.rs`
+  (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`, `run_consolidated_opacity_watcher`),
+  `src/agent/emergent_groups.rs`. Tests: `src/agent/watch_expiry_tests.rs`.
+
+## 149. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
+
+*Numbered by the release: the medium rows of the engineering review land in parallel.*
+
+**Before.** `TuningGovernor::apply_fleet` wrote the params an intent named and left the rest as the previous intent
+set them. A narrower intent, the writer's floor alone after one that also bounded the inbound rate, left the inbound
+bound applied for as long as the newer intent was fresh. The master switch behaved the same way (R9-03). The timing
+governor did the same with a `0` or out-of-bound field. `docs/operations/tuning.md` says "a lock/ratchet is just the
+currently-winning intent, lifted by a newer one", and the code did not keep that. `diagnose_fleet` escalated every
+conflicting governed group to `governed_group_thrash` when the fleet's flap count was above zero, so one group's
+flapping made a steady group read as a thrash (R9-06). A membership intent with `min > max` was published by both
+publishers and acted on by every reader (R9-10).
+
+**After.** A tuning intent replaces the previous one. A param it does not name is unconstrained, and a switch it
+leaves `None` is on, which is the state an evaporated intent leaves. A timing intent's `0` or out-of-bound field is
+the node's own value (`0`, use config). Local pins win, as before. The diagnosis reads each group's own flapping
+pairs: `GroupStatus.flaps` is new on `GET /gateway/fleet`, and the fleet-wide gauges are unchanged. An inverted band
+is refused at `publish_membership_intent` (`false`, a warning, nothing written) and at
+`POST /gateway/govern/membership` (400). Every reader reads one as absent: the governor's pass, the governed-group
+check, the conflict detector, the fleet snapshot and `declared_electorate_min`. The governor counts each pass that
+finds one (`membership_intents_inverted` on `/stats`), as detection rather than prevention, because the key is any
+member's to write.
+
+- ***Check:*** publish `GovernIntent::bound(WriterDepth, Some(10), Some(100), Up)` plus an inbound floor, then
+  `GovernIntent::bound(WriterDepth, Some(20), None, Off)`. `tuning_governor()` shows the inbound param unconstrained.
+- **Code:** `src/agent/tuning_governor.rs` (`apply_fleet`), `src/agent/timing_governor.rs` (`apply`),
+  `src/agent/emergent.rs` (`diagnose_fleet`, `FlapTracker::flapping_by_group`, `GroupStatus.flaps`),
+  `src/agent/membership_governor.rs` (`MembershipIntent::band_is_valid`, `converge`, `publish_membership_intent`),
+  `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
+  `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
+  `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.

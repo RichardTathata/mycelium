@@ -202,6 +202,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             .load(std::sync::atomic::Ordering::Relaxed),
         "membership_flaps": ctx.agent_ctx.membership_flaps
             .load(std::sync::atomic::Ordering::Relaxed),
+        // ER31 (R9-10): membership intents with an inverted band, read as absent by the governor.
+        "membership_intents_inverted": ctx.agent_ctx.membership_intents_inverted
+            .load(std::sync::atomic::Ordering::Relaxed),
         // P10 — the largest share of the fleet's single-writer roles on one node. A **percentage,
         // not a count**: the reading is present whether or not it trips, so an operator can watch
         // it climb rather than learn about it at the threshold.

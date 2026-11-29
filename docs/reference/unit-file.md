@@ -90,8 +90,8 @@ What the unit needs: a `CapFilter`, the value `declare_requirement` takes.
 | `ns` | string | required | Namespace to match. Refused when empty or holding a `/`. |
 | `name` | string | required | Name to match. Refused when empty or holding a `/`, and the pair `locality`/`self`. |
 | `schema_id` | string | absent | Exact schema id to match. |
-| `attrs` | table of constraints | empty | Per attribute: a bare value means equals; a table names one operator — `eq`, `ne`, `gt`, `gte`, `lt`, `lte`. Two operators in one table are refused. |
-| `ranking` | table | absent | `attribute` (string) and `order` (`"ascending"` or `"descending"`). Any other order is refused. |
+| `attrs` | table of constraints | empty | Per attribute: a bare value means equals; a table names one operator — `eq`, `ne`, `gt`, `gte`, `lt`, `lte`. Two operators in one table are refused. A constraint never matches an attribute of another type, `ne` included; an integer and a float are different types here. |
+| `ranking` | table | absent | `attribute` (string) and `order` (`"ascending"` or `"descending"`). Any other order is refused. Numbers rank by value, integer and float alike; other types after them; a NaN, then a provider without the attribute, last. |
 
 ```toml
 # tests/fixtures/units/coop/worker.toml

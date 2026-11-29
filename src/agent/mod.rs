@@ -175,6 +175,8 @@ pub(crate) mod confinement;
 mod schema_handle_tests;
 #[cfg(test)]
 mod registration_tests;
+#[cfg(test)]
+mod watch_expiry_tests;
 #[cfg(feature = "a2a")]
 pub(crate) mod a2a;
 #[cfg(feature = "llm")]
@@ -1086,6 +1088,12 @@ pub(crate) struct TaskCtx {
     /// currently **flapping** (≥ threshold join/leave transitions within the flap window). Set by
     /// the detector loop; `0` unless `emergent_detectors_enabled`. Relaxed — diagnostic; on `/stats`.
     pub(crate) membership_flaps: Arc<AtomicU64>,
+    /// [`membership_flaps`](Self::membership_flaps) per group, for the fleet diagnosis (ER31, R9-06): group → its
+    /// flapping pairs, groups with none absent. Written by the detector loop only; papaya, no lock.
+    pub(crate) membership_flaps_by_group: Arc<papaya::HashMap<Arc<str>, u64>>,
+    /// Membership intents with an inverted band (`min > max`) the governor found and read as absent, counted per pass
+    /// (ER31, R9-10). Relaxed — diagnostic; on `/stats`.
+    pub(crate) membership_intents_inverted: Arc<AtomicU64>,
 
     /// v3 item 4 — the node's control profile (`control::Profile::as_u8`; `0` is `Legacy`, the
     /// default, under which no governor consults the confidence predicate). Set by
@@ -1838,6 +1846,8 @@ impl GossipAgent {
             capability_coverage_gaps: Arc::new(AtomicU64::new(0)),
             role_concentration_pct: Arc::new(AtomicU64::new(0)),
             membership_flaps: Arc::new(AtomicU64::new(0)),
+            membership_flaps_by_group: Arc::new(papaya::HashMap::new()),
+            membership_intents_inverted: Arc::new(AtomicU64::new(0)),
             control_profile: AtomicU8::new(0),
             control_would_hold: Arc::new(AtomicU64::new(0)),
             opacity_releases_spaced: Arc::new(AtomicU64::new(0)),

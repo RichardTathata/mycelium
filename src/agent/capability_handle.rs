@@ -21,7 +21,8 @@ use tracing::warn;
 
 use super::TaskCtx;
 use super::capability_ops::{
-    aggregate_fill, await_shutdown, is_cap_locality_key, now_ms, parse_cap_key_or_warn,
+    aggregate_fill, await_shutdown, expiry_sleep_ms, is_cap_locality_key, next_freshness_change_ms, now_ms,
+    parse_cap_key_or_warn,
     resolve_filter_against_kv, scan_prefix_kv_with_ts, RegEntry,
     run_consolidated_opacity_watcher, WATCHER_DEBOUNCE_WINDOW,
 };
@@ -187,10 +188,13 @@ impl CapabilitiesHandle {
         out
     }
 
-    /// Push-based stream of [`CapabilityEvent`]s for capabilities matching `filter`.
+    /// Push-based stream of [`CapabilityEvent`]s for capabilities matching `filter`. The stream re-reads on a key
+    /// change and when the next advertisement it reads changes freshness, so a provider that goes quiet is `Removed`
+    /// once its window passes, with nothing written (ER15, R10-07).
     pub fn watch_capabilities(&self, filter: CapFilter) -> mpsc::Receiver<CapabilityEvent> {
         let (tx, rx) = mpsc::channel::<CapabilityEvent>(64);
         let needle = format!("/{}/{}", filter.namespace, filter.name);
+        let expiry_needle = needle.clone();
         let mut prefix_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx,
             Arc::<str>::from("cap/"),
@@ -212,7 +216,12 @@ impl CapabilitiesHandle {
                     return;
                 }
             }
+            let next_change = |kv: &crate::store::KvState| {
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), None, now_ms())
+            };
+            let mut wake_at = next_change(&kv_state);
             loop {
+                let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
                 tokio::select! { biased;
                     _ = await_shutdown(&mut shutdown_rx) => return,
                     changed = prefix_rx.changed() => {
@@ -224,32 +233,35 @@ impl CapabilitiesHandle {
                                 r = prefix_rx.changed() => { if r.is_err() { return; } }
                             }
                         }
-                        let now_ms_v = now_ms();
-                        let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
-                        for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&kv_state, "cap/") {
-                            if is_cap_locality_key(&key) { continue; }
-                            let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
-                            let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
-                            else { continue; };
-                            if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
-                            let cap = entry.capability;
-                            if !filter.matches(&cap) { continue; }
-                            current.insert((node_id, ns, name), cap);
-                        }
-                        let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
-                        for k in &removed {
-                            known.remove(k);
-                            let _ = tx.send(CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) }).await;
-                        }
-                        for (k, cap) in &current {
-                            let changed = match known.get(k) { None => true, Some(old) => old != cap };
-                            if changed {
-                                known.insert(k.clone(), cap.clone());
-                                let _ = tx.send(CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() }).await;
-                            }
-                        }
+                    }
+                    _ = mycelium_core::sim_seam::sleep_ms("capabilities/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
+                }
+                let now_ms_v = now_ms();
+                let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
+                for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&kv_state, "cap/") {
+                    if is_cap_locality_key(&key) { continue; }
+                    let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
+                    let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
+                    else { continue; };
+                    if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
+                    let cap = entry.capability;
+                    if !filter.matches(&cap) { continue; }
+                    current.insert((node_id, ns, name), cap);
+                }
+                let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
+                for k in &removed {
+                    known.remove(k);
+                    let _ = tx.send(CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) }).await;
+                }
+                for (k, cap) in &current {
+                    let changed = match known.get(k) { None => true, Some(old) => old != cap };
+                    if changed {
+                        known.insert(k.clone(), cap.clone());
+                        let _ = tx.send(CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() }).await;
                     }
                 }
+                if tx.is_closed() { return; }
+                wake_at = next_change(&kv_state);
             }
         });
         rx
@@ -323,6 +335,7 @@ impl CapabilitiesHandle {
         };
         let (tx, rx) = watch::channel(initial_status);
         let needle = format!("/{}/{}", filter.namespace, filter.name);
+        let expiry_needle = needle.clone();
         let mut prefix_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx,
             Arc::<str>::from("cap/"),
@@ -331,8 +344,16 @@ impl CapabilitiesHandle {
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
+            // Also woken when the next advertisement it reads changes freshness (ER15, R10-07).
+            // The filter's `max_age` counts as well: `resolve_filter_against_kv` drops an entry past it (review round 1).
+            let max_age = filter.max_age;
+            let next_change = |kv: &crate::store::KvState| {
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
+            };
+            let mut wake_at = next_change(&kv_state);
             loop {
-                tokio::select! { biased;
+                let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
+                let woke_on_change = tokio::select! { biased;
                     _ = await_shutdown(&mut shutdown_rx) => return,
                     changed = prefix_rx.changed() => {
                         if changed.is_err() { return; }
@@ -343,15 +364,25 @@ impl CapabilitiesHandle {
                                 r = prefix_rx.changed() => { if r.is_err() { return; } }
                             }
                         }
-                        let providers = resolve_filter_against_kv(&kv_state, &filter);
-                        let status = if providers.is_empty() {
-                            RequirementStatus::Unsatisfied { filter: filter.clone() }
-                        } else {
-                            RequirementStatus::Satisfied { providers }
-                        };
-                        if tx.send(status).is_err() { return; }
+                        true
                     }
+                    _ = mycelium_core::sim_seam::sleep_ms("requirement/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
+                };
+                let providers = resolve_filter_against_kv(&kv_state, &filter);
+                let status = if providers.is_empty() {
+                    RequirementStatus::Unsatisfied { filter: filter.clone() }
+                } else {
+                    RequirementStatus::Satisfied { providers }
+                };
+                if woke_on_change {
+                    // As before: every key change is sent.
+                    if tx.send(status).is_err() { return; }
+                } else {
+                    // A timer wake sends only what changed, so a receiver sees an expiry, not a tick.
+                    tx.send_if_modified(|cur| { if *cur == status { return false; } *cur = status; true });
+                    if tx.is_closed() { return; }
                 }
+                wake_at = next_change(&kv_state);
             }
         });
         rx
@@ -477,6 +508,7 @@ impl CapabilitiesHandle {
         let (tx, rx) = watch::channel(initial);
         let cap_needle  = format!("/{}/{}",  filter.namespace, filter.name);
         let gcap_needle = format!("/{}/{}/", filter.namespace, filter.name);
+        let (cap_expiry, gcap_expiry) = (cap_needle.clone(), gcap_needle.clone());
         let mut cap_rx  = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("cap/"),  move |k| k.ends_with(&cap_needle));
         let mut gcap_rx = kv_subscribe_prefix_with_predicate(
@@ -484,18 +516,31 @@ impl CapabilitiesHandle {
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
+            // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            let next_change = |kv: &crate::store::KvState| {
+                let now = now_ms();
+                [
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                ].into_iter().flatten().min()
+            };
+            let mut wake_at = next_change(&kv_state);
             loop {
-                tokio::select! { biased;
+                let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
+                let woke_on_change = tokio::select! { biased;
                     _ = await_shutdown(&mut shutdown_rx) => return,
-                    r = cap_rx.changed()  => { if r.is_err() { return; } }
-                    r = gcap_rx.changed() => { if r.is_err() { return; } }
-                }
-                let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
-                loop {
-                    tokio::select! { biased;
-                        _ = time::sleep_until(deadline) => break,
-                        r = cap_rx.changed()  => { if r.is_err() { return; } }
-                        r = gcap_rx.changed() => { if r.is_err() { return; } }
+                    r = cap_rx.changed()  => { if r.is_err() { return; } true }
+                    r = gcap_rx.changed() => { if r.is_err() { return; } true }
+                    _ = mycelium_core::sim_seam::sleep_ms("wiring/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
+                };
+                if woke_on_change {
+                    let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                    loop {
+                        tokio::select! { biased;
+                            _ = time::sleep_until(deadline) => break,
+                            r = cap_rx.changed()  => { if r.is_err() { return; } }
+                            r = gcap_rx.changed() => { if r.is_err() { return; } }
+                        }
                     }
                 }
                 let next = wiring_snapshot(&kv_state, &filter);
@@ -504,6 +549,7 @@ impl CapabilitiesHandle {
                 // is the shape the 2026-07-21 sweep flags, even when no lost update is possible.
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
+                wake_at = next_change(&kv_state);
             }
         });
         rx
@@ -546,6 +592,7 @@ impl CapabilitiesHandle {
         let req_needle  = needle_endswith.clone();
         let cap_needle  = needle_endswith;
         let gcap_needle = needle_contains;
+        let (req_expiry, cap_expiry, gcap_expiry) = (req_needle.clone(), cap_needle.clone(), gcap_needle.clone());
         let mut req_rx  = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("req/"),  move |k| k.ends_with(&req_needle));
         let mut cap_rx  = kv_subscribe_prefix_with_predicate(
@@ -555,25 +602,40 @@ impl CapabilitiesHandle {
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kv_state = Arc::clone(&self.ctx.kv_state);
         self.ctx.spawn_task(async move {
+            // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            let next_change = |kv: &crate::store::KvState| {
+                let now = now_ms();
+                [
+                    next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                ].into_iter().flatten().min()
+            };
+            let mut wake_at = next_change(&kv_state);
             loop {
-                tokio::select! { biased;
+                let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
+                let woke_on_change = tokio::select! { biased;
                     _ = await_shutdown(&mut shutdown_rx) => return,
-                    r = req_rx.changed()  => { if r.is_err() { return; } }
-                    r = cap_rx.changed()  => { if r.is_err() { return; } }
-                    r = gcap_rx.changed() => { if r.is_err() { return; } }
-                }
-                let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
-                loop {
-                    tokio::select! { biased;
-                        _ = time::sleep_until(deadline) => break,
-                        r = req_rx.changed()  => { if r.is_err() { return; } }
-                        r = cap_rx.changed()  => { if r.is_err() { return; } }
-                        r = gcap_rx.changed() => { if r.is_err() { return; } }
+                    r = req_rx.changed()  => { if r.is_err() { return; } true }
+                    r = cap_rx.changed()  => { if r.is_err() { return; } true }
+                    r = gcap_rx.changed() => { if r.is_err() { return; } true }
+                    _ = mycelium_core::sim_seam::sleep_ms("demand/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
+                };
+                if woke_on_change {
+                    let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                    loop {
+                        tokio::select! { biased;
+                            _ = time::sleep_until(deadline) => break,
+                            r = req_rx.changed()  => { if r.is_err() { return; } }
+                            r = cap_rx.changed()  => { if r.is_err() { return; } }
+                            r = gcap_rx.changed() => { if r.is_err() { return; } }
+                        }
                     }
                 }
                 let next = demand_snapshot(&kv_state, &filter);
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
+                wake_at = next_change(&kv_state);
             }
         });
         rx

@@ -219,7 +219,7 @@
     },
     {
       "id": "cap.match",
-      "revision": 3,
+      "revision": 4,
       "subsystem": "mycelium::capability",
       "responsibilities": [
         "response"
@@ -262,10 +262,11 @@
       "tests": [
         "filter_matches_capability",
         "constraint_matches_eq_ne",
-        "constraint_matches_ordering"
+        "constraint_matches_ordering",
+        "a_ne_across_types_fails_like_every_type_cross_constraint"
       ],
       "trace": "catalogue_only",
-      "summary": "The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`)."
+      "summary": "The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. A constraint across value types never matches — `ne` included, which until revision 4 matched any value of another type. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`)."
     },
     {
       "id": "cons.acceptor_memory",
@@ -572,7 +573,7 @@
     },
     {
       "id": "membership.governed",
-      "revision": 3,
+      "revision": 4,
       "subsystem": "mycelium::membership_governor",
       "responsibilities": [
         "response"
@@ -639,10 +640,11 @@
         "a_stale_membership_intent_stops_declaring_a_floor",
         "healthy_membership_in_bounds_does_not_trip",
         "a_node_whose_advertisement_has_gone_stale_is_not_eligible",
-        "a_node_whose_own_stamp_runs_ahead_is_still_eligible"
+        "a_node_whose_own_stamp_runs_ahead_is_still_eligible",
+        "an_inverted_membership_band_is_refused_and_read_as_absent"
       ],
       "trace": "instrumented",
-      "summary": "This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view."
+      "summary": "This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. An intent whose band is inverted (`min > max`) governs nothing: it is read as absent and counted (revision 4)."
     },
     {
       "id": "prov.activation",

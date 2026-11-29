@@ -171,7 +171,7 @@ pub(super) fn wiring_snapshot(
 }
 
 /// Ranks `(NodeId, Capability)` matches from `resolve()` by `ranking.attribute`.
-/// Stable sort; entries missing the ranked attribute land at the end.
+/// Stable sort by [`cmp_optional_capvalues`]; entries missing the ranked attribute land at the end.
 pub(super) fn rank_node_matches(matches: &mut [(NodeId, Capability)], ranking: &CapRanking) {
     matches.sort_by(|a, b| {
         let av = a.1.attributes.get(&ranking.attribute);
@@ -181,27 +181,84 @@ pub(super) fn rank_node_matches(matches: &mut [(NodeId, Capability)], ranking: &
 }
 
 /// Picks the more-favoured `CapValue` under `order`. Used to track each group's
-/// best ranking value as we scan `gcap/` contributors.
+/// best ranking value as we scan `gcap/` contributors — by the same order as the
+/// final sort ([`cmp_optional_capvalues`]), so a NaN contributor does not hold the
+/// group's place ahead of a real value.
 fn better_value(current: Option<CapValue>, candidate: Option<CapValue>, order: RankingOrder) -> Option<CapValue> {
     match (current, candidate) {
         (None, c)            => c,
         (Some(prev), None)   => Some(prev),
         (Some(prev), Some(c)) => {
-            let cmp = partial_cmp_cap(&c, &prev).unwrap_or(std::cmp::Ordering::Equal);
-            let prefer_new = match order {
-                RankingOrder::Descending => cmp == std::cmp::Ordering::Greater,
-                RankingOrder::Ascending  => cmp == std::cmp::Ordering::Less,
-            };
+            let prefer_new = rank_cmp(&c, &prev, order) == std::cmp::Ordering::Less;
             Some(if prefer_new { c } else { prev })
         }
     }
 }
 
-/// Compares two optional `CapValue`s under `order`. Some-vs-None: Some wins
-/// (entries with the ranked attribute sort before entries without). Some-vs-Some
-/// that are incomparable (e.g. across types, or `Float(NaN)` vs a finite float)
-/// fall through to `Ordering::Equal` so the surrounding stable sort preserves
-/// insertion order — deterministic across runs.
+/// Where a value sits in a ranking's fixed type order (ER14, R10-11): numbers — an
+/// `Integer` and a `Float` compare by value — then versions, text and booleans, then
+/// a `Float(NaN)`. A ranking over one type never sees this order; it makes a mixed
+/// set a total order instead of a scan-order accident.
+fn rank_class(v: &CapValue) -> u8 {
+    match v {
+        CapValue::Integer(_)                  => 0,
+        CapValue::Float(f) if !f.is_nan()     => 0,
+        CapValue::Version(_)                  => 1,
+        CapValue::Text(_)                     => 2,
+        CapValue::Bool(_)                     => 3,
+        CapValue::Float(_)                    => 4, // NaN: incomparable, after every comparable value
+    }
+}
+
+/// An `i64` against a non-NaN `f64`, exactly — not through a cast, which rounds above 2^53.
+fn cmp_int_float(i: i64, f: f64) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if f >= TWO_63 { return Ordering::Less; }
+    if f < -TWO_63 { return Ordering::Greater; }
+    let whole = f.trunc();
+    // `whole` is in [-2^63, 2^63) and integral, so the cast is exact; the fraction is exact too.
+    match i.cmp(&(whole as i64)) {
+        Ordering::Equal => 0.0f64.partial_cmp(&(f - whole)).unwrap_or(Ordering::Equal),
+        o => o,
+    }
+}
+
+/// Two values of one [`rank_class`], ascending. Total within a class: NaN never reaches the
+/// `Float` arm's comparison (its class is its own, and two NaNs tie).
+fn cmp_within_class(a: &CapValue, b: &CapValue) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (CapValue::Integer(x), CapValue::Integer(y)) => x.cmp(y),
+        (CapValue::Float(x),   CapValue::Float(y))   => x.partial_cmp(y).unwrap_or(Ordering::Equal),
+        (CapValue::Integer(i), CapValue::Float(f))   => cmp_int_float(*i, *f),
+        (CapValue::Float(f),   CapValue::Integer(i)) => cmp_int_float(*i, *f).reverse(),
+        _ => partial_cmp_cap(a, b).unwrap_or(Ordering::Equal),
+    }
+}
+
+/// Two present values under `order`: the type order first, which `order` does not
+/// reverse, then the values in the requested direction.
+fn rank_cmp(a: &CapValue, b: &CapValue, order: RankingOrder) -> std::cmp::Ordering {
+    let (ca, cb) = (rank_class(a), rank_class(b));
+    if ca != cb {
+        return ca.cmp(&cb);
+    }
+    let raw = cmp_within_class(a, b);
+    match order {
+        RankingOrder::Ascending  => raw,
+        RankingOrder::Descending => raw.reverse(),
+    }
+}
+
+/// Compares two optional `CapValue`s under `order` — a total order, which `sort_by`
+/// needs (ER14, R10-11). Present values rank by [`rank_cmp`]: numbers by value (an
+/// `Integer` beside a `Float` included), then versions, text and booleans, each in
+/// the requested direction; a `Float(NaN)` after every comparable value; a missing
+/// attribute last. Ties — two NaNs, two missing, equal values — keep scan order
+/// under the stable sort. Until ER14 an incomparable pair was `Equal`, which is not
+/// transitive: a NaN or an integer beside a float could leave measured providers
+/// out of order, and a NaN first.
 fn cmp_optional_capvalues(
     a:     &Option<CapValue>,
     b:     &Option<CapValue>,
@@ -209,13 +266,7 @@ fn cmp_optional_capvalues(
 ) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (a, b) {
-        (Some(av), Some(bv)) => {
-            let raw = partial_cmp_cap(av, bv).unwrap_or(Ordering::Equal);
-            match order {
-                RankingOrder::Ascending  => raw,
-                RankingOrder::Descending => raw.reverse(),
-            }
-        }
+        (Some(av), Some(bv)) => rank_cmp(av, bv, order),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
         (None, None)    => Ordering::Equal,
@@ -466,6 +517,180 @@ mod tests {
             better_value(None, None, RankingOrder::Ascending),
             None,
         );
+    }
+
+    // ── ER14: the ranking comparator is a total order ─────────────────────
+
+    fn port_of(n: &NodeId) -> u16 {
+        n.to_string().split(':').nth(1).unwrap().parse().unwrap()
+    }
+
+    fn ranked(values: &[(u16, Option<CapValue>)], order: RankingOrder) -> Vec<u16> {
+        let mut matches: Vec<(NodeId, Capability)> = values.iter().map(|(p, v)| {
+            let cap = Capability::new("net", "relay");
+            (nid(*p), match v { Some(v) => cap.with("latency", v.clone()), None => cap })
+        }).collect();
+        rank_node_matches(&mut matches, &CapRanking { attribute: Arc::from("latency"), order });
+        matches.iter().map(|(n, _)| port_of(n)).collect()
+    }
+
+    #[test]
+    fn an_integer_and_a_float_rank_by_value() {
+        // R10-11: `latency = 7` beside `latency = 7.5` were incomparable, so the sort kept scan order.
+        let v = [(1, Some(CapValue::Integer(7))), (2, Some(CapValue::Float(7.5))), (3, Some(CapValue::Integer(5)))];
+        assert_eq!(ranked(&v, RankingOrder::Ascending), vec![3, 1, 2]);
+        assert_eq!(ranked(&v, RankingOrder::Descending), vec![2, 1, 3]);
+        // Exact, not through an f64 cast: 2^53 + 1 is above the float 2^53.
+        let big = [(1, Some(CapValue::Integer((1i64 << 53) + 1))), (2, Some(CapValue::Float((1u64 << 53) as f64)))];
+        assert_eq!(ranked(&big, RankingOrder::Ascending), vec![2, 1]);
+    }
+
+    #[test]
+    fn a_nan_sorts_after_every_comparable_value_in_either_order() {
+        // The type's doc: an incomparable value sorts to the end, deterministically.
+        let v = [(1, Some(CapValue::Float(f64::NAN))), (2, Some(CapValue::Float(3.0))), (3, Some(CapValue::Float(1.0))), (4, None)];
+        assert_eq!(ranked(&v, RankingOrder::Ascending), vec![3, 2, 1, 4]);
+        assert_eq!(ranked(&v, RankingOrder::Descending), vec![2, 3, 1, 4]);
+    }
+
+    #[test]
+    fn mixed_types_rank_by_a_fixed_type_order_and_missing_is_last() {
+        let v = [
+            (1, Some(CapValue::Text(Arc::from("fast")))),
+            (2, None),
+            (3, Some(CapValue::Bool(true))),
+            (4, Some(CapValue::Integer(9))),
+            (5, Some(CapValue::Version([1, 0, 0]))),
+            (6, Some(CapValue::Float(f64::NAN))),
+            (7, Some(CapValue::Float(2.5))),
+        ];
+        // Numbers, then versions, then text, then booleans; NaN after them; missing last.
+        assert_eq!(ranked(&v, RankingOrder::Ascending), vec![7, 4, 5, 1, 3, 6, 2]);
+        assert_eq!(ranked(&v, RankingOrder::Descending), vec![4, 7, 5, 1, 3, 6, 2]);
+    }
+
+    #[test]
+    fn the_ranking_comparator_is_a_total_order_on_a_wide_mix() {
+        // Every triple is transitive and every pair antisymmetric: what `sort_by` needs.
+        let vals: Vec<Option<CapValue>> = vec![
+            None,
+            Some(CapValue::Float(f64::NAN)),
+            Some(CapValue::Float(-0.0)),
+            Some(CapValue::Integer(0)),
+            Some(CapValue::Float(0.5)),
+            Some(CapValue::Integer(1)),
+            Some(CapValue::Float(f64::INFINITY)),
+            Some(CapValue::Float(f64::NEG_INFINITY)),
+            Some(CapValue::Integer(i64::MAX)),
+            Some(CapValue::Integer(i64::MIN)),
+            Some(CapValue::Float(9.3e18)),
+            Some(CapValue::Text(Arc::from("a"))),
+            Some(CapValue::Bool(false)),
+            Some(CapValue::Version([0, 1, 0])),
+        ];
+        for order in [RankingOrder::Ascending, RankingOrder::Descending] {
+            for a in &vals {
+                for b in &vals {
+                    let ab = cmp_optional_capvalues(a, b, order);
+                    assert_eq!(ab, cmp_optional_capvalues(b, a, order).reverse(), "{a:?} vs {b:?}");
+                    for c in &vals {
+                        let bc = cmp_optional_capvalues(b, c, order);
+                        if ab != std::cmp::Ordering::Greater && bc != std::cmp::Ordering::Greater {
+                            assert_ne!(cmp_optional_capvalues(a, c, order), std::cmp::Ordering::Greater,
+                                "{a:?} <= {b:?} <= {c:?} but {a:?} > {c:?} ({order:?})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_mixed_ranking_comes_back_sorted() {
+        // §7 asked whether `sort_by` can panic on the old comparator: past the small-sort threshold the
+        // standard sort may detect an inconsistent order. Seeded, so the run is reproducible.
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed };
+        let values: Vec<(u16, Option<CapValue>)> = (0..400u16).map(|i| {
+            let r = next();
+            let v = match r % 5 {
+                0 => Some(CapValue::Float(f64::NAN)),
+                1 => Some(CapValue::Integer((r >> 8) as i64 % 1000)),
+                2 => Some(CapValue::Float(((r >> 8) % 1000) as f64 + 0.5)),
+                3 => None,
+                _ => Some(CapValue::Text(Arc::from(format!("t{}", (r >> 8) % 50)))),
+            };
+            (1000 + i, v)
+        }).collect();
+        let by_port: std::collections::HashMap<u16, Option<CapValue>> = values.iter().cloned().collect();
+        for order in [RankingOrder::Ascending, RankingOrder::Descending] {
+            let out = std::panic::catch_unwind(|| ranked(&values, order)).expect("the sort did not panic");
+            for w in out.windows(2) {
+                assert_ne!(cmp_optional_capvalues(&by_port[&w[0]], &by_port[&w[1]], order), std::cmp::Ordering::Greater,
+                    "out of order: {:?} before {:?}", by_port[&w[0]], by_port[&w[1]]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_s_best_value_is_not_held_by_a_nan() {
+        // The per-group best uses the same order: a NaN contributor does not mask a real value.
+        assert_eq!(
+            better_value(Some(CapValue::Float(f64::NAN)), Some(CapValue::Float(5.0)), RankingOrder::Ascending),
+            Some(CapValue::Float(5.0)),
+        );
+        assert_eq!(
+            better_value(Some(CapValue::Integer(7)), Some(CapValue::Float(7.5)), RankingOrder::Descending),
+            Some(CapValue::Float(7.5)),
+        );
+    }
+
+    #[test]
+    fn the_ranking_order_holds_at_the_numeric_extremes() {
+        use std::cmp::Ordering::*;
+        let two53 = (1u64 << 53) as f64;
+        let vals: Vec<Option<CapValue>> = vec![
+            None,
+            Some(CapValue::Float(f64::NAN)), Some(CapValue::Float(-f64::NAN)),
+            Some(CapValue::Float(0.0)), Some(CapValue::Float(-0.0)), Some(CapValue::Integer(0)),
+            Some(CapValue::Float(f64::MIN_POSITIVE)), Some(CapValue::Float(-f64::MIN_POSITIVE)), Some(CapValue::Float(5e-324)),
+            Some(CapValue::Integer(1i64 << 53)), Some(CapValue::Integer((1i64 << 53) + 1)), Some(CapValue::Integer((1i64 << 53) - 1)),
+            Some(CapValue::Float(two53)), Some(CapValue::Float(two53 + 2.0)), Some(CapValue::Float(two53 - 1.0)),
+            Some(CapValue::Integer(i64::MAX)), Some(CapValue::Integer(i64::MAX - 1)), Some(CapValue::Integer(i64::MIN)), Some(CapValue::Integer(i64::MIN + 1)),
+            Some(CapValue::Float(9_223_372_036_854_775_808.0)), Some(CapValue::Float(-9_223_372_036_854_775_808.0)),
+            Some(CapValue::Float(9_223_372_036_854_774_784.0)), Some(CapValue::Float(-9_223_372_036_854_777_856.0)),
+            Some(CapValue::Float(f64::INFINITY)), Some(CapValue::Float(f64::NEG_INFINITY)), Some(CapValue::Float(f64::MAX)), Some(CapValue::Float(f64::MIN)),
+            Some(CapValue::Float(-1.5)), Some(CapValue::Integer(-1)), Some(CapValue::Integer(-2)), Some(CapValue::Float(-1.0)),
+            Some(CapValue::Text(Arc::from(""))), Some(CapValue::Text(Arc::from("b"))),
+            Some(CapValue::Bool(true)), Some(CapValue::Bool(false)),
+            Some(CapValue::Version([0, 0, 0])), Some(CapValue::Version([u32::MAX as _, 0, 0])),
+        ];
+        for order in [RankingOrder::Ascending, RankingOrder::Descending] {
+            for a in &vals { for b in &vals {
+                let ab = cmp_optional_capvalues(a, b, order);
+                assert_eq!(ab, cmp_optional_capvalues(b, a, order).reverse(), "antisym {a:?} {b:?}");
+                for c in &vals {
+                    let bc = cmp_optional_capvalues(b, c, order);
+                    let ac = cmp_optional_capvalues(a, c, order);
+                    if ab == Equal && bc == Equal { assert_eq!(ac, Equal, "eq-trans {a:?} {b:?} {c:?}"); }
+                    if ab == Less && bc != Greater { assert_eq!(ac, Less, "lt-trans {a:?} {b:?} {c:?} {order:?}"); }
+                    if ab != Greater && bc == Less { assert_eq!(ac, Less, "lt-trans2 {a:?} {b:?} {c:?} {order:?}"); }
+                }
+            }}
+        }
+        let asc = RankingOrder::Ascending;
+        let c = |a: CapValue, b: CapValue| cmp_optional_capvalues(&Some(a), &Some(b), asc);
+        assert_eq!(c(CapValue::Integer(1 << 53), CapValue::Float(two53)), Equal);
+        assert_eq!(c(CapValue::Integer((1 << 53) + 1), CapValue::Float(two53)), Greater);
+        assert_eq!(c(CapValue::Integer((1 << 53) + 1), CapValue::Float(two53 + 2.0)), Less);
+        assert_eq!(c(CapValue::Integer(i64::MAX), CapValue::Float(9_223_372_036_854_775_808.0)), Less);
+        assert_eq!(c(CapValue::Integer(i64::MIN), CapValue::Float(-9_223_372_036_854_775_808.0)), Equal);
+        assert_eq!(c(CapValue::Integer(i64::MIN), CapValue::Float(-9_223_372_036_854_777_856.0)), Greater);
+        assert_eq!(c(CapValue::Integer(-2), CapValue::Float(-1.5)), Less);
+        assert_eq!(c(CapValue::Integer(-1), CapValue::Float(-1.5)), Greater);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(-0.0)), Equal);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(5e-324)), Less);
+        assert_eq!(c(CapValue::Integer(0), CapValue::Float(-5e-324)), Greater);
     }
 
     // ── suggest_leader ────────────────────────────────────────────────────

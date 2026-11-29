@@ -123,6 +123,9 @@ pub fn detect_governed_group_conflicts(kv_state: &crate::store::KvState, now: u6
         if now.saturating_sub(intent.written_at_ms) > MEMBERSHIP_INTENT_TTL_MS {
             continue; // RT3: evaporated intent ⇒ no governor ⇒ no conflict
         }
+        if !intent.band_is_valid() {
+            continue; // an inverted band governs nothing (ER31, R9-10); the governor counts it
+        }
         let observed = group_members(kv_state, &intent.group).len();
         let under = observed < intent.min;
         let over = intent.max.is_some_and(|mx| observed > mx);
@@ -420,9 +423,15 @@ impl FlapTracker {
     /// Count of (group, node) pairs with ≥ `threshold` transitions within `window_ms`. Prunes
     /// expired events and forgets pairs that fall silent (so a settled failover ages out).
     pub fn flapping_count(&mut self, now: u64, window_ms: u64, threshold: usize) -> u64 {
+        self.flapping_by_group(now, window_ms, threshold).values().sum()
+    }
+
+    /// [`flapping_count`](Self::flapping_count), per group: each group's count of flapping pairs, groups with none
+    /// left out (ER31, R9-06). The first segment of the pair is the group — for the opacity tracker, the node.
+    pub fn flapping_by_group(&mut self, now: u64, window_ms: u64, threshold: usize) -> HashMap<String, u64> {
         let cutoff = now.saturating_sub(window_ms);
-        let mut count = 0u64;
-        self.events.retain(|_, dq| {
+        let mut out: HashMap<String, u64> = HashMap::new();
+        self.events.retain(|(group, _), dq| {
             while dq.front().is_some_and(|&t| t < cutoff) {
                 dq.pop_front();
             }
@@ -430,11 +439,11 @@ impl FlapTracker {
                 return false; // no recent activity → forget the pair
             }
             if dq.len() >= threshold {
-                count += 1;
+                *out.entry(group.clone()).or_default() += 1;
             }
             true
         });
-        count
+        out
     }
 }
 
@@ -794,6 +803,10 @@ pub struct GroupStatus {
     pub max:      Option<usize>,
     pub observed: usize,
     pub conflict: bool,
+    /// The (group, node) pairs of **this** group whose membership is flapping, as the detector loop last counted
+    /// them (ER31, R9-06); `0` when the loop is not running. A conflict escalates to a thrash on its own group's
+    /// flaps, not the fleet's.
+    pub flaps:    u64,
 }
 
 /// **Pure** — every *fresh* governed group with its intent vs observed membership (not only the
@@ -808,9 +821,12 @@ pub fn governed_group_statuses(kv_state: &crate::store::KvState, now: u64) -> Ve
         if now.saturating_sub(intent.written_at_ms) > MEMBERSHIP_INTENT_TTL_MS {
             continue;
         }
+        if !intent.band_is_valid() {
+            continue; // an inverted band governs nothing (ER31, R9-10)
+        }
         let observed = group_members(kv_state, &intent.group).len();
         let conflict = observed < intent.min || intent.max.is_some_and(|mx| observed > mx);
-        out.push(GroupStatus { group: intent.group, min: intent.min, max: intent.max, observed, conflict });
+        out.push(GroupStatus { group: intent.group, min: intent.min, max: intent.max, observed, conflict, flaps: 0 });
     }
     out.sort_by(|a, b| a.group.cmp(&b.group));
     out
@@ -925,7 +941,12 @@ pub fn compute_fleet_snapshot(ctx: &TaskCtx) -> FleetSnapshot {
     FleetSnapshot {
         observer:                 ctx.node_id.to_string(),
         view_confidence:          compute_view_confidence(ctx),
-        governed_groups:          governed_group_statuses(&ctx.kv_state, now),
+        governed_groups:          {
+            let flaps = ctx.membership_flaps_by_group.pin();
+            governed_group_statuses(&ctx.kv_state, now).into_iter()
+                .map(|g| GroupStatus { flaps: flaps.get(g.group.as_str()).copied().unwrap_or(0), ..g })
+                .collect()
+        },
         group_sizes:              group_sizes(&ctx.kv_state),
         capability_coverage_gaps: gaps,
         role_concentration:       detect_role_concentration(&ctx.kv_state, now),
@@ -1006,8 +1027,20 @@ pub async fn run_emergent_detectors(
                 // failover (the #56 "node count flapping with no signal why").
                 let curr_membership = membership_snapshot(&ctx.kv_state);
                 flap_tracker.record(&flap_transitions(&prev_membership, &curr_membership), now);
-                let flaps = flap_tracker.flapping_count(now, FLAP_WINDOW_MS, FLAP_THRESHOLD);
+                let by_group = flap_tracker.flapping_by_group(now, FLAP_WINDOW_MS, FLAP_THRESHOLD);
+                let flaps: u64 = by_group.values().sum();
                 ctx.membership_flaps.store(flaps, Ordering::Relaxed);
+                // Per group, for the diagnosis (ER31, R9-06): a group that stopped flapping is removed, then the
+                // counts are written — soft diagnostic state, so a reader between the two sees a partial map.
+                {
+                    let map = ctx.membership_flaps_by_group.pin();
+                    for g in map.keys().filter(|g| !by_group.contains_key(g.as_ref())).cloned().collect::<Vec<_>>() {
+                        map.remove(&g);
+                    }
+                    for (g, n) in &by_group {
+                        map.insert(Arc::from(g.as_str()), *n);
+                    }
+                }
                 prev_membership = curr_membership;
                 // P3 — opacity oscillation: a (node,kind) toggling opaque state (pheromone hunting).
                 let curr_opacity = opacity_pairs(&ctx.kv_state, now, OPAQUE_MAX_AGE_MS);
@@ -1142,19 +1175,20 @@ pub struct FleetDiagnosis {
 pub fn diagnose_fleet(s: &FleetSnapshot) -> FleetDiagnosis {
     let mut findings = Vec::new();
 
-    // P1 (+P2) — governed-group conflict, escalated to the #56 thrash when membership is flapping.
+    // P1 (+P2) — governed-group conflict, escalated to the #56 thrash when *its own* membership is flapping (ER31,
+    // R9-06: the fleet-wide count escalated every conflicting group when one flapped).
     for g in s.governed_groups.iter().filter(|g| g.conflict) {
         let band = format!("[{}, {}]", g.min, g.max.map(|m| m.to_string()).unwrap_or_else(|| "∞".into()));
-        if s.membership_flaps > 0 {
+        if g.flaps > 0 {
             findings.push(Finding {
                 pathology: "governed_group_thrash".into(),
                 severity:  Severity::Critical,
                 cause: format!(
-                    "Group '{}': live membership {} is outside the governor's band {} AND membership \
-                     is flapping ({} pair(s) fleet-wide). This is the governor-vs-auto-join thrash: \
+                    "Group '{}': live membership {} is outside the governor's band {} AND its membership \
+                     is flapping ({} pair(s) in this group). This is the governor-vs-auto-join thrash: \
                      the governor caps the group while auto-join keeps re-adding nodes. Action: align \
                      the governor intent with the intended size, or pause auto-join for this group.",
-                    g.group, g.observed, band, s.membership_flaps,
+                    g.group, g.observed, band, g.flaps,
                 ),
             });
         } else {
@@ -1991,12 +2025,30 @@ mod tests {
         assert!(d.caveat.is_none(), "a full current view has no caveat");
     }
 
+    /// R9-06: one group's flapping escalates that group, not every conflicting group. Seen failing first: the steady
+    /// group `south` was reported as a thrash because `north` flapped.
+    #[test]
+    fn only_the_flapping_group_is_escalated_to_a_thrash() {
+        let mut s = nominal_snapshot();
+        s.governed_groups = vec![
+            GroupStatus { group: "north".into(), min: 1, max: Some(2), observed: 4, conflict: true, flaps: 1 },
+            GroupStatus { group: "south".into(), min: 3, max: None, observed: 1, conflict: true, flaps: 0 },
+        ];
+        s.membership_flaps = 1; // the fleet-wide total: north's pair
+        let d = diagnose_fleet(&s);
+        let of = |g: &str| d.findings.iter().find(|f| f.cause.contains(&format!("'{g}'"))).unwrap_or_else(|| panic!("{g}: {:?}", d.findings));
+        assert_eq!(of("north").pathology, "governed_group_thrash");
+        assert_eq!(of("north").severity, Severity::Critical);
+        assert_eq!(of("south").pathology, "governed_group_conflict", "south is steady: {:?}", of("south"));
+        assert_eq!(of("south").severity, Severity::Warning);
+    }
+
     #[test]
     fn diagnose_names_the_56_thrash_actionably() {
         // Governed-group conflict + flapping membership = the #56 governor-vs-auto-join thrash.
         let mut s = nominal_snapshot();
         s.governed_groups = vec![GroupStatus {
-            group: "workers".into(), min: 1, max: Some(2), observed: 4, conflict: true,
+            group: "workers".into(), min: 1, max: Some(2), observed: 4, conflict: true, flaps: 1,
         }];
         s.membership_flaps = 1;
         let d = diagnose_fleet(&s);

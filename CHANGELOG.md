@@ -49,6 +49,46 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rejects) was answered as a failure; it is written as a decimal string. A `declareEveAgent` whose skill write failed lost the
   unit's handle; it throws `EveDeclareError` carrying it and the skills written, and removes nothing. Upgrade note:
   `deprecations.md` §138.
+- **The governors: a fleet intent replaces the last one, a thrash is per group, an inverted band governs nothing**
+  (engineering review ER31: R9-03, R9-06, R9-10). `apply_fleet` wrote only the params a tuning intent named, and the
+  timing governor only its non-zero in-bound fields, so a narrower intent left the old constraints applied while it
+  was fresh. `docs/operations/tuning.md` says a newer intent lifts them. Both now replace: an unnamed param is
+  unconstrained, an unnamed switch is on, and a `0` or out-of-bound timing field is the node's own value. Local pins
+  still win. `diagnose_fleet` escalated every conflicting group to `governed_group_thrash` when any group flapped; it
+  now reads each group's own flaps (`GroupStatus.flaps` on `GET /gateway/fleet`). A membership intent with
+  `min > max` is refused by `publish_membership_intent` (`false`) and by `POST /gateway/govern/membership` (400).
+  Every reader reads one as absent, since any member can write the key: the governor, the governed-group check, the
+  conflict detector, the fleet snapshot and the electorate floor. The governor counts it on `/stats` as
+  `membership_intents_inverted`. [§149](docs/guide/deprecations.md).
+- **A standing watch learns of an expiry** (engineering review ER15, R10-07). Freshness is judged at read, so a
+  provider that went quiet changed nothing in the store, and `watch_capabilities`, `watch_requirement`, `watch_wiring`
+  and `watch_demand` kept it until another provider wrote. Each loop now also wakes when the next entry it reads
+  changes freshness: a quiet advertisement is `Removed` once its three-interval window passes, and an entry stamped
+  ahead comes into view when its window opens. The timer goes through the sim seam (`*/watch-expiry`), one per watch,
+  re-armed at each re-read, at least 10 ms and at most a day, and at the filter's `max_age` where the loop applies it.
+  A timer wake publishes only a change. The two opacity
+  loops that judge satisfaction the same way — a requirement's (`declare_requirement`) and an emergent group's
+  `requires` — wake the same way, so a need whose last provider goes quiet turns opaque without another write.
+  `RequirementStatus` gains `PartialEq`. [§148](docs/guide/deprecations.md).
+- **`mycelium declare` keeps track of what it declared** (engineering review ER13: R10-02, R10-05, R10-12). A skill
+  template whose DELETE failed, or one written in a tick whose later PUT failed, was forgotten while the gateway kept
+  serving it. A 5xx on a unit was a `rejected` that was never retried. An edit retracted the old handle before declaring
+  the new, so a failed declaration left a healthy unit undeclared. The watch now keeps every template it wrote until
+  the gateway confirms its deletion. A failed write or delete, and a gateway that does not answer or answers 5xx, 408
+  or 429, make the tick an `error` with nothing marked seen, so the next tick retries. An edit declares first and
+  retracts after, which ER10 makes safe. `retract` (Ctrl-C) deletes the templates too: the `retracted` event gains
+  `skills_deleted` and `skills_failed`, additive within `mycelium.declare/1`. The `{{ input }}` warning reads the
+  template as the renderer does. A retraction the gateway did not confirm is kept and retried rather than forgotten;
+  a heartbeat forgets a handle only on a 404, not on a 503; `Tick::Rejected` carries the tick's `not_enforced` and
+  `warnings`. The limit, stated: a restarted watch does not know what its predecessor declared.
+  [§147](docs/guide/deprecations.md).
+- **A ranked resolve is a total order, and `ne` fails across types** (engineering review ER14: R10-11, R7-07;
+  `cap.match` revision 4). A ranking read an incomparable pair — a `NaN`, or an `Integer` beside a `Float` — as
+  equal, so a provider with no usable reading could rank first and measured providers come back out of order. Numbers
+  now rank by value whatever their variant, a NaN after every comparable value, other types in a fixed order after
+  numbers, a missing attribute last; a group's best value uses the same order. `ne` no longer matches a value of
+  another type. The old sort was not seen to panic (400 providers, both directions): it misordered.
+  [§146](docs/guide/deprecations.md).
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
   (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)

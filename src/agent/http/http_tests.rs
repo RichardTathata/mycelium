@@ -2286,6 +2286,13 @@ async fn test_gateway_govern_publish_and_snapshot() {
     assert_eq!(body["ok"], true);
     assert_eq!(body["key"], "sys/govern/membership/workers");
 
+    // An inverted band → 400, nothing published (ER31, R9-10). Seen failing first: 200.
+    let r = client.post(format!("{base}/gateway/govern/membership"))
+        .json(&serde_json::json!({"group": "inverted", "min": 3, "max": 1}))
+        .send().await.unwrap();
+    assert_eq!(r.status(), 400, "min above max must be rejected");
+    assert!(agent.kv().get("sys/govern/membership/inverted").is_none(), "nothing published");
+
     // Missing group → 400.
     let r = client.post(format!("{base}/gateway/govern/membership"))
         .json(&serde_json::json!({"min": 1}))

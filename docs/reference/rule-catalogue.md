@@ -9,13 +9,13 @@ Schema `mycelium.rules/1` · 32 rules.
 | [`a2a.admission`](#a2aadmission) | Admission, Authority | catalogue only | An absent credential is anonymous and a present bearer's scopes are dropped: a bearer does not gate this route, an evaluator does. |
 | [`ae.exposure`](#aeexposure) | Authority | catalogue only | Hold new work that extends an unresolved closure — its parent an unresolved effect's record, or its run that effect's — while that closure is past a threshold, its size or its oldest record's age, each on its own; work that names no unresolved effect passes; never a probe, a compensation, a protective shed or a rescue from zero; shadow under `observe`, held under the enforcing profiles, untouched under `legacy`; a closure that cannot be read is not established, never empty. |
 | [`ae.preflight`](#aepreflight) | Authority | catalogue only | Permit, deny or indeterminate, recorded before the work runs; a refused mandate denies before policy runs, so a policy engine cannot launder a revocation. A history limit counts at the scope its rule names: this point, a consensus counter (exact; a seat claimed before admission) or the gossiped tally (approximate, and not established when its coverage is not); a fleet limit past 1 024 seats or a 24-hour window is not established. |
-| [`cap.match`](#capmatch) | Response | catalogue only | The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`). |
+| [`cap.match`](#capmatch) | Response | catalogue only | The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. A constraint across value types never matches — `ne` included, which until revision 4 matched any value of another type. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`). |
 | [`cons.acceptor_memory`](#consacceptor_memory) | Response | catalogue only | An electorate member must keep its promises across a restart: no `[persistence]` is refused by name at every door, an empty store is warned once its genesis is known, and a peer's copy of this node's own record above its memory withholds the slot until the next start — detection, never prevention, and only of a copy that arrives before the next higher ballot. |
 | [`gateway.auth`](#gatewayauth) | Authority | catalogue only | Deny by default under `compliance`: a route needs its scope; with no credential model the gateway is open — on loopback only, since a non-loopback one refuses to start unless `gateway_allow_unauthenticated` waives it — and a table the build cannot enforce refuses to start. |
 | [`host.emit_admission`](#hostemit_admission) | Admission, Authority | catalogue only | A component emits only under `comp/{namespace}/…` or a kind the host listed for it, and never — listed or not — a protected RPC kind, one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) or an RPC reply kind (`rpc.result`, `bulk.result`): an emit from inside the process is sent as the node, so it would reach a protected kind's handlers unframed, past the door that checks authority, the consensus acceptor and learner as a member's frame, and a waiting caller as its provider's reply (rev 2: the substrate's kinds and the reply kinds). |
 | [`kv.expiry`](#kvexpiry) | Propagation | catalogue only | No entry carries a TTL. A capability or requirement advertisement its writer stopped refreshing stays in the store until it is overwritten or tombstoned; every reader skips it once it is older than three refresh intervals (or that far in the future) — revision 3, which brought the A2A routing and card, the membership governor's eligibility, the gateway's lookups, the group projection and agent facts to it. A node judges its **own** entries on staleness only, at every reader of them — the provider preflight, the group projection, its own eligibility and its agent facts (revision 4) — so a clock that reads its own stamp as ahead neither refuses its own skill, drops it from a group, judges itself ineligible nor leaves it out of its facts; a peer's entry is judged both ways. The cost: an own entry stamped far ahead and persisted before a clock correction stays live until the wall clock catches up with its stamp. A tombstone is collected by the GC sweep once it is older than `default_ttl × propagation_window_secs × 10` seconds, on the wall clock, not the seam. A stale view is possible in between. The id predates this scope — freshness at the reader plus tombstone collection — and is kept because recorded traces and fault reports name it. |
 | [`kv.propagation`](#kvpropagation) | Propagation | catalogue only | Every update converges by last-writer-wins on the HLC; propagation is unconditional and never taught a higher-layer law (detection, not prevention). A TLS node refuses an unsigned KV write frame and one signed in the bare pre-2.33 form, a self-authenticating identity or certificate record excepted (`mesh.signed_writes`); anti-entropy state replies are not authenticated. |
-| [`membership.governed`](#membershipgoverned) | Response | instrumented | This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. |
+| [`membership.governed`](#membershipgoverned) | Response | instrumented | This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. An intent whose band is inverted (`min > max`) governs nothing: it is read as absent and counted (revision 4). |
 | [`prov.activation`](#provactivation) | Response | instrumented | After placement the declared command hands the blob to its local runtime — confined when the unit names a profile, which a node that cannot apply it refuses by name rather than run unconfined, as it refuses one whose egress proxy is not running; a failure is an install failure at stage `activation`, retried next round. |
 | [`prov.activation_egress`](#provactivation_egress) | Authority | catalogue only | An activation's command reaches another host only through its proxy: a listed host by name, a credential attached by the node's gate where its binding authorises; anything else is refused with the proxy's marker, logged and counted per activation by reason (`mycelium_activation_egress_total{activation, event}`) — not recorded in the decision trace. |
 | [`prov.advertise`](#provadvertise) | Propagation | catalogue only | A completed install advertises its capability to the mesh; the advertisement's lifetime is the install's. |
@@ -98,9 +98,9 @@ Permit, deny or indeterminate, recorded before the work runs; a refused mandate 
 
 ## `cap.match`
 
-rev 3 · `mycelium::capability` · Response · trace: catalogue only
+rev 4 · `mycelium::capability` · Response · trace: catalogue only
 
-The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`).
+The one matching rule, shared by the resolver and the offline check: namespace, name, schema id, typed attribute constraints. A constraint across value types never matches — `ne` included, which until revision 4 matched any value of another type. Matching does not consult opacity: a caller that wants to route around a busy provider reads its trail itself (`is_node_opaque`, `peer_load`).
 
 - **Trigger:** a resolve, a demand, the offline check, a group filter
 - **Reads:**
@@ -110,7 +110,7 @@ The one matching rule, shared by the resolver and the offline check: namespace, 
   - NoAction: `ns_or_name_differs`, `schema_id_differs`, `constraint_unmet`
 - **May trigger:** [`prov.demand_response`](#provdemand_response)
 - **Depends on:** [`kv.propagation`](#kvpropagation)
-- **Code:** `capability::CapFilter::matches` · **Docs:** docs/guide/02-capabilities.md · **Tests:** `filter_matches_capability`, `constraint_matches_eq_ne`, `constraint_matches_ordering`
+- **Code:** `capability::CapFilter::matches` · **Docs:** docs/guide/02-capabilities.md · **Tests:** `filter_matches_capability`, `constraint_matches_eq_ne`, `constraint_matches_ordering`, `a_ne_across_types_fails_like_every_type_cross_constraint`
 
 ## `cons.acceptor_memory`
 
@@ -203,9 +203,9 @@ Every update converges by last-writer-wins on the HLC; propagation is unconditio
 
 ## `membership.governed`
 
-rev 3 · `mycelium::membership_governor` · Response · trace: instrumented
+rev 4 · `mycelium::membership_governor` · Response · trace: instrumented
 
-This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view.
+This node rolls to join or leave a governed group against the intent's band — after spacing and settling, and (under an enforcing profile) only on a confident view. An intent whose band is inverted (`min > max`) governs nothing: it is read as absent and counted (revision 4).
 
 - **Trigger:** the governor tick
 - **Reads:**
@@ -220,7 +220,7 @@ This node rolls to join or leave a governed group against the intent's band — 
 - **Guards:** Settling, Cooldown
 - **May trigger:** [`prov.presence_floor`](#provpresence_floor)
 - **Depends on:** [`kv.propagation`](#kvpropagation)
-- **Code:** `agent::membership_governor` · **Docs:** docs/guide/22-stability-and-control.md · **Tests:** `a_membership_decision_classifies_by_cost_not_by_verb`, `a_stale_membership_intent_stops_declaring_a_floor`, `healthy_membership_in_bounds_does_not_trip`, `a_node_whose_advertisement_has_gone_stale_is_not_eligible`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`
+- **Code:** `agent::membership_governor` · **Docs:** docs/guide/22-stability-and-control.md · **Tests:** `a_membership_decision_classifies_by_cost_not_by_verb`, `a_stale_membership_intent_stops_declaring_a_floor`, `healthy_membership_in_bounds_does_not_trip`, `a_node_whose_advertisement_has_gone_stale_is_not_eligible`, `a_node_whose_own_stamp_runs_ahead_is_still_eligible`, `an_inverted_membership_band_is_refused_and_read_as_absent`
 
 ## `prov.activation`
 
