@@ -10,4 +10,4 @@ cancel) and 10/10 release, the stop 10.8 to 35 ms after the cancel.
 
 Pages touched: none in the wiki beyond this log (the runtime-invariants line from PR 1 stands). Outside it:
 `docs/design/control-lane.md`, `docs/features/mandates.md`, `docs/features/signal-mesh.md`, `docs/guide/deprecations.md`
-§127, `docs/operations/what-is-proven.md` (`call-cancel-forward-resent`, `call-cancel-behind-collector`).
+§169, `docs/operations/what-is-proven.md` (`call-cancel-forward-resent`, `call-cancel-behind-collector`).

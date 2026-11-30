@@ -1106,7 +1106,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Some(Refused)` at the store's entry cap, `None` for a write refused as oversized. No await and no extra draw; it claims no rung above local application.
   The schedule's writer reads it so its trace never claims a replacement LWW refused.
 - **The cancel-forward and its reply ride the control lane** (B1, PR 2 of 2; `docs/design/control-lane.md`;
-  `deprecations.md` §127; [feature page](docs/features/mandates.md)). Each attempt of a gateway's cancel-forward
+  `deprecations.md` §169; [feature page](docs/features/mandates.md)). Each attempt of a gateway's cancel-forward
   (`sys.call-cancel.v1`) goes by the shared path and, as the same encoded frame, on the gateway's lane to the provider
   (`rpc_call_ctx_control`); the provider answers on its lane back (`rpc_respond_control`) only for a request that passed
   the receive boundary signed as its own sender — a refusal goes by the shared path only. A cancel can now overtake its

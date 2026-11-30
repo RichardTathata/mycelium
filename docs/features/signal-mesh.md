@@ -83,7 +83,7 @@ does not depend on membership).
   cap must allow 2 per node behind one address ([deprecations §126](../guide/deprecations.md)). Counted in
   `SystemStats::control_lane_*` and `control_late_duplicates`; never in `cached_connections` or
   `gossip_peers_connected`. Tests: [`src/control_lane_tests.rs`](../../src/control_lane_tests.rs). **What rides it:** the
-  cancel-forward and its answer ([mandates](mandates.md), [deprecations §127](../guide/deprecations.md)); the
+  cancel-forward and its answer ([mandates](mandates.md), [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)); the
   answer only for a request that passed the receive boundary signed as its own sender.
 - **Evidence:** the ledger rows
   [one stalled subscriber does not veto its kind, and the signal log is bounded](../operations/what-is-proven.md#silent-slow-stalled-peers-closed-stalled)

@@ -100,7 +100,7 @@ work.
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,
-  [deprecations §127](../guide/deprecations.md)): each attempt is sent by the shared path and, as the same encoded frame,
+  [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
   on the gateway's second connection to the provider, so it waits behind none of the gateway's gossip in its writer nor
   behind the provider's reader of it. The provider's answer rides its lane back **only** for a request that passed the
   receive boundary signed as its own sender (`via` is the frame's `sender`); a refusal goes by the shared path only, so a
