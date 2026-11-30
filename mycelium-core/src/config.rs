@@ -4687,6 +4687,19 @@ mod tests {
         let table: std::collections::BTreeSet<&str> = GossipConfig::ENV_OVERRIDES.iter().map(|(v, _)| *v).collect();
         assert_eq!(table.len(), GossipConfig::ENV_OVERRIDES.len(), "a variable named twice");
         assert_eq!(read, table, "the variables apply_env_overrides reads and the table names");
+        // Every `"GOSSIP_…"` string in the body, however it reaches `env::var` — a `const`, a helper's argument —
+        // is in the table too (#862's review, M3): the literal-call scan alone misses a read through a name.
+        let named: std::collections::BTreeSet<&str> = body
+            .split("\"GOSSIP_")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').expect("a closing quote")])
+            .collect();
+        for name in named {
+            let var = format!("GOSSIP_{name}");
+            // A message that quotes a variable (`GOSSIP_X={other:?} is not …`) names the variable before `=`.
+            let var = var.split(['=', ' ']).next().unwrap_or(&var).to_string();
+            assert!(table.contains(var.as_str()), "apply_env_overrides names {var}, which ENV_OVERRIDES does not");
+        }
         let fields = serde_json::to_value(GossipConfig::default()).expect("serialises");
         for (var, field) in GossipConfig::ENV_OVERRIDES {
             assert!(fields.get(field).is_some(), "{var} names `{field}`, which the JSON form does not carry");
