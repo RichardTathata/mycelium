@@ -3,7 +3,7 @@
 **Status:** **rev 0.4, 2026-11-30 — tier 1, tier 2's four buckets and bucket W merged, unreleased.** Tier 1 (ER1–ER9,
 ER6-T) #839–#847, with ER5 PR 2 *not built* ([`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md));
 ER10 #849; tier 2 (§8) D #851, C #852, B #853, A #854, with the follow-ups E1 #855 and E2 #857; rounds 23–28 (§9)
-bucket W (ER39–ER42) #858; bucket T (ER46–ER48) {PR}. Open: §9's bucket K and its low batch, tier 3, ER19, ER26, D1. Earlier:
+bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862. Open: §9's bucket K and its low batch, tier 3, ER19, ER26, D1. Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
 thirteen are taken, D1 is open, and the rows are *buildable* accordingly — **the triage and the designs are still
@@ -783,7 +783,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   own example (`05-skills.md:291`) omits it. Refuse 0 and > `MAX_PERMITS` at load; **decision:** omitted means no
   limit, documented, the semaphore built before advertising (recommended). S.
 
-**Bucket T, closed on evidence (PR {PR}, unreleased; the independent review is the PR's).**
+**Bucket T, closed on evidence (PR #862, unreleased; the independent review is the PR's).**
 - **ER46.** *"Recover presence from the file's keys and the applied env vars"* — `doctor::file_keys` (the file's keys,
   flattened as the JSON form is) and `Presence::from_env` over `GossipConfig::ENV_OVERRIDES` (every variable
   `apply_env_overrides` reads; `env_overrides_table_names_every_variable_read` holds the two equal), combined in
