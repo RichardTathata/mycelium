@@ -25,7 +25,7 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
   [`mycelium-wasm-host/src/bin/mycelium-artifact.rs`](../../mycelium-wasm-host/src/bin/mycelium-artifact.rs): sign a
   description into a library's manifest, list it, verify it, and co-sign a proposal as a reviewer. An option given
   without its value exits 2 naming it — a trailing `verify <lib> --descriptions` once verified without the
-  descriptions ([deprecations § 176](../guide/deprecations.md#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47);
+  descriptions ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47);
   `mycelium-wasm-host/tests/cli_option_values.rs`); `verify` and `list` of a library with no manifest — a directory or a store
   URL — are refused rather than read as a library of zero lines.
 - `[hosts].trusted_publishers` ([unit-file § hosts](../reference/unit-file.md#hosts)), `ed25519:<hex>` keys; in code,

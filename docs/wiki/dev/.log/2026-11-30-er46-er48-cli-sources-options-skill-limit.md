@@ -18,4 +18,4 @@ without a semaphore, `0` and past `MAX_PERMITS` are refused at load, and the lim
 Pages: `dev/operations.md` (§ `mycelium doctor`). Outside the wiki: feature pages `doctor.md`, `skills.md`,
 `unit-files-and-wire-check.md`, `rule-catalogue-and-decision-trace.md`, `signed-catalogue.md`, `stem.md`;
 `operations/diagnostics.md`; `reference/cli-json.md`; guide 05 and `reference/skillrunner.html`; `deprecations.md`
-§175–§178; `CHANGELOG.md`; the plan's §9 bucket T closure.
+§171–§174; `CHANGELOG.md`; the plan's §9 bucket T closure.

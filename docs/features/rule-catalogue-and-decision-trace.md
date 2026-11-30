@@ -31,7 +31,7 @@ This feature is turned on in code; the catalogue needs nothing.
   signal admission, a schedule's decisions); a stem takes `--trace-dir`, a provisioner [`with_decision_trace`](../../mycelium-wasm-host/src/provisioner.rs).
 - `mycelium explain <decisions.jsonl> [--catalogue …] [--format text|json]`: a trace rendered as what each decision
   point decided (an option given without its value exits 2 naming it — a trailing `--target` once explained every
-  target; [deprecations § 176](../guide/deprecations.md#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)); `--format json` is one document, schema `mycelium.explain/1`
+  target; [deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)); `--format json` is one document, schema `mycelium.explain/1`
   ([the CLI's JSON documents](../reference/cli-json.md#mycelium-explain-decisionsjsonl---format-json--myceliumexplain1);
   `explain_a_trace_as_json_matches_its_golden` in [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - A run recorded with `GOSSIP_RECORD_BUNDLE_DIR` — only in a binary built with `sim` — carries the trace into its

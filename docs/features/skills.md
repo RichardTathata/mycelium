@@ -37,7 +37,7 @@ is a minimal manifest.
   tokio's `Semaphore::MAX_PERMITS` is refused when the manifest loads, naming the field, and the limit is built before
   the skill is advertised (engineering review ER48; `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
   `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`;
-  [deprecations § 178](../guide/deprecations.md#178-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)).
+  [deprecations § 174](../guide/deprecations.md#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)).
   `skillrunner --skill` without its path exits 2 naming the option.
 - `parse_minimal`, in [`src/bin/skillrunner/config.rs`](../../src/bin/skillrunner/config.rs): the minimal manifest
   parses to its capability, port and model.
