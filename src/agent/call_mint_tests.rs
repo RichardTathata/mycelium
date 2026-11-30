@@ -571,7 +571,9 @@ async fn a_mint_or_a_reassertion_the_store_refuses_is_answered_store_full_and_no
     let cp = call_checkpoint_key(&n.gateway(), &term);
     let live = n.ctx().kv_state.live_count.swap(CAP, Ordering::SeqCst);
     let v = n.client_call("quick").await;
-    // The checkpoint key, tombstoned: no longer live, so a re-assertion is a new key the cap refuses.
+    // The checkpoint key, tombstoned: no longer live, so a re-assertion is a new key the cap refuses. The tombstone
+    // takes one live entry off the count, so the count is set one above the cap first: still at the cap after it.
+    n.ctx().kv_state.live_count.store(CAP + 1, Ordering::SeqCst);
     mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
     tokio::time::sleep(Duration::from_millis(200)).await;
     let before = n.ctx().call_issuer.reasserted.load(Ordering::Relaxed);
