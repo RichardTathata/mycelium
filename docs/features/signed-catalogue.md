@@ -23,7 +23,11 @@ Sign entries where the key is, with the `mycelium-artifact` binary, and list the
 
 - `mycelium-artifact publish | list | verify | accept`, in
   [`mycelium-wasm-host/src/bin/mycelium-artifact.rs`](../../mycelium-wasm-host/src/bin/mycelium-artifact.rs): sign a
-  description into a library's manifest, list it, verify it, and co-sign a proposal as a reviewer.
+  description into a library's manifest, list it, verify it, and co-sign a proposal as a reviewer. An option given
+  without its value exits 2 naming it — a trailing `verify <lib> --descriptions` once verified without the
+  descriptions ([deprecations § 176](../guide/deprecations.md#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47);
+  `mycelium-wasm-host/tests/cli_option_values.rs`); `verify` of a path with no manifest is refused rather than read as
+  a library of zero lines.
 - `[hosts].trusted_publishers` ([unit-file § hosts](../reference/unit-file.md#hosts)), `ed25519:<hex>` keys; in code,
   [`require_provenance`](../../mycelium-wasm-host/src/provisioner.rs) — without it a provisioner checks only that the
   bytes match their content address, not who signed them.

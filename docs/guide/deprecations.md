@@ -121,6 +121,10 @@ the notice.
 | 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 | 169 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | unreleased (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` on both ends (gateways and providers) | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§169](#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)) |
+| 175 | a reader of `mycelium doctor`'s effective configuration (text or `mycelium.doctor/1`) that took `default` to mean "not set": a field the file writes at its default value now reads `file`, and one a set `GOSSIP_*` variable overrides with the value it already had reads `env` | unreleased (engineering review ER46; R25) | nothing to do; read `source` as the layer that set the field | **No** — behaviour; `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present` and `GossipConfig::ENV_OVERRIDES` are additive ([§175](#175-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46)) |
+| 176 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another `--` option) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` on a directory with no manifest and read exit 0 | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§176](#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
+| 177 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§177](#177-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
+| 178 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§178](#178-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7167,3 +7171,77 @@ appends until a snapshot succeeds: that is the point — check the disk.
 `batch_appends_total / batches_total` above 1 is group commit at work. Under `sync_mode = "flush"`, `syncs_total` well
 below the appends is the saving; under the default `async`/`os` appends that do not require a sync never synced, so
 compare `syncs_total` with the required-sync writes (a mint's two records, a revoke, a grant's records) instead.
+
+## 175. `doctor` names the layer that set a field, not the layer whose value differs (unreleased, engineering review ER46)
+
+`mycelium doctor`'s effective configuration named each field's source by comparing values: a field whose value
+differed between the environment layer and the file layer was `env`, between the file and the defaults `file`, else
+`default`. So a field the file writes at its default value read `default`, and a `GOSSIP_*` override equal to the file's
+value (or to the default) read `file` (or `default`) — the line `diagnostics.md` promised ("a value that came from an
+environment override is seen as such") was false exactly when it mattered, an override that changes nothing yet. Now the
+source is read from presence: the file's own keys (`doctor::file_keys`, flattened as the JSON form is) and the fields of
+every `GOSSIP_*` variable that is set (`GossipConfig::ENV_OVERRIDES`, the table of every variable `apply_env_overrides`
+reads, held equal to it by a test). A set variable is `env` whatever its value; a key the file writes is `file`; a value
+that differs is still attributed as before, so no layer is hidden. `doctor::effective_fields`, which takes only the three
+layers, is unchanged and says it cannot see presence; `effective_fields_present` takes a `Presence`.
+
+- ***Check:*** `GOSSIP_BIND_ADDRESS=127.0.0.1 mycelium doctor --format json | jq '.effective[] | select(.key=="bind_address").source'`
+  prints `"env"`.
+- **Code:** `src/doctor.rs` (`Presence`, `file_keys`, `effective_fields_present`), `mycelium-core/src/config.rs`
+  (`GossipConfig::ENV_OVERRIDES`). Tests: `a_field_the_file_sets_to_its_default_value_is_the_files`,
+  `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`, `env_overrides_table_names_every_variable_read`,
+  and `doctor_names_the_layer_that_set_a_field_even_at_the_same_value` in `tests/cli_json.rs`.
+
+## 176. An option that takes a value and has none is a usage error (unreleased, engineering review ER47)
+
+The hand-rolled parsers in `src/main.rs`, `mycelium-artifact`, `mycelium-stem` and `skillrunner` took an option's value
+with `next()`, and several dropped a missing one silently: `mycelium wire-check <dir> --library` checked without the
+library, `--schemas` without the schemas, `--revision` without the revision and `--format` refused with the wrong
+words; `mycelium explain <file> --target` explained every target and `--catalogue` ran without the catalogue;
+`mycelium-artifact verify <lib> --descriptions` verified without the descriptions; `rules --format` printed Markdown.
+Others refused on the generic usage line. Now one rule holds in every parser: an option that takes a value and has none —
+it is the last argument, or the next argument is itself an option (begins with `--`) — is refused, exit 2, with
+`<option> needs a value` on stderr and nothing on stdout. The node's own options (`-c`, `-p`, `--host`, `-r`) are
+refused by `main`'s error, exit 1, as before but by name. A bearer token (`--token` in `declare` and `dev consent`) may
+begin with `--`, so only a missing one is refused. With it (R26): `--help` on `mycelium tls`, on each `tls` subcommand
+and on `mycelium dev` prints the usage and exits 0; it exited 2. **Found building it:** `mycelium-artifact verify` of a
+directory with no manifest — a mistyped path — created the directory and printed `verified 0 manifest line(s): ok`,
+exit 0; it is now refused, exit 2 (`<dir>: no manifest here — not a library`), and creates nothing.
+
+- ***Check:*** `mycelium wire-check units/ --library; echo $?` prints `wire-check: --library needs a value` and `2`.
+- **Code:** `src/main.rs` (`option_value`, `secret_value`, every subcommand's parser), `mycelium-wasm-host/src/bin/mycelium-artifact.rs`
+  (`option_value`), `mycelium-wasm-host/src/bin/mycelium-stem.rs`, `src/bin/skillrunner/main.rs` (`skill_arg`). Tests:
+  `tests/cli_options.rs`, `mycelium-wasm-host/tests/cli_option_values.rs`, `skill_without_its_value_is_refused_by_name`;
+  the verify sibling: `mycelium-wasm-host/src/tools.rs` (`verify`),
+  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`.
+
+## 177. `wire-check`'s DOT node ids name their kind, and `mycelium rules` links only to rules it holds (unreleased, engineering review ER47)
+
+`wire-check --format dot` named a unit's node by its bare name, a group's `"group <name>"`, an artifact's
+`"artifact <hex>"`, a lane's `"lane <name>"`, and every requirement that could not bind pointed at one `"∅"` node — so a
+unit named `lane plans` was the lane `plans`, and two unbound requirements looked like one. It escaped only `"`, so a name
+ending in a backslash closed its string early. Node ids are now `"unit:<name>"`, `"group:<name>"`, `"artifact:<hex>"`,
+`"lane:<name>"` and one `"unbound:<requirer>/<ns>/<name>"` per unbound requirement (labelled `∅`); labels show the
+names; `\`, `"` and line ends are escaped. `mycelium rules` prints the catalogue this binary registers, whose relations
+can name a rule the stem host registers: the Markdown linked those to anchors the page does not have. A relation to a rule
+the catalogue holds is linked as before; any other is named, `` `id` (registered by another crate) ``. The checked-in
+whole-fleet catalogue holds every rule it names, so it is unchanged.
+
+- ***Check:*** `mycelium wire-check units/ --format dot | grep -c '"unit:'` counts the units.
+- **Code:** `src/wire_check.rs` (`Report::render_dot`), `mycelium-core/src/rule.rs` (`Catalogue::to_markdown`). Tests:
+  `the_dot_export_keeps_every_node_apart_and_every_string_quoted`, `a_partial_catalogue_links_only_to_the_rules_it_holds`.
+
+## 178. `skillrunner`: an omitted `max_concurrent` is no limit; 0 and a value past the limit are refused at load (unreleased, engineering review ER48)
+
+`skillrunner` built its concurrency limit as `Semaphore::new(max_concurrent.unwrap_or(usize::MAX))`. tokio refuses more
+than `Semaphore::MAX_PERMITS` permits by panicking, so a manifest without `max_concurrent` — the guide's own minimal
+example — panicked when the invocation loop started, after the skill had been advertised: callers resolved a skill that
+answered nothing until its advertisement aged out (about three refresh intervals, 180 s at the default `ttl_secs`).
+Now an omitted `max_concurrent` is **no limit**, held without a semaphore; `max_concurrent = 0` (a skill that refuses
+every call) and a value above `MAX_PERMITS` are refused when the manifest loads, naming
+`capability.policy.max_concurrent`, before the node starts; and the limit is built before the skill is advertised.
+
+- ***Check:*** a manifest with `max_concurrent = 0` exits 1 with `capability.policy.max_concurrent must be at least 1`.
+- **Code:** `src/bin/skillrunner/config.rs` (`SkillFile::validate`), `src/bin/skillrunner/runner.rs` (`Limit`),
+  `src/bin/skillrunner/main.rs`. Tests: `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
+  `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`.

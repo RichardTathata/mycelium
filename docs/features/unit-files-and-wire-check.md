@@ -30,7 +30,13 @@ This feature is turned on in code: the check is in the `mycelium` binary, and a 
 
 - `mycelium wire-check <units-dir> [--library <dir>] [--schemas <dir>] [--format text|json|dot] [--strict-deployed]
   [--no-authority]` — a file that does not load exits 2 naming the field
-  ([capability lifecycle § Check](../operations/capability-lifecycle.md#2--check--before-anything-runs)).
+  ([capability lifecycle § Check](../operations/capability-lifecycle.md#2--check--before-anything-runs)); an option
+  given without its value (a trailing `--library`, `--schemas`, `--revision` or `--format`) exits 2 naming it rather
+  than checking without it ([deprecations § 176](../guide/deprecations.md#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)).
+  `--format dot` names each node by its kind and name (`unit:`, `group:`, `artifact:`, `lane:`, one `unbound:…` per
+  requirement that could not bind), so no two collide, and escapes every string
+  ([§ 177](../guide/deprecations.md#177-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47);
+  `the_dot_export_keeps_every_node_apart_and_every_string_quoted`).
 - Sections: `[[lane]]` ([unit-file § lane](../reference/unit-file.md#lane)), `[[mandate]]`
   ([unit-file § mandate](../reference/unit-file.md#mandate)) and `[[rule]]` ([unit-file § rule](../reference/unit-file.md#rule)),
   beside the offers, needs and hosting sections other pages own.

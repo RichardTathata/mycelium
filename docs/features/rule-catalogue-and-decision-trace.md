@@ -24,11 +24,14 @@ This feature is turned on in code; the catalogue needs nothing.
 
 - `mycelium rules [--format md|json]`, in [`src/main.rs`](../../src/main.rs): the catalogue this build registers; the
   whole fleet's, the stem host's rules included, is the checked-in [rule catalogue](../reference/rule-catalogue.md).
+  Its Markdown links a relation only to a rule it holds; one the stem host registers is named, `(registered by
+  another crate)` (`a_partial_catalogue_links_only_to_the_rules_it_holds`).
 - [`DecisionSink`](../../mycelium-core/src/decision.rs): the bounded sink, by records and bytes.
 - [`with_decision_trace`](../../src/agent/mod.rs): attach a sink to a node before `start()` (the membership governor,
   signal admission, a schedule's decisions); a stem takes `--trace-dir`, a provisioner [`with_decision_trace`](../../mycelium-wasm-host/src/provisioner.rs).
 - `mycelium explain <decisions.jsonl> [--catalogue …] [--format text|json]`: a trace rendered as what each decision
-  point decided; `--format json` is one document, schema `mycelium.explain/1`
+  point decided (an option given without its value exits 2 naming it — a trailing `--target` once explained every
+  target; [deprecations § 176](../guide/deprecations.md#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)); `--format json` is one document, schema `mycelium.explain/1`
   ([the CLI's JSON documents](../reference/cli-json.md#mycelium-explain-decisionsjsonl---format-json--myceliumexplain1);
   `explain_a_trace_as_json_matches_its_golden` in [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - A run recorded with `GOSSIP_RECORD_BUNDLE_DIR` — only in a binary built with `sim` — carries the trace into its
