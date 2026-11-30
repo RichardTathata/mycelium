@@ -189,6 +189,32 @@ expiry and revocation with provenance before staging; the exclusive verbs refusi
 model of the acceptor; `#[non_exhaustive]` on `GossipConfig`; then a counter, and by decision a refusal, of an inbound entry stamped beyond the
 drift bound, and a per-record WAL checksum (an on-disk format change, against the pinned fixtures); structure last.
 
+[`external-engineering-review-2026-11-26.md`](external-engineering-review-2026-11-26.md) — **the third-party
+engineering review of 2026-11-26: verification and the plan that answers it** (**rev 0.4, 2026-11-30 — tier 1, tier 2 and
+rounds 23–28's bucket W merged, unreleased** (#839–#858); open: buckets K and T, the low tiers, ER19, ER26, D1; rev 0.3,
+2026-11-27, decisions taken by delegation: the maintainer delegated §5, thirteen decisions taken
+where consistent with the architectural objectives and a Promise approach, D1 open; rev 0.2 took four corrections
+from the design of its tier 1 and added row ER6-T; the triage and designs still to be read by the maintainer). Twenty-two rounds of testing by a third party, 127
+tickets, each reproduced through a public door on `v2.40.0` and a checkout at `542df4ae`. Every ticket was read
+against the code, the candidate-urgent ones again at `01bb75b2`, nothing built or run: none is refuted, six need
+no action, and the priorities run high — this plan's triage is 11 urgent, 41 medium, 69 low (eight tickets
+concern the private companions and are tracked there). The review is not vendored (D1); the verification notes are
+at [`external/2026-11-26-engineering-review/verification/`](external/2026-11-26-engineering-review/verification/).
+Rows ER1–ER38: tier 1 the mailbox key, a lengthened schedule period, a transient tuple space's effect ids, one
+running build per capability, a replaced component that keeps serving, blackboard failover, keyed tuple outputs,
+the live log cursor and a governed group's `gcap/`; tier 2 led by one mechanism behind four tickets — two
+registrations of one name withdraw each other; tier 3 in batches.
+
+[`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) — **the engineering review's urgent
+rows, as built** (**rev 0.4, 2026-11-30 — built and merged, unreleased** (#839–#847; follow-ups #848, #855, #857),
+ER5 PR 2 *not built*; rev 0.3, 2026-11-27, decisions taken by delegation, took the re-check of
+ER3, ER6 and ER7, which amended ER6's design and refuted the tuple space's id fence). The implementation plan for ER1–ER9 of the plan above: for each row the code as it is at `01bb75b2`, the
+entry points and the grep that found them, one recommended design with what was rejected, compatibility, the
+invariants touched, the fail-first tests and the documents. Designed by reading at rev 0.3, then built. It
+corrects the parent plan in three places (a schedule's phase change is not safe; ER4 needs no new lock; ER6
+cannot retire by absence) and adds a row, ER6-T, the tuple space's failover twin. The two urgent rows of the
+private companions are planned in the private repository.
+
 [`feature-pages.md`](feature-pages.md) — **feature pages** (delivered, rev 0.14; agreed with the maintainer
 2026-10-19; F1 delivered #654, F2 #655, F3 in five PRs #725–#737 (2026-11-07), F4's fifth rule and `/doc-coverage`
 pass #724 and the pass run once, its findings closed (2026-11-08); F3 and F4 released in v2.40.0). One short page per feature: what it is, when to use it, the settings
