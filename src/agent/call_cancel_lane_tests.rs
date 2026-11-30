@@ -1,5 +1,5 @@
 //! **B1, PR 2: the cancel-forward and its reply on the control lane** (`docs/design/control-lane.md` §5, the tests it
-//! assigns to PR 2: T1, T1r, T4b, T4c, T5, T5b, T8, T9; T1b is the mints test in `call_cancel_tests`). Two nodes from
+//! assigns to PR 2: T1, T1r, T4b, T4c, T5, T5b, T8, T9, and T1a from #838's review; T1b is the mints test in `call_cancel_tests`). Two nodes from
 //! `call_mint_tests`' harness: `g` the gateway, `p` the provider. Each test names the plant it was seen failing against.
 //! Assertions are structural — what stopped while what was held, what was served, what was counted — never a duration.
 
