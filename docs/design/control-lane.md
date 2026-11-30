@@ -1,11 +1,12 @@
 # A control lane on each peer connection (B1): design note
 
-**Status:** PR 1, the mechanism, built (2026-11-22; #832, with its review's F1–F7 answered on 2026-11-23: no lane to
+**Status:** PR 2, the cancel-forward and its reply on the lane, built (2026-11-23; tests
+`src/agent/call_cancel_lane_tests.rs`). PR 1, the mechanism, built (2026-11-22; #832, with its review's F1–F7 answered on 2026-11-23: no lane to
 a removed member; the 300 s backoff only after a refused handshake; the real bound on a data reconnect stated, one
 refused connect and one reconnect backoff; a reply rides only for a received control request, to its sender; the
 yield tick a ticker, not a per-iteration sleep): the lane connection and its writer map, the M1 rules, the M3 sites,
 M4's evidence append, `CONTROL_KINDS`, `control_lane`, the counters and D7 (`mycelium-core/src/control_lane.rs`; tests
-`src/control_lane_tests.rs`). **No frame kind uses the lane yet**: PR 2 moves `sys.call-cancel.v1` and its reply onto
+`src/control_lane_tests.rs`). In PR 1 no frame kind used the lane; PR 2 moves `sys.call-cancel.v1` and its reply onto
 it (§6). B1 was decided 2026-11-22. An independent review (2026-11-22) found the note *sound with changes*, and this
 revision folds those changes in. **Line numbers** are from `origin/main` at `9644e9f8`.
 
@@ -225,10 +226,11 @@ keyed one-connection-per-peer:
 off the reader into a spawned task. The apply stays inline first, so "apply, then hand to the WAL" holds. The spawned
 appends are bounded by the evidence rate limit of one per (kind, sender) per second. `append_try` was considered and
 not chosen: a dropped append would be counted in `dropped_appends`, which the O10 tests assert is zero. The inline
-await for other kinds is left as is; that is a data-path question outside B1. **M4 covers request kinds only** (`is_control_kind(&sig.kind)` in `connection.rs`): a lane frame of kind
-`rpc.result` — PR 2's reply — still appends inline. That is safe today only because `rpc.result` has no local worker
-and so writes no evidence (`quorum_evidence_payload`, `has_worker`). PR 2 must keep the reply evidence-free, or
-widen the condition. **Old receivers keep the coupling:** a
+await for other kinds is left as is; that is a data-path question outside B1. **M4 covered request kinds only in PR 1** (`is_control_kind(&sig.kind)` in `connection.rs`): a lane frame of kind
+`rpc.result` would still have appended inline, safe only because `rpc.result` has no local worker and so writes no
+evidence (`quorum_evidence_payload`, `has_worker`). **PR 2 widens the condition** to `rpc.result` too, so the reply
+never waits for the WAL in a reader even if something were to register a worker for it; for every other kind the
+inline await is unchanged. **Old receivers keep the coupling:** a
 new gateway with an old provider gets the first lane frame through, and a later lane frame can wait behind the
 provider's WAL backlog under `flush`.
 
@@ -298,6 +300,24 @@ Gossip's drop odds are unchanged.
 **Lane down, data up:** the shared copy delivers. **Data down, lane up:** the lane delivers. The reply goes on the
 provider's lane back if one opens; otherwise it goes by the shared path, which may flood. That still meets bound 1, but
 the receipt is late.
+
+**A flapping data writer** (PR 2, from #832's round-3 review). While the provider's data writer is reconnecting, no
+lane opens to it and an open one yields, so a cancel in that window goes by the shared path alone: it is covered by
+#826's re-sends (an unanswered forward is sent again until the provider answers or the window ends) and by the
+revocation the KV carries, which reaches the provider once the data connection is back and stops the call there. **A
+lane in the middle of its TCP connect or TLS handshake checks nothing until that step ends** (bounded by
+`handshake_timeout_ms`): the yield check runs before each batch and on the tick, so a data writer that loses its socket
+during the lane's handshake is seen only once the handshake completes or fails.
+
+**A reply rides the lane only for a request that passed its receive boundary as its own sender** (PR 2, #832's
+round-3 review): the provider's `serve` answers through `rpc_respond_control` only when the request's envelope verified
+signed as its sender and its `via` is the frame's `sender`. A refusal at the receive boundary (`rpc_rx`'s, or `admit`'s
+in `serve`) is answered by the shared path only — its request's `sender` is unproven; `serve`'s own answers to an
+admitted request, refusals among them (`not_verified`, `malformed`, `no_authority`), ride the lane. `admit` also checks
+that `via` is the frame's `sender`, a second guard: today `verify` already refuses any other (`ViaMismatch`), so no
+admitted request reaches `serve` with another node's `via`. The lane opens no M7 lane for a reply to a node this one
+does not know.
+A forged `sender` therefore cannot make a provider dial an address of the forger's choosing.
 
 **Per-source caps (M1).**
 
@@ -369,6 +389,7 @@ Each test is collected by discovery and seen failing first with the plant named.
 |---|---|---|
 | **T1** `a_cancel_forward_reaches_the_provider_while_the_gateways_data_writer_is_held` | The sender side. The gateway's **data** writer to the provider is held and a mint burst fills its channel. The provider stops the call while the writer is still held, receipt `Stopped`. **`TEST_WRITE_PAUSE_MS` changes:** keyed by peer *and lane*, and held until released rather than a finite sleep. | No lane copy: no stop while held. |
 | **T1r** `a_cancel_reaches_the_provider_while_its_data_reader_is_held` (**the test of D1**) | Under `flush`, the provider's **data-connection reader** is held mid-record by a held WAL acknowledgement for a burst key (`pause_inbound_after_apply`, the pattern at `connection.rs` tests about :1380). The cancel still stops the call, receipt `Stopped`, while the reader is held. | Lane copies put into the data writer's channel (option (a)): no stop while the reader is held. |
+| **T1a** `the_providers_answer_rides_the_lane_while_its_data_writer_to_the_gateway_is_held` (added by #838's review, S1) | The provider's **data writer to the gateway** is held in a write, so the shared copy of its answer cannot leave. The receipt is `Stopped` while that writer is held, and the provider's `control_lane_sent` rises: the answer came back on its lane. | `serve` answering an admitted request by the shared path only: receipt `DeliveryUnknown`, no lane copy. |
 | **T1b** the mints test, kept, plus a structural line | At the stop, the provider has applied fewer burst records than the gateway holds. The *F* assertion stays. It also reports `control_lane_connect_ms`. Run 20 times in debug and 10 in release on #824 + B1, both quoted. | As T1: about 4 in 10. |
 | **T2** `a_control_frame_is_never_dropped_while_the_lane_has_room` (core) | Data channel full and held. 64 control frames → `sent = 64`, `full = 0`, all on the lane socket. The 65th → `full = 1`, with its shared copy offered. | Lane routed into the data `WriterTx`. |
 | **T3** `gossip_progresses_while_the_control_lane_is_held` (core) | The lane is held with its channel full. KV converges, and the data writer's batches continue. | The lane's write made in the data writer's task. |

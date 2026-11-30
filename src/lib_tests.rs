@@ -6535,17 +6535,23 @@ async fn test_competitive_response_group_scope() {
     });
 
     // Emit to the group — no worker selected; routing emerges from opacity state.
+    //
+    // Not once (PR #838's CI, 2026-11-24: "worker should reply within timeout"): this agent is never started, so the
+    // frame `join_group`'s KV write queued stays in a gossip shard (fill 1/1024), and a Group emit's local delivery is
+    // shed with that probability (`deliver_locally`) — a shed invoke is never delivered, so no timeout was long enough.
+    // Shedding is the product's behaviour; what this test is about is the reply's routing. Re-emit until the reply
+    // arrives, bounded, as `test_signal_group_admitted_when_member` does (#568's review). The worker answers the first
+    // invoke it receives; the reply is Individual-scoped, which is never shed.
     let corr = Bytes::from_static(b"corr-42");
-    let _ = agent.mesh().emit(signal_kind::INVOKE, SignalScope::Group(Arc::from("work")), corr.clone());
-
-    // Generous timeout: this is an in-process signal round-trip, so it completes in
-    // microseconds when the runtime is idle — but a loaded CI runner can starve the
-    // worker task well past a few hundred ms. We assert the reply *arrives*, not that
-    // it is fast, so a wide bound removes the flake without weakening the check.
-    let reply = tokio::time::timeout(Duration::from_secs(3), result_rx.recv())
-        .await
-        .expect("worker should reply within timeout")
-        .expect("channel closed");
+    let mut reply = None;
+    for _ in 0..50 {
+        let _ = agent.mesh().emit(signal_kind::INVOKE, SignalScope::Group(Arc::from("work")), corr.clone());
+        if let Ok(sig) = tokio::time::timeout(Duration::from_millis(100), result_rx.recv()).await {
+            reply = Some(sig.expect("channel closed"));
+            break;
+        }
+    }
+    let reply = reply.expect("worker should reply to a group invoke");
 
     assert_eq!(reply.payload, corr, "reply echoes correlation payload");
     assert_eq!(
