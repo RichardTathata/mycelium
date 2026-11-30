@@ -3978,8 +3978,8 @@ Items found while building a row that the row does not own. Each names its home,
     `a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_join`.
   - **To close it:** the maintainer's decision on option B, and the mints test passing on #824 as often as it is run;
     the figures on the [ledger](../operations/what-is-proven.md#call-cancel-forward-resent).
-- **O14 · A gateway's re-sends crowd a slow provider's cancel channel** *(**open, a design question for the
-  maintainer**; found 2026-11-30 by B1 PR 2's CI, #838; the re-send schedule is #826's, O13's option A, not changed by
+- **O14 · A gateway's re-sends crowd a slow provider's cancel channel** *(**open; direction decided 2026-11-30, not
+  built**; found 2026-11-30 by B1 PR 2's CI, #838; the re-send schedule is #826's, O13's option A, not changed by
   the lane)*. The gateway re-sends an unanswered cancel-forward every 500 ms while its receipt waits, whether the
   provider dropped it or is only slow. Under a storm at a reachable but slow provider the re-sends are about 4× the
   requests, and they overflow the provider's 256-deep `sys.call-cancel.v1` subscriber channel. The re-sends of
@@ -3996,3 +3996,19 @@ Items found while building a row that the row does not own. Each names its home,
     it could pause re-sends while any attempt to that provider is still unanswered and the connection is live. Or the
     provider could drop a repeat of a term it already holds before verifying it. Either trades some of O13's cover
     for a dropped first send.
+  - **Decided (maintainer, 2026-11-30): each agent governs only its own behaviour.** A gateway promises to keep
+    offering a cancel until it is answered; a provider promises to act on and answer each distinct cancel it
+    accepts, and what it accepts is its own decision. So:
+    - **The provider drops an exact repeat before verifying it** — matched by a hash of the whole signed envelope
+      against envelopes it has already *verified* and still holds, so a repeat costs a lookup, not a signature check.
+      It is never matched by term id alone before verification: a forger could then send a copy first and have the
+      genuine cancel discarded as its repeat. Identical bytes carry the identical signature, so a match is the
+      genuine envelope; anything else is verified as now. This protects the provider's intake from any sender, not
+      only a well-behaved gateway.
+    - **The gateway backs off its own re-sends** (500 ms, then doubling to a cap) instead of re-sending at a flat
+      500 ms. It does **not** stop re-sending on a belief about the provider ("an attempt is outstanding on a live
+      connection"): that is the assumption O2 showed false, and the re-sends are O13's cover for it.
+    - Rejected: pausing the gateway's re-sends while an attempt is unanswered on a live connection — it gives up the
+      gateway's own promise for a guess about another agent, and helps only when every sender is polite.
+    - One small PR after #838, fail-first: a storm at a slow provider whose `handler_drops` falls, with T4c's
+      assertions unchanged, and a forged same-term copy sent first that does not suppress the genuine cancel.
