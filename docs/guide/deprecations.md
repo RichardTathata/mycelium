@@ -7164,5 +7164,6 @@ were in the second). Operators who saw a transient `fsync` error once and the no
 appends until a snapshot succeeds: that is the point — check the disk.
 
 *Check:* `curl -s $NODE/metrics | grep -E 'gossip_wal_(syncs|batches|batch_appends)_total'` — under load,
-`batch_appends_total / batches_total` above 1 is group commit at work; `syncs_total` well below the appends is the
-saving.
+`batch_appends_total / batches_total` above 1 is group commit at work. Under `sync_mode = "flush"`, `syncs_total` well
+below the appends is the saving; under the default `async`/`os` appends that do not require a sync never synced, so
+compare `syncs_total` with the required-sync writes (a mint's two records, a revoke, a grant's records) instead.
