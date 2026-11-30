@@ -457,18 +457,50 @@ setInterval(refresh,4000);
 
 fn parse_skill_arg() -> String {
     let args: Vec<String> = std::env::args().collect();
-    let mut i = 1;
-    while i < args.len() {
-        if (args[i] == "--skill" || args[i] == "-s") && i + 1 < args.len() {
-            return args[i + 1].clone();
+    skill_arg(&args[1.min(args.len())..]).unwrap_or_else(|e| {
+        eprintln!("{e}\nusage: skillrunner --skill <path/to/skill.toml>");
+        std::process::exit(1);
+    })
+}
+
+/// The manifest path from the arguments after the program name: `--skill <path>`, `-s <path>` or `--skill=<path>`.
+/// ER47: `--skill` with no value, or with an option where the value should be, is refused naming it — it was
+/// passed over, and the run ended on the generic usage line.
+fn skill_arg(args: &[String]) -> Result<String, String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--skill" || a == "-s" {
+            return match it.next() {
+                Some(v) if !v.starts_with("--") => Ok(v.clone()),
+                Some(v) => Err(format!("skillrunner: {a} needs a value, not the option `{v}`")),
+                None => Err(format!("skillrunner: {a} needs a value")),
+            };
         }
-        if let Some(val) = args[i].strip_prefix("--skill=") {
-            return val.to_string();
+        if let Some(val) = a.strip_prefix("--skill=") {
+            return if val.is_empty() { Err("skillrunner: --skill= needs a value".into()) } else { Ok(val.to_string()) };
         }
-        i += 1;
     }
-    eprintln!("usage: skillrunner --skill <path/to/skill.toml>");
-    std::process::exit(1);
+    Err("skillrunner: --skill is required".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skill_arg;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+
+    /// ER47: the one option this binary takes needs its value, and the refusal names it.
+    #[test]
+    fn skill_without_its_value_is_refused_by_name() {
+        assert_eq!(skill_arg(&args(&["--skill", "a.toml"])), Ok("a.toml".into()));
+        assert_eq!(skill_arg(&args(&["-s", "a.toml"])), Ok("a.toml".into()));
+        assert_eq!(skill_arg(&args(&["--skill=a.toml"])), Ok("a.toml".into()));
+        for bad in [&["--skill"][..], &["-s"], &["--skill", "--other"], &["--skill="]] {
+            let e = skill_arg(&args(bad)).expect_err("refused");
+            assert!(e.contains("needs a value"), "{bad:?}: {e}");
+        }
+        assert!(skill_arg(&args(&[])).unwrap_err().contains("required"));
+    }
 }
 
 async fn shutdown_signal() {

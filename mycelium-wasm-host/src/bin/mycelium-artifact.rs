@@ -43,6 +43,22 @@ fn usage() -> ! {
     std::process::exit(2)
 }
 
+/// The value of an option that takes one (engineering review ER47): the next argument, unless there is none or it is
+/// itself an option (it begins with `--`) — a usage error naming the option, exit 2, never a run without the value.
+fn option_value<'a>(it: &mut std::slice::Iter<'a, String>, flag: &str) -> &'a String {
+    match it.next() {
+        Some(v) if !v.starts_with("--") => v,
+        Some(v) => {
+            eprintln!("mycelium-artifact: {flag} needs a value, not the option `{v}`");
+            std::process::exit(2)
+        }
+        None => {
+            eprintln!("mycelium-artifact: {flag} needs a value");
+            std::process::exit(2)
+        }
+    }
+}
+
 fn is_url(s: &str) -> bool {
     s.contains("://")
 }
@@ -105,14 +121,14 @@ fn report_publish(out: mycelium_wasm_host::PublishOutcome) -> i32 {
 fn key_arg(flag: &str, it: &mut std::slice::Iter<'_, String>) -> Option<String> {
     match flag {
         "--key" => {
-            let path = it.next().unwrap_or_else(|| usage());
+            let path = option_value(it, flag);
             Some(std::fs::read_to_string(path).unwrap_or_else(|e| {
                 eprintln!("mycelium-artifact: {path}: {e}");
                 std::process::exit(2)
             }))
         }
         "--key-env" => {
-            let var = it.next().unwrap_or_else(|| usage());
+            let var = option_value(it, flag);
             Some(std::env::var(var).unwrap_or_else(|_| {
                 eprintln!("mycelium-artifact: ${var} is not set");
                 std::process::exit(2)
@@ -169,21 +185,8 @@ fn publish(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--library" => library = it.next().cloned(),
-            "--key" => {
-                let path = it.next().unwrap_or_else(|| usage());
-                key_text = Some(std::fs::read_to_string(path).unwrap_or_else(|e| {
-                    eprintln!("mycelium-artifact: {path}: {e}");
-                    std::process::exit(2)
-                }));
-            }
-            "--key-env" => {
-                let var = it.next().unwrap_or_else(|| usage());
-                key_text = Some(std::env::var(var).unwrap_or_else(|_| {
-                    eprintln!("mycelium-artifact: ${var} is not set");
-                    std::process::exit(2)
-                }));
-            }
+            "--library" => library = Some(option_value(&mut it, a).clone()),
+            "--key" | "--key-env" => key_text = key_arg(a, &mut it),
             other if other.starts_with('-') => usage(),
             other => description = Some(PathBuf::from(other)),
         }
@@ -255,15 +258,15 @@ fn verify(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--trusted" => match publisher_from_str(it.next().unwrap_or_else(|| usage())) {
+            "--trusted" => match publisher_from_str(option_value(&mut it, a)) {
                 Ok(k) => trusted.push(k),
                 Err(e) => return fail(e),
             },
-            "--reviewer" => match publisher_from_str(it.next().unwrap_or_else(|| usage())) {
+            "--reviewer" => match publisher_from_str(option_value(&mut it, a)) {
                 Ok(k) => reviewers.push(k),
                 Err(e) => return fail(e),
             },
-            "--descriptions" => descriptions = it.next().map(PathBuf::from),
+            "--descriptions" => descriptions = Some(PathBuf::from(option_value(&mut it, a))),
             other if other.starts_with('-') => usage(),
             other => library = Some(other.to_string()),
         }
