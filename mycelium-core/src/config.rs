@@ -3144,6 +3144,92 @@ impl GossipConfig {
         std::time::Duration::from_secs(secs)
     }
 
+    /// Every environment variable [`apply_env_overrides`](Self::apply_env_overrides) reads, with the field it sets
+    /// (the name the JSON form gives it). A variable that is set is applied, whatever its value, so a reader that names
+    /// a field's source — `mycelium doctor` — attributes the field to the environment by this table rather than by
+    /// comparing values: an override equal to the default or to the file's value is still the environment's
+    /// (engineering review ER46). `env_overrides_table_names_every_variable_read` holds it equal to the function.
+    pub const ENV_OVERRIDES: &'static [(&'static str, &'static str)] = &[
+    ("GOSSIP_BIND_ADDRESS", "bind_address"),
+    ("GOSSIP_BIND_PORT", "bind_port"),
+    ("GOSSIP_CLUSTER_NAME", "cluster_name"),
+    ("GOSSIP_PROPAGATION_WINDOW_SECS", "propagation_window_secs"),
+    ("GOSSIP_HEALTH_CHECK_INTERVAL_SECS", "health_check_interval_secs"),
+    ("GOSSIP_DEFAULT_TTL", "default_ttl"),
+    ("GOSSIP_MAX_CONNECTIONS", "max_connections"),
+    ("GOSSIP_MAX_CONNECTIONS_PER_SOURCE", "max_connections_per_source"),
+    ("GOSSIP_WRITER_CHANNEL_DEPTH", "writer_channel_depth"),
+    ("GOSSIP_MAX_FORWARDING_PEERS", "max_forwarding_peers"),
+    ("GOSSIP_RECONNECT_BACKOFF_SECS", "reconnect_backoff_secs"),
+    ("GOSSIP_GOSSIP_CHANNEL_CAPACITY", "gossip_channel_capacity"),
+    ("GOSSIP_MAX_SEEN_ENTRIES", "max_seen_entries"),
+    ("GOSSIP_PEER_EVICTION_INTERVALS", "peer_eviction_intervals"),
+    ("GOSSIP_GOSSIP_SHARDS", "gossip_shards"),
+    ("GOSSIP_INTERN_KEYS", "intern_keys"),
+    ("GOSSIP_INTERN_MAX_KEYS", "intern_max_keys"),
+    ("GOSSIP_BOOTSTRAP_PEERS", "bootstrap_peers"),
+    ("GOSSIP_PING_PEER_SAMPLE_SIZE", "ping_peer_sample_size"),
+    ("GOSSIP_TCP_ACCEPT_BACKLOG", "tcp_accept_backlog"),
+    ("GOSSIP_MAX_PEERS", "max_peers"),
+    ("GOSSIP_WRITER_IDLE_TIMEOUT_SECS", "writer_idle_timeout_secs"),
+    ("GOSSIP_HANDSHAKE_TIMEOUT_MS", "handshake_timeout_ms"),
+    ("GOSSIP_INBOUND_IDLE_TIMEOUT_SECS", "inbound_idle_timeout_secs"),
+    ("GOSSIP_PEER_READ_STALL_TIMEOUT_MS", "peer_read_stall_timeout_ms"),
+    ("GOSSIP_PEER_WRITE_STALL_TIMEOUT_MS", "peer_write_stall_timeout_ms"),
+    ("GOSSIP_PEER_MIN_RATE_BYTES_PER_SEC", "peer_min_rate_bytes_per_sec"),
+    ("GOSSIP_MAX_ACTIVE_CONNECTIONS", "max_active_connections"),
+    ("GOSSIP_FANOUT", "gossip_fanout"),
+    ("GOSSIP_CONTROL_LANE", "control_lane"),
+    ("GOSSIP_SWIM_FAILURE_DETECTOR", "swim_failure_detector"),
+    ("GOSSIP_SWIM_UDP_PORT", "swim_udp_port"),
+    ("GOSSIP_SWIM_PROBE_INTERVAL_MS", "swim_probe_interval_ms"),
+    ("GOSSIP_SWIM_PROBE_TIMEOUT_MS", "swim_probe_timeout_ms"),
+    ("GOSSIP_SWIM_INDIRECT_PROBES", "swim_indirect_probes"),
+    ("GOSSIP_SWIM_GOSSIP_UPDATES", "swim_gossip_updates"),
+    ("GOSSIP_SWIM_SUSPICION_TIMEOUT_MS", "swim_suspicion_timeout_ms"),
+    ("GOSSIP_GROUP_AWARE_FORWARDING", "group_aware_forwarding"),
+    ("GOSSIP_HEALTH_CHECK_MAX_JITTER_MS", "health_check_max_jitter_ms"),
+    ("GOSSIP_SIGNAL_WINDOW_SECS", "signal_window_secs"),
+    ("GOSSIP_MAX_STORE_ENTRIES", "max_store_entries"),
+    ("GOSSIP_MAX_CLOCK_DRIFT_MS", "max_clock_drift_ms"),
+    ("GOSSIP_EPIDEMIC_EXTRA_PEERS", "epidemic_extra_peers"),
+    ("GOSSIP_MAX_CONCURRENT_BULK_HANDLERS", "max_concurrent_bulk_handlers"),
+    ("GOSSIP_MAX_BULK_PAYLOAD_BYTES", "max_bulk_payload_bytes"),
+    ("GOSSIP_MAX_INBOUND_FRAMES_PER_SEC", "max_inbound_frames_per_sec"),
+    ("GOSSIP_RATE_OBSERVATION", "rate_observation_enabled"),
+    ("GOSSIP_RATE_AGGREGATE_THRESHOLD_FPS", "rate_aggregate_threshold_fps"),
+    ("GOSSIP_EMERGENT_DETECTORS", "emergent_detectors_enabled"),
+    ("GOSSIP_REQUIRE_IDENTITY_PROOFS", "require_identity_proofs"),
+    ("GOSSIP_KV_REQUIRE_SIGNED_FRAMES", "kv_require_signed_frames"),
+    ("GOSSIP_MEMBERSHIP_COOLDOWN_SECS", "membership_cooldown_secs"),
+    ("GOSSIP_GATEWAY_IDENTITY_ISSUER", "gateway_identity_issuer"),
+    ("GOSSIP_GATEWAY_CALLER_PROFILE", "gateway_caller_profile"),
+    ("GOSSIP_CONTROL_MAX_STALENESS_MS", "control_max_staleness_ms"),
+    ("GOSSIP_CONTROL_MIN_PEERS_HEARD", "control_min_peers_heard"),
+    ("GOSSIP_GATEWAY_NAMED_TOKENS", "gateway_named_tokens"),
+    ("GOSSIP_PROTECTED_RPC_KINDS", "protected_rpc_kinds"),
+    ("GOSSIP_EGRESS_CREDENTIALS", "egress_credentials"),
+    ("GOSSIP_PROFILE", "profile"),
+    ("GOSSIP_CONSENSUS_REQUIRE_ELECTORATE", "consensus_require_electorate"),
+    ("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP", "consensus_record_acceptance_group"),
+    ("GOSSIP_CONSENSUS_ELECTORATE", "consensus_electorate"),
+    ("GOSSIP_DOMAIN_PROFILE", "domain_profile"),
+    ("GOSSIP_LOCALITY_PATH", "locality_path"),
+    ("GOSSIP_HTTP_PORT", "http_port"),
+    ("GOSSIP_HTTP_ADDR", "http_addr"),
+    ("GOSSIP_GATEWAY_AUTH_TOKEN", "gateway_auth_token"),
+    ("GOSSIP_GATEWAY_CORS_ORIGINS", "gateway_cors_origins"),
+    ("GOSSIP_GATEWAY_MAX_CONNECTIONS", "gateway_max_connections"),
+    ("GOSSIP_GATEWAY_MINT_CALL_MANDATES", "gateway_mint_call_mandates"),
+    ("GOSSIP_COLLECT_EXPIRED_RECORDS", "collect_expired_records"),
+    ("GOSSIP_CALL_MANDATE_TTL_SECS", "call_mandate_ttl_secs"),
+    ("GOSSIP_MAX_DRAIN_SECS", "max_drain_secs"),
+    ("GOSSIP_GRANT_RETENTION_SECS", "grant_retention_secs"),
+    ("GOSSIP_GATEWAY_ALLOW_UNAUTHENTICATED", "gateway_allow_unauthenticated"),
+    ("GOSSIP_GATEWAY_A2A", "gateway_a2a"),
+    ("GOSSIP_GATEWAY_A2A_DEFAULT_SKILL", "gateway_a2a_default_skill"),
+    ];
+
     /// Applies `GOSSIP_*` environment variable overrides to this config in-place.
     ///
     /// Called automatically by [`load_from_file`](Self::load_from_file). Call
@@ -4581,6 +4667,30 @@ mod tests {
                 Some(v) => std::env::set_var(var, v),
                 None => std::env::remove_var(var),
             }
+        }
+    }
+
+    /// `ENV_OVERRIDES` names every variable `apply_env_overrides` reads, and only those, each with a field the JSON
+    /// form carries at the top level — so `doctor`'s environment attribution (ER46) cannot miss a variable added
+    /// later. Read from this file's own text, between the function's signature and the next function's.
+    #[test]
+    fn env_overrides_table_names_every_variable_read() {
+        let src = include_str!("config.rs");
+        let start = src.find("pub fn apply_env_overrides(&mut self)").expect("the function");
+        let body = &src[start..];
+        let body = &body[..body.find("pub fn load_from_file").expect("the next function")];
+        let read: std::collections::BTreeSet<&str> = body
+            .split("env::var(\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').expect("a closing quote")])
+            .collect();
+        let table: std::collections::BTreeSet<&str> = GossipConfig::ENV_OVERRIDES.iter().map(|(v, _)| *v).collect();
+        assert_eq!(table.len(), GossipConfig::ENV_OVERRIDES.len(), "a variable named twice");
+        assert_eq!(read, table, "the variables apply_env_overrides reads and the table names");
+        let fields = serde_json::to_value(GossipConfig::default()).expect("serialises");
+        for (var, field) in GossipConfig::ENV_OVERRIDES {
+            assert!(fields.get(field).is_some(), "{var} names `{field}`, which the JSON form does not carry");
+            assert!(body.contains(&format!("self.{field} =")), "{var}: apply_env_overrides never sets `{field}`");
         }
     }
 
