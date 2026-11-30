@@ -76,7 +76,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        let mut val = || args.next().unwrap_or_else(|| usage());
+        // ER47: a missing value, or an option where the value should be (`--…`, or `-` and one ASCII letter — #862's
+        // review, M2), is a usage error naming the option.
+        let flag = a.clone();
+        let mut val = || match args.next() {
+            Some(v) if !(v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())) => v,
+            got => {
+                eprintln!("mycelium-stem: {flag} needs a value{}", got.map(|v| format!(", not the option `{v}`")).unwrap_or_default());
+                std::process::exit(2)
+            }
+        };
         match a.as_str() {
             "--units" => units_path = Some(val()),
             "-c" | "--config" => config_path = Some(val()),

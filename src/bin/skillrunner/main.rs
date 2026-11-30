@@ -120,15 +120,19 @@ async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
     // the moment it is advertised finds a receiver (a request delivered before one exists is dropped).
     let invoke_rx = agent.service().rpc_rx("skill.invoke");
 
+    // The concurrency limit, built before the skill is advertised (ER48): a manifest `validate` accepted cannot fail
+    // here, and nothing about the limit can go wrong after a caller has resolved the skill.
+    let limit = runner::Limit::new(sf.capability.policy.as_ref().and_then(|p| p.max_concurrent));
+
     // Advertise capability on the mesh
     let cap = build_capability(&sf);
     let refresh = Duration::from_secs(sf.capability.ttl_secs);
     let _cap_handle = agent.capabilities().advertise_capability(cap, refresh);
 
     tracing::info!(
-        "skillrunner: advertising {ns}/{name} (refresh {}s, max_concurrent {:?})",
+        "skillrunner: advertising {ns}/{name} (refresh {}s, max_concurrent {})",
         sf.capability.ttl_secs,
-        sf.capability.policy.as_ref().and_then(|p| p.max_concurrent),
+        sf.capability.policy.as_ref().and_then(|p| p.max_concurrent).map_or("no limit".to_string(), |n| n.to_string()),
     );
 
     // Build HTTP client for LLM calls
@@ -160,6 +164,7 @@ async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
         agent:  Arc::clone(&agent),
         skill:  Arc::clone(&sf),
         client: http_client,
+        limit,
         #[cfg(feature = "otel")]
         otel:   otel_provider,
     };
@@ -457,18 +462,32 @@ setInterval(refresh,4000);
 
 fn parse_skill_arg() -> String {
     let args: Vec<String> = std::env::args().collect();
-    let mut i = 1;
-    while i < args.len() {
-        if (args[i] == "--skill" || args[i] == "-s") && i + 1 < args.len() {
-            return args[i + 1].clone();
+    skill_arg(&args[1.min(args.len())..]).unwrap_or_else(|e| {
+        // A usage error is exit 2, as in every other binary (#862's review, M1).
+        eprintln!("{e}\nusage: skillrunner --skill <path/to/skill.toml>");
+        std::process::exit(2);
+    })
+}
+
+/// The manifest path from the arguments after the program name: `--skill <path>`, `-s <path>` or `--skill=<path>`.
+/// ER47: `--skill` with no value, or with an option where the value should be, is refused naming it — it was
+/// passed over, and the run ended on the generic usage line.
+fn skill_arg(args: &[String]) -> Result<String, String> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--skill" || a == "-s" {
+            return match it.next() {
+                // An option where the value should be — `--…`, or `-` and one letter (#862's review, M2) — is missing.
+                Some(v) if !(v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())) => Ok(v.clone()),
+                Some(v) => Err(format!("skillrunner: {a} needs a value, not the option `{v}`")),
+                None => Err(format!("skillrunner: {a} needs a value")),
+            };
         }
-        if let Some(val) = args[i].strip_prefix("--skill=") {
-            return val.to_string();
+        if let Some(val) = a.strip_prefix("--skill=") {
+            return if val.is_empty() { Err("skillrunner: --skill= needs a value".into()) } else { Ok(val.to_string()) };
         }
-        i += 1;
     }
-    eprintln!("usage: skillrunner --skill <path/to/skill.toml>");
-    std::process::exit(1);
+    Err("skillrunner: --skill is required".into())
 }
 
 async fn shutdown_signal() {
@@ -486,4 +505,26 @@ async fn shutdown_signal() {
     }
     #[cfg(not(unix))]
     ctrl_c.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skill_arg;
+
+    fn args(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
+
+    /// ER47: the one option this binary takes needs its value, and the refusal names it.
+    #[test]
+    fn skill_without_its_value_is_refused_by_name() {
+        assert_eq!(skill_arg(&args(&["--skill", "a.toml"])), Ok("a.toml".into()));
+        assert_eq!(skill_arg(&args(&["-s", "a.toml"])), Ok("a.toml".into()));
+        assert_eq!(skill_arg(&args(&["--skill=a.toml"])), Ok("a.toml".into()));
+        for bad in [&["--skill"][..], &["-s"], &["--skill", "--other"], &["--skill="], &["-s", "-x"], &["--skill", "-s"]] {
+            let e = skill_arg(&args(bad)).expect_err("refused");
+            assert!(e.contains("needs a value"), "{bad:?}: {e}");
+        }
+        assert!(skill_arg(&args(&[])).unwrap_err().contains("required"));
+        // Only `-` and one letter reads as an option: a path that begins with `-` otherwise is still a path.
+        assert_eq!(skill_arg(&args(&["--skill", "-weird.toml"])), Ok("-weird.toml".into()));
+    }
 }

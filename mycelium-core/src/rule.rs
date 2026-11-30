@@ -303,7 +303,10 @@ The plan is `docs/plans/guarantees-and-rule-catalogue.md`.\n\n");
             if !r.effects.is_empty() { out.push_str(&format!("- **Effects:** {}\n", r.effects.join(" · "))); }
             if !r.guards.is_empty() { out.push_str(&format!("- **Guards:** {}\n", join_dbg(r.guards))); }
             for (name, ids) in [("May trigger", r.may_trigger), ("May inhibit", r.may_inhibit), ("Depends on", r.depends_on)] {
-                if !ids.is_empty() { out.push_str(&format!("- **{name}:** {}\n", ids.iter().map(|i| format!("[`{i}`](#{})", anchor(i))).collect::<Vec<_>>().join(", "))); }
+                // A rule this catalogue holds is linked to its section; one another crate registers (a partial
+                // catalogue, `mycelium rules`) is named, never linked to an anchor the page lacks (R27).
+                let link = |i: &&str| if self.rules.iter().any(|r| r.id == *i) { format!("[`{i}`](#{})", anchor(i)) } else { format!("`{i}` (registered by another crate)") };
+                if !ids.is_empty() { out.push_str(&format!("- **{name}:** {}\n", ids.iter().map(link).collect::<Vec<_>>().join(", "))); }
             }
             out.push_str(&format!("- **Code:** `{}` · **Docs:** {} · **Tests:** `{}`\n", r.symbol, r.docs, r.tests.join("`, `")));
         }
@@ -369,6 +372,21 @@ mod tests {
         assert!(Catalogue::gather_partial(&[std::slice::from_ref(&D)]).is_err(), "no test is a hard error");
         static Z: RuleDescriptor = RuleDescriptor { revision: 0, ..r("z.one", &[], OK, &["t"]) };
         assert!(Catalogue::gather_partial(&[std::slice::from_ref(&Z)]).is_err(), "revision 0 is a hard error");
+    }
+
+    /// A partial catalogue's Markdown links only to sections it has (engineering review R27): a relation into another
+    /// crate's rule is named, not linked to an anchor the page does not hold. Seen failing first: `other.crate`
+    /// rendered as `[`other.crate`](#othercrate)`, a dead link in `mycelium rules`' output.
+    #[test]
+    fn a_partial_catalogue_links_only_to_the_rules_it_holds() {
+        static X: RuleDescriptor = r("a.one", &["other.crate", "b.two"], OK, &["t"]);
+        static Y: RuleDescriptor = r("b.two", &[], OK, &["t"]);
+        let (a, b): (&[RuleDescriptor], &[RuleDescriptor]) = (std::slice::from_ref(&X), std::slice::from_ref(&Y));
+        let (c, _) = Catalogue::gather_partial(&[a, b]).expect("external references are not refused");
+        let md = c.to_markdown();
+        assert!(md.contains("[`b.two`](#btwo)"), "a rule the page holds is linked: {md}");
+        assert!(!md.contains("](#othercrate)"), "no link to a section the page lacks: {md}");
+        assert!(md.contains("`other.crate` (registered by another crate)"), "the external rule is named: {md}");
     }
 
     /// A clean set gathers, sorts by id, and renders with its schema and one section per rule.

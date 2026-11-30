@@ -14,13 +14,16 @@
 //!
 //! **The effective configuration.** Every field after defaults, the file and the environment, with
 //! its source named — `default`, `file` or `env` — in the configuration's own key order (the JSON
-//! form's, alphabetical), nested tables flattened to dotted keys. It is the configuration as loaded:
+//! form's, alphabetical), nested tables flattened to dotted keys. The source is the layer that **set** the field, read
+//! from the file's own keys and the `GOSSIP_*` variables that are set ([`Presence`]), not a comparison of values: a
+//! field written at its default value is the file's, and an override equal to the file's value is the environment's
+//! (engineering review ER46). It is the configuration as loaded:
 //! a tuning field left at its auto value prints that value, and the node derives the running one at
 //! construction. A secret — `gateway_auth_token`, a `token` in either table, and a credential binding's
 //! `value_env`, `value_file` and `username`, which post-360 row L keeps out of every `Debug` — is shown as
 //! `set` or `unset`, never as its value, in the text and the JSON.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -183,12 +186,16 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     };
     let defaults = GossipConfig::default();
     // The file layer, parsed without the environment, so the two can be told apart below. The node
-    // binary does the same in `load_from_file` and then applies the environment.
+    // binary does the same in `load_from_file` and then applies the environment. The file's own keys
+    // are kept too: they, not the values, say what the file set (ER46).
+    let mut presence = Presence::from_env(|var| std::env::var(var).is_ok());
     let file_layer: GossipConfig = match config_path {
         Some(path) => {
-            let parsed = std::fs::read_to_string(path)
-                .map_err(GossipError::Io)
-                .and_then(|text| toml::from_str::<GossipConfig>(&text).map_err(GossipError::Toml));
+            let parsed = std::fs::read_to_string(path).map_err(GossipError::Io).and_then(|text| {
+                let config = toml::from_str::<GossipConfig>(&text).map_err(GossipError::Toml)?;
+                presence.file = file_keys(&text);
+                Ok(config)
+            });
             match parsed {
                 Ok(c) => c,
                 Err(e) => {
@@ -204,7 +211,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         d.refusal = Some(refusal("environment", &e));
         return d;
     }
-    d.effective = effective_fields(&defaults, &file_layer, &cfg);
+    d.effective = effective_fields_present(&defaults, &file_layer, &cfg, &presence);
     // `validate()` is not called here: `preflight()` begins with it, as `start()` does, so calling it
     // twice printed its warnings twice (#665's review, D3). A configuration that fails it is refused
     // at the `preflight` stage, naming its field.
@@ -249,10 +256,78 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     d
 }
 
-/// The effective fields of `env` with each one's source, by comparing the three layers: a key whose
-/// value differs between `env` and `file` came from the environment; between `file` and `defaults`,
-/// from the file; otherwise it is the default. Flattened to dotted keys; a secret's value redacted.
+/// Which keys each layer **set**, as opposed to which values differ (engineering review ER46): the file's keys,
+/// flattened as the JSON form flattens a configuration, and the fields of every `GOSSIP_*` variable that is set
+/// ([`GossipConfig::ENV_OVERRIDES`] — a set variable is applied, whatever its value).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Presence {
+    /// The configuration file's keys, dotted (`persistence.base_path`, `egress_credentials[0].name`).
+    pub file: BTreeSet<String>,
+    /// The fields an environment variable that is set overrides (`bind_port`, `egress_credentials`).
+    pub env: BTreeSet<String>,
+}
+
+impl Presence {
+    /// The fields of the `GOSSIP_*` variables `is_set` says are set; the file's keys empty.
+    pub fn from_env(is_set: impl Fn(&str) -> bool) -> Self {
+        let env = GossipConfig::ENV_OVERRIDES.iter().filter(|(var, _)| is_set(var)).map(|(_, field)| (*field).to_string()).collect();
+        Presence { file: BTreeSet::new(), env }
+    }
+}
+
+/// The keys a configuration file's text sets, flattened as [`effective_fields`] flattens the JSON form: a table's
+/// keys dotted, an array of tables indexed (`[0]`), any other value a leaf. Empty when the text does not parse.
+pub fn file_keys(text: &str) -> BTreeSet<String> {
+    fn walk(prefix: &str, v: &toml::Value, out: &mut BTreeSet<String>) {
+        match v {
+            toml::Value::Table(t) if !prefix.is_empty() && t.is_empty() => {
+                out.insert(prefix.to_string());
+            }
+            toml::Value::Table(t) => {
+                for (k, v) in t {
+                    walk(&if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") }, v, out);
+                }
+            }
+            toml::Value::Array(a) if a.iter().any(toml::Value::is_table) => {
+                for (i, x) in a.iter().enumerate() {
+                    walk(&format!("{prefix}[{i}]"), x, out);
+                }
+            }
+            _ => {
+                out.insert(prefix.to_string());
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(v) = text.parse::<toml::Value>() {
+        walk("", &v, &mut out);
+    }
+    out
+}
+
+/// Whether `key` lies on the same path as one of `set`: equal to it, under it (`persistence.base_path` under
+/// `persistence`), or above it (a JSON leaf the file writes as a table).
+fn covered(key: &str, set: &BTreeSet<String>) -> bool {
+    let under = |a: &str, b: &str| a.len() > b.len() && a.starts_with(b) && matches!(a.as_bytes()[b.len()], b'.' | b'[');
+    set.iter().any(|p| p == key || under(key, p) || under(p, key))
+}
+
+/// The effective fields of `env` with each one's source, by comparing the three layers' values only: a key whose
+/// value differs between `env` and `file` came from the environment; between `file` and `defaults`, from the file;
+/// otherwise it is the default. Flattened to dotted keys; a secret's value redacted. **It cannot see a layer that set
+/// a field to the value it already had** — a file key at its default, an override equal to the file's value — and
+/// calls that field the lower layer's; [`effective_fields_present`] with the layers' [`Presence`] can, and is what
+/// [`run`] uses (ER46).
 pub fn effective_fields(defaults: &GossipConfig, file: &GossipConfig, env: &GossipConfig) -> Vec<Field> {
+    effective_fields_present(defaults, file, env, &Presence::default())
+}
+
+/// The effective fields of `env` with each one's source named by the layer that set it (engineering review ER46): the
+/// environment when a set variable overrides the field ([`Presence::env`]), else the file when the file writes it
+/// ([`Presence::file`]), else the default. A value that differs between layers is attributed as [`effective_fields`]
+/// attributes it, so a layer the presence sets do not name is never hidden.
+pub fn effective_fields_present(defaults: &GossipConfig, file: &GossipConfig, env: &GossipConfig, presence: &Presence) -> Vec<Field> {
     let layer = |c: &GossipConfig| -> BTreeMap<String, serde_json::Value> {
         let mut out = BTreeMap::new();
         if let Ok(v) = serde_json::to_value(c) {
@@ -266,9 +341,9 @@ pub fn effective_fields(defaults: &GossipConfig, file: &GossipConfig, env: &Goss
         .map(|(key, value)| {
             let in_file = f.get(key).unwrap_or(&null);
             let in_default = d.get(key).unwrap_or(&null);
-            let source = if value != in_file {
+            let source = if covered(key, &presence.env) || value != in_file {
                 Source::Env
-            } else if in_file != in_default {
+            } else if covered(key, &presence.file) || in_file != in_default {
                 Source::File
             } else {
                 Source::Default
@@ -810,6 +885,57 @@ mod tests {
             let bare = run(None);
             assert!(bare.render().contains("gateway_auth_token = unset"), "{}", bare.render());
         }
+    }
+
+    /// ER46 (engineering review R25): a field the file sets is the file's, even when the value it sets is the
+    /// default — the source is the layer that set it, not a comparison of values. Nested and array-of-table keys
+    /// too, and a field the file leaves out stays `default` beside them. Seen failing first: every one read
+    /// `default` while the source was found by comparing values.
+    #[tokio::test]
+    async fn a_field_the_file_sets_to_its_default_value_is_the_files() {
+        let port = crate::test_util::alloc_port();
+        let path = write_cfg(
+            "file-default-value",
+            &format!("bind_port = {port}\nbind_address = \"127.0.0.1\"\nmax_connections = 1024\n"),
+        );
+        let d = run(Some(&path));
+        let src = |k: &str| d.effective.iter().find(|f| f.key == k).unwrap_or_else(|| panic!("no field {k}")).source;
+        for (key, var) in [("bind_address", "GOSSIP_BIND_ADDRESS"), ("max_connections", "GOSSIP_MAX_CONNECTIONS")] {
+            if std::env::var_os(var).is_none() {
+                assert_eq!(src(key), Source::File, "{key} is written in the file, at its default value");
+            }
+        }
+        if std::env::var_os("GOSSIP_DEFAULT_TTL").is_none() {
+            assert_eq!(src("default_ttl"), Source::Default, "a field the file leaves out is the default's");
+        }
+    }
+
+    /// ER46, the layers' presence directly: a set variable's field is the environment's even when its value equals the
+    /// file's and the default; a file key is the file's at its default value, nested and indexed keys included; an
+    /// unset variable attributes nothing. Without the process environment, so no test races another over it.
+    #[test]
+    fn the_source_is_the_layer_that_set_the_field_not_a_value_comparison() {
+        let text = "bind_port = 7001\nmax_connections = 1024\n[[egress_credentials]]\nname = \"a\"\nhost = \"a.example\"\nform = \"bearer\"\nvalue_env = \"A\"\n";
+        let file: GossipConfig = toml::from_str(text).expect("parses");
+        let keys = file_keys(text);
+        assert!(keys.contains("max_connections") && keys.contains("egress_credentials[0].value_env"), "{keys:?}");
+        let presence = Presence { file: keys, ..Presence::from_env(|v| v == "GOSSIP_BIND_PORT" || v == "GOSSIP_HTTP_ADDR") };
+        assert_eq!(presence.env, ["bind_port", "http_addr"].map(String::from).into_iter().collect());
+        let defaults = GossipConfig::default();
+        // The environment layer as `apply_env_overrides` would leave it: both variables set to the values already there.
+        let env = file.clone();
+        let fields = effective_fields_present(&defaults, &file, &env, &presence);
+        let src = |k: &str| fields.iter().find(|f| f.key == k).unwrap_or_else(|| panic!("no field {k}")).source;
+        assert_eq!(src("bind_port"), Source::Env, "an override equal to the file's value");
+        assert_eq!(src("http_addr"), Source::Env, "an override equal to the default");
+        assert_eq!(src("max_connections"), Source::File, "a file key at its default value");
+        assert_eq!(src("egress_credentials[0].name"), Source::File);
+        assert_eq!(src("default_ttl"), Source::Default);
+        // The value-only reading cannot see either: it is kept for a caller with no presence, and says so.
+        let by_value = effective_fields(&defaults, &file, &env);
+        let by_value = |k: &str| by_value.iter().find(|f| f.key == k).unwrap().source;
+        assert_eq!((by_value("bind_port"), by_value("max_connections")), (Source::File, Source::Default));
+        assert!(file_keys("not = [valid").is_empty(), "text that does not parse names no key");
     }
 
     /// Every top-level field the configuration serialises has a row in `configuration.md` § The

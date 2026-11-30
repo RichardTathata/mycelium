@@ -53,7 +53,11 @@ field says whether the node was built with an embedder's code attachments (`run_
 command.
 
 It also prints the **effective configuration**: every field with its source — `default`, `file` or `env` — so a value
-that came from an environment override is seen as such. A secret (`gateway_auth_token`, a `token` in either table)
+that came from an environment override is seen as such. The source is the layer that set the field, not the layer
+whose value differs: a key written in the file is `file` even at its default value, and a field a set `GOSSIP_*`
+variable overrides is `env` even when the value equals the file's or the default (engineering review ER46). An option
+given without its value (`--units`, `--format`, `--library`, `--schemas` last on the line, or followed by another
+option) is a usage error, exit 2, naming it. A secret (`gateway_auth_token`, a `token` in either table)
 prints as `set` or `unset`, never as its value, in the text and the JSON form.
 
 What it cannot see, stated: an attachment made in code (an evaluator, an evidence journal, an audit sink) — it reads
@@ -493,7 +497,9 @@ mycelium explain --closure <hash, or a unique prefix of 8+> node-a/evidence.log 
 ```
 
 The flag comes first and the files after it: a file given first is read as the single-trace form above, and the call
-is a usage error (exit 2). `--correlation` renders one run as one chain; `--closure` renders the dependency closure of
+is a usage error (exit 2). So is any option given without its value — `--target`, `--catalogue`, `--correlation`,
+`--closure`, `--fleet` or `--format` last on the line, or followed by another option — named on stderr; a trailing
+`--target` once explained every target (engineering review ER47). `--correlation` renders one run as one chain; `--closure` renders the dependency closure of
 one record — every record that names it as its parent, or names one that does — marking each line captured,
 reconstructed or unattributable, naming every hole, and saying first when it was given fewer journals than the fleet
 has nodes. `--closure` takes a record's full 64-character hash (its `journal_sha256`) or any prefix of at least 8 characters

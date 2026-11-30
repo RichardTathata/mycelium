@@ -32,6 +32,29 @@ fn parse_format(value: Option<String>) -> Result<bool, String> {
     }
 }
 
+/// The value of an option that takes one (engineering review ER47): the next argument, unless there is none or it is
+/// itself an option, which is a usage error naming the option — never a run without the value. An argument is an
+/// option when it begins with `--`, or is `-` and one ASCII letter (`-c`, `-h`; #862's review, M2); a negative number
+/// and a lone `-` are values. Every option parser in this binary takes its values through here or [`secret_value`].
+fn option_value(it: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    match it.next() {
+        Some(v) if !is_option(&v) => Ok(v),
+        Some(v) => Err(format!("{flag} needs a value, not the option `{v}`")),
+        None => Err(format!("{flag} needs a value")),
+    }
+}
+
+/// Whether an argument is an option rather than a value: `--…`, or `-` and exactly one ASCII letter.
+fn is_option(v: &str) -> bool {
+    v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())
+}
+
+/// [`option_value`] for a bearer token, whose value may begin with `--` (a base64url string can): only a missing value
+/// is refused.
+fn secret_value(it: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    it.next().ok_or_else(|| format!("{flag} needs a value"))
+}
+
 /// Print one JSON document on stdout, pretty, as `doctor` and `test --faults` print theirs.
 fn print_json(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string()));
@@ -153,31 +176,16 @@ fn parse_args() -> Result<GossipConfig, GossipError> {
     let mut bind_host:   Option<String> = None;
     let mut peers_arg:   Option<String> = None;
 
+    // ER47: a missing value, or an option where the value should be, is refused naming the option.
+    fn value(args: &mut impl Iterator<Item = String>, field: &'static str) -> Result<String, GossipError> {
+        option_value(args, field).map_err(|reason| GossipError::InvalidField { field, reason })
+    }
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "-c" | "--config" => {
-                config_path = Some(
-                    args.next()
-                        .ok_or_else(|| GossipError::InvalidField { field: "-c/--config", reason: "missing config file path".into() })?,
-                );
-            }
-            "-p" | "--port" => {
-                let s = args.next()
-                    .ok_or_else(|| GossipError::InvalidField { field: "-p/--port", reason: "missing port number".into() })?;
-                bind_port = Some(s.parse().map_err(GossipError::Parse)?);
-            }
-            "--host" => {
-                bind_host = Some(
-                    args.next()
-                        .ok_or_else(|| GossipError::InvalidField { field: "--host", reason: "missing host address".into() })?,
-                );
-            }
-            "-r" | "--peers" => {
-                peers_arg = Some(
-                    args.next()
-                        .ok_or_else(|| GossipError::InvalidField { field: "-r/--peers", reason: "missing peers argument".into() })?,
-                );
-            }
+            "-c" | "--config" => config_path = Some(value(&mut args, "-c/--config")?),
+            "-p" | "--port" => bind_port = Some(value(&mut args, "-p/--port")?.parse().map_err(GossipError::Parse)?),
+            "--host" => bind_host = Some(value(&mut args, "--host")?),
+            "-r" | "--peers" => peers_arg = Some(value(&mut args, "-r/--peers")?),
             "-i" | "--interactive" => {} // handled in main
             "-h" | "--help" => {
                 print_usage();
@@ -236,13 +244,14 @@ fn wire_check_cli(args: Vec<String>) -> i32 {
     let mut opts = CheckOptions::default();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
+        let value = |it: &mut std::vec::IntoIter<String>| option_value(it, &a).map_err(|e| { eprintln!("wire-check: {e}"); 2 });
         match a.as_str() {
-            "--library" => library = it.next(),
-            "--format" => format = it.next().unwrap_or_default(),
+            "--library" => match value(&mut it) { Ok(v) => library = Some(v), Err(c) => return c },
+            "--format" => match value(&mut it) { Ok(v) => format = v, Err(c) => return c },
             "--strict-deployed" => opts.strict_deployed = true,
             "--no-authority" => opts.authority = false,
-            "--revision" => opts.revision = it.next(),
-            "--schemas" => schemas = it.next(),
+            "--revision" => match value(&mut it) { Ok(v) => opts.revision = Some(v), Err(c) => return c },
+            "--schemas" => match value(&mut it) { Ok(v) => schemas = Some(v), Err(c) => return c },
             "-h" | "--help" => {
                 eprintln!("Usage: mycelium wire-check <units-dir> [--library <artifacts-dir>] [--schemas <schemas-dir>] [--format text|json|dot] [--strict-deployed] [--no-authority] [--revision <rev>]\n\
                            \n\
@@ -379,7 +388,7 @@ fn declare_cli(args: Vec<String>) -> i32 {
     let mut seen_dir = false;
     let mut format = mycelium::declare::Format::Text;
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().ok_or_else(|| { eprintln!("{flag} needs a value\n{USAGE}"); 2 });
+        let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{USAGE}"); 2 });
         match a.as_str() {
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
             "--watch" => watch = true,
@@ -389,7 +398,7 @@ fn declare_cli(args: Vec<String>) -> i32 {
                 Err(c) => return c,
             },
             "--gateway" => match value("--gateway") { Ok(v) => gateway = v, Err(c) => return c },
-            "--token" => match value("--token") { Ok(v) => token = Some(v), Err(c) => return c },
+            "--token" => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
             "--poll-ms" | "--interval-secs" | "--lease-secs" => {
                 let v = match value(&a) { Ok(v) => v, Err(c) => return c };
                 let Ok(n) = v.parse::<u64>() else { eprintln!("{a}: not a number: {v}\n{USAGE}"); return 2; };
@@ -428,7 +437,7 @@ fn init_cli(args: Vec<String>) -> i32 {
                 for t in mycelium::init::TEMPLATES { println!("{:<18} {}", t.name, t.about); }
                 return 0;
             }
-            "--template" => match it.next() { Some(n) => name = n, None => { eprintln!("{USAGE}"); return 2; } },
+            "--template" => match option_value(&mut it, "--template") { Ok(n) => name = n, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
             _ if a.starts_with('-') => { eprintln!("unknown option `{a}`\n{USAGE}"); return 2; }
             _ if dest.is_none() => dest = Some(std::path::PathBuf::from(a)),
             _ => { eprintln!("{USAGE}"); return 2; }
@@ -465,10 +474,10 @@ fn doctor_cli(args: Vec<String>) -> i32 {
     while let Some(a) = it.next() {
         match a.as_str() {
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
-            "--format" => match it.next() { Some(f) => format = f, None => { eprintln!("{USAGE}"); return 2; } },
-            "--units" | "--library" | "--schemas" => match it.next() {
-                Some(v) => { units.push(a.clone()); units.push(v); }
-                None => { eprintln!("{USAGE}"); return 2; }
+            "--format" => match option_value(&mut it, "--format") { Ok(f) => format = f, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--units" | "--library" | "--schemas" => match option_value(&mut it, &a) {
+                Ok(v) => { units.push(a.clone()); units.push(v); }
+                Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; }
             },
             _ if a.starts_with('-') => { eprintln!("unknown option `{a}`\n{USAGE}"); return 2; }
             _ if config.is_none() => config = Some(std::path::PathBuf::from(a)),
@@ -545,13 +554,17 @@ fn test_cli(args: Vec<String>) -> i32 {
                 }
             }
             "--keep" => keep = true,
-            "--decisions" => match it.next() { Some(v) => decisions.push(PathBuf::from(v)), None => { eprintln!("{USAGE}"); return 2; } },
-            "--config" => match it.next() { Some(v) => config = Some(PathBuf::from(v)), None => { eprintln!("{USAGE}"); return 2; } },
-            "--against" => match it.next() { Some(v) => against = Some(v), None => { eprintln!("{USAGE}"); return 2; } },
-            "--library" => match it.next() { Some(v) => library = Some(v), None => { eprintln!("{USAGE}"); return 2; } },
-            "--schemas" => match it.next() { Some(v) => schemas = Some(v), None => { eprintln!("{USAGE}"); return 2; } },
-            "--format" => match it.next() { Some(v) => format = v, None => { eprintln!("{USAGE}"); return 2; } },
-            "--seed" => match it.next().and_then(|v| v.parse().ok()) { Some(v) => seed = v, None => { eprintln!("--seed takes a number\n{USAGE}"); return 2; } },
+            "--decisions" => match option_value(&mut it, "--decisions") { Ok(v) => decisions.push(PathBuf::from(v)), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--config" => match option_value(&mut it, "--config") { Ok(v) => config = Some(PathBuf::from(v)), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--against" => match option_value(&mut it, "--against") { Ok(v) => against = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--library" => match option_value(&mut it, "--library") { Ok(v) => library = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--schemas" => match option_value(&mut it, "--schemas") { Ok(v) => schemas = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--format" => match option_value(&mut it, "--format") { Ok(v) => format = v, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--seed" => match option_value(&mut it, "--seed").map(|v| v.parse()) {
+                Ok(Ok(v)) => seed = v,
+                Ok(Err(_)) => { eprintln!("--seed takes a number\n{USAGE}"); return 2; }
+                Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; }
+            },
             _ if a.starts_with('-') => { eprintln!("unknown option `{a}`\n{USAGE}"); return 2; }
             _ if dir.is_none() => dir = Some(a),
             _ => { eprintln!("{USAGE}"); return 2; }
@@ -660,7 +673,7 @@ fn rules_cli(args: Vec<String>) -> i32 {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--format" => format = it.next().unwrap_or_default(),
+            "--format" => match option_value(&mut it, "--format") { Ok(v) => format = v, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
             _ => { eprintln!("{USAGE}"); return 2; }
         }
@@ -698,13 +711,20 @@ fn explain_cli(args: Vec<String>) -> i32 {
     let mut files: Vec<String> = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--catalogue" => Some(&mut catalogue),
+            "--target" => Some(&mut target),
+            "--correlation" => Some(&mut correlation),
+            "--closure" => Some(&mut closure),
+            "--fleet" => Some(&mut fleet),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            match option_value(&mut it, &a) { Ok(v) => *slot = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } }
+            continue;
+        }
         match a.as_str() {
-            "--catalogue" => catalogue = it.next(),
-            "--target" => target = it.next(),
-            "--correlation" => correlation = it.next(),
-            "--closure" => closure = it.next(),
-            "--fleet" => fleet = it.next(),
-            "--format" => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--format" => match option_value(&mut it, "--format").and_then(|v| parse_format(Some(v))) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
             _ if correlation.is_some() || closure.is_some() => files.push(a),
             _ if file.is_none() => file = Some(a),
@@ -791,13 +811,15 @@ fn tls_cli(args: Vec<String>) -> i32 {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         if a == "--format" {
-            match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } }
+            match option_value(&mut it, "--format").and_then(|v| parse_format(Some(v))) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } }
         } else {
             rest.push(a);
         }
     }
     let mut it = rest.into_iter();
     match it.next().as_deref() {
+        // `--help` anywhere in a `tls` command line is help, exit 0, as it is for every other subcommand (R26).
+        Some("-h" | "--help") => { eprintln!("{USAGE}"); return 0; }
         Some("issue") => {}
         Some("pin") => return tls_pin(it.collect(), json),
         Some("ca") => return tls_ca(it.collect(), json),
@@ -809,16 +831,23 @@ fn tls_cli(args: Vec<String>) -> i32 {
     let (mut consent, mut public_key, mut grade): (bool, Option<String>, Option<String>) = (false, None, None);
     let mut force = false;
     while let Some(a) = it.next() {
+        let slot = match a.as_str() {
+            "--public-key" => Some(&mut public_key),
+            "--grade" => Some(&mut grade),
+            "--ca-dir" => Some(&mut ca_dir),
+            "--node" => Some(&mut node),
+            "--client" => Some(&mut client),
+            "--issuer" => Some(&mut issuer),
+            "--out" => Some(&mut out),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            match option_value(&mut it, &a) { Ok(v) => *slot = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } }
+            continue;
+        }
         match a.as_str() {
             "--force" => force = true,
             "--consent" => consent = true,
-            "--public-key" => public_key = it.next(),
-            "--grade" => grade = it.next(),
-            "--ca-dir" => ca_dir = it.next(),
-            "--node" => node = it.next(),
-            "--client" => client = it.next(),
-            "--issuer" => issuer = it.next(),
-            "--out" => out = it.next(),
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
             _ => { eprintln!("{USAGE}"); return 2; }
         }
@@ -1024,10 +1053,18 @@ fn tls_issue_consent(ca_dir: &str, issuer: &str, name: &str, public_key: &str, g
 }
 
 fn tls_ca(args: Vec<String>, json: bool) -> i32 {
-    let ["--out", dir] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] else {
-        eprintln!("Usage: mycelium tls ca --out <dir> [--format text|json]");
-        return 2;
-    };
+    const USAGE: &str = "Usage: mycelium tls ca --out <dir> [--format text|json]";
+    let mut out = None;
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--out" if out.is_none() => match option_value(&mut it, "--out") { Ok(v) => out = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            _ => { eprintln!("{USAGE}"); return 2; }
+        }
+    }
+    let Some(dir) = out else { eprintln!("{USAGE}"); return 2; };
+    let dir = dir.as_str();
     #[cfg(feature = "tls")]
     match mycelium::mint_ca(std::path::Path::new(dir)) {
         Ok(cert) => {
@@ -1062,17 +1099,20 @@ fn tls_ca(args: Vec<String>, json: bool) -> i32 {
 /// CA commits once and a second run is refused. Neither CA key ever goes to a node. Exits 2 on usage or a refusal —
 /// which is every run of a build that ships while the `caGeneration` OID is provisional: it writes nothing.
 fn tls_commit(args: Vec<String>, json: bool) -> i32 {
+    const USAGE: &str = "Usage: mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]";
     let (mut ca_dir, mut successor) = (None, None);
-    let mut it = args.iter();
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        match (a.as_str(), it.next()) {
-            ("--ca-dir", Some(v)) => ca_dir = Some(v.clone()),
-            ("--successor", Some(v)) => successor = Some(v.clone()),
-            _ => { ca_dir = None; break; }
-        }
+        let slot = match a.as_str() {
+            "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
+            "--ca-dir" => &mut ca_dir,
+            "--successor" => &mut successor,
+            _ => { eprintln!("{USAGE}"); return 2; }
+        };
+        match option_value(&mut it, &a) { Ok(v) => *slot = Some(v), Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } }
     }
     let (Some(ca_dir), Some(successor)) = (ca_dir, successor) else {
-        eprintln!("Usage: mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]");
+        eprintln!("{USAGE}");
         return 2;
     };
     #[cfg(feature = "tls")]
@@ -1104,7 +1144,9 @@ fn tls_commit(args: Vec<String>, json: bool) -> i32 {
 }
 
 fn tls_pin(args: Vec<String>, json: bool) -> i32 {
-    let [path] = args.as_slice() else { eprintln!("Usage: mycelium tls pin <cert.pem> [--format text|json]"); return 2; };
+    const USAGE: &str = "Usage: mycelium tls pin <cert.pem> [--format text|json]";
+    if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }
+    let [path] = args.as_slice() else { eprintln!("{USAGE}"); return 2; };
     #[cfg(feature = "tls")]
     {
         let pem = match read_cert_file(std::path::Path::new(path)) { Ok(p) => p, Err(e) => { eprintln!("{path}: {e}"); return 2; } };
@@ -1260,9 +1302,10 @@ fn is_ca_certificate(der: &[u8]) -> Option<bool> {
 /// `consent_grade_oid_provisional` in every build that reads no consent certificate, before anything is touched.
 fn dev_cli(args: Vec<String>) -> i32 {
     const USAGE: &str = "Usage: mycelium dev consent key --issuer <issuer> --name <name> [--force]\n       mycelium dev consent enrol --issuer <issuer> --name <name> --cert <cert.pem> [--gateway <url>] [--token <bearer>]\n       mycelium dev consent approve --issuer <issuer> --name <name> [--gateway <url>] [--token <bearer>] [--ttl-secs <n>] <request>... | -";
+    // `--help` anywhere is help, exit 0 — in every build, including one without the features `dev consent` needs (R26).
+    if args.iter().any(|a| a == "-h" || a == "--help") { eprintln!("{USAGE}"); return 0; }
     let mut it = args.into_iter();
     match (it.next().as_deref(), it.next()) {
-        (Some("-h" | "--help"), _) => { eprintln!("{USAGE}"); 0 }
         (Some("consent"), Some(verb)) => dev_consent_cli(&verb, it.collect(), USAGE),
         _ => { eprintln!("{USAGE}"); 2 }
     }
@@ -1281,7 +1324,7 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
     let (mut force, mut ttl_secs, mut requests, mut from_stdin) = (false, dc::DEFAULT_TTL_SECS, Vec::new(), false);
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        let mut value = |flag: &str| it.next().ok_or_else(|| { eprintln!("{flag} needs a value\n{usage}"); 2 });
+        let mut value = |flag: &str| option_value(&mut it, flag).map_err(|e| { eprintln!("{e}\n{usage}"); 2 });
         match (verb, a.as_str()) {
             (_, "-h" | "--help") => { eprintln!("{usage}"); return 0; }
             (_, "--issuer") => match value("--issuer") { Ok(v) => issuer = Some(v), Err(c) => return c },
@@ -1289,7 +1332,7 @@ fn dev_consent_cli(verb: &str, args: Vec<String>, usage: &str) -> i32 {
             ("key", "--force") => force = true,
             ("enrol", "--cert") => match value("--cert") { Ok(v) => cert = Some(v), Err(c) => return c },
             ("enrol" | "approve", "--gateway") => match value("--gateway") { Ok(v) => gateway = Some(v), Err(c) => return c },
-            ("enrol" | "approve", "--token") => match value("--token") { Ok(v) => token = Some(v), Err(c) => return c },
+            ("enrol" | "approve", "--token") => match secret_value(&mut it, "--token") { Ok(v) => token = Some(v), Err(e) => { eprintln!("{e}\n{usage}"); return 2; } },
             ("approve", "--ttl-secs") => match value("--ttl-secs").map(|v| v.parse::<u64>()) {
                 Ok(Ok(n)) if (1..=3_600).contains(&n) => ttl_secs = n,
                 Ok(_) => { eprintln!("--ttl-secs is a number of seconds from 1 to 3600\n{usage}"); return 2; }
@@ -1430,7 +1473,7 @@ fn skills_cli(args: Vec<String>) -> i32 {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--format" => match parse_format(it.next()) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
+            "--format" => match option_value(&mut it, "--format").and_then(|v| parse_format(Some(v))) { Ok(j) => json = j, Err(e) => { eprintln!("{e}\n{USAGE}"); return 2; } },
             "-h" | "--help" => { eprintln!("{USAGE}"); return 0; }
             flag if flag.starts_with('-') => { eprintln!("{USAGE}"); return 2; }
             _ => words.push(a),

@@ -772,7 +772,9 @@ console.<span class="fn">log</span>(JSON.<span class="fn">parse</span>(result.<s
   </div>
 
   <p><code>max_concurrent</code> limits simultaneous in-flight LLM calls per node. Requests
-  beyond the limit receive <code>{"error": "skill saturated"}</code> immediately.</p>
+  beyond the limit receive <code>{"error": "skill saturated"}</code> immediately. Omitted, there is no
+  limit; <code>0</code>, or a value above tokio's <code>Semaphore::MAX_PERMITS</code>, is refused when the
+  manifest loads, naming <code>capability.policy.max_concurrent</code>.</p>
 
   <pre><span class="toml-hdr">[capability.policy]</span>
 <span class="toml-key">max_concurrent</span> = <span class="toml-num">2</span>   <span class="toml-cmt"># GPU-bound: only 2 parallel inferences</span><div class="lang-tag">toml</div></pre>

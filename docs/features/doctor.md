@@ -11,7 +11,9 @@ line also names its row of the [shared-responsibility matrix](../operations/shar
 (`→ matrix: …`; the enforced ones grouped under one `enforced → matrix:` line per row), or `no row` with the reason, so
 a state leads to who holds the control; the JSON form carries the same row per guarantee as `matrix`. It also prints the
 [effective configuration](../guide/00-concepts.md#effective-configuration) — every field as loaded, after defaults,
-file and environment, with its source named; a tuning
+file and environment, with its source named: the layer that **set** it, read from the file's own keys and the
+`GOSSIP_*` variables that are set, so a field written at its default value is `file` and an override equal to the
+value already there is `env`; a tuning
 field at its auto value prints that value, the node derives the running one — and shows a secret as `set` or
 `unset`, never its value. `--format json` is one document on stdout, schema `mycelium.doctor/1`, with the logs
 on stderr.
@@ -39,7 +41,14 @@ This feature is turned on in code.
   The node is still never started, but the attaching function runs as written: a journal it opens is opened.
 - [`preflight`](../../src/agent/lifecycle.rs) and [`profile_check`](../../src/agent/lifecycle.rs) — `start()`'s own
   refusal chain and profile check, extracted so `doctor` calls them rather than copies them.
-- [`effective_fields`](../../src/doctor.rs) — the per-field source, by comparing the three layers.
+- [`effective_fields_present`](../../src/doctor.rs) with a [`Presence`](../../src/doctor.rs) — the per-field source,
+  by which layer set the field: the file's keys ([`file_keys`](../../src/doctor.rs)) and the fields of the set
+  `GOSSIP_*` variables ([`GossipConfig::ENV_OVERRIDES`](../../mycelium-core/src/config.rs), held equal to
+  `apply_env_overrides` by `env_overrides_table_names_every_variable_read`). [`effective_fields`](../../src/doctor.rs)
+  compares values only and cannot see a layer that set a field to the value it already had (engineering review ER46).
+  A table the file writes with no keys — an empty `[tls]` — is written in the file: writing it turns that section on,
+  so every field under it reads `file`, though each holds its default. (`[persistence]` is never empty: it needs
+  `base_path`; with only that key, its other fields read `file` too — the table is the file's.)
 - [`MATRIX_ROWS`](../../src/doctor.rs) and [`matrix_row`](../../src/doctor.rs) — each core guarantee's row of the
   shared-responsibility matrix, which every guarantee line names; `scripts/check-pilot-kit.py` holds it equal to the
   matrix page's table.
@@ -54,6 +63,9 @@ has no row for this feature. The end-to-end runs are tests in [`src/doctor.rs`](
 `doctor_names_the_refusal_start_would_give` (the same words as `start()`),
 `a_table_this_build_cannot_enforce_is_a_refusal_naming_the_feature` (a token table in a build without `compliance`),
 `a_missing_persistence_directory_is_reported_and_not_created`, `the_effective_configuration_names_each_fields_source`,
+`a_field_the_file_sets_to_its_default_value_is_the_files`, `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`
+(and, against the binary, `doctor_names_the_layer_that_set_a_field_even_at_the_same_value` in
+[`tests/cli_json.rs`](../../tests/cli_json.rs)),
 `a_secret_is_shown_as_set_and_never_its_value`, `a_credential_bindings_source_names_are_redacted` and
 `every_top_level_field_is_in_the_configuration_reference_table`, `every_core_guarantee_names_its_matrix_row` and
 `doctor_names_each_guarantees_matrix_row` (each line names its matrix row), and
@@ -70,7 +82,12 @@ has no row for this feature. The end-to-end runs are tests in [`src/doctor.rs`](
 - **Changed with it:** `GossipConfig::validate()` no longer creates `persistence.base_path` as its early check; it
   reads the nearest existing ancestor instead, and `start()` creates the node's directory as before
   ([deprecations § 57](../guide/deprecations.md#57-validate-no-longer-creates-the-persistence-base-path-2370-adopter-surface-x1)).
-- The plan row is [`adopter-surface.md`](../plans/adopter-surface.md) X1.
+- **Changed with it:** a field's source is the layer that set it, not the layer whose value differs
+  ([deprecations § 171](../guide/deprecations.md#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46));
+  an option given without its value is a usage error, exit 2
+  ([§ 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)).
+- The plan row is [`adopter-surface.md`](../plans/adopter-surface.md) X1; the source by presence is the engineering
+  review's ER46 ([plan](../plans/external-engineering-review-2026-11-26.md)).
 
 ## Go deeper
 

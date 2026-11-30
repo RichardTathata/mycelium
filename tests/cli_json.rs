@@ -604,3 +604,38 @@ fn a_doctor_that_would_refuse_prints_its_document_and_exits_1() {
     assert!(usage.stdout.is_empty() && !usage.stderr.is_empty(), "a usage error leaves stdout empty");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// ER46 (engineering review R25): `doctor` names the layer that set a field, by presence. An environment override
+/// whose value equals the default, or equals what the file says, is the environment's; a field the file writes at
+/// its default value is the file's. Run against the binary, so the environment is the child's own and no test in this
+/// process races it. Seen failing first: `bind_address` and `bind_port` read `default` and `file`, and
+/// `max_connections` read `default`, while the source was found by comparing values.
+#[test]
+fn doctor_names_the_layer_that_set_a_field_even_at_the_same_value() {
+    let dir = std::env::temp_dir().join(format!("mycelium-cli-json-doctor-sources-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("node.toml");
+    std::fs::write(&config, "bind_port = 7931\nmax_connections = 1024\n").unwrap();
+    let mut cmd = mycelium();
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("GOSSIP_") {
+            cmd.env_remove(&k);
+        }
+    }
+    let o = cmd
+        .args(["doctor", config.to_str().unwrap(), "--format", "json"])
+        .env("GOSSIP_BIND_ADDRESS", "127.0.0.1") // the default's value
+        .env("GOSSIP_BIND_PORT", "7931") // the file's value
+        .output()
+        .expect("the mycelium binary runs");
+    let doc: Value = serde_json::from_str(&stdout(&o)).unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}):\n{}\n{}", stdout(&o), String::from_utf8_lossy(&o.stderr)));
+    let source = |key: &str| {
+        doc["effective"].as_array().expect("effective").iter().find(|f| f["key"] == key).unwrap_or_else(|| panic!("no field {key}"))["source"].clone()
+    };
+    assert_eq!(source("bind_address"), "env", "an override equal to the default is the environment's");
+    assert_eq!(source("bind_port"), "env", "an override equal to the file's value is the environment's");
+    assert_eq!(source("max_connections"), "file", "a field the file writes at its default value is the file's");
+    assert_eq!(source("default_ttl"), "default", "a field no layer sets is the default's");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -642,51 +642,58 @@ impl Report {
     }
 
     /// Graphviz: units as boxes, groups as ellipses, artifacts as notes, an edge per binding, a
-    /// dashed red edge per requirement that could not bind.
+    /// dashed red edge per requirement that could not bind. Every node id names its kind (`unit:`,
+    /// `group:`, `artifact:`, `lane:`, and one `unbound:<requirer>/<ns>/<name>` per requirement that
+    /// could not bind), so no two nodes share an id whatever the names; the label shows the name. Every
+    /// string escapes `\\`, `"` and line ends (engineering review R24, with ER34).
     pub fn render_dot(&self) -> String {
+        fn esc(s: &str) -> String {
+            s.replace('\\', "\\\\").replace('"', "\\\"").replace('\r', "").replace('\n', "\\n")
+        }
         fn q(s: &str) -> String {
-            format!("\"{}\"", s.replace('"', "\\\""))
+            format!("\"{}\"", esc(s))
+        }
+        /// A node's id: its kind and its name.
+        fn id(kind: &str, name: &str) -> String {
+            q(&format!("{kind}:{name}"))
         }
         let mut out = String::from("digraph wiring {\n  rankdir=LR;\n  node [shape=box];\n");
         for u in &self.units {
-            out.push_str(&format!(
-                "  {} [label={}];\n",
-                q(&u.name),
-                q(&format!("{}\\n{}", u.name, u.offers.join("\\n")))
-            ));
+            let label = std::iter::once(u.name.as_str()).chain(u.offers.iter().map(String::as_str)).map(esc).collect::<Vec<_>>().join("\\n");
+            out.push_str(&format!("  {} [label=\"{label}\"];\n", id("unit", &u.name)));
         }
         for a in &self.artifacts {
-            out.push_str(&format!("  {} [shape=note];\n", q(&format!("artifact {a}"))));
+            out.push_str(&format!("  {} [shape=note, label={}];\n", id("artifact", a), q(&format!("artifact {a}"))));
         }
         for e in &self.edges {
             let label = q(&format!("{}/{}", e.ns, e.name));
+            let from = id("unit", &e.requirer);
             if e.providers.is_empty() {
-                out.push_str(&format!(
-                    "  {} -> {} [label={label}, style=dashed, color=red];\n",
-                    q(&e.requirer),
-                    q("∅")
-                ));
+                let to = id("unbound", &format!("{}/{}/{}", e.requirer, e.ns, e.name));
+                out.push_str(&format!("  {to} [label=\"∅\", shape=plaintext];\n"));
+                out.push_str(&format!("  {from} -> {to} [label={label}, style=dashed, color=red];\n"));
             }
             for p in &e.providers {
                 let to = match p {
-                    Provider::Unit { unit, .. } => q(unit),
+                    Provider::Unit { unit, .. } => id("unit", unit),
                     Provider::Group { group, .. } => {
-                        out.push_str(&format!("  {} [shape=ellipse];\n", q(&format!("group {group}"))));
-                        q(&format!("group {group}"))
+                        let g = id("group", group);
+                        out.push_str(&format!("  {g} [shape=ellipse, label={}];\n", q(&format!("group {group}"))));
+                        g
                     }
-                    Provider::Artifact { artifact, .. } => q(&format!("artifact {artifact}")),
+                    Provider::Artifact { artifact, .. } => id("artifact", artifact),
                 };
-                out.push_str(&format!("  {} -> {to} [label={label}];\n", q(&e.requirer)));
+                out.push_str(&format!("  {from} -> {to} [label={label}];\n"));
             }
         }
         for l in &self.lanes {
-            let lane = q(&format!("lane {}", l.name));
-            out.push_str(&format!("  {lane} [shape=cylinder];\n"));
+            let lane = id("lane", &l.name);
+            out.push_str(&format!("  {lane} [shape=cylinder, label={}];\n", q(&format!("lane {}", l.name))));
             for p in &l.producers {
-                out.push_str(&format!("  {} -> {lane};\n", q(p)));
+                out.push_str(&format!("  {} -> {lane};\n", id("unit", p)));
             }
             for c in &l.consumers {
-                out.push_str(&format!("  {lane} -> {};\n", q(c)));
+                out.push_str(&format!("  {lane} -> {};\n", id("unit", c)));
             }
         }
         out.push_str("}\n");
@@ -1527,7 +1534,7 @@ mod tests {
         assert_eq!(r.edges[0].providers.len(), 2);
         assert_eq!(r.edges[0].principal.as_deref(), Some("planner"));
         assert!(r.render_text().contains("would bind via llm-a, llm-b"));
-        assert!(r.render_dot().contains("\"planner\" -> \"llm-a\""));
+        assert!(r.render_dot().contains("\"unit:planner\" -> \"unit:llm-a\""));
         let json: serde_json::Value = serde_json::from_str(&r.render_json()).unwrap();
         assert_eq!(json["schema"], DECLARATION_SCHEMA);
     }
@@ -2116,5 +2123,58 @@ mod tests {
         assert_eq!(overlap(&[host.clone(), p("g", "min_providers=1\n"), p("h", "min_providers=2\n[presence.attrs]\nregion=\"eu\"\n")]), 0, "two floors");
         assert_eq!(overlap(&[host.clone(), p("i", "min_providers=1\nmax_providers=2\nschema_id=\"v1\"\n"),
                              p("j", "min_providers=1\nmax_providers=2\nschema_id=\"v2\"\n")]), 0, "different schemas");
+    }
+
+    /// The DOT export's node ids cannot collide and its strings cannot break out of their quotes (engineering review
+    /// R24, with ER34): a unit named like a lane (`lane plans`) is not the lane, two units whose requirements do not
+    /// bind do not share one `∅` node, and a name with a backslash or a quote stays inside its string. Seen failing
+    /// first: the unit `lane plans` and the lane `plans` were one node (`"lane plans" -> "lane plans"`), both unbound
+    /// requirements pointed at `"∅"`, and `a\` closed its string early.
+    #[test]
+    fn the_dot_export_keeps_every_node_apart_and_every_string_quoted() {
+        let units = vec![
+            unit("lane plans", "[[lane]]\nname=\"plans\"\nrole=\"produces\"\n[[requirement]]\nns=\"x\"\nname=\"missing\"\n"),
+            unit("executor", "[[lane]]\nname=\"plans\"\nrole=\"consumes\"\n[[requirement]]\nns=\"x\"\nname=\"missing\"\n"),
+            unit("a\\", "[[capability]]\nns=\"q\"\nname=\"n\"\n"),
+        ];
+        let dot = check(&units, &[], &CheckOptions::default()).render_dot();
+        assert!(dot.contains("\"unit:lane plans\" -> \"lane:plans\""), "{dot}");
+        assert!(dot.contains("\"lane:plans\" -> \"unit:executor\""), "{dot}");
+        assert!(!dot.contains("\"lane plans\" -> \"lane plans\""), "no self-loop from a name collision: {dot}");
+        // The edge's target id, read as the quoted string it is (an id holds spaces: `"unbound:lane plans/x/missing"`).
+        fn quoted(s: &str) -> Option<&str> {
+            let rest = s.strip_prefix('"')?;
+            let mut end = None;
+            let mut escaped = false;
+            for (i, c) in rest.char_indices() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => { end = Some(i); break; }
+                    _ => {}
+                }
+            }
+            Some(&rest[..end?])
+        }
+        let unbound: std::collections::BTreeSet<&str> =
+            dot.lines().filter(|l| l.contains("style=dashed")).filter_map(|l| quoted(l.split(" -> ").nth(1)?)).collect();
+        assert_eq!(
+            unbound,
+            ["unbound:executor/x/missing", "unbound:lane plans/x/missing"].into_iter().collect(),
+            "each unbound requirement has its own node, its whole id: {dot}"
+        );
+        // Every line's strings close: outside a string, no stray quote; inside, `\\` and `\"` are escapes.
+        for line in dot.lines() {
+            let (mut inside, mut chars) = (false, line.chars());
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' if inside => { chars.next(); }
+                    '"' => inside = !inside,
+                    _ => {}
+                }
+            }
+            assert!(!inside, "a string left open: {line}");
+        }
+        assert!(dot.contains("\"unit:a\\\\\""), "the backslash escaped: {dot}");
     }
 }

@@ -186,9 +186,12 @@ security-relevant arguments, so a `requires_values` rule cannot see its value th
 
 The readiness report without a node (`src/doctor.rs`): `start()`'s refusal chain and profile check, extracted to
 `GossipAgent::preflight()` and `profile_check()` in `lifecycle.rs` and called by `start()` itself, run over a node
-built and never started, plus `guarantee_report()` and `confinement_report()`. The effective configuration is the
-diff of three serialised layers (defaults, the file parsed without the environment, the environment applied), each
-flattened key attributed `env` / `file` / `default`; secrets (`gateway_auth_token`, any `token`) rendered `set`/`unset`.
+built and never started, plus `guarantee_report()` and `confinement_report()`. The effective configuration is three
+serialised layers (defaults, the file parsed without the environment, the environment applied), each flattened key
+attributed `env` / `file` / `default` **by presence** — the file's own keys (`file_keys`) and the fields of the set
+`GOSSIP_*` variables (`GossipConfig::ENV_OVERRIDES`, test-held equal to `apply_env_overrides`) — with a value diff as
+the fallback. Until ER46 (2026-11-30) it was the value diff alone, so a layer that set a field to the value already
+there was invisible: **a source report must record who wrote, not infer it from what changed**; secrets (`gateway_auth_token`, any `token`) rendered `set`/`unset`.
 **Found by it:** `GossipConfig::validate()` probed `persistence.base_path` with `create_dir_all`, so a validator wrote to
 disk; now read-only (`persistence_base_path_problem`, `deprecations.md` §57), `start()`'s R7 refusal unchanged. Limits:
 an attachment made in code is not in its view; unreadable persisted state is `start()`'s. Entry page

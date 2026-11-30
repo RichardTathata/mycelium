@@ -1,0 +1,46 @@
+//! Engineering review ER47 (R24): **an option that takes a value and has none is a usage error** in the wasm host's
+//! binaries too — exit 2, naming the option. `mycelium-artifact verify <lib> --descriptions` used to verify without the
+//! descriptions; the others ended on the generic usage text. A value that is itself an option is missing too. Each
+//! case exits while parsing its arguments: no stem starts, nothing is read or written.
+#![cfg(feature = "stem")]
+
+use std::process::Command;
+
+fn refused(bin: &str, args: &[&str], flag: &str) {
+    let o = Command::new(bin).args(args).output().expect("the binary runs");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{args:?}: exit {:?}\n{err}", o.status.code());
+    assert!(err.contains(&format!("{flag} needs a value")), "{args:?}: the refusal names {flag}:\n{err}");
+}
+
+/// Seen failing first: `verify <lib> --descriptions` verified the library without them; every other line exited 2
+/// on the usage text without naming the option.
+#[test]
+fn mycelium_artifact_refuses_an_option_without_its_value() {
+    let bin = env!("CARGO_BIN_EXE_mycelium-artifact");
+    let lib = std::env::temp_dir().join(format!("artifact-options-{}", std::process::id()));
+    let lib = lib.to_str().unwrap();
+    refused(bin, &["verify", lib, "--descriptions"], "--descriptions");
+    refused(bin, &["verify", lib, "--trusted"], "--trusted");
+    refused(bin, &["verify", lib, "--reviewer"], "--reviewer");
+    refused(bin, &["verify", lib, "--descriptions", "--trusted", "ed25519:00"], "--descriptions");
+    refused(bin, &["verify", lib, "--descriptions", "-x"], "--descriptions");
+    refused(bin, &["publish", "d.toml", "--library"], "--library");
+    refused(bin, &["publish", "d.toml", "--library", lib, "--key"], "--key");
+    refused(bin, &["accept", lib, "ns/name", "--key-env"], "--key-env");
+    assert!(!std::path::Path::new(lib).exists(), "nothing was written");
+}
+
+/// Seen failing first: each exited 2 on the usage text without naming the option (`--units --config` read `--config`
+/// as the unit file's path and failed loading it).
+#[test]
+fn mycelium_stem_refuses_an_option_without_its_value() {
+    let bin = env!("CARGO_BIN_EXE_mycelium-stem");
+    refused(bin, &["--units"], "--units");
+    refused(bin, &["--units", "--config", "g.toml"], "--units");
+    refused(bin, &["--units", "u.toml", "--trace-dir"], "--trace-dir");
+    refused(bin, &["--units", "u.toml", "-p"], "-p");
+    // A short flag where the value should be (#862's review, M2).
+    refused(bin, &["--units", "-c", "g.toml"], "--units");
+    refused(bin, &["--units", "u.toml", "--library", "-r"], "--library");
+}

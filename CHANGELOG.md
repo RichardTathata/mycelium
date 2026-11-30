@@ -11,6 +11,47 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **`mycelium doctor` names the layer that set a field, not the layer whose value differs** (engineering review ER46,
+  R25). The effective configuration's `source` compared values, so a field the file writes at its default value read
+  `default` and a `GOSSIP_*` override equal to the file's value (or the default) read `file` (or `default`) —
+  `diagnostics.md`'s promise that an environment override "is seen as such" failed exactly for an override that changes
+  nothing yet. The source is now read from presence: the file's own keys and the fields of every `GOSSIP_*` variable
+  that is set, from `GossipConfig::ENV_OVERRIDES` (new; a test holds it equal to every variable `apply_env_overrides`
+  reads). Additive: `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present`; `effective_fields` is
+  unchanged and documents that it cannot see presence. Tests, each seen failing first:
+  `a_field_the_file_sets_to_its_default_value_is_the_files`, and `doctor_names_the_layer_that_set_a_field_even_at_the_same_value`
+  against the binary. Upgrade note: `deprecations.md` §171.
+- **An option that takes a value and has none is a usage error, in every binary** (engineering review ER47, R24
+  wire-check, R26 explain). `mycelium wire-check <dir> --library` checked without the library (likewise `--schemas`,
+  `--revision`), `explain <file> --target` explained every target, `explain … --catalogue` ran without the catalogue,
+  `rules --format` printed Markdown, and `mycelium-artifact verify <lib> --descriptions` verified without the
+  descriptions. Every hand-rolled parser in `src/main.rs`, `mycelium-artifact`, `mycelium-stem` and `skillrunner` now
+  takes an option's value through one rule: none, or another option where the value should be (`--…`, or `-` and one
+  ASCII letter; a negative number and a lone `-` are values), is refused — exit 2, `<option> needs a value` on stderr,
+  stdout empty (`skillrunner --skill` too, which exited 1; the node's own `-c`/`-p`/`--host`/`-r`: `main`'s error,
+  exit 1). A
+  bearer token (`--token`) may begin with `--` and is refused only when missing. With it (R26), `--help` on `mycelium tls`,
+  each `tls` subcommand and `mycelium dev` exits 0 (it was 2). Tests: `tests/cli_options.rs`,
+  `mycelium-wasm-host/tests/cli_option_values.rs`, seen failing first. **Found building it:** `mycelium-artifact verify`
+  of a library with no manifest — a mistyped directory, or a store URL whose prefix holds none — printed `verified 0
+  manifest line(s): ok`, exit 0 (the directory form created the directory), and `list` printed nothing, exit 0; both
+  are now refused by name and create nothing (`verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`,
+  `list_of_a_path_with_no_manifest_is_refused`, `object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
+  each seen failing first). Upgrade note: `deprecations.md` §172.
+- **`wire-check`'s DOT export keeps its nodes apart; `mycelium rules` links only to rules it holds** (ER47's low items:
+  R24 with ER34, R27). DOT node ids were bare names, so a unit named `lane plans` was the lane `plans`, every unbound
+  requirement shared one `∅` node, and a name ending in `\` broke its string; ids are now `unit:`, `group:`, `artifact:`,
+  `lane:` and one `unbound:…` per requirement, with `\`, `"` and line ends escaped. A partial catalogue's Markdown linked
+  a relation into another crate's rule to an anchor the page lacks; it now names it. Tests, seen failing first:
+  `the_dot_export_keeps_every_node_apart_and_every_string_quoted`, `a_partial_catalogue_links_only_to_the_rules_it_holds`.
+  Upgrade note: `deprecations.md` §173.
+- **`skillrunner` no longer panics on a manifest without `max_concurrent`** (engineering review ER48, R28). The limit was
+  `Semaphore::new(usize::MAX)`, past tokio's `MAX_PERMITS`, so the guide's own minimal manifest panicked when the
+  invocation loop started — after the skill was advertised, so callers resolved it for about three refresh intervals.
+  An omitted `max_concurrent` is now no limit (no semaphore); `0` and a value above `MAX_PERMITS` are refused when the
+  manifest loads, naming `capability.policy.max_concurrent`; the limit is built before the skill is advertised. Tests,
+  seen failing first: `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`,
+  `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`. Upgrade note: `deprecations.md` §174.
 - **A gateway's collector pass no longer holds its worker while it deletes a backlog** (I4, the CI soak's bound 1).
   `call_issuer::collect` verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes;
   the minute pass ran as one synchronous stretch, seconds long over a backlog in a debug build, and, probed,

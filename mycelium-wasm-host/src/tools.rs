@@ -265,7 +265,10 @@ pub fn render_entry(e: &InstallableEntry) -> String {
 
 /// The whole manifest in the description shape, one block per entry, blank-line separated.
 pub fn list(library: &Path) -> Result<String, String> {
-    let m = Manifest::load(&library.join(MANIFEST_FILE)).map_err(|e| format!("manifest: {e}"))?;
+    // A path with no manifest is refused, as `verify` refuses it (#862's review, N2): a mistyped path printed nothing.
+    let m = Manifest::load_present(&library.join(MANIFEST_FILE))
+        .map_err(|e| format!("manifest: {e}"))?
+        .ok_or_else(|| format!("{}: no manifest here — not a library (publish into it first)", library.display()))?;
     Ok(m.entries().iter().map(render_entry).collect::<Vec<_>>().join("\n"))
 }
 
@@ -294,14 +297,20 @@ pub fn acceptance_problem(e: &InstallableEntry, reviewers: &[[u8; 32]]) -> Optio
 /// Check every manifest line: provenance against `trusted` (when given), bytes present and
 /// hashing to the address, a forged acceptance always and an unlisted reviewer against
 /// `reviewers` (when given); and, given `descriptions`, that each description's bytes still hash
-/// to the address the manifest carries for its capability.
+/// to the address the manifest carries for its capability. A path with no manifest is refused, not reported as a
+/// library of zero lines, and nothing is created there.
 pub fn verify(
     library: &Path,
     trusted: &[[u8; 32]],
     reviewers: &[[u8; 32]],
     descriptions: Option<&Path>,
 ) -> Result<VerifyReport, String> {
-    let m = Manifest::load(&library.join(MANIFEST_FILE)).map_err(|e| format!("manifest: {e}"))?;
+    // A path with no manifest holds no library: refused by name, before `FsLibrarySource::open` (which creates the
+    // directory) — a mistyped path read `verified 0 manifest line(s): ok` (found building ER47).
+    let path = library.join(MANIFEST_FILE);
+    let m = Manifest::load_present(&path)
+        .map_err(|e| format!("manifest: {e}"))?
+        .ok_or_else(|| format!("{}: no manifest here — not a library (publish into it first)", library.display()))?;
     let lib = FsLibrarySource::open(library).map_err(|e| format!("{}: {e}", library.display()))?;
     let mut r = VerifyReport::default();
     for (i, e) in m.entries().iter().enumerate() {
@@ -392,6 +401,16 @@ mem_bytes = 67108864
 
     /// A1's exit gate, first half: `list` of a manifest written by `publish` reproduces the
     /// description — the same kind, capability, attributes and footprint parse back.
+    /// `list` of a path with no manifest is refused, as `verify` is (#862's review, N2): a mistyped directory printed
+    /// nothing, exit 0. Seen failing first: `Ok("")`.
+    #[test]
+    fn list_of_a_path_with_no_manifest_is_refused() {
+        let dir = scratch("list-missing");
+        let e = list(&dir.join("no-such-library")).expect_err("no manifest is no library to list");
+        assert!(e.contains("no manifest"), "{e}");
+        assert!(!dir.join("no-such-library").exists(), "list creates nothing");
+    }
+
     #[test]
     fn list_of_a_published_manifest_reproduces_the_description() {
         let dir = scratch("roundtrip");
@@ -423,6 +442,20 @@ mem_bytes = 67108864
 
     /// A1's exit gate, second half: a description whose bytes changed under an unchanged
     /// manifest fails `verify` by name; so does an untrusted signer and a missing blob.
+    /// `verify` of a path that holds no library is refused, and creates nothing (found building ER47: a mistyped
+    /// library path printed `verified 0 manifest line(s): ok`, exit 0, and left an empty directory behind). Seen
+    /// failing first: `Ok` with `checked == 0`, and the directory created.
+    #[test]
+    fn verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing() {
+        let dir = scratch("verify-missing");
+        let missing = dir.join("no-such-library");
+        let e = verify(&missing, &[], &[], None).expect_err("no manifest is no library to verify");
+        assert!(e.contains("no manifest"), "{e}");
+        assert!(!missing.exists(), "verify creates nothing");
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        assert!(verify(&dir.join("empty"), &[], &[], None).is_err(), "an empty directory is not a library either");
+    }
+
     #[test]
     fn verify_names_changed_bytes_untrusted_signers_and_missing_blobs() {
         let dir = scratch("verify");

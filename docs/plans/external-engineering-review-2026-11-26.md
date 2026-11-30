@@ -3,7 +3,7 @@
 **Status:** **rev 0.4, 2026-11-30 — tier 1, tier 2's four buckets and bucket W merged, unreleased.** Tier 1 (ER1–ER9,
 ER6-T) #839–#847, with ER5 PR 2 *not built* ([`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md));
 ER10 #849; tier 2 (§8) D #851, C #852, B #853, A #854, with the follow-ups E1 #855 and E2 #857; rounds 23–28 (§9)
-bucket W (ER39–ER42) #858. Open: §9's buckets K and T and its low batch, tier 3, ER19, ER26, D1. Earlier:
+bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862. Open: §9's bucket K and its low batch, tier 3, ER19, ER26, D1. Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
 thirteen are taken, D1 is open, and the rows are *buildable* accordingly — **the triage and the designs are still
@@ -782,6 +782,37 @@ Several are wider than filed; the siblings below were found by reading and are n
   `runner.rs:30-33` `Semaphore::new(usize::MAX)` panics after the skill is advertised (resolvable ~180 s); the guide's
   own example (`05-skills.md:291`) omits it. Refuse 0 and > `MAX_PERMITS` at load; **decision:** omitted means no
   limit, documented, the semaphore built before advertising (recommended). S.
+
+**Bucket T, closed on evidence (PR #862, unreleased; the independent review is the PR's).**
+- **ER46.** *"Recover presence from the file's keys and the applied env vars"* — `doctor::file_keys` (the file's keys,
+  flattened as the JSON form is) and `Presence::from_env` over `GossipConfig::ENV_OVERRIDES` (every variable
+  `apply_env_overrides` reads; `env_overrides_table_names_every_variable_read` holds the two equal), combined in
+  `effective_fields_present`, which `run` uses. *A file key at its default value is `file`*:
+  `a_field_the_file_sets_to_its_default_value_is_the_files` (failed first: `left: Default right: File`). *An override
+  equal to the default or the file's value is `env`*: `doctor_names_the_layer_that_set_a_field_even_at_the_same_value`
+  against the binary (failed first: `left: "default" right: "env"`) and
+  `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`. *`diagnostics.md:55`*: now true, and says so.
+- **ER47.** *"One shared parser rule"* — `option_value` in `src/main.rs` (every subcommand and the node's own options;
+  `secret_value` for `--token`, which may begin with `--`), `option_value` in `mycelium-artifact`, the stem's `val`,
+  `skillrunner`'s `skill_arg`: no value, or a `--` option where it should be, exits 2 naming the option (the node's
+  options: `main`'s error, exit 1). *`--schemas`, `--library`, `--revision`, `--target`, `verify --descriptions`*:
+  `an_option_without_its_value_is_refused_naming_it` (26 command lines; failed first: `wire-check … --library` exit 1),
+  `the_nodes_options_need_their_values_too`, `mycelium_artifact_refuses_an_option_without_its_value`,
+  `mycelium_stem_refuses_an_option_without_its_value`, `skill_without_its_value_is_refused_by_name`. The low items:
+  *`tls` subcommands' `--help` exit 2* — `help_on_tls_and_dev_subcommands_is_exit_0` (failed first; `dev` too). *The
+  DOT export's collisions and escaping* — `the_dot_export_keeps_every_node_apart_and_every_string_quoted` (failed first).
+  *The catalogue's partial export links* — `a_partial_catalogue_links_only_to_the_rules_it_holds` (failed first).
+  Found building it, fixed: `mycelium-artifact verify` of a path with no manifest created it and read `ok`, exit 0 —
+  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing` (failed first); #862's review widened it to a store
+  URL and to `list` (`object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
+  `list_of_a_path_with_no_manifest_is_refused`, each failed first), made `skillrunner --skill`'s refusal exit 2, and
+  read `-` and one letter as an option too (`a_negative_number_is_a_value_not_a_missing_one` holds the boundary).
+- **ER48.** *"Refuse 0 and > `MAX_PERMITS` at load"* — `SkillFile::validate`;
+  `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit` (failed first). *"Omitted means no limit, documented"* —
+  `runner::Limit::Unlimited`, no semaphore; `an_omitted_max_concurrent_is_no_limit_and_does_not_panic` (failed first:
+  `a semaphore may not have more than MAX_PERMITS permits`); the guide's minimal example now says so. *"The semaphore
+  built before advertising"* — `Limit::new` in `skillrunner`'s `run`, before `advertise_capability`; by reading, no test
+  (the binary's start needs a model endpoint).
 
 ### Low — one batch, mostly outside the Rust build
 - Ops console (R25 ×3): Integrity reads a missing `fleetView.nodes`; unknown peer age shown as 0 ms; the `u64` store

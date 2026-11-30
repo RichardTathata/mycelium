@@ -109,6 +109,18 @@ impl SkillFile {
         if self.capability.ns.is_empty() || self.capability.name.is_empty() {
             return Err("capability.ns and capability.name must not be empty".into());
         }
+        // ER48: omitted is no limit; 0 would refuse every call, and past MAX_PERMITS tokio's semaphore panics.
+        if let Some(n) = self.capability.policy.as_ref().and_then(|p| p.max_concurrent) {
+            if n == 0 {
+                return Err("capability.policy.max_concurrent must be at least 1 (omit it for no limit)".into());
+            }
+            if n > tokio::sync::Semaphore::MAX_PERMITS {
+                return Err(format!(
+                    "capability.policy.max_concurrent = {n} is above the most this runner can hold ({}); omit it for no limit",
+                    tokio::sync::Semaphore::MAX_PERMITS
+                ).into());
+            }
+        }
         if self.skill.llm.endpoint.is_empty() {
             return Err("skill.llm.endpoint must not be empty".into());
         }
@@ -236,6 +248,27 @@ service_name = "code-review-skill"
         let mut sf: SkillFile = toml::from_str(MINIMAL).unwrap();
         sf.node.bind_port = 0;
         assert!(sf.validate().is_err());
+    }
+
+    /// ER48 (engineering review R28): `max_concurrent = 0` (a skill that refuses every call) and a value past what the
+    /// limit can hold are refused when the manifest loads, by name — before the node starts or the skill is
+    /// advertised. Seen failing first: both passed `validate`, and the second panicked later, after advertising.
+    #[test]
+    fn validate_refuses_a_max_concurrent_of_zero_or_past_the_limit() {
+        // MAX_PERMITS (2^61 - 1 on a 64-bit target) fits TOML's i64, so one past it reaches `validate`.
+        for bad in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
+            let text = format!("{MINIMAL}\n[capability.policy]\nmax_concurrent = {bad}\n");
+            let sf: SkillFile = toml::from_str(&text).expect("parses");
+            let err = sf.validate().expect_err(&format!("max_concurrent = {bad} is refused")).to_string();
+            assert!(err.contains("capability.policy.max_concurrent"), "the refusal names the field: {err}");
+        }
+        for good in [1, 4, tokio::sync::Semaphore::MAX_PERMITS] {
+            let text = format!("{MINIMAL}\n[capability.policy]\nmax_concurrent = {good}\n");
+            let sf: SkillFile = toml::from_str(&text).expect("parses");
+            sf.validate().unwrap_or_else(|e| panic!("max_concurrent = {good} is accepted: {e}"));
+        }
+        let sf: SkillFile = toml::from_str(MINIMAL).expect("parses");
+        sf.validate().expect("an omitted max_concurrent is accepted: no limit");
     }
 
     #[test]
