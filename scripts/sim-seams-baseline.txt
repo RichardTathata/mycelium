@@ -24,7 +24,7 @@
 16 mycelium-wasm-host/src/activation_sandbox.rs
 6 mycelium-wasm-host/src/activation.rs
 8 mycelium-wasm-host/src/artifact.rs
-2 mycelium-wasm-host/src/bin/mycelium-artifact.rs
+1 mycelium-wasm-host/src/bin/mycelium-artifact.rs
 4 mycelium-wasm-host/src/bin/mycelium-stem.rs
 3 mycelium-wasm-host/src/catalog.rs
 6 mycelium-wasm-host/src/http_source.rs
