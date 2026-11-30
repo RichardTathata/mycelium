@@ -265,7 +265,10 @@ pub fn render_entry(e: &InstallableEntry) -> String {
 
 /// The whole manifest in the description shape, one block per entry, blank-line separated.
 pub fn list(library: &Path) -> Result<String, String> {
-    let m = Manifest::load(&library.join(MANIFEST_FILE)).map_err(|e| format!("manifest: {e}"))?;
+    // A path with no manifest is refused, as `verify` refuses it (#862's review, N2): a mistyped path printed nothing.
+    let m = Manifest::load_present(&library.join(MANIFEST_FILE))
+        .map_err(|e| format!("manifest: {e}"))?
+        .ok_or_else(|| format!("{}: no manifest here — not a library (publish into it first)", library.display()))?;
     Ok(m.entries().iter().map(render_entry).collect::<Vec<_>>().join("\n"))
 }
 
@@ -398,6 +401,16 @@ mem_bytes = 67108864
 
     /// A1's exit gate, first half: `list` of a manifest written by `publish` reproduces the
     /// description — the same kind, capability, attributes and footprint parse back.
+    /// `list` of a path with no manifest is refused, as `verify` is (#862's review, N2): a mistyped directory printed
+    /// nothing, exit 0. Seen failing first: `Ok("")`.
+    #[test]
+    fn list_of_a_path_with_no_manifest_is_refused() {
+        let dir = scratch("list-missing");
+        let e = list(&dir.join("no-such-library")).expect_err("no manifest is no library to list");
+        assert!(e.contains("no manifest"), "{e}");
+        assert!(!dir.join("no-such-library").exists(), "list creates nothing");
+    }
+
     #[test]
     fn list_of_a_published_manifest_reproduces_the_description() {
         let dir = scratch("roundtrip");

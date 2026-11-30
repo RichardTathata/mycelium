@@ -344,19 +344,30 @@ pub async fn accept_in_store(
     Ok(out)
 }
 
-/// `mycelium-artifact list` against a store URL.
+/// The store's manifest, refused by name when absent: a prefix with no manifest holds no library to list or verify
+/// (#862's review, S1/N2 — a mistyped prefix read as a library of zero lines, exit 0). The directory form's words.
+async fn present_manifest(fetcher: &ObjectStoreFetcher) -> Result<Manifest, String> {
+    fetcher
+        .read_manifest_present()
+        .await
+        .map_err(|e| format!("manifest: {e}"))?
+        .ok_or_else(|| format!("{}: no manifest here — not a library (publish into it first)", fetcher.url()))
+}
+
+/// `mycelium-artifact list` against a store URL. A store with no manifest is refused.
 pub async fn list_store(fetcher: &ObjectStoreFetcher) -> Result<String, String> {
-    let m = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
+    let m = present_manifest(fetcher).await?;
     Ok(m.entries().iter().map(crate::tools::render_entry).collect::<Vec<_>>().join("\n"))
 }
 
-/// `mycelium-artifact verify` against a store URL: provenance, presence, and a streamed hash.
+/// `mycelium-artifact verify` against a store URL: provenance, presence, and a streamed hash. A store with no
+/// manifest is refused, not reported as zero lines.
 pub async fn verify_store(
     fetcher: &ObjectStoreFetcher,
     trusted: &[[u8; 32]],
     reviewers: &[[u8; 32]],
 ) -> Result<crate::tools::VerifyReport, String> {
-    let m = fetcher.read_manifest().await.map_err(|e| format!("manifest: {e}"))?;
+    let m = present_manifest(fetcher).await?;
     let mut r = crate::tools::VerifyReport::default();
     for (i, e) in m.entries().iter().enumerate() {
         r.checked += 1;
@@ -619,5 +630,18 @@ mod tests {
         let gated = EgressPolicy { allow_hosts: vec!["library.allowed.example".into()] };
         let err = ObjectStoreFetcher::from_url("s3://some-bucket/prefix", gated).unwrap_err();
         assert!(err.contains("egress policy denies"), "{err}");
+    }
+
+    /// `verify` and `list` against a store URL that holds no manifest — a mistyped prefix — are refused by name,
+    /// as the directory form is (#862's review, S1 and N2): they read `verified 0 manifest line(s): ok` and an empty
+    /// list, exit 0. Seen failing first: both returned `Ok`.
+    #[tokio::test]
+    async fn object_store_source_verify_and_list_refuse_a_store_with_no_manifest() {
+        let dir = scratch("no-manifest");
+        let store = ObjectStoreFetcher::from_url(&file_url(&dir), EgressPolicy::default()).unwrap();
+        let e = verify_store(&store, &[], &[]).await.expect_err("no manifest is no library to verify");
+        assert!(e.contains("no manifest"), "{e}");
+        let e = list_store(&store).await.expect_err("no manifest is no library to list");
+        assert!(e.contains("no manifest"), "{e}");
     }
 }
