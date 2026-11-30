@@ -122,7 +122,7 @@ the notice.
 | 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 | 169 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | unreleased (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` on both ends (gateways and providers) | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§169](#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)) |
 | 175 | a reader of `mycelium doctor`'s effective configuration (text or `mycelium.doctor/1`) that took `default` to mean "not set": a field the file writes at its default value now reads `file`, and one a set `GOSSIP_*` variable overrides with the value it already had reads `env` | unreleased (engineering review ER46; R25) | nothing to do; read `source` as the layer that set the field | **No** — behaviour; `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present` and `GossipConfig::ENV_OVERRIDES` are additive ([§175](#175-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46)) |
-| 176 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another `--` option) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` on a directory with no manifest and read exit 0 | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§176](#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
+| 176 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another `--` option) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` or `list` on a directory or store URL with no manifest and read exit 0; a script that passed a value spelt `-` and one letter (`--host -c`) | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§176](#176-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
 | 177 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§177](#177-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
 | 178 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§178](#178-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
 
@@ -7200,19 +7200,24 @@ library, `--schemas` without the schemas, `--revision` without the revision and 
 words; `mycelium explain <file> --target` explained every target and `--catalogue` ran without the catalogue;
 `mycelium-artifact verify <lib> --descriptions` verified without the descriptions; `rules --format` printed Markdown.
 Others refused on the generic usage line. Now one rule holds in every parser: an option that takes a value and has none —
-it is the last argument, or the next argument is itself an option (begins with `--`) — is refused, exit 2, with
-`<option> needs a value` on stderr and nothing on stdout. The node's own options (`-c`, `-p`, `--host`, `-r`) are
+it is the last argument, or the next argument is itself an option (begins with `--`, or is `-` and one ASCII letter,
+such as `-c` or `-h`; a negative number and a lone `-` are values) — is refused, exit 2, with `<option> needs a value`
+on stderr and nothing on stdout; `skillrunner --skill` included (it exited 1 on its usage line). The node's own options (`-c`, `-p`, `--host`, `-r`) are
 refused by `main`'s error, exit 1, as before but by name. A bearer token (`--token` in `declare` and `dev consent`) may
 begin with `--`, so only a missing one is refused. With it (R26): `--help` on `mycelium tls`, on each `tls` subcommand
 and on `mycelium dev` prints the usage and exits 0; it exited 2. **Found building it:** `mycelium-artifact verify` of a
-directory with no manifest — a mistyped path — created the directory and printed `verified 0 manifest line(s): ok`,
-exit 0; it is now refused, exit 2 (`<dir>: no manifest here — not a library`), and creates nothing.
+library with no manifest — a mistyped directory, or a store URL (`file://`, `s3://`, `gs://`) whose prefix holds none —
+printed `verified 0 manifest line(s): ok`, exit 0 (the directory form also created the directory); `list` printed
+nothing, exit 0. Both are now refused, exit 2 (`<library>: no manifest here — not a library`), and create nothing.
 
 - ***Check:*** `mycelium wire-check units/ --library; echo $?` prints `wire-check: --library needs a value` and `2`.
 - **Code:** `src/main.rs` (`option_value`, `secret_value`, every subcommand's parser), `mycelium-wasm-host/src/bin/mycelium-artifact.rs`
   (`option_value`), `mycelium-wasm-host/src/bin/mycelium-stem.rs`, `src/bin/skillrunner/main.rs` (`skill_arg`). Tests:
   `tests/cli_options.rs`, `mycelium-wasm-host/tests/cli_option_values.rs`, `skill_without_its_value_is_refused_by_name`;
-  the verify sibling: `mycelium-wasm-host/src/tools.rs` (`verify`),
+  `skillrunner_refuses_skill_without_its_value_with_exit_2`, `a_negative_number_is_a_value_not_a_missing_one`;
+  the verify and list siblings: `mycelium-wasm-host/src/tools.rs` (`verify`, `list`),
+  `mycelium-wasm-host/src/object_store_source.rs` (`verify_store`, `list_store`),
+  `list_of_a_path_with_no_manifest_is_refused`, `object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
   `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`.
 
 ## 177. `wire-check`'s DOT node ids name their kind, and `mycelium rules` links only to rules it holds (unreleased, engineering review ER47)

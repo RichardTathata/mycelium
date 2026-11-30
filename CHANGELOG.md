@@ -26,14 +26,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `--revision`), `explain <file> --target` explained every target, `explain … --catalogue` ran without the catalogue,
   `rules --format` printed Markdown, and `mycelium-artifact verify <lib> --descriptions` verified without the
   descriptions. Every hand-rolled parser in `src/main.rs`, `mycelium-artifact`, `mycelium-stem` and `skillrunner` now
-  takes an option's value through one rule: none, or another `--` option where the value should be, is refused — exit 2,
-  `<option> needs a value` on stderr, stdout empty (the node's own `-c`/`-p`/`--host`/`-r`: `main`'s error, exit 1). A
+  takes an option's value through one rule: none, or another option where the value should be (`--…`, or `-` and one
+  ASCII letter; a negative number and a lone `-` are values), is refused — exit 2, `<option> needs a value` on stderr,
+  stdout empty (`skillrunner --skill` too, which exited 1; the node's own `-c`/`-p`/`--host`/`-r`: `main`'s error,
+  exit 1). A
   bearer token (`--token`) may begin with `--` and is refused only when missing. With it (R26), `--help` on `mycelium tls`,
   each `tls` subcommand and `mycelium dev` exits 0 (it was 2). Tests: `tests/cli_options.rs`,
   `mycelium-wasm-host/tests/cli_option_values.rs`, seen failing first. **Found building it:** `mycelium-artifact verify`
-  of a path with no manifest created the directory and printed `verified 0 manifest line(s): ok`, exit 0; it is now
-  refused by name and creates nothing (`verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`, seen failing
-  first). Upgrade note: `deprecations.md` §176.
+  of a library with no manifest — a mistyped directory, or a store URL whose prefix holds none — printed `verified 0
+  manifest line(s): ok`, exit 0 (the directory form created the directory), and `list` printed nothing, exit 0; both
+  are now refused by name and create nothing (`verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`,
+  `list_of_a_path_with_no_manifest_is_refused`, `object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
+  each seen failing first). Upgrade note: `deprecations.md` §176.
 - **`wire-check`'s DOT export keeps its nodes apart; `mycelium rules` links only to rules it holds** (ER47's low items:
   R24 with ER34, R27). DOT node ids were bare names, so a unit named `lane plans` was the lane `plans`, every unbound
   requirement shared one `∅` node, and a name ending in `\` broke its string; ids are now `unit:`, `group:`, `artifact:`,

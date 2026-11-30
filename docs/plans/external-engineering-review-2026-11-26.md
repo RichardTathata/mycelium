@@ -803,7 +803,10 @@ Several are wider than filed; the siblings below were found by reading and are n
   DOT export's collisions and escaping* — `the_dot_export_keeps_every_node_apart_and_every_string_quoted` (failed first).
   *The catalogue's partial export links* — `a_partial_catalogue_links_only_to_the_rules_it_holds` (failed first).
   Found building it, fixed: `mycelium-artifact verify` of a path with no manifest created it and read `ok`, exit 0 —
-  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing` (failed first).
+  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing` (failed first); #862's review widened it to a store
+  URL and to `list` (`object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
+  `list_of_a_path_with_no_manifest_is_refused`, each failed first), made `skillrunner --skill`'s refusal exit 2, and
+  read `-` and one letter as an option too (`a_negative_number_is_a_value_not_a_missing_one` holds the boundary).
 - **ER48.** *"Refuse 0 and > `MAX_PERMITS` at load"* — `SkillFile::validate`;
   `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit` (failed first). *"Omitted means no limit, documented"* —
   `runner::Limit::Unlimited`, no semaphore; `an_omitted_max_concurrent_is_no_limit_and_does_not_panic` (failed first:

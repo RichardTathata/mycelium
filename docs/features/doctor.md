@@ -46,6 +46,9 @@ This feature is turned on in code.
   `GOSSIP_*` variables ([`GossipConfig::ENV_OVERRIDES`](../../mycelium-core/src/config.rs), held equal to
   `apply_env_overrides` by `env_overrides_table_names_every_variable_read`). [`effective_fields`](../../src/doctor.rs)
   compares values only and cannot see a layer that set a field to the value it already had (engineering review ER46).
+  A table the file writes with no keys — an empty `[tls]` — is written in the file: writing it turns that section on,
+  so every field under it reads `file`, though each holds its default. (`[persistence]` is never empty: it needs
+  `base_path`; with only that key, its other fields read `file` too — the table is the file's.)
 - [`MATRIX_ROWS`](../../src/doctor.rs) and [`matrix_row`](../../src/doctor.rs) — each core guarantee's row of the
   shared-responsibility matrix, which every guarantee line names; `scripts/check-pilot-kit.py` holds it equal to the
   matrix page's table.

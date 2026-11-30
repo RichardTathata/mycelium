@@ -9,8 +9,8 @@ watch itself or does not answer (`error`) and a retraction it does not confirm (
 stdout with exit 1; only a usage error leaves its stdout empty.
 
 **An option that takes a value and has none is a usage error** in every subcommand (engineering review ER47): the
-option last on the line, or followed by another `--` option, exits 2 with `<option> needs a value` on stderr and
-nothing on stdout — never a run without the value (a trailing `wire-check … --library` once checked without the
+option last on the line, or followed by another option — `--…`, or `-` and one ASCII letter (`-c`, `-h`); a negative
+number and a lone `-` are values — exits 2 with `<option> needs a value` on stderr and nothing on stdout — never a run without the value (a trailing `wire-check … --library` once checked without the
 library). A bearer token (`--token`) may begin with `--`; only a missing one is refused. `--help` on any subcommand,
 `tls` and `dev` included, prints the usage on stderr and exits 0.
 

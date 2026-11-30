@@ -9,7 +9,8 @@ several dropped a missing one, so `wire-check … --library` ran without the lib
 `src/main.rs` (`option_value`, `secret_value` for tokens), `mycelium-artifact`, `mycelium-stem` and `skillrunner`: no
 value, or a `--` option in its place, is exit 2 naming the option (ER47; with it `tls`/`dev` `--help` exit 0, DOT node
 ids by kind and escaped, a partial rule catalogue linking only rules it holds; found building it,
-`mycelium-artifact verify` of a path with no manifest created the directory and read `ok`, now refused). `skillrunner` built
+`mycelium-artifact verify` of a path with no manifest created the directory and read `ok`, now refused — and, on
+#862's review, `list` and the store-URL forms of both too; `-` and one letter reads as an option, a negative number does not). `skillrunner` built
 `Semaphore::new(usize::MAX)`, past tokio's `MAX_PERMITS`, and panicked after advertising; omitted is now no limit
 without a semaphore, `0` and past `MAX_PERMITS` are refused at load, and the limit is built before the advertisement
 (ER48). The durable rule: **validate a declared bound where it is loaded, before anything is promised to the mesh.**
