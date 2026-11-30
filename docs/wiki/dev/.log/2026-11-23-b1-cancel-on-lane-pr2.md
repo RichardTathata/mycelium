@@ -11,3 +11,12 @@ cancel) and 10/10 release, the stop 10.8 to 35 ms after the cancel.
 Pages touched: none in the wiki beyond this log (the runtime-invariants line from PR 1 stands). Outside it:
 `docs/design/control-lane.md`, `docs/features/mandates.md`, `docs/features/signal-mesh.md`, `docs/guide/deprecations.md`
 §169, `docs/operations/what-is-proven.md` (`call-cancel-forward-resent`, `call-cancel-behind-collector`).
+
+**2026-11-30, the PR's CI flakes root-caused.** (1) T4c async: under CPU load the provider's cancel serve loop falls
+behind 256 cancels at once, the gateway's 500 ms re-sends (~4× the requests) overflow the provider's 256-deep
+subscriber channel (`handler_drops` in the hundreds), and some receipts say `DeliveryUnknown`; every such forward is
+answered afterwards (`answered_after_receipt`). The test asserted a receipt window's throughput; it now asserts every
+forward answered. Open for the maintainer: re-sends displace other terms' first attempts at a slow provider. (2)
+`test_competitive_response_group_scope`: the unstarted agent's `join_group` frame keeps a shard at fill 1/1024, so a
+single Group emit is shed locally about once in a thousand runs (measured 11 and 27 in 20 000) — the 2026-10-02
+precedent's mechanism; the test re-emits, bounded.
