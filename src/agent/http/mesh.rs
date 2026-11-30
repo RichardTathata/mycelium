@@ -797,6 +797,8 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
 /// ```
 /// Returns `{"ok": true, "replies": [{"sender": "…", "result_b64": "…"}, …]}` once
 /// `min_ok` replies arrive, or `{"ok": false, "error": "…", "replies": […]}` on timeout.
+/// A `targets` entry that is not a node address, or an empty list, is `400 invalid_targets` with `invalid` naming
+/// each bad entry (`index`, `value`) — the whole list refused before the door decides or anything is sent (ER44).
 pub(super) async fn gw_scatter(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
@@ -805,10 +807,29 @@ pub(super) async fn gw_scatter(
     use base64::Engine as _;
     let caller = caller.map(|Extension(c)| c);
 
+    // ER44 (R25): every entry must be a node address, and there must be one. A `filter_map` dropped what did not
+    // parse, so a list of only bad addresses dispatched nothing yet the door recorded the act `unknown` and the caller
+    // got a `504` no wait could fix — and a list with one good address ran against a list the caller did not send.
+    // The whole list is refused, naming each bad entry, before the door decides.
     let targets: Vec<crate::node_id::NodeId> = match body["targets"].as_array() {
-        Some(arr) => arr.iter()
-            .filter_map(|v| v.as_str()?.parse().ok())
-            .collect(),
+        Some(arr) => {
+            let mut targets = Vec::with_capacity(arr.len());
+            let mut invalid = Vec::new();
+            for (i, v) in arr.iter().enumerate() {
+                match v.as_str().and_then(|s| s.parse::<crate::node_id::NodeId>().ok()) {
+                    Some(n) => targets.push(n),
+                    None => invalid.push(json!({ "index": i, "value": v })),
+                }
+            }
+            if !invalid.is_empty() || targets.is_empty() {
+                return (StatusCode::BAD_REQUEST, Json(json!({
+                    "error": "invalid_targets",
+                    "detail": if targets.is_empty() && invalid.is_empty() { "targets is empty" } else { "every target must be a node address (\"host:port\")" },
+                    "invalid": invalid,
+                }))).into_response();
+            }
+            targets
+        }
         None => return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing targets"}))).into_response(),
     };
     let method: Arc<str> = match body["method"].as_str() {

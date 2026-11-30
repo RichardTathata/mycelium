@@ -362,6 +362,63 @@ async fn a_raw_call_of_a_doors_kind_runs_that_doors_decision() {
     n.agent.shutdown().await;
 }
 
+/// **A scatter with a bad address is refused whole, `400`, before the door decides** (engineering review ER44, R25).
+/// `gw_scatter` parsed `targets` with a `filter_map` that dropped what did not parse: with only bad addresses nothing
+/// was dispatched, yet the door — a raw scatter of `tuple.work.take` is the take door's decision — recorded the act
+/// `unknown` and the caller got a `504 insufficient replies` it could not fix by waiting; with one good address among
+/// bad ones the call ran against a list the caller did not send. An empty list is the first case with nothing to drop.
+/// Each is now `400 invalid_targets` naming the entries, with no decision taken, nothing recorded and nothing taken.
+///
+/// Seen failing first on the unfixed code: only-bad and empty answered `504` with an `unknown` record under
+/// `gateway:scatter`, and the mixed list answered `200` and took the item.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides() {
+    use base64::Engine as _;
+    let p = ExposurePolicy::new(vec![ExposureRule {
+        actor: "*".into(),
+        operation: "tuple.take".into(),
+        resource: "*".into(),
+        limit: ExposureLimit::new(Some(5), None, "enforcement_point").unwrap(),
+    }]);
+    let n = node("scatter-bad", Some(p)).await;
+    n.agent.set_control_profile(Profile::EnforceLocal);
+    n.ts.put("in", Bytes::from_static(b"x")).await.unwrap();
+    let me = n.agent.node_id().to_string();
+    let payload = base64::engine::general_purpose::STANDARD.encode(take_req("in"));
+    let client = reqwest::Client::new();
+    let mut answers = Vec::new();
+    for (case, targets) in [
+        ("only bad", serde_json::json!(["not-an-address", 42])),
+        ("empty", serde_json::json!([])),
+        ("one good among bad", serde_json::json!([me.clone(), "not-an-address"])),
+    ] {
+        let body = serde_json::json!({ "targets": targets, "method": "tuple.work.take", "payload_b64": payload, "timeout_secs": 1, "_meta": { "parent": OTHER } });
+        let r = client.post(format!("{}/gateway/scatter", n.base)).json(&body).send().await.unwrap();
+        let status = r.status().as_u16();
+        answers.push((case, status, r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    let depth = n.ts.depth(Some("in")).await.unwrap().iter().map(|d| d.depth).sum::<u32>();
+    let decided: Vec<serde_json::Value> = n.records().into_iter().filter(|r| r["enforcement_point"] == "gateway:scatter").collect();
+    n.agent.shutdown().await;
+
+    let mut moved = Vec::new();
+    for (case, status, body) in &answers {
+        if *status != 400 || body["error"] != "invalid_targets" {
+            moved.push(format!("{case}: {status} {body}"));
+        }
+    }
+    if answers[0].2["invalid"].as_array().is_none_or(|a| a.len() != 2) {
+        moved.push(format!("the refusal does not name each bad entry: {}", answers[0].2));
+    }
+    if !decided.is_empty() {
+        moved.push(format!("the door decided a scatter refused for its addresses: {} record(s), executions {:?}", decided.len(), decided.iter().map(|r| r["execution"].clone()).collect::<Vec<_>>()));
+    }
+    if depth != 1 {
+        moved.push(format!("the item was taken: depth {depth}"));
+    }
+    assert!(moved.is_empty(), "{} reading(s) moved:\n{}", moved.len(), moved.join("\n"));
+}
+
 /// **A reliable emit of a door's kind is decided by both doors** (#708's round 3): the overlay door under its own
 /// operation and the kind door under the take's, so a take rule stricter than the overlay's, or an evaluator that
 /// denies the take, still applies — one act, two records and two counts. D1: an overlay rule at `max_unresolved = 5`
