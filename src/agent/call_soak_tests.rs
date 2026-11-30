@@ -1346,8 +1346,8 @@ async fn a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlo
     // Past every window + 2·skew + `max_drain_secs` (1 s): the whole backlog is the collector's to delete.
     let floor = n.now() + 1_000 + 2 * SKEW_MS + 1_000;
     assert!(until(|| n.now() > floor, Duration::from_secs(10)).await);
-    // The quiet write is the **least** of five (#824's review): one sample can be an fsync spike — one run saw 758 ms
-    // against about 5 ms — and an allowance of ten times a spike is one the old writer also met.
+    // The quiet write is printed for the reader, not asserted: the least of five, since one sample can be an fsync
+    // spike (one run saw 758 ms against about 5 ms). The assertion is the sync count below (#824's second round).
     let mut quiet = Duration::MAX;
     for _ in 0..5 {
         let before = mint().await;
