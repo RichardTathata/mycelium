@@ -763,7 +763,7 @@ and `PoisonForTest` end a batch**, a `Sync` answered by its batch's sync (`each_
 poisoned writer refuses a whole batch member by member, as it refused each append; the threshold snapshot runs at
 the end of a batch, so it may fire up to a batch past `snapshot_wal_threshold`; **the bytes are the frames
 concatenated** (`a_batch_writes_the_same_bytes_as_its_records_written_one_by_one`), so the golden fixtures and
-replay are untouched. **A failed `Sync` poisons** (deprecations §125): after an `fsync` error a later one can succeed
+replay are untouched. **A failed `Sync` poisons** (deprecations §170): after an `fsync` error a later one can succeed
 without the data, so carrying on let a later replica-sync answer claim `Persisted` wrongly; and that sync now goes
 through `fs_sync_data` like the append's (it was a bare `sync_data()` the seam gate's pattern does not match). **The
 drain is a recorded choice** (`chan wal/drain`, recorded only when it took something, so a lone append's trace is

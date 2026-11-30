@@ -5,7 +5,7 @@ the apply-then-append window on why #602's caller-side batching does not apply; 
 longer names `floor_observe_counts_any_update_at_or_after_write_ts` as current (PR 4a replaced it with
 `observe_counts_only_this_exact_payload`; drift found by O11's scoping). Plan: `docs/plans/identity-and-lifecycle.md`
 §9 O11 (PR 1 closed on evidence; the maintainer's decisions of 2026-11-21) and §9 O12 (new, not built); ledger row
-`what-is-proven.md#call-cancel-behind-collector`; `deprecations.md` §125; replay inventory §2.3.
+`what-is-proven.md#call-cancel-behind-collector`; `deprecations.md` §170; replay inventory §2.3.
 
 - **The mechanism.** `wal_writer_task` takes an append, drains what is already on the channel behind it
   (`sim_seam::chan_drain`; at most 4 096 appends or ≈ 4 MiB of keys and values; no window — it never waits), and

@@ -5734,7 +5734,7 @@ answer retries the same way.
 
 ## 126. A control lane: a second connection per peer for the closed set of control kinds, behind `control_lane` (on by default); `max_connections_per_source` must allow two per node behind one address (unreleased, B1, PR 1)
 
-*Numbered 126: §125 is #824's (WAL group commit), built in parallel.*
+*Numbered 126: §125 was held for #824 (WAL group commit), built in parallel; it landed as §170.*
 
 **The mechanism only: no frame kind rides the lane at this release.** B1's second PR moves the cancel-forward
 (`sys.call-cancel.v1`) and its reply onto it; until then a node opens no lane, and every frame travels exactly as
@@ -7125,7 +7125,7 @@ it answers, which a gateway's per-source cap of 1 refuses (`control_lane_connect
 - **Code:** `src/agent/call_cancel.rs` (`attempt`, `admit`, `serve`), `src/agent/rpc.rs` (`rpc_call_ctx_control`,
   `rpc_respond_control`). Tests: `src/agent/call_cancel_lane_tests.rs`.
 
-## 125. The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it (unreleased, identity-and-lifecycle §9 O11, PR 1)
+## 170. The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it (unreleased, identity-and-lifecycle §9 O11, PR 1)
 
 **What changed.** The KV write-ahead log's writer (`mycelium-core/src/persistence.rs`) used to take one record at a
 time and, when the record asked for it (`append_sync`, or every append under `sync_mode = "flush"`), sync it before it

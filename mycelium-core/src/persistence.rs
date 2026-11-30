@@ -517,7 +517,7 @@ impl WalHandle {
     /// `Err` means durability is **not established** — the writer is gone, it is poisoned by an
     /// earlier failed write or sync, or this `fdatasync` failed. As everywhere else on this path, it
     /// never means the records are absent. **A failed sync poisons the writer** (2026-11-21,
-    /// deprecations §125): after an `fsync` error a later one can succeed without the data, so every
+    /// deprecations §170): after an `fsync` error a later one can succeed without the data, so every
     /// later `sync` and append is refused until a snapshot repairs the file. The `Sync` ends the
     /// writer's batch and is answered by that batch's one sync (group commit, module doc).
     pub async fn sync(&self) -> io::Result<()> {
@@ -1093,7 +1093,7 @@ fn spawn_wal_writer_inner(
 /// at once, then on every snapshot it is asked for or its timer brings, and un-poisons only when
 /// one succeeds.
 ///
-/// **A failed sync poisons it too** (2026-11-21, identity-and-lifecycle §9 O11; deprecations §125).
+/// **A failed sync poisons it too** (2026-11-21, identity-and-lifecycle §9 O11; deprecations §170).
 /// After an `fsync` error a later `fsync` can return `Ok` without the data having reached the disk —
 /// the page cache may have dropped the dirty pages the failed one could not write — so a writer that
 /// carried on after a failed `Sync` let a later replica-sync answer claim `Persisted` for records
@@ -2561,7 +2561,7 @@ mod durability_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **A failed `Sync` poisons the writer** (2026-11-21, deprecations §125). After an `fsync` error a
+    /// **A failed `Sync` poisons the writer** (2026-11-21, deprecations §170). After an `fsync` error a
     /// later `fsync` can succeed without the data reaching the disk, so a writer that carried on would
     /// let a later replica-sync answer claim `Persisted` wrongly. Now the failed `Sync` poisons: the
     /// next `Sync` and the next append are refused until a snapshot repairs the file.

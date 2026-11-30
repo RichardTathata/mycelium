@@ -544,7 +544,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   returned before that fold ended, and this node trusted the revoked key until it did. It now waits for a fold that
   started after the write (`revocation::refresh_through`).
 - **The KV WAL's writer commits what is queued under one sync** (identity-and-lifecycle §9 O11, PR 1;
-  `deprecations.md` §125; the ledger row `what-is-proven.md#call-cancel-behind-collector` moves toward closed). A
+  `deprecations.md` §170; the ledger row `what-is-proven.md#call-cancel-behind-collector` moves toward closed). A
   required-sync write — a mint, a revoke, a grant's records, the use markers, `KvHandle::set_requiring_sync`,
   consensus's accepted, committed and lease records — waited for one sync per synced record queued ahead of it, and
   under `sync_mode = "flush"` behind every append: a cancel asked while the gateway's collector deleted 1 000
