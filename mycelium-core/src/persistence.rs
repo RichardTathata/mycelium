@@ -1264,7 +1264,11 @@ async fn wal_writer_task(
                     let mut bytes = batch_bytes(&first.entry);
                     if records < BATCH_MAX_RECORDS && bytes < BATCH_MAX_BYTES {
                         // How many were queued is a scheduling fact, so the drain is a recorded choice.
-                        let drained = crate::sim_seam::chan_drain(WAL_DRAIN, &mut rx, |m| match m {
+                        // A poisoned writer refuses the batch with no file effect to separate this
+                        // drain from the next one in the trace, so it records even an empty drain
+                        // (#824's review, M1).
+                        let poisoned = state.poison.is_some();
+                        let drained = crate::sim_seam::chan_drain(WAL_DRAIN, &mut rx, poisoned, |m| match m {
                             WalMsg::Append { entry, .. } => {
                                 records += 1;
                                 bytes += batch_bytes(entry);
@@ -1286,9 +1290,11 @@ async fn wal_writer_task(
                                 WalMsg::Shutdown => boundary = Some(Boundary::Shutdown),
                             }
                         }
-                        if records >= BATCH_MAX_RECORDS || bytes >= BATCH_MAX_BYTES {
-                            ended_by = "cap";
-                        }
+                    }
+                    // A first record already over the byte cap drains nothing: it is a batch of one
+                    // ended by the cap too (test-only telemetry; #824's review).
+                    if records >= BATCH_MAX_RECORDS || bytes >= BATCH_MAX_BYTES {
+                        ended_by = "cap";
                     }
                 }
                 if let Some(b) = &boundary {
@@ -2786,7 +2792,8 @@ mod durability_tests {
         s.await.unwrap().unwrap();
         let seen = drain_log(&mut log);
         assert_eq!(&seen[1..], &[
-            BatchSeen { appends: 1, ended_by: "queue", synced: false },
+            // Ended by the cap, not the queue (#824's review): seen failing first, `"queue"`.
+            BatchSeen { appends: 1, ended_by: "cap", synced: false },
             BatchSeen { appends: 2, ended_by: "Sync", synced: true },
         ], "{seen:?}");
         let (keys, end) = keys_on_disk(&dir);
@@ -2935,6 +2942,75 @@ mod durability_tests {
         use mycelium_sim::Kernel;
         let (batch, _) = drained_run("sim-div-rec", Kernel::recording(), 5).await;
         let _ = drained_run("sim-div-rep", Kernel::replaying(batch), 3).await;
+    }
+
+    /// A poisoned writer, then two batches whose order is causal: a lone append `p/a` (nothing behind
+    /// it), and — sent only once `p/a` is answered — three appends and a `Shutdown` queued together,
+    /// so that batch drains three. Both are refused (the writer is poisoned) and refusing records no
+    /// file effect. Run under `kernel`; returns the trace and the answers.
+    #[cfg(feature = "sim")]
+    async fn poisoned_run(tag: &str, kernel: mycelium_sim::Kernel, replay: bool) -> (mycelium_sim::Trace, Vec<io::Result<()>>) {
+        use mycelium_sim::Sources;
+        let dir  = unique_dir(tag);
+        let node = NodeId::new("127.0.0.1", 1).unwrap();
+        crate::sim_seam::install(crate::sim_seam::SimContext {
+            kernel,
+            sources: Sources::seeded(1, 1_789_000_000_000),
+            node:    "n1".into(),
+            offsets: Default::default(),
+        });
+        if replay {
+            // The writer waits at its `select!` between the two batches, its snapshot timer armed:
+            // an unpaused replay would read a tick there (the timer seam's contract), so the replay
+            // runs on the paused clock, where the timer sleeps out its period.
+            crate::sim_seam::pause_clock_for_replay();
+        }
+        let hlc   = Arc::new(crate::hlc::Hlc::new());
+        let state = KvState::new(0);
+        let (tx, rx) = mpsc::channel::<WalMsg>(64);
+        let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
+        let writer = wal_writer_task(rx, dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, hlc, 1, None, None,
+            Arc::new(AtomicU64::new(0)), refusing_tx, None);
+        let mut out = Vec::new();
+        let driver = async {
+            let (ptx, prx) = oneshot::channel();
+            tx.send(WalMsg::PoisonForTest { reason: "the disk is gone".into(), ack: ptx }).await.unwrap();
+            prx.await.unwrap();
+            let (atx, arx) = oneshot::channel();
+            tx.send(WalMsg::Append { entry: entry("p/a", b"v", 10, false), ack: Some(atx), force_sync: true }).await.unwrap();
+            out.push(arx.await.unwrap_or_else(|_| Err(writer_gone())));
+            let mut answers = Vec::new();
+            for i in 0..3 {
+                let (btx, brx) = oneshot::channel();
+                tx.try_send(WalMsg::Append { entry: entry(&format!("p/b{i}"), b"v", 20 + i as u64, false), ack: Some(btx), force_sync: true }).unwrap();
+                answers.push(brx);
+            }
+            tx.try_send(WalMsg::Shutdown).unwrap();
+            for a in answers { out.push(a.await.unwrap_or_else(|_| Err(writer_gone()))); }
+        };
+        tokio::join!(writer, driver);
+        let ctx = crate::sim_seam::take().expect("kernel installed");
+        std::fs::remove_dir_all(&dir).ok();
+        (ctx.kernel.trace().clone(), out)
+    }
+
+    /// **A poisoned writer's batch that drained nothing does not take a later batch's recorded drain
+    /// in replay** (#824's review, M1). A drain is recorded only when it took something, and a refused
+    /// batch records no file effect, so with nothing recorded between them the replay of the lone
+    /// refused append read the next batch's count as its own — and waited for three messages that
+    /// are sent only once it is answered. Seen failing first: the replay hung (the timeout below).
+    /// Now a poisoned writer records its drain even when it took nothing.
+    #[cfg(feature = "sim")]
+    #[tokio::test]
+    async fn a_poisoned_batch_that_drained_nothing_replays_without_a_later_batchs_drain() {
+        use mycelium_sim::Kernel;
+        let (recorded, answers) = poisoned_run("sim-poison-rec", Kernel::recording(), false).await;
+        assert_eq!(answers.len(), 4);
+        assert!(answers.iter().all(|a| a.is_err()), "every append refused by the poisoned writer: {answers:?}");
+        let replay = tokio::time::timeout(Duration::from_secs(5), poisoned_run("sim-poison-rep", Kernel::replaying(recorded.clone()), true)).await;
+        let (replayed, answers) = replay.expect("the replay finishes: the lone refused append took no later batch's drain");
+        assert!(answers.iter().all(|a| a.is_err()), "{answers:?}");
+        assert_eq!(replayed.to_text(), recorded.to_text(), "the replay makes the recording's choices");
     }
 
     // ── Invariant 1: a snapshot never discards a WAL record ───────────────────

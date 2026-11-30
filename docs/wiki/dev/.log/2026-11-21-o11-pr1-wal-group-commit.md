@@ -19,7 +19,7 @@ longer names `floor_observe_counts_any_update_at_or_after_write_ts` as current (
   required-sync write told `DurabilityNotEstablished` may have a whole frame on disk that replays after a restart —
   now also when a later record of its batch tore (`kv_set_requiring_sync`'s doc says so). A failed `Sync` now
   poisons (an `fsync` that fails once can succeed later without the data), and goes through `fs_sync_data`.
-- **Replay.** The drain count is a recorded `chan wal/drain` choice, recorded only when the drain took something, so a
+- **Replay.** The drain count is a recorded `chan wal/drain` choice, recorded only when the drain took something (or always by a poisoned writer: #824's review, M1), so a
   lone append's trace is unchanged. No checked-in trace needed re-recording (by reading and by running the corpus
   tests): scenario A drives `wal_append` directly, and the `x9`/`y2` corpora have no WAL effect.
 - **Not in it:** the connection reader under `flush` still awaits each record's sync (O11's PR 2, which with the

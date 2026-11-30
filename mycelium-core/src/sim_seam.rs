@@ -1103,31 +1103,38 @@ pub fn chan_try_send<T>(stream: &str, tx: &tokio::sync::mpsc::Sender<T>, msg: T)
 /// How many messages were queued at that instant is a scheduling fact, not a function of the
 /// inputs, and it decides how many records one `write_all` carries — so it is a recorded choice
 /// (inventory §2, `wal/drain`). Without the kernel: the real drain.
+///
+/// `record_empty`: the caller's next step records nothing either way (the WAL writer's poisoned
+/// arm refuses a batch without a file effect), so a drain that took nothing is recorded too — else
+/// the replay of that drain reads the *next* recorded drain as its own (#824's review, M1).
 #[cfg(not(feature = "sim"))]
 pub async fn chan_drain<T>(
     _stream: &str,
     rx: &mut tokio::sync::mpsc::Receiver<T>,
+    _record_empty: bool,
     more: impl FnMut(&T) -> bool,
 ) -> Vec<T> {
     drain_now(rx, more)
 }
 
 /// [`chan_drain`] through the kernel. In `Record` the real drain decides, and its count is written
-/// down **only when it took something**, so a lone message records exactly what it recorded before
-/// group commit existed. In `Replay` the recorded count decides: the drain awaits exactly that many
+/// down **only when it took something** (or when `record_empty` says the caller records nothing
+/// after it), so a lone message records exactly what it recorded before group commit existed. In
+/// `Replay` the recorded count decides: the drain awaits exactly that many
 /// messages (they were sent by the same schedule, so they arrive), and a `more` that ends the batch
 /// before the recorded count is a divergence — the replay's messages are not the recording's.
 #[cfg(feature = "sim")]
 pub async fn chan_drain<T>(
     stream: &str,
     rx: &mut tokio::sync::mpsc::Receiver<T>,
+    record_empty: bool,
     mut more: impl FnMut(&T) -> bool,
 ) -> Vec<T> {
     match installed::chan_mode() {
         None => drain_now(rx, more),
         Some(mycelium_sim::Mode::Record) => {
             let taken = drain_now(rx, more);
-            if !taken.is_empty() {
+            if !taken.is_empty() || record_empty {
                 installed::drain_record(stream, taken.len());
             }
             taken

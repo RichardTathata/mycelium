@@ -766,8 +766,9 @@ concatenated** (`a_batch_writes_the_same_bytes_as_its_records_written_one_by_one
 replay are untouched. **A failed `Sync` poisons** (deprecations §170): after an `fsync` error a later one can succeed
 without the data, so carrying on let a later replica-sync answer claim `Persisted` wrongly; and that sync now goes
 through `fs_sync_data` like the append's (it was a bare `sync_data()` the seam gate's pattern does not match). **The
-drain is a recorded choice** (`chan wal/drain`, recorded only when it took something, so a lone append's trace is
-what it was; `a_drain_is_a_recorded_choice_and_a_lone_append_records_none`, `a_replay_that_drains_a_different_batch_diverges`;
+drain is a recorded choice** (`chan wal/drain`, recorded only when it took something, or always by a poisoned writer —
+whose refusal records no file effect to separate it from the next drain (#824's review, M1) — so a lone append's trace is
+what it was; `a_poisoned_batch_that_drained_nothing_replays_without_a_later_batchs_drain`; `a_drain_is_a_recorded_choice_and_a_lone_append_records_none`, `a_replay_that_drains_a_different_batch_diverges`;
 the replay inventory §2.3). The tests' faults (`WalFaults`: a tear inside a batch, a failed or held sync, the sync and
 batch counts) are `#[cfg(test)]` and absent from a shipped writer. **Not changed by it:** the connection reader under
 `flush` still awaits each record's ack (O11's PR 2), the evidence and identity journals still sync a record at a time
