@@ -788,33 +788,40 @@ pub fn apply_and_notify(kv: &KvState, update: &GossipUpdate) {
     let _ = apply_and_notify_inner(kv, update);
 }
 
+/// Would the live-entry cap (`max_store_entries`) refuse `update` **now**? The test [`apply_and_notify_reporting`]
+/// applies first; exposed so a writer that must decide before it touches the WAL (the required-sync path, engineering
+/// review ER43) asks the same question. A read, not a reservation: a concurrent write can take the last room after it.
+///
+/// The cap is defined over LIVE entries (config contract), so only a write that would INCREASE the live count is
+/// subject to it: a live value for a key currently absent or tombstoned. Two things must escape the gate regardless of
+/// `store.len()` — which counts tombstone slots and cannot see this distinction (audit 2026-07-15 pass 2):
+///   1. An overwrite of an already-live key (does not grow the live set). Dropping it would freeze a stale value that
+///      anti-entropy re-applies-then-re-drops every round — a permanent, self-perpetuating silent divergence.
+///   2. A tombstone — it only reduces the live set.
+pub fn cap_refuses(kv: &KvState, update: &GossipUpdate) -> bool {
+    if kv.max_store_entries == 0 || update.is_tombstone {
+        return false;
+    }
+    let overwrites_live = matches!(
+        kv.store.pin().get(update.key.as_ref()),
+        Some(e) if e.data.is_some(),
+    );
+    !overwrites_live && kv.live_count.load(Ordering::Relaxed) >= kv.max_store_entries
+}
+
 /// The apply itself, reporting which of the four outcomes occurred. "Nothing changed" is three
 /// different truths — already current, superseded by something newer, or refused by the cap — and
 /// the receipt must not flatten them (review, 2026-09-15).
 fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate) -> crate::receipt::LocalApplication {
     use crate::receipt::LocalApplication;
-    if kv.max_store_entries > 0 && !update.is_tombstone {
-        // The cap is defined over LIVE entries (config contract), so only a write that would
-        // INCREASE the live count is subject to it: a live value for a key currently absent or
-        // tombstoned. Two things must escape the gate regardless of `store.len()` — which counts
-        // tombstone slots and cannot see this distinction (audit 2026-07-15 pass 2):
-        //   1. An overwrite of an already-live key (does not grow the live set). Dropping it would
-        //      freeze a stale value that anti-entropy re-applies-then-re-drops every round — a
-        //      permanent, self-perpetuating silent divergence.
-        //   2. (Tombstones already escape via the `!is_tombstone` guard — they only reduce live.)
-        let overwrites_live = matches!(
-            kv.store.pin().get(update.key.as_ref()),
-            Some(e) if e.data.is_some(),
+    if cap_refuses(kv, update) {
+        warn!(
+            key = %update.key,
+            cap = kv.max_store_entries,
+            "KV store live-entry cap reached; new live write dropped",
         );
-        if !overwrites_live && kv.live_count.load(Ordering::Relaxed) >= kv.max_store_entries {
-            warn!(
-                key = %update.key,
-                cap = kv.max_store_entries,
-                "KV store live-entry cap reached; new live write dropped",
-            );
-            // Dropped by the cap: nothing newer won, and the key may be absent entirely.
-            return LocalApplication::Refused;
-        }
+        // Dropped by the cap: nothing newer won, and the key may be absent entirely.
+        return LocalApplication::Refused;
     }
 
     let ts           = update.timestamp;

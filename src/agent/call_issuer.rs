@@ -344,7 +344,7 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
 
 /// A record on disk — the WAL's required-sync write, fsynced before it is applied or gossiped — or why not. A node
 /// with no `[persistence]` writes in memory, as every owned record there is written.
-async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), String> {
+pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), String> {
     let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
     let key: Arc<str> = Arc::from(key.as_str());

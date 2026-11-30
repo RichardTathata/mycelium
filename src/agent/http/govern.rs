@@ -368,7 +368,11 @@ pub(super) async fn gw_govern_topology_override(
     };
     let key = format!("sys/topology-override/{group}");
     if engage {
-        kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::from_static(b"true"), false);
+        // ER43: a full store's refusal is answered by name, not `ok`.
+        if kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::from_static(b"true"), false).1 == Some(mycelium_core::receipt::LocalApplication::Refused) {
+            let e = mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(key.as_str()), cap: ctx.agent_ctx.kv_state.max_store_entries };
+            return super::kv::store_full(&mycelium_core::receipt::OperationId::generate(&ctx.agent_ctx.node_id).to_string(), &e);
+        }
     } else {
         kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::new(), true);
     }

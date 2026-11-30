@@ -32,12 +32,15 @@ pub(super) async fn gw_kv_get(
 
 /// `POST /gateway/kv` — write a KV entry.
 ///
-/// Body: `{"key": "…", "value_b64": "…"}`. Returns `{"ok": true, "operation_id", "local_durability",
-/// "local_durability_error"?}` — the write's **receipt** (rung 1 always; rung 2 as
+/// Body: `{"key": "…", "value_b64": "…"}`. Returns `{"ok": true, "operation_id", "application", "local_durability",
+/// "local_durability_error"?}` — the write's **receipt** (rung 1 as `application` — `applied`, `already_current` or
+/// `superseded`, since ER43; rung 2 as
 /// `local_durability`, the same vocabulary the consensus commits and the SDKs carry). Until
 /// 2026-09-26 the route discarded the receipt and answered a bare `{"ok": true}`, so an HTTP or SDK
 /// client could not learn rung 2 for an ordinary set (doc-coverage run 17). Additive: `ok` is
 /// unchanged.
+///
+/// A write this node's store refuses at its live-entry cap is `507 store_full` ([`store_full`], ER43) — never `200`.
 pub(super) async fn gw_kv_set(
     State(ctx): State<Arc<HttpCtx>>,
     headers: axum::http::HeaderMap,
@@ -84,12 +87,14 @@ pub(super) async fn gw_kv_set(
     let tc = Arc::clone(&ctx.agent_ctx);
     let op = mycelium_core::receipt::OperationId::generate(&tc.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
+    let op_id = op.to_string();
     match mycelium_core::ops::kv_set_with_receipt(&tc, op, attempt, key, value, None).await {
         Ok(r) => {
             let r = r.with_causal(causal.correlation, causal.parent);
             let mut body = json!({
                 "ok": true,
                 "operation_id": r.operation_id.to_string(),
+                "application": r.application.tag(),
                 "local_durability": r.local_durability.tag(),
             });
             if let Some(c) = &r.correlation { body["correlation"] = json!(c); }
@@ -99,9 +104,23 @@ pub(super) async fn gw_kv_set(
             }
             Json(body).into_response()
         }
+        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => store_full(&op_id, &e),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
                    Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
+}
+
+/// `507 store_full` — the answer every KV write door gives a write this node's own store refused at its live-entry
+/// cap (engineering review ER43): rung 1 by name (`application: refused`) and no `local_durability`, since nothing was
+/// handed to the WAL or gossiped. Until 2026-11-30 the doors answered `200 {"ok": true}` for it.
+pub(super) fn store_full(operation_id: &str, e: &mycelium_core::receipt::ReceiptError) -> axum::response::Response {
+    (StatusCode::INSUFFICIENT_STORAGE, Json(json!({
+        "ok": false,
+        "error": "store_full",
+        "application": mycelium_core::receipt::LocalApplication::Refused.tag(),
+        "operation_id": operation_id,
+        "detail": e.to_string(),
+    }))).into_response()
 }
 
 /// `DELETE /gateway/kv?key=K` — tombstone a KV entry.
@@ -170,6 +189,7 @@ pub(super) async fn gw_kv_keys(
 /// ```
 /// Success: `{ "ok": true, "acks_received": 2 }`
 /// Timeout: `{ "ok": false, "error": "timeout", "acks_received": 0 }`
+/// A write the store refuses at its live-entry cap, at any `min_acks`: `507 store_full` ([`store_full`], ER43).
 #[derive(Deserialize)]
 pub(super) struct KvQuorumBody {
     key:         String,
@@ -210,7 +230,11 @@ pub(super) async fn gw_kv_quorum(
     let tc             = Arc::clone(&ctx.agent_ctx);
 
     if body.min_acks == 0 {
-        kv_write(&tc, key, value, false);
+        // ER43: the store's refusal is read here too — this path answered `{"ok": true}` for it.
+        if kv_write(&tc, Arc::clone(&key), value, false).1 == Some(mycelium_core::receipt::LocalApplication::Refused) {
+            let e = mycelium_core::receipt::ReceiptError::StoreFull { key, cap: tc.kv_state.max_store_entries };
+            return store_full(&mycelium_core::receipt::OperationId::generate(&tc.node_id).to_string(), &e);
+        }
         return Json(json!({ "ok": true, "acks_received": 0 })).into_response();
     }
 
@@ -219,10 +243,12 @@ pub(super) async fn gw_kv_quorum(
     // cannot carry (contracts-receipts.md §1a), so it timed out however widely the write spread.
     let op = mycelium_core::receipt::OperationId::generate(&tc.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
+    let op_id = op.to_string();
     let receipt = match mycelium_core::ops::kv_set_with_receipt(
         &tc, op, attempt, Arc::clone(&key), value, None,
     ).await {
         Ok(r) => r,
+        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => return store_full(&op_id, &e),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     };
@@ -251,20 +277,25 @@ pub(super) async fn gw_kv_quorum(
     }
 }
 
-/// Applies a KV write (set or delete) and fans out to gossip peers.
-pub(super) fn kv_write(ctx: &Arc<TaskCtx>, key: Arc<str>, value: Bytes, tombstone: bool) -> bool {
+/// Applies a KV write (set or delete) and fans out to gossip peers: `(queued, application)`. A write the store
+/// refused at its live-entry cap is neither appended nor gossiped (ER43): `(false, Some(Refused))`.
+pub(super) fn kv_write(ctx: &Arc<TaskCtx>, key: Arc<str>, value: Bytes, tombstone: bool) -> (bool, Option<mycelium_core::receipt::LocalApplication>) {
     use crate::framing::{dispatch_gossip_try_send, make_gossip_update, ForwardHint};
-    use crate::store::apply_and_notify;
+    use crate::store::apply_and_notify_reporting;
     let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value, tombstone, &ctx.hlc);
-    apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    let application = apply_and_notify_reporting(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    if application == mycelium_core::receipt::LocalApplication::Refused {
+        return (false, Some(application));
+    }
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }
-    dispatch_gossip_try_send(
+    let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
         crate::framing::local_kv_wire_msg(ctx, update),
         ctx.node_id.id_hash(),
         ForwardHint::All,
         &ctx.kv_state.dropped_frames,
-    )
+    );
+    (queued, Some(application))
 }

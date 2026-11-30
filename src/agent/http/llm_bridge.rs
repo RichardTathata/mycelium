@@ -79,7 +79,11 @@ pub(super) async fn gw_prompt_put(
     };
     match serde_json::to_vec(&body) {
         Ok(bytes) => {
-            kv_write(&ctx.agent_ctx, Arc::from(kv_key.as_str()), Bytes::from(bytes), false);
+            // ER43: a full store's refusal is answered by name, not `ok`.
+            if kv_write(&ctx.agent_ctx, Arc::from(kv_key.as_str()), Bytes::from(bytes), false).1 == Some(mycelium_core::receipt::LocalApplication::Refused) {
+                let e = mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(kv_key.as_str()), cap: ctx.agent_ctx.kv_state.max_store_entries };
+                return super::kv::store_full(&mycelium_core::receipt::OperationId::generate(&ctx.agent_ctx.node_id).to_string(), &e);
+            }
             axum::Json(serde_json::json!({"ok": true})).into_response()
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

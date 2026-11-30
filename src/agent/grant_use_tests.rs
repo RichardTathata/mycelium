@@ -241,8 +241,8 @@ async fn the_door_that_made_a_use_reads_its_journal_and_only_its_own_release_giv
 ///   as a member's flood leaves it), so the marker's write is `Refused` and nothing is applied. Taken as written,
 ///   the call ran with nothing at the key, and every other gateway — reading *never written* — admitted the same
 ///   grant. Now the call is refused `grant_use_not_stored`, counted; this node's key is still never written; and
-///   the use stands in the door's journal, so with room in the store again the grant reads used here — the record
-///   was synced and gossiped before the apply was refused, so a restart or a peer may hold it.
+///   the use stands in the door's journal, so with room in the store again the grant reads used here. (Since ER43 the
+///   refused marker is neither synced nor gossiped; the use still stands, failing closed — `record_use`'s doc.)
 /// - *Not this door's marker*: the door claims a grant, another value replaces its marker at the key (as another
 ///   door's marker does when two admit at once), and the door then gives its use back. The release is not written
 ///   over that value: nothing is given back, the value stands and reads used, and it is counted (`superseded`).

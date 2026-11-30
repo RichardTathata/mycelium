@@ -117,7 +117,8 @@ impl KvHandle {
     ///
     /// # Errors
     /// [`ReceiptError::Rejected`] when the write is refused before anything is applied (an
-    /// oversized key + value).
+    /// oversized key + value); [`ReceiptError::StoreFull`] when this node's store refused it at its
+    /// live-entry cap — nothing applied, appended or gossiped (engineering review ER43).
     pub async fn set_with_receipt<K: Into<Arc<str>>>(
         &self,
         op: &crate::receipt::OperationId,
@@ -182,7 +183,8 @@ impl KvHandle {
     /// never a silent overwrite of the newer value.
     ///
     /// # Errors
-    /// [`ReceiptError::Conflict`] if `value` is not the content the token was prepared for.
+    /// [`ReceiptError::Conflict`] if `value` is not the content the token was prepared for;
+    /// [`ReceiptError::StoreFull`] as for [`set_with_receipt`](Self::set_with_receipt).
     pub async fn commit_prepared(
         &self,
         prepared: &crate::receipt::PreparedWrite,
@@ -256,7 +258,8 @@ impl KvHandle {
     /// # Errors
     /// [`ReceiptError::DurabilityNotEstablished`] when this node has no persistence configured, or
     /// when the forced write or sync failed — in both cases nothing was applied.
-    /// [`ReceiptError::Rejected`] for an oversized key + value.
+    /// [`ReceiptError::Rejected`] for an oversized key + value. [`ReceiptError::StoreFull`] when the
+    /// store's live-entry cap would refuse it — checked before the WAL is touched (ER43).
     pub async fn set_requiring_sync<K: Into<Arc<str>>>(
         &self,
         op: &crate::receipt::OperationId,

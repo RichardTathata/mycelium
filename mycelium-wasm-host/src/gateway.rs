@@ -100,6 +100,8 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
     let op = OperationId::generate(gw.agent.node_id());
     let receipt = match kv.set_with_receipt(&op, entry.kv_key(), entry.encode()).await {
         Ok(r) => r,
+        // ER43: the node's store at its live-entry cap is answered by name — nothing was applied, appended or gossiped.
+        Err(e @ mycelium::ReceiptError::StoreFull { .. }) => return refuse(StatusCode::INSUFFICIENT_STORAGE, "store_full", e.to_string()),
         Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", format!("the KV write was refused before anything was applied: {e}")),
     };
     match receipt.application {
@@ -109,8 +111,9 @@ async fn gw_publish(State(gw): State<Arc<ArtifactGateway>>, Json(body): Json<Pub
         LocalApplication::Superseded => {
             return refuse(StatusCode::CONFLICT, "superseded", "a newer value already holds this key, and last-writer-wins kept it; read it before publishing again")
         }
+        // Since ER43 the receipt path answers the cap's refusal as `StoreFull` above; kept for a core that answers it here.
         LocalApplication::Refused => {
-            return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", "refused: the node's store is at its live-entry cap (max_store_entries)")
+            return refuse(StatusCode::INSUFFICIENT_STORAGE, "store_full", "refused: the node's store is at its live-entry cap (max_store_entries)")
         }
         other => return refuse(StatusCode::SERVICE_UNAVAILABLE, "not written", format!("{other:?}")),
     }
@@ -199,5 +202,25 @@ mod tests {
         let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
         assert_eq!((status, body["error"].as_str()), (StatusCode::CONFLICT, Some("superseded")), "{body}");
         assert_eq!(kv.get(&entry.kv_key()).as_deref(), Some(&b"newer"[..]), "the newer value is kept");
+    }
+
+    /// ER43 (R23; extends ER12): **a line the node's full store refuses is `507 store_full`.** The core receipt path
+    /// now answers the live-entry cap's refusal as `ReceiptError::StoreFull` — nothing applied, appended or gossiped —
+    /// and this route names it, as the core KV route does. A node capped at one live entry, the entry taken. Seen
+    /// failing first with this route as it stood (`503 not written`) over the fixed core.
+    #[tokio::test]
+    async fn a_line_the_full_store_refuses_is_answered_store_full() {
+        let key = SigningKey::from_bytes(&[63u8; 32]);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = mycelium::test_util::alloc_port();
+        cfg.max_store_entries = 1;
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
+        agent.kv().set("app/fill", b"x".to_vec());
+        assert!(agent.kv().get("app/fill").is_some(), "the one live entry is taken");
+        let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], librarian_publisher: None });
+        let entry = InstallableEntry::new(Capability::new("route", "full"), ArtifactId::of(b"full")).signed_by(&key);
+        let (status, Json(body)) = gw_publish(State(Arc::clone(&gw)), Json(PublishBody { entry_hex: hex(&entry.encode()) })).await;
+        assert_eq!((status, body["error"].as_str()), (StatusCode::INSUFFICIENT_STORAGE, Some("store_full")), "{body}");
+        assert!(agent.kv().get(&entry.kv_key()).is_none(), "nothing was applied");
     }
 }

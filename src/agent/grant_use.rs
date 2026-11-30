@@ -438,8 +438,10 @@ pub(crate) fn new_use_id(ctx: &TaskCtx, marker_key: &str, attempt_id: &str) -> S
 ///   grant reads used at this door.
 /// - `Ok(NotStored)` — `Refused`: the store's live-entry cap applied nothing, so this node's key is as it was read,
 ///   *never written*, and a call admitted now would leave no marker here. The call is refused
-///   [`GRANT_USE_NOT_STORED`] and **the use stands** in the journal — spent at this door, though nothing ran: the
-///   record was synced to the WAL and gossiped before the apply was refused, so a restart or a peer may hold it.
+///   [`GRANT_USE_NOT_STORED`] and **the use stands** in the journal — spent at this door, though nothing ran. Since
+///   engineering review ER43 the refused marker is neither on the WAL nor gossiped (the required-sync write checks the
+///   cap first); the use still stands, failing closed, because a concurrent write can take the last room between that
+///   check and the apply, and then the synced marker may replay after a restart (`ReceiptError::StoreFull`'s doc).
 /// - `Err(reason)` — the use or the marker is not on disk. Nothing is remembered, the caller gives its in-memory
 ///   claim back, and nothing is spent.
 pub(crate) async fn record_use(ctx: &Arc<TaskCtx>, marker_key: &str, use_id: &str, until_ms: u64) -> Result<MarkerWrite, String> {

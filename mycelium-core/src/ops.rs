@@ -484,14 +484,16 @@ fn reject_oversized_write(key: &str, value_len: usize) -> bool {
 ///
 /// Returns `false` without applying anything if `key.len() + value.len()` exceeds
 /// [`MAX_KV_WRITE_BYTES`](crate::framing::MAX_KV_WRITE_BYTES) — such a write cannot be
-/// encoded into one gossip frame and would otherwise diverge silently.
+/// encoded into one gossip frame and would otherwise diverge silently — and `false`, with nothing
+/// appended or gossiped, when the store's live-entry cap refused it (engineering review ER43).
 pub fn kv_set(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     kv_set_reporting(ctx, key, value).0
 }
 
 /// [`kv_set`], also answering the **local-application** rung of the write: `Applied`, or `Superseded`
 /// when the key already held a value with a newer stamp and LWW kept it (an entry stamped ahead of
-/// this node's clock). `None` when the write was refused before anything was applied (oversized). The
+/// this node's clock), or `Refused` when the live-entry cap refused it — then nothing is appended or
+/// gossiped and the `bool` is `false` (ER43). `None` when the write was refused before anything was applied (oversized). The
 /// same path as `kv_set` — no await, no extra draw — for a caller that must not say it replaced a value
 /// it did not replace (the schedule's `last` entry, ER2). It claims no rung above local application.
 #[must_use]
@@ -504,6 +506,11 @@ pub fn kv_set_reporting(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> (bool, Op
     // snapshot scan always contains every record the writer has been handed
     // (persistence.rs durability invariant 1).
     let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+    // A write this node's own store refused is neither appended nor gossiped (engineering review ER43): the WAL
+    // would replay it here after a restart, and a peer would hold what its origin does not.
+    if application == crate::receipt::LocalApplication::Refused {
+        return (false, Some(application));
+    }
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(sync_entry_from(&update));
     }
@@ -521,7 +528,8 @@ pub fn kv_set_reporting(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> (bool, Op
 /// Writes `value` under `key`, applies locally, appends to WAL, awaits gossip capacity.
 ///
 /// Returns `false` without applying anything if `key.len() + value.len()` exceeds
-/// [`MAX_KV_WRITE_BYTES`](crate::framing::MAX_KV_WRITE_BYTES) — see [`kv_set`].
+/// [`MAX_KV_WRITE_BYTES`](crate::framing::MAX_KV_WRITE_BYTES), and `false` with nothing appended or
+/// gossiped when the store's live-entry cap refused it — see [`kv_set`].
 pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     if reject_oversized_write(&key, value.len()) {
         return false;
@@ -530,7 +538,10 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
     // Apply first, then persist (persistence.rs durability invariant 1): awaiting the
     // Flush-mode ack *before* applying left a window in which the writer's threshold
     // snapshot scanned a store without this write and then truncated its WAL record.
-    apply_and_notify(&ctx.kv_state, &update);
+    // A write the store refused is neither appended nor gossiped (ER43).
+    if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
+        return false;
+    }
     if let Some(wal) = ctx.wal.get()
         && let Err(e) = wal.append(sync_entry_from(&update)).await
     {
@@ -556,6 +567,9 @@ pub async fn kv_set_async(ctx: &CoreCtx, key: Arc<str>, value: Bytes) -> bool {
 /// the local-application rung (`Applied`/`Superseded` under LWW) and the local-sync rung
 /// (`OnDisk` / `Buffered` / `Failed` / `NotConfigured`). It does **not** claim any rung above:
 /// nothing here establishes that a peer holds the operation.
+///
+/// A write the store's live-entry cap refuses is [`ReceiptError::StoreFull`]: nothing applied, appended or
+/// gossiped (engineering review ER43 — it was `Ok` with `application: Refused`, appended and gossiped).
 ///
 /// `stamp` re-submits a **pre-stamped** update: a retry must reuse its first attempt's HLC rather
 /// than tick a fresh one (D11), or the same operation would rank differently under LWW on every
@@ -586,6 +600,12 @@ pub async fn kv_set_with_receipt(
 
     // Apply first, then persist (persistence.rs durability invariant 1).
     let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+    // ER43: a write this node's own store refused climbs no further — not handed to the WAL (a receipt would name a
+    // local-sync rung for a value the node does not hold, and a restart would replay it), not gossiped (a peer would
+    // hold what its origin refused) — and is answered by name, never `Ok`.
+    if application == crate::receipt::LocalApplication::Refused {
+        return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries });
+    }
 
     // `append_acked`, never `append`: in `Async`/`Os` the latter is a `try_send` that returns `Ok`
     // even when the queue is full or the writer is gone, so a receipt built on it would claim the
@@ -651,6 +671,9 @@ pub async fn kv_set_with_receipt(
 /// A node with **no persistence configured** is refused outright rather than answered with a
 /// receipt that claims nothing: the caller asked for durability as a contract, and a node that
 /// cannot provide it must say so (posture rule 3(i) — prevention requested by the caller).
+///
+/// A write the store's live-entry cap would refuse is [`ReceiptError::StoreFull`], checked **before** the WAL is
+/// touched (engineering review ER43); the one bound is the race that variant's doc states.
 pub async fn kv_set_requiring_sync(
     ctx: &CoreCtx,
     op: crate::receipt::OperationId,
@@ -682,6 +705,12 @@ pub async fn kv_set_requiring_sync(
     };
     let ts = update.timestamp;
 
+    // 0. ER43: a write the store would refuse is refused before the WAL sees it — persist-first would otherwise
+    // fsync a record the store then declines, which a restart replays.
+    if crate::store::cap_refuses(&ctx.kv_state, &update) {
+        return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries });
+    }
+
     // 1. Durable first. Nothing is visible yet: no store entry, no notification, no frame.
     if let Err(e) = wal.append_sync(sync_entry_from(&update)).await {
         return Err(ReceiptError::DurabilityNotEstablished {
@@ -692,6 +721,11 @@ pub async fn kv_set_requiring_sync(
 
     // 2. Now apply, and 3. gossip. The WAL-tail merge is what makes this ordering safe.
     let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+    // The window after step 0: a concurrent write took the last room. The record is synced and refused — answered by
+    // name and not gossiped; like a `DurabilityNotEstablished`, it may replay after a restart (`StoreFull`'s doc).
+    if application == crate::receipt::LocalApplication::Refused {
+        return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries });
+    }
 
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_kv_writes_total").increment(1);
@@ -746,7 +780,10 @@ pub fn kv_delete_held(ctx: &CoreCtx, key: Arc<str>, observed: u64) -> bool {
 pub fn kv_write_local(ctx: &CoreCtx, key: Arc<str>, value: Option<Bytes>) {
     let tombstone = value.is_none();
     let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value.unwrap_or_default(), tombstone, &ctx.hlc);
-    apply_and_notify(&ctx.kv_state, &update);
+    // A write the store refused is not appended (ER43): a restart would replay what the node never held.
+    if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
+        return;
+    }
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(sync_entry_from(&update));
     }

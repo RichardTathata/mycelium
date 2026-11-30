@@ -11668,6 +11668,97 @@ mod receipt_tests {
         }
         a.shutdown().await;
     }
+
+    /// **A write this node's own store refuses is answered `StoreFull` and reaches neither the WAL nor a peer**
+    /// (engineering review ER43, R23). The regression-floor pin for the refusal, moved in the open: until 2026-11-30 the
+    /// receipt path answered `Ok` with `application: Refused` beside `local_durability: on_disk` — the record had been
+    /// appended (and, on the required-sync path, fsynced) and gossiped, so a receipt said *on disk* for a value the node
+    /// did not hold, a peer held what the origin refused, and a restart replayed it here.
+    ///
+    /// A, persisted under `Flush` with a live-entry cap, and B, uncapped, connected. A's live count is set to its cap (as
+    /// a member's flood leaves it) and every own-write verb is tried: the receipt path, the required-sync path, `set`
+    /// and `set_async`. Then, with room again, a sentinel is written: B holding the sentinel means it was sent after the
+    /// refused writes on the same peer channel, so B lacking them means they were never sent. Then A is restarted from
+    /// its directory without a cap: what its WAL holds replays.
+    ///
+    /// Seen failing first on the unfixed code: both receipt verbs answered `Ok` (`Refused`, `on_disk`), B held all four
+    /// refused keys, and the restarted A replayed all four from its WAL.
+    #[tokio::test]
+    async fn a_write_the_store_refuses_is_store_full_and_reaches_neither_the_wal_nor_a_peer() {
+        use std::sync::atomic::Ordering;
+        const CAP: usize = 1_000_000;
+        const REFUSED: [&str; 4] = ["full/receipt", "full/required", "full/set", "full/set-async"];
+        let (p, base) = persistence("store-full", SyncMode::Flush);
+        let (port_a, port_b) = (alloc_port(), alloc_port());
+        let (id_a, id_b) = (NodeId::new("127.0.0.1", port_a).unwrap(), NodeId::new("127.0.0.1", port_b).unwrap());
+        let mut cfg_a = GossipConfig::default();
+        cfg_a.bind_port = port_a;
+        cfg_a.bootstrap_peers = vec![id_b.clone()];
+        cfg_a.persistence = Some(p.clone());
+        cfg_a.max_store_entries = CAP;
+        let mut cfg_b = GossipConfig::default();
+        cfg_b.bind_port = port_b;
+        cfg_b.bootstrap_peers = vec![id_a.clone()];
+        let a = Arc::new(GossipAgent::new(id_a, cfg_a));
+        let b = Arc::new(GossipAgent::new(id_b, cfg_b));
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        for _ in 0..500 {
+            if !a.peers().is_empty() && !b.peers().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!a.peers().is_empty() && !b.peers().is_empty(), "the two nodes connect");
+
+        let ctx = Arc::clone(&a.task_ctx);
+        let live = ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+        let receipt = a.kv().set_with_receipt(&OperationId::new("op-full"), REFUSED[0], b"r".to_vec()).await;
+        let required = a.kv().set_requiring_sync(&OperationId::new("op-full-sync"), REFUSED[1], b"r".to_vec()).await;
+        let queued = a.kv().set(REFUSED[2], b"r".to_vec());
+        let queued_async = a.kv().set_async(REFUSED[3], b"r".to_vec()).await;
+        ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+
+        a.kv().set_with_receipt(&OperationId::new("op-sentinel"), "full/sentinel", b"s".to_vec()).await.expect("room again");
+        let mut reached = false;
+        for _ in 0..1_000 {
+            if b.kv().get("full/sentinel").is_some() {
+                reached = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let at_b: Vec<&str> = REFUSED.iter().copied().filter(|k| b.kv().get(k).is_some()).collect();
+        let at_a: Vec<&str> = REFUSED.iter().copied().filter(|k| a.kv().get(k).is_some()).collect();
+        a.shutdown().await;
+        b.shutdown().await;
+
+        // The same identity and directory (data lives under `{base_path}/{node_id}/kv/`), without the cap.
+        let mut cfg_c = GossipConfig::default();
+        cfg_c.bind_port = port_a;
+        cfg_c.persistence = Some(p);
+        let c = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port_a).unwrap(), cfg_c));
+        c.start().await.unwrap();
+        let replayed: Vec<&str> = REFUSED.iter().copied().filter(|k| c.kv().get(k).is_some()).collect();
+        let sentinel_replayed = c.kv().get("full/sentinel").is_some();
+        c.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(
+            matches!(&receipt, Err(ReceiptError::StoreFull { cap, .. }) if *cap == CAP),
+            "the receipt path answers the refusal by name, never Ok: {receipt:?}"
+        );
+        assert!(
+            matches!(&required, Err(ReceiptError::StoreFull { cap, .. }) if *cap == CAP),
+            "the required-sync path answers the refusal by name, never Ok: {required:?}"
+        );
+        assert!(!queued && !queued_async, "a refused write is not queued for gossip: set {queued}, set_async {queued_async}");
+        assert!(at_a.is_empty(), "the store refused them: {at_a:?}");
+        assert!(reached, "the sentinel written after the refusals reached B");
+        assert!(at_b.is_empty(), "a write the origin refused was gossiped to B: {at_b:?}");
+        assert!(sentinel_replayed, "the sentinel is on A's WAL, so the restart is a real replay");
+        assert!(replayed.is_empty(), "a write the store refused was appended to the WAL and replayed: {replayed:?}");
+    }
 }
 
 // ── The federation transport, first arm (v3 item 2 PR 8) ─────────────────
