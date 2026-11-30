@@ -1222,7 +1222,7 @@ mod store_full_tests {
             let record = super::write_record(&ctx, "grant/a/r1/issued".into(), b"{}".to_vec()).await;
             let durable = super::write_record_durable(&ctx, "grant/a/r2/issued".into(), b"{}".to_vec()).await;
             #[cfg(feature = "gateway")]
-            let call = crate::agent::call_issuer::write_durable(&ctx, "call/g/t/checkpoint".into(), b"{}".to_vec()).await;
+            let call = crate::agent::call_issuer::write_durable(&ctx, "call/g/t/checkpoint".into(), b"{}".to_vec()).await.map_err(|e| e.to_string());
             #[cfg(not(feature = "gateway"))]
             let call: Result<(), String> = Err("no call issuer in this build".into());
             ctx.kv_state.live_count.store(live, Ordering::SeqCst);
@@ -1236,5 +1236,69 @@ mod store_full_tests {
                 assert!(e.contains("store_full") || e.contains("live-entry cap"), "persisted {persisted}: {writer} names the refusal: {e}");
             }
         }
+    }
+
+    /// **A grant record answered `store_full` does not stand after a crash, and one answered written does** (ER43's
+    /// review, S1). The grant's `issued` record goes through the required-sync write: here it passes the cap and is held
+    /// after its WAL sync, a new key is written meanwhile, and then it goes on; the node then crashes (its files as they
+    /// stood) and restarts. The grant stands after the restart exactly when its write was answered `Ok`.
+    ///
+    /// Seen failing first on #863's head with the hold added: the grant was answered `store_full` (the other key took
+    /// the last slot after its sync) and the restart replayed it from the WAL — a grant that stands though the route
+    /// answered `507`.
+    #[tokio::test]
+    async fn a_grant_answered_store_full_does_not_stand_after_a_crash() {
+        const CAP: usize = 1_000_000;
+        let base = std::env::temp_dir().join(format!("myc-er43-grant-race-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&base);
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.max_store_entries = CAP;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(),
+            sync_mode: SyncMode::Flush,
+            snapshot_wal_threshold: 1_000_000,
+            snapshot_interval_secs: 3_600,
+            on_unreadable: Default::default(),
+        });
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let ctx = Arc::clone(&a.task_ctx);
+        let hold = ctx.wal.get().expect("persists").hold_after_sync_under("grant/race/");
+        ctx.kv_state.live_count.swap(CAP - 1, Ordering::SeqCst);
+        let c2 = Arc::clone(&ctx);
+        let grant = tokio::spawn(async move { super::write_record_durable(&c2, "grant/race/r1/issued".into(), b"{}".to_vec()).await.map(|_| ()) });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hold.reached.load(Ordering::SeqCst) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "the grant record reached the point after its sync");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
+        let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
+        let other = mycelium_core::ops::kv_set_with_receipt(&ctx, op, attempt, Arc::from("app/race"), bytes::Bytes::from_static(b"2"), None).await;
+        hold.release();
+        let grant = grant.await.unwrap();
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+        let b = Arc::new(GossipAgent::new(id, cfg));
+        b.start().await.unwrap();
+        let stands = b.kv().get("grant/race/r1/issued").is_some();
+        let other_held = b.kv().get("app/race").is_some();
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(grant.is_ok(), stands, "the grant was answered {grant:?} and after the crash it stands: {stands}");
+        assert_eq!(other.as_ref().is_ok_and(|r| r.application.is_current()), other_held, "the other write was answered {other:?} and is held: {other_held}");
+        assert!(grant.is_ok(), "the grant record synced first keeps its slot: {grant:?}");
     }
 }

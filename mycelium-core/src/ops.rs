@@ -672,8 +672,9 @@ pub async fn kv_set_with_receipt(
 /// receipt that claims nothing: the caller asked for durability as a contract, and a node that
 /// cannot provide it must say so (posture rule 3(i) — prevention requested by the caller).
 ///
-/// A write the store's live-entry cap would refuse is [`ReceiptError::StoreFull`], checked **before** the WAL is
-/// touched (engineering review ER43); the one bound is the race that variant's doc states.
+/// A write the store's live-entry cap would refuse is [`ReceiptError::StoreFull`], decided **before** the WAL is
+/// touched: the write holds a live-entry slot ([`store::reserve_slot`](crate::store::reserve_slot)) from before its
+/// sync to its apply, so the record synced is the one applied (engineering review ER43 and its review, S1).
 pub async fn kv_set_requiring_sync(
     ctx: &CoreCtx,
     op: crate::receipt::OperationId,
@@ -705,11 +706,15 @@ pub async fn kv_set_requiring_sync(
     };
     let ts = update.timestamp;
 
-    // 0. ER43: a write the store would refuse is refused before the WAL sees it — persist-first would otherwise
-    // fsync a record the store then declines, which a restart replays.
-    if crate::store::cap_refuses(&ctx.kv_state, &update) {
-        return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries });
-    }
+    // 0. ER43 (and its review, S1): a slot is held for this record **before** the WAL sees it, until its apply —
+    // persist-first would otherwise fsync a record the store then declines (another write taking the last slot during
+    // the sync), which a restart replays while the other, acknowledged one is lost. A write the cap refuses now is
+    // refused before the WAL is touched.
+    let slot = match crate::store::reserve_slot(&ctx.kv_state, &update) {
+        crate::store::Reserve::Refused => return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries }),
+        crate::store::Reserve::Held(r) => Some(r),
+        crate::store::Reserve::NotNeeded => None,
+    };
 
     // 1. Durable first. Nothing is visible yet: no store entry, no notification, no frame.
     if let Err(e) = wal.append_sync(sync_entry_from(&update)).await {
@@ -719,10 +724,17 @@ pub async fn kv_set_requiring_sync(
         });
     }
 
-    // 2. Now apply, and 3. gossip. The WAL-tail merge is what makes this ordering safe.
-    let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
-    // The window after step 0: a concurrent write took the last room. The record is synced and refused — answered by
-    // name and not gossiped; like a `DurabilityNotEstablished`, it may replay after a restart (`StoreFull`'s doc).
+    #[cfg(any(test, feature = "test-support"))]
+    wal.after_sync_point(&key).await;
+
+    // 2. Now apply — into the slot held since step 0 — and 3. gossip. The WAL-tail merge is what makes this ordering safe.
+    let application = match &slot {
+        Some(held) => crate::store::apply_and_notify_reserved(&ctx.kv_state, &update, held),
+        None => crate::store::apply_and_notify_reporting(&ctx.kv_state, &update),
+    };
+    drop(slot);
+    // Not reached while a slot is held (the cap is not asked again) or when there is no cap; kept so an outcome the
+    // store adds later is never answered as written.
     if application == crate::receipt::LocalApplication::Refused {
         return Err(ReceiptError::StoreFull { key, cap: ctx.kv_state.max_store_entries });
     }

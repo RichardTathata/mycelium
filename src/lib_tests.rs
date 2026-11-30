@@ -140,6 +140,7 @@ fn spawn_handler_with(
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
             max_store_entries: 0,
             live_count:        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            reserved_slots:    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             grp_generation:    Arc::new(AtomicU64::new(0)),
             prefix_watchers:           Arc::new(papaya::HashMap::new()),
             prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
@@ -4909,6 +4910,7 @@ async fn test_subscribe_notified_via_gossip() {
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
                 max_store_entries: 0,
                 live_count:        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                reserved_slots:    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 grp_generation:    Arc::new(AtomicU64::new(0)),
                 prefix_watchers:           Arc::new(papaya::HashMap::new()),
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
@@ -11667,6 +11669,179 @@ mod receipt_tests {
             other => panic!("a timeout must read as DeliveryUnknown, got {other:?}"),
         }
         a.shutdown().await;
+    }
+
+    /// The keys `dir` would give a restart (its `snapshot.bin` and `wal.bin`, through the production `replay`), read
+    /// from a copy so the live writer is undisturbed.
+    async fn on_disk_keys(dir: &std::path::Path) -> Vec<String> {
+        let copy = dir.with_extension(format!("copy-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&copy);
+        std::fs::create_dir_all(&copy).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() {
+                std::fs::copy(dir.join(f), copy.join(f)).unwrap();
+            }
+        }
+        let mut keys = Vec::new();
+        mycelium_core::persistence::replay(&copy, None, |e| {
+            if !e.is_tombstone { keys.push(e.key.to_string()) }
+        }).await.expect("the copy replays");
+        let _ = std::fs::remove_dir_all(&copy);
+        keys
+    }
+
+    /// **A required-sync write keeps the slot it synced for; every acknowledged write survives a crash, and no refused
+    /// one comes back** (ER43's review, S1). The store's cap is N with N − 1 live: `set_requiring_sync(K1)` passes the
+    /// cap and is held after its WAL sync, before its apply; `set_with_receipt(K2)`, a new key, is written meanwhile;
+    /// then K1 goes on. The node then crashes (its `snapshot.bin` and `wal.bin` as they stood, no shutdown snapshot) and
+    /// restarts under the same cap: a key is held after the restart exactly when its write was answered as current.
+    ///
+    /// Seen failing first, on #863's head with the hold added: K2 was applied and acknowledged `on_disk` and K1, already
+    /// synced, was refused `StoreFull` — and the restart replayed K1 from the WAL, the value the node said it refused.
+    /// Now K1 holds a slot from before its sync to its apply, so K2 is refused (`StoreFull`, never appended) and K1 is
+    /// applied.
+    #[tokio::test]
+    async fn a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged() {
+        use std::sync::atomic::Ordering;
+        const CAP: usize = 1_000_000;
+        let (p, base) = persistence("store-race", SyncMode::Flush);
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(p);
+        cfg.max_store_entries = CAP;
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let ctx = Arc::clone(&a.task_ctx);
+        let hold = ctx.wal.get().expect("persists").hold_after_sync_under("race/k1");
+        ctx.kv_state.live_count.swap(CAP - 1, Ordering::SeqCst);
+        let a1 = Arc::clone(&a);
+        let k1 = tokio::spawn(async move { a1.kv().set_requiring_sync(&OperationId::new("op-k1"), "race/k1", b"1".to_vec()).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while hold.reached.load(Ordering::SeqCst) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "K1 reached the point after its sync");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let k2 = a.kv().set_with_receipt(&OperationId::new("op-k2"), "race/k2", b"2".to_vec()).await;
+        hold.release();
+        let k1 = k1.await.unwrap();
+        // The crash: the files as they stand, then a shutdown whose snapshot is thrown away.
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+        let b = Arc::new(GossipAgent::new(id, cfg));
+        b.start().await.unwrap();
+        let (k1_held, k2_held) = (b.kv().get("race/k1").is_some(), b.kv().get("race/k2").is_some());
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+
+        let acked = |r: &Result<crate::WriteReceipt, ReceiptError>| r.as_ref().is_ok_and(|r| r.application.is_current());
+        let mut moved = Vec::new();
+        if acked(&k1) != k1_held {
+            moved.push(format!("K1 answered {k1:?} and after the crash is held: {k1_held}"));
+        }
+        if acked(&k2) != k2_held {
+            moved.push(format!("K2 answered {k2:?} and after the crash is held: {k2_held}"));
+        }
+        if !acked(&k1) {
+            moved.push(format!("K1 synced first and did not keep its slot: {k1:?}"));
+        }
+        if !matches!(&k2, Err(ReceiptError::StoreFull { .. })) {
+            moved.push(format!("K2 took the slot K1 held: {k2:?}"));
+        }
+        assert!(moved.is_empty(), "{} reading(s) moved:\n{}", moved.len(), moved.join("\n"));
+    }
+
+    /// **A record a peer sends that this node's store refuses is not appended to its WAL** (ER43's review, S1(b)). A,
+    /// persisted and capped, its live count at the cap; B, uncapped, writes `in/x`, then overwrites `in/sentinel` (a key
+    /// A already holds, so the cap lets it through). Once the sentinel's new value is on A's disk, `in/x` — sent before
+    /// it on the same connection — has been through A's inbound path. What A's disk holds is what a restart replays.
+    ///
+    /// Seen failing first on #863's head: `in/x` was on A's WAL, though A's store had refused it.
+    #[tokio::test]
+    async fn a_record_from_a_peer_the_store_refuses_is_not_appended_to_the_wal() {
+        use std::sync::atomic::Ordering;
+        const CAP: usize = 1_000_000;
+        let (p, base) = persistence("store-inbound", SyncMode::Flush);
+        let (port_a, port_b) = (alloc_port(), alloc_port());
+        let (id_a, id_b) = (NodeId::new("127.0.0.1", port_a).unwrap(), NodeId::new("127.0.0.1", port_b).unwrap());
+        let dir = base.join(id_a.to_string()).join("kv");
+        let mut cfg_a = GossipConfig::default();
+        cfg_a.bind_port = port_a;
+        cfg_a.bootstrap_peers = vec![id_b.clone()];
+        cfg_a.persistence = Some(p);
+        cfg_a.max_store_entries = CAP;
+        let mut cfg_b = GossipConfig::default();
+        cfg_b.bind_port = port_b;
+        cfg_b.bootstrap_peers = vec![id_a.clone()];
+        let a = Arc::new(GossipAgent::new(id_a, cfg_a));
+        let b = Arc::new(GossipAgent::new(id_b, cfg_b));
+        a.start().await.unwrap();
+        b.start().await.unwrap();
+        for _ in 0..500 {
+            if !a.peers().is_empty() && !b.peers().is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = b.kv().set("in/sentinel", b"0".to_vec());
+        let mut ready = false;
+        for _ in 0..1_000 {
+            if a.kv().get("in/sentinel").as_deref() == Some(&b"0"[..]) { ready = true; break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(ready, "A holds the sentinel before the cap");
+        let live = a.task_ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+        let _ = b.kv().set("in/x", b"x".to_vec());
+        let _ = b.kv().set("in/sentinel", b"1".to_vec());
+        let mut on_disk = Vec::new();
+        for _ in 0..1_000 {
+            on_disk = on_disk_keys(&dir).await;
+            if a.kv().get("in/sentinel").as_deref() == Some(&b"1"[..]) && on_disk.iter().filter(|k| *k == "in/sentinel").count() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let refused_held = a.kv().get("in/x").is_some();
+        a.task_ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+        a.shutdown().await;
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(on_disk.iter().filter(|k| *k == "in/sentinel").count() >= 2, "the sentinel's second value reached A's WAL: {on_disk:?}");
+        assert!(!refused_held, "A's store refused in/x");
+        assert!(!on_disk.iter().any(|k| k == "in/x"), "a record A's store refused is on A's WAL: {on_disk:?}");
+    }
+
+    /// **A registration the store refuses holds nothing** (ER43's review, M1). `HeldKey::register_written` — an MCP
+    /// tool's schema — registered the value and appended and gossiped it whatever the store answered, so at the cap
+    /// `holds()` reported a registration no key carried. Seen failing first on #863's head: `holds()` was `true`.
+    #[tokio::test]
+    async fn a_registration_the_store_refuses_holds_nothing() {
+        use std::sync::atomic::Ordering;
+        const CAP: usize = 1_000_000;
+        let port = alloc_port();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.max_store_entries = CAP;
+        let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+        a.start().await.unwrap();
+        let core = Arc::clone(&a.task_ctx.core);
+        let live = a.task_ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+        let held = mycelium_core::kv_persist::HeldKey::register_written(&core, Arc::from("tools/full/n"), Bytes::from_static(b"{}"));
+        a.task_ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+        let holds = held.holds();
+        let stored = a.kv().get("tools/full/n").is_some();
+        drop(held);
+        a.shutdown().await;
+        assert!(!stored, "the store refused it");
+        assert!(!holds, "a registration the store refused reports that it holds its key");
     }
 
     /// **A write this node's own store refuses is answered `StoreFull` and reaches neither the WAL nor a peer**

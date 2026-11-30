@@ -634,11 +634,11 @@ pub enum ReceiptError {
     /// The gateway answers it `507 store_full`. A tombstone is never refused (it only reduces the live set), and
     /// neither is an overwrite of a key already live.
     ///
-    /// **One bound, on the required-sync path only.** That path persists before it applies, so it checks the cap
-    /// first and refuses without touching the WAL; a concurrent write that takes the last room between that check
-    /// and the apply leaves the record synced on the WAL and refused by the store. That case is answered `StoreFull`
-    /// too, not gossiped, and — like [`DurabilityNotEstablished`](Self::DurabilityNotEstablished) — its record may
-    /// replay after a restart.
+    /// **The required-sync path** persists before it applies, so it holds a live-entry slot from before its WAL sync
+    /// until its apply (`store::reserve_slot`; ER43's review, S1): a write the cap refuses is refused before the WAL is
+    /// touched, and once the record is synced no other write can take its slot, so the record synced is the record
+    /// applied. A record a peer sends that the store refuses is not appended either. So a value answered `StoreFull`
+    /// is on no WAL of this node, and a restart does not bring it back.
     StoreFull {
         /// The key the store refused.
         key: Arc<str>,

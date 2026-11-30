@@ -113,6 +113,11 @@ pub struct KvStore {
     /// GC task's separate periodic recount (`tasks.rs`) feeds `system_stats`; this counter is
     /// the write-path-exact one the gate consults.
     pub live_count:        Arc<AtomicUsize>,
+    /// Live-entry slots **held** for writes not yet applied ([`SlotReservation`], engineering review ER43 S1): every
+    /// new-key live apply holds one across its check and its insert, and the required-sync path holds one from before
+    /// its WAL sync until its apply, so the record it synced is the one that gets the slot. The cap counts
+    /// `live_count + reserved_slots`. An atomic only: no lock, no lock-order row.
+    pub reserved_slots:    Arc<AtomicUsize>,
     /// Monotonic counter bumped whenever a `grp/` key is written or tombstoned.
     /// `cached_group_members` uses this to detect remote membership changes without
     /// scanning the store — the cached roster is stale if the counter has advanced.
@@ -214,6 +219,7 @@ impl KvState {
                 individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
                 max_store_entries,
                 live_count:        Arc::new(AtomicUsize::new(0)),
+                reserved_slots:    Arc::new(AtomicUsize::new(0)),
                 grp_generation:    Arc::new(AtomicU64::new(0)),
                 prefix_watchers:           Arc::new(papaya::HashMap::new()),
                 prefix_predicate_watchers: Arc::new(papaya::HashMap::new()),
@@ -781,16 +787,16 @@ pub fn apply_to_store(store: &papaya::HashMap<Arc<str>, StoreEntry>, update: &Go
 /// `apply_and_notify` delegates here and discards the answer, so every existing call site is
 /// unchanged.
 pub fn apply_and_notify_reporting(kv: &KvState, update: &GossipUpdate) -> crate::receipt::LocalApplication {
-    apply_and_notify_inner(kv, update)
+    apply_and_notify_inner(kv, update, false)
 }
 
 pub fn apply_and_notify(kv: &KvState, update: &GossipUpdate) {
-    let _ = apply_and_notify_inner(kv, update);
+    let _ = apply_and_notify_inner(kv, update, false);
 }
 
-/// Would the live-entry cap (`max_store_entries`) refuse `update` **now**? The test [`apply_and_notify_reporting`]
-/// applies first; exposed so a writer that must decide before it touches the WAL (the required-sync path, engineering
-/// review ER43) asks the same question. A read, not a reservation: a concurrent write can take the last room after it.
+/// Would the live-entry cap (`max_store_entries`) refuse `update` **now** — the live entries plus the slots held
+/// ([`KvStore::reserved_slots`]) at the cap? A read, not a reservation: a writer that must keep the answer across an
+/// await (the required-sync path) takes a [`SlotReservation`] with [`reserve_slot`] instead.
 ///
 /// The cap is defined over LIVE entries (config contract), so only a write that would INCREASE the live count is
 /// subject to it: a live value for a key currently absent or tombstoned. Two things must escape the gate regardless of
@@ -799,30 +805,91 @@ pub fn apply_and_notify(kv: &KvState, update: &GossipUpdate) {
 ///      anti-entropy re-applies-then-re-drops every round — a permanent, self-perpetuating silent divergence.
 ///   2. A tombstone — it only reduces the live set.
 pub fn cap_refuses(kv: &KvState, update: &GossipUpdate) -> bool {
-    if kv.max_store_entries == 0 || update.is_tombstone {
+    if kv.max_store_entries == 0 || update.is_tombstone || overwrites_live(kv, update) {
         return false;
     }
-    let overwrites_live = matches!(
-        kv.store.pin().get(update.key.as_ref()),
-        Some(e) if e.data.is_some(),
-    );
-    !overwrites_live && kv.live_count.load(Ordering::Relaxed) >= kv.max_store_entries
+    kv.live_count.load(Ordering::SeqCst) + kv.reserved_slots.load(Ordering::SeqCst) >= kv.max_store_entries
+}
+
+fn overwrites_live(kv: &KvState, update: &GossipUpdate) -> bool {
+    matches!(kv.store.pin().get(update.key.as_ref()), Some(e) if e.data.is_some())
+}
+
+/// One live-entry slot held for a write not yet applied (engineering review ER43 S1). Released on drop.
+#[must_use = "a slot is held only while its reservation lives"]
+pub struct SlotReservation {
+    held: Arc<AtomicUsize>,
+}
+
+impl Drop for SlotReservation {
+    fn drop(&mut self) {
+        self.held.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What [`reserve_slot`] answered.
+pub enum Reserve {
+    /// No cap, or a tombstone: nothing to hold.
+    NotNeeded,
+    /// A slot is held for this write until the reservation drops; [`apply_and_notify_reserved`] applies it without
+    /// asking the cap again.
+    Held(SlotReservation),
+    /// The cap would refuse it: the live entries and the slots already held reach `max_store_entries`.
+    Refused,
+}
+
+/// Hold a live-entry slot for `update` **before** an await that must not let another write take it — the required-sync
+/// path's WAL sync (engineering review ER43 S1). The check is the counter's own read-modify-write: two reservers are
+/// ordered by it, and every new-key apply reserves the same way, so a held slot is never given to anyone else.
+///
+/// An overwrite of a key live **now** is never refused (the cap's exemption) but still holds a slot when there is a
+/// cap: the key may stop being live before the apply, and the record synced first must not then be the one refused.
+/// That keeps the synced record's apply certain at the cost of one slot held while it syncs.
+pub fn reserve_slot(kv: &KvState, update: &GossipUpdate) -> Reserve {
+    if kv.max_store_entries == 0 || update.is_tombstone {
+        return Reserve::NotNeeded;
+    }
+    let exempt = overwrites_live(kv, update);
+    let ahead = kv.reserved_slots.fetch_add(1, Ordering::SeqCst);
+    let reservation = SlotReservation { held: Arc::clone(&kv.reserved_slots) };
+    if !exempt && kv.live_count.load(Ordering::SeqCst) + ahead >= kv.max_store_entries {
+        drop(reservation);
+        return Reserve::Refused;
+    }
+    Reserve::Held(reservation)
+}
+
+/// [`apply_and_notify_reporting`] for a write that holds a [`SlotReservation`]: the cap is not asked again — the slot
+/// is this write's. The reservation is released by its owner after this returns.
+pub fn apply_and_notify_reserved(kv: &KvState, update: &GossipUpdate, _slot: &SlotReservation) -> crate::receipt::LocalApplication {
+    apply_and_notify_inner(kv, update, true)
 }
 
 /// The apply itself, reporting which of the four outcomes occurred. "Nothing changed" is three
 /// different truths — already current, superseded by something newer, or refused by the cap — and
 /// the receipt must not flatten them (review, 2026-09-15).
-fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate) -> crate::receipt::LocalApplication {
+fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate, slot_held: bool) -> crate::receipt::LocalApplication {
     use crate::receipt::LocalApplication;
-    if cap_refuses(kv, update) {
-        warn!(
-            key = %update.key,
-            cap = kv.max_store_entries,
-            "KV store live-entry cap reached; new live write dropped",
-        );
-        // Dropped by the cap: nothing newer won, and the key may be absent entirely.
-        return LocalApplication::Refused;
-    }
+    // A new-key live write holds a slot across its check and its insert (ER43 S1): the check is the reservation
+    // counter's read-modify-write, so two writes racing for the last slot are ordered by it, and a slot the
+    // required-sync path holds across its WAL sync is never taken. Released when this returns.
+    let _transient = if slot_held || kv.max_store_entries == 0 || update.is_tombstone || overwrites_live(kv, update) {
+        None
+    } else {
+        let ahead = kv.reserved_slots.fetch_add(1, Ordering::SeqCst);
+        let reservation = SlotReservation { held: Arc::clone(&kv.reserved_slots) };
+        if kv.live_count.load(Ordering::SeqCst) + ahead >= kv.max_store_entries {
+            drop(reservation);
+            warn!(
+                key = %update.key,
+                cap = kv.max_store_entries,
+                "KV store live-entry cap reached; new live write dropped",
+            );
+            // Dropped by the cap: nothing newer won, and the key may be absent entirely.
+            return LocalApplication::Refused;
+        }
+        Some(reservation)
+    };
 
     let ts           = update.timestamp;
     let is_tombstone = update.is_tombstone;
@@ -871,8 +938,8 @@ fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate) -> crate::receipt
         // winning CASes (papaya serialises them; each thread's `old_live` reflects the state it
         // overwrote). fetch_add/sub are atomic regardless of ordering, so the count never drifts.
         match (!is_tombstone, old_live.is_some()) {
-            (true, false) => { kv.live_count.fetch_add(1, Ordering::Relaxed); }
-            (false, true) => { kv.live_count.fetch_sub(1, Ordering::Relaxed); }
+            (true, false) => { kv.live_count.fetch_add(1, Ordering::SeqCst); }
+            (false, true) => { kv.live_count.fetch_sub(1, Ordering::SeqCst); }
             _ => {}
         }
         // Maintain the incremental XOR hash.
