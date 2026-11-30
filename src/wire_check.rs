@@ -2141,9 +2141,28 @@ mod tests {
         assert!(dot.contains("\"unit:lane plans\" -> \"lane:plans\""), "{dot}");
         assert!(dot.contains("\"lane:plans\" -> \"unit:executor\""), "{dot}");
         assert!(!dot.contains("\"lane plans\" -> \"lane plans\""), "no self-loop from a name collision: {dot}");
+        // The edge's target id, read as the quoted string it is (an id holds spaces: `"unbound:lane plans/x/missing"`).
+        fn quoted(s: &str) -> Option<&str> {
+            let rest = s.strip_prefix('"')?;
+            let mut end = None;
+            let mut escaped = false;
+            for (i, c) in rest.char_indices() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => { end = Some(i); break; }
+                    _ => {}
+                }
+            }
+            Some(&rest[..end?])
+        }
         let unbound: std::collections::BTreeSet<&str> =
-            dot.lines().filter(|l| l.contains("style=dashed")).filter_map(|l| l.split(" -> ").nth(1)?.split(' ').next()).collect();
-        assert_eq!(unbound.len(), 2, "each unbound requirement has its own node: {dot}");
+            dot.lines().filter(|l| l.contains("style=dashed")).filter_map(|l| quoted(l.split(" -> ").nth(1)?)).collect();
+        assert_eq!(
+            unbound,
+            ["unbound:executor/x/missing", "unbound:lane plans/x/missing"].into_iter().collect(),
+            "each unbound requirement has its own node, its whole id: {dot}"
+        );
         // Every line's strings close: outside a string, no stray quote; inside, `\\` and `\"` are escapes.
         for line in dot.lines() {
             let (mut inside, mut chars) = (false, line.chars());

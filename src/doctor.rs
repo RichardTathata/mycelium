@@ -260,6 +260,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
 /// flattened as the JSON form flattens a configuration, and the fields of every `GOSSIP_*` variable that is set
 /// ([`GossipConfig::ENV_OVERRIDES`] — a set variable is applied, whatever its value).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Presence {
     /// The configuration file's keys, dotted (`persistence.base_path`, `egress_credentials[0].name`).
     pub file: BTreeSet<String>,
