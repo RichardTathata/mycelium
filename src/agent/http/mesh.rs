@@ -798,7 +798,8 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
 /// Returns `{"ok": true, "replies": [{"sender": "…", "result_b64": "…"}, …]}` once
 /// `min_ok` replies arrive, or `{"ok": false, "error": "…", "replies": […]}` on timeout.
 /// A `targets` entry that is not a node address, or an empty list, is `400 invalid_targets` with `invalid` naming
-/// each bad entry (`index`, `value`) — the whole list refused before the door decides or anything is sent (ER44).
+/// each bad entry (`index`, `value`) — the whole list refused before the door decides or anything is sent (ER44); a
+/// `min_ok` above the number of targets is `400 min_ok_unreachable`, as early.
 pub(super) async fn gw_scatter(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
@@ -832,6 +833,15 @@ pub(super) async fn gw_scatter(
         }
         None => return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing targets"}))).into_response(),
     };
+    let min_ok = body["min_ok"].as_u64().unwrap_or(1) as usize;
+    // ER44 (ER43's review, M5): more replies asked for than there are targets is the same unfixable 504 — refused
+    // with the list, before the door decides or anything is sent.
+    if min_ok > targets.len() {
+        return (StatusCode::BAD_REQUEST, Json(json!({
+            "error": "min_ok_unreachable",
+            "detail": format!("min_ok {min_ok} is more replies than the {} target(s) can give", targets.len()),
+        }))).into_response();
+    }
     let method: Arc<str> = match body["method"].as_str() {
         Some(m) => Arc::from(m),
         None    => return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing method"}))).into_response(),
@@ -852,7 +862,6 @@ pub(super) async fn gw_scatter(
     };
     let timeout_secs = body["timeout_secs"].as_u64().unwrap_or(10).clamp(1, 300);
     let timeout      = Duration::from_secs(timeout_secs);
-    let min_ok       = body["min_ok"].as_u64().unwrap_or(1) as usize;
 
     // Adopter-surface Y11 (#708's review, finding 1): a scatter of a companion's door kind runs that door's decision
     // once, before any target is called — when this node hosts the companion that registered the kind.

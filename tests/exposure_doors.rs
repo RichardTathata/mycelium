@@ -368,6 +368,8 @@ async fn a_raw_call_of_a_doors_kind_runs_that_doors_decision() {
 /// `unknown` and the caller got a `504 insufficient replies` it could not fix by waiting; with one good address among
 /// bad ones the call ran against a list the caller did not send. An empty list is the first case with nothing to drop.
 /// Each is now `400 invalid_targets` naming the entries, with no decision taken, nothing recorded and nothing taken.
+/// A `min_ok` above the number of targets is the same unfixable 504 (ER43's review, M5): `400 min_ok_unreachable`, as
+/// early — seen failing first on #863's head (`504` after the take ran, two records).
 ///
 /// Seen failing first on the unfixed code: only-bad and empty answered `504` with an `unknown` record under
 /// `gateway:scatter`, and the mixed list answered `200` and took the item.
@@ -391,8 +393,11 @@ async fn a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides()
         ("only bad", serde_json::json!(["not-an-address", 42])),
         ("empty", serde_json::json!([])),
         ("one good among bad", serde_json::json!([me.clone(), "not-an-address"])),
+        // ER43's review, M5: more replies asked for than there are targets — the same unfixable 504.
+        ("min_ok past the targets", serde_json::json!([me.clone()])),
     ] {
-        let body = serde_json::json!({ "targets": targets, "method": "tuple.work.take", "payload_b64": payload, "timeout_secs": 1, "_meta": { "parent": OTHER } });
+        let min_ok = if case == "min_ok past the targets" { 2 } else { 1 };
+        let body = serde_json::json!({ "targets": targets, "method": "tuple.work.take", "payload_b64": payload, "timeout_secs": 1, "min_ok": min_ok, "_meta": { "parent": OTHER } });
         let r = client.post(format!("{}/gateway/scatter", n.base)).json(&body).send().await.unwrap();
         let status = r.status().as_u16();
         answers.push((case, status, r.json::<serde_json::Value>().await.unwrap_or_default()));
@@ -403,7 +408,8 @@ async fn a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides()
 
     let mut moved = Vec::new();
     for (case, status, body) in &answers {
-        if *status != 400 || body["error"] != "invalid_targets" {
+        let expected = if *case == "min_ok past the targets" { "min_ok_unreachable" } else { "invalid_targets" };
+        if *status != 400 || body["error"] != expected {
             moved.push(format!("{case}: {status} {body}"));
         }
     }
