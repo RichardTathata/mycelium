@@ -108,6 +108,32 @@ async fn a_cancel_reaches_the_provider_while_its_data_reader_is_held() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **T1a: the provider's answer rides the lane back while its data writer to the gateway is held** (#838's review,
+/// S1). The call runs at `p`; `p`'s data writer to `g` is held in a write, so the shared copy of `p`'s answer cannot
+/// leave. The receipt is still `Stopped`, given while that writer is held, and `p` sent a lane copy: the answer
+/// came back on `p`'s lane. Seen failing first with `serve` answering an admitted request by the shared path only
+/// (`rpc_respond_ctx` for every answer): the receipt was `DeliveryUnknown`, and `p` sent nothing on a lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_providers_answer_rides_the_lane_while_its_data_writer_to_the_gateway_is_held() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let (answered, term) = running_call(&g, &p).await;
+    let hold = hold_data_writer(&p, g.a.node_id(), "t1a").await;
+    let before = p.a.system_stats().control_lane_sent;
+    let (g2, t2) = (Arc::clone(&g), term.clone());
+    let cancel = tokio::spawn(async move { g2.a.cancel_call(&t2).await });
+    let receipt = tokio::time::timeout(Duration::from_secs(10), cancel).await.expect("the cancel is answered").unwrap().expect("recorded");
+    assert!(TEST_WRITE_HOLD.pin().contains_key(&g.a.node_id().to_string()), "…while the provider's data writer was still held");
+    assert_eq!(receipt.class, CancelClass::Stopped, "SHARED: the answer waited behind the provider's held data writer: {receipt:?}");
+    assert!(p.a.system_stats().control_lane_sent > before, "SHARED: the provider sent no lane copy of its answer");
+    assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
+    drop(hold);
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
 /// **T4b: no gateway client reaches the lane.** A client with `mesh:write` emits a frame of a control kind through
 /// `/gateway/signal/emit` — the test kind, which the gateway's doors leave open, and `sys.call-cancel.v1`, which they
 /// refuse — and the gateway's lane counters stay at 0: only `emit_signal_control` offers a frame to the lane, and no
@@ -329,10 +355,9 @@ async fn a_cancel_that_overtakes_its_call_refuses_the_call() {
     assert!(reply.to_string().contains("revoked"), "the call was refused as revoked: {reply}");
     drop(revoke_held);
     let receipt = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
-    eprintln!("B1 T9: the cancel's receipt {receipt:?}");
-    if let Ok(r) = receipt {
-        assert_eq!(r.class, CancelClass::NotRegistered, "the cancel overtook its call: {r:?}");
-    }
+    // `Ok`: the revoke's durable write was held, not failed — dropping the hold lets it through.
+    let r = receipt.expect("the revocation was written once its hold was dropped");
+    assert_eq!(r.class, CancelClass::NotRegistered, "the cancel overtook its call: {r:?}");
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
