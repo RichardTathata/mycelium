@@ -120,15 +120,19 @@ async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
     // the moment it is advertised finds a receiver (a request delivered before one exists is dropped).
     let invoke_rx = agent.service().rpc_rx("skill.invoke");
 
+    // The concurrency limit, built before the skill is advertised (ER48): a manifest `validate` accepted cannot fail
+    // here, and nothing about the limit can go wrong after a caller has resolved the skill.
+    let limit = runner::Limit::new(sf.capability.policy.as_ref().and_then(|p| p.max_concurrent));
+
     // Advertise capability on the mesh
     let cap = build_capability(&sf);
     let refresh = Duration::from_secs(sf.capability.ttl_secs);
     let _cap_handle = agent.capabilities().advertise_capability(cap, refresh);
 
     tracing::info!(
-        "skillrunner: advertising {ns}/{name} (refresh {}s, max_concurrent {:?})",
+        "skillrunner: advertising {ns}/{name} (refresh {}s, max_concurrent {})",
         sf.capability.ttl_secs,
-        sf.capability.policy.as_ref().and_then(|p| p.max_concurrent),
+        sf.capability.policy.as_ref().and_then(|p| p.max_concurrent).map_or("no limit".to_string(), |n| n.to_string()),
     );
 
     // Build HTTP client for LLM calls
@@ -160,6 +164,7 @@ async fn run(sf: Arc<SkillFile>) -> Result<(), Box<dyn std::error::Error>> {
         agent:  Arc::clone(&agent),
         skill:  Arc::clone(&sf),
         client: http_client,
+        limit,
         #[cfg(feature = "otel")]
         otel:   otel_provider,
     };

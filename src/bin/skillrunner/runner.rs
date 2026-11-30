@@ -16,10 +16,40 @@ use super::audit::otel as otel_mod;
 #[cfg(feature = "otel")]
 use opentelemetry_sdk::trace::TracerProvider;
 
+/// How many calls the skill runs at once: the manifest's `[capability.policy] max_concurrent`, built before the skill is
+/// advertised (engineering review ER48). Omitted, there is **no limit** and no semaphore — tokio's refuses more than
+/// `Semaphore::MAX_PERMITS` permits by panicking, which `Semaphore::new(usize::MAX)` did after advertising. `0` and a
+/// value above `MAX_PERMITS` never reach here: `SkillFile::validate` refuses them when the manifest loads.
+pub(crate) enum Limit {
+    Unlimited,
+    Bounded(Arc<Semaphore>),
+}
+
+impl Limit {
+    /// The limit for a validated manifest's `max_concurrent`. Never panics: a value `validate` would refuse is clamped
+    /// to `1..=MAX_PERMITS` rather than handed to the semaphore.
+    pub(crate) fn new(max_concurrent: Option<usize>) -> Self {
+        match max_concurrent {
+            None => Limit::Unlimited,
+            Some(n) => Limit::Bounded(Arc::new(Semaphore::new(n.clamp(1, Semaphore::MAX_PERMITS)))),
+        }
+    }
+
+    /// A slot for one call: `Some(None)` with no limit, `Some(Some(permit))` under it, `None` when every slot is taken.
+    fn try_slot(&self) -> Option<Option<tokio::sync::OwnedSemaphorePermit>> {
+        match self {
+            Limit::Unlimited => Some(None),
+            Limit::Bounded(sem) => Arc::clone(sem).try_acquire_owned().ok().map(Some),
+        }
+    }
+}
+
 pub(crate) struct SkillRunner {
     pub agent:  Arc<GossipAgent>,
     pub skill:  Arc<SkillFile>,
     pub client: Arc<reqwest::Client>,
+    /// Built from the manifest before the skill is advertised.
+    pub limit:  Limit,
     #[cfg(feature = "otel")]
     pub otel:   Option<TracerProvider>,
 }
@@ -27,17 +57,12 @@ pub(crate) struct SkillRunner {
 impl SkillRunner {
     /// Serve `skill.invoke` from `rx`, registered by the caller before it advertised the skill.
     pub(crate) async fn run(self, mut rx: mycelium::RpcRequestRx) {
-        let max_conc = self.skill.capability.policy.as_ref()
-            .and_then(|p| p.max_concurrent)
-            .unwrap_or(usize::MAX);
-        let sem = Arc::new(Semaphore::new(max_conc));
-
         let runner = Arc::new(self);
 
         while let Some(req) = rx.recv().await {
-            let permit = match Arc::clone(&sem).try_acquire_owned() {
-                Ok(p)  => p,
-                Err(_) => {
+            let permit = match runner.limit.try_slot() {
+                Some(p) => p,
+                None => {
                     let busy = serde_json::json!({"error": "skill saturated"});
                     let bytes = serde_json::to_vec(&busy).unwrap_or_default();
                     runner.agent.service().rpc_respond(&req, Bytes::from(bytes));
@@ -290,5 +315,29 @@ async fn invoke_mesh_tool(
         Ok(resp) => serde_json::from_slice(&resp)
             .unwrap_or(Value::String(String::from_utf8_lossy(&resp).into_owned())),
         Err(e) => Value::String(format!("tool '{tool_name}': rpc error: {e:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ER48 (engineering review R28): a manifest without `max_concurrent` — the guide's own minimal example — builds
+    /// its limit without panicking, and has none. Seen failing first: `Semaphore::new(usize::MAX)` panicked
+    /// ("a semaphore may not have more than MAX_PERMITS permits").
+    #[test]
+    fn an_omitted_max_concurrent_is_no_limit_and_does_not_panic() {
+        let limit = Limit::new(None);
+        assert!(matches!(limit, Limit::Unlimited));
+        let held: Vec<_> = (0..10_000).map(|_| limit.try_slot().expect("no limit: every call has a slot")).collect();
+        assert!(held.iter().all(Option::is_none), "and holds no permit");
+        // A declared limit holds: two slots, the third call is saturated until one is released.
+        let two = Limit::new(Some(2));
+        let (a, _b) = (two.try_slot().expect("one"), two.try_slot().expect("two"));
+        assert!(two.try_slot().is_none(), "the third is saturated");
+        drop(a);
+        assert!(two.try_slot().is_some(), "a released slot is free again");
+        // Values `validate` refuses never panic here either.
+        let _ = (Limit::new(Some(0)), Limit::new(Some(usize::MAX)));
     }
 }
