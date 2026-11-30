@@ -61,6 +61,8 @@ pub(super) struct Opts {
     /// B1, in `pair`: the provider runs with `[persistence]` (`Flush`) and with `control_lane = false`.
     pub(super) provider_persist: bool,
     pub(super) provider_no_lane: bool,
+    /// `max_store_entries`, when set (ER43's review).
+    pub(super) cap: usize,
 }
 
 pub(super) struct N {
@@ -99,6 +101,7 @@ pub(super) async fn node(opts: Opts) -> N {
         cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode, snapshot_wal_threshold, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
     }
     cfg.gateway_mint_call_mandates = opts.mint;
+    cfg.max_store_entries = opts.cap;
     cfg.control_lane = !opts.no_lane;
     cfg.collect_expired_records = opts.collect;
     if let Some(r) = opts.retention_secs {
@@ -551,6 +554,37 @@ async fn a_forged_or_missing_record_at_a_calls_keys_moves_neither_the_gateway_no
     assert!(n.ctx().call_issuer.call_records_unverifiable.load(Ordering::Relaxed) > before, "counted");
     n.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&n.dir);
+}
+
+/// **A mint the store refuses is answered `store_full`, and a re-assertion it refuses is not counted** (ER43's review,
+/// M3 and M2). At the live-entry cap a mint's records are refused by the store: the call was answered
+/// `call_mandate_not_durable` (-32025) as though the disk had failed; it is `store_full` (-32027) now, and nothing is
+/// sent. A checkpoint key tombstoned at the cap is re-asserted into a store that refuses it: `reassert` counted it, and
+/// answered `true`, though nothing was written. Seen failing first on #863's head: -32025, and `reassert` `true`,
+/// counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mint_or_a_reassertion_the_store_refuses_is_answered_store_full_and_not_counted() {
+    const CAP: usize = 1_000_000;
+    let n = node(Opts { mint: true, tools: true, cap: CAP, ..Opts::default() }).await;
+    let me = n.a.node_id().clone();
+    let (_framed, term) = n.framed(&me, "quick").await;
+    let cp = call_checkpoint_key(&n.gateway(), &term);
+    let live = n.ctx().kv_state.live_count.swap(CAP, Ordering::SeqCst);
+    let v = n.client_call("quick").await;
+    // The checkpoint key, tombstoned: no longer live, so a re-assertion is a new key the cap refuses.
+    mycelium_core::ops::kv_delete(n.ctx(), Arc::from(cp.as_str()));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = n.ctx().call_issuer.reasserted.load(Ordering::Relaxed);
+    let wrote = call_issuer::reassert(n.ctx(), &term);
+    let after = n.ctx().call_issuer.reasserted.load(Ordering::Relaxed);
+    let held = n.kv(&cp);
+    n.ctx().kv_state.live_count.store(live, Ordering::SeqCst);
+    n.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&n.dir);
+    assert_eq!((v["error"]["code"].as_i64(), v["error"]["data"]["reason"].as_str()), (Some(-32027), Some("store_full")), "{v}");
+    assert!(held.is_none(), "the store refused the re-assertion");
+    assert!(!wrote, "reassert answered that it wrote");
+    assert_eq!(after, before, "a re-assertion the store refused was counted");
 }
 
 /// **Exit 12, the `call/` family, owner-only** (the maintainer's decision of 2026-11-15). A minted call's two records

@@ -769,6 +769,7 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         Err(
             e @ (GatewayDispatchError::Exchange(_)
             | GatewayDispatchError::CallNotDurable
+            | GatewayDispatchError::StoreFull
             | GatewayDispatchError::CancelledBeforeSent
             | GatewayDispatchError::NotSent
             | GatewayDispatchError::ContextTooLarge
@@ -1761,6 +1762,7 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::ContextTooLarge)
         | Err(GatewayDispatchError::Exchange(_))
         | Err(GatewayDispatchError::CallNotDurable)
+        | Err(GatewayDispatchError::StoreFull)
         | Err(GatewayDispatchError::CancelledBeforeSent)
         | Err(GatewayDispatchError::NotSent) => Execution::None,
         Err(_) => Execution::Unknown,
@@ -1943,6 +1945,9 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         GatewayDispatchError::Exchange(_) => StatusCode::BAD_GATEWAY,
         // I4: this gateway's disk would not take the call's `call:` records — the node's state, not the request's.
         GatewayDispatchError::CallNotDurable => StatusCode::SERVICE_UNAVAILABLE,
+        // ER43's review, M3: this gateway's store refused the call's records at its live-entry cap — named as the
+        // KV and grant doors name it.
+        GatewayDispatchError::StoreFull => StatusCode::INSUFFICIENT_STORAGE,
         // I4, PR 3: the caller's own cancel reached the call before it was sent — a stop, not a refusal (as `409`
         // answers a provider's `cancelled`).
         GatewayDispatchError::CancelledBeforeSent => StatusCode::CONFLICT,

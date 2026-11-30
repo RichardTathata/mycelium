@@ -367,17 +367,23 @@ pub(super) async fn gw_govern_topology_override(
         return bad_request("`override` must be a boolean".into());
     };
     let key = format!("sys/topology-override/{group}");
-    if engage {
-        // ER43: a full store's refusal is answered by name, not `ok`.
-        if kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::from_static(b"true"), false).1 == Some(mycelium_core::receipt::LocalApplication::Refused) {
+    // ER43: a full store's refusal is answered by name, not `ok`.
+    let application = if engage {
+        let application = kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::from_static(b"true"), false).1;
+        if application == Some(mycelium_core::receipt::LocalApplication::Refused) {
             let e = mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(key.as_str()), cap: ctx.agent_ctx.kv_state.max_store_entries };
-            return super::kv::store_full(&mycelium_core::receipt::OperationId::generate(&ctx.agent_ctx.node_id).to_string(), &e);
+            return super::kv::store_full(None, &e);
         }
+        application
     } else {
-        kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::new(), true);
-    }
+        kv_write(&ctx.agent_ctx, Arc::from(key.as_str()), Bytes::new(), true).1
+    };
     audit_govern(&ctx.agent_ctx, &key, body.to_string());
-    Json(json!({ "ok": true, "key": key, "override": engage })).into_response()
+    let mut answer = json!({ "ok": true, "key": key, "override": engage });
+    if let Some(a) = application {
+        answer["application"] = json!(a.tag());
+    }
+    Json(answer).into_response()
 }
 
 /// `POST /gateway/govern/membership` — publish an elastic-sizing intent for a group.

@@ -104,7 +104,7 @@ pub(super) async fn gw_kv_set(
             }
             Json(body).into_response()
         }
-        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => store_full(&op_id, &e),
+        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => store_full(Some(&op_id), &e),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR,
                    Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     }
@@ -112,15 +112,19 @@ pub(super) async fn gw_kv_set(
 
 /// `507 store_full` — the answer every KV write door gives a write this node's own store refused at its live-entry
 /// cap (engineering review ER43): rung 1 by name (`application: refused`) and no `local_durability`, since nothing was
-/// handed to the WAL or gossiped. Until 2026-11-30 the doors answered `200 {"ok": true}` for it.
-pub(super) fn store_full(operation_id: &str, e: &mycelium_core::receipt::ReceiptError) -> axum::response::Response {
-    (StatusCode::INSUFFICIENT_STORAGE, Json(json!({
+/// handed to the WAL or gossiped. Until 2026-11-30 the doors answered `200 {"ok": true}` for it. `operation_id` is
+/// the receipt path's operation, where the door made one; a door that mints none names none (ER43's review, nit).
+pub(super) fn store_full(operation_id: Option<&str>, e: &mycelium_core::receipt::ReceiptError) -> axum::response::Response {
+    let mut body = json!({
         "ok": false,
         "error": "store_full",
         "application": mycelium_core::receipt::LocalApplication::Refused.tag(),
-        "operation_id": operation_id,
         "detail": e.to_string(),
-    }))).into_response()
+    });
+    if let Some(op) = operation_id {
+        body["operation_id"] = json!(op);
+    }
+    (StatusCode::INSUFFICIENT_STORAGE, Json(body)).into_response()
 }
 
 /// `DELETE /gateway/kv?key=K` — tombstone a KV entry.
@@ -187,8 +191,9 @@ pub(super) async fn gw_kv_keys(
 /// ```json
 /// { "key": "...", "value_b64": "<base64>", "min_acks": 2, "timeout_secs": 5.0 }
 /// ```
-/// Success: `{ "ok": true, "acks_received": 2 }`
-/// Timeout: `{ "ok": false, "error": "timeout", "acks_received": 0 }`
+/// Success: `{ "ok": true, "acks_received": 2, "application": "applied" }`
+/// Timeout: `{ "ok": false, "error": "timeout", "application": "applied", "acks_received": 0 }` (`application`, rung 1
+/// at this node, since ER43's review)
 /// A write the store refuses at its live-entry cap, at any `min_acks`: `507 store_full` ([`store_full`], ER43).
 #[derive(Deserialize)]
 pub(super) struct KvQuorumBody {
@@ -231,11 +236,17 @@ pub(super) async fn gw_kv_quorum(
 
     if body.min_acks == 0 {
         // ER43: the store's refusal is read here too — this path answered `{"ok": true}` for it.
-        if kv_write(&tc, Arc::clone(&key), value, false).1 == Some(mycelium_core::receipt::LocalApplication::Refused) {
+        let application = kv_write(&tc, Arc::clone(&key), value, false).1;
+        if application == Some(mycelium_core::receipt::LocalApplication::Refused) {
             let e = mycelium_core::receipt::ReceiptError::StoreFull { key, cap: tc.kv_state.max_store_entries };
-            return store_full(&mycelium_core::receipt::OperationId::generate(&tc.node_id).to_string(), &e);
+            return store_full(None, &e);
         }
-        return Json(json!({ "ok": true, "acks_received": 0 })).into_response();
+        // ER43's review, M4: rung 1 named on the 200, as `POST /gateway/kv` names it.
+        let mut answer = json!({ "ok": true, "acks_received": 0 });
+        if let Some(a) = application {
+            answer["application"] = json!(a.tag());
+        }
+        return Json(answer).into_response();
     }
 
     // Item 1 PR 4b: write, then **ask** the peers. The previous implementation installed a
@@ -248,7 +259,7 @@ pub(super) async fn gw_kv_quorum(
         &tc, op, attempt, Arc::clone(&key), value, None,
     ).await {
         Ok(r) => r,
-        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => return store_full(&op_id, &e),
+        Err(e @ mycelium_core::receipt::ReceiptError::StoreFull { .. }) => return store_full(Some(&op_id), &e),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() }))).into_response(),
     };
@@ -266,10 +277,11 @@ pub(super) async fn gw_kv_quorum(
     let result: Result<usize, ()> = if acks >= body.min_acks { Ok(acks) } else { Err(()) };
 
     match result {
-        Ok(n)  => Json(json!({ "ok": true, "acks_received": n })).into_response(),
+        Ok(n)  => Json(json!({ "ok": true, "acks_received": n, "application": receipt.application.tag() })).into_response(),
         Err(_) => Json(json!({
             "ok": false,
             "error": "timeout",
+            "application": receipt.application.tag(),
             "acks_received": acks,
             // Peers that did not answer "persisted" — unknown, never "did not persist".
             "unknown_peers": replica.missing.len(),

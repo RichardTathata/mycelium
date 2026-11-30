@@ -344,7 +344,7 @@ pub(crate) fn mint(ctx: &TaskCtx, kind: &str, payload: &[u8], claim: Option<&str
 
 /// A record on disk — the WAL's required-sync write, fsynced before it is applied or gossiped — or why not. A node
 /// with no `[persistence]` writes in memory, as every owned record there is written.
-pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), String> {
+pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) -> Result<(), mycelium_core::receipt::ReceiptError> {
     let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
     let key: Arc<str> = Arc::from(key.as_str());
@@ -353,12 +353,13 @@ pub(super) async fn write_durable(ctx: &TaskCtx, key: String, value: Vec<u8>) ->
     } else {
         mycelium_core::ops::kv_set_with_receipt(ctx, op, attempt, key, Bytes::from(value), None).await
     };
-    written.map(|_| ()).map_err(|e| e.to_string())
+    written.map(|_| ())
 }
 
 /// **Write a mint's two records durably and hold the call as issued** — before its envelope is sent. `Err`: a record
 /// is not on disk, and the call must not be sent.
-pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), String> {
+/// `Err(StoreFull)`: the store refused a record at its live-entry cap (ER43's review, M3) — answered `store_full`.
+pub(crate) async fn record(ctx: &TaskCtx, minted: Minted) -> Result<(), mycelium_core::receipt::ReceiptError> {
     let gateway = node_principal(&ctx.node_id);
     #[cfg(test)]
     let started = mycelium_core::sim_seam::mono_instant();
@@ -501,7 +502,7 @@ pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Res
     test_hooks::before_revoke_write(&ctx.node_id).await;
     let bytes = serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
     let cp_key = call_checkpoint_key(&node_principal(&ctx.node_id), &pending.term);
-    write_durable(ctx, cp_key, bytes).await.map_err(RevokeRefusal::NotDurable)?;
+    write_durable(ctx, cp_key, bytes).await.map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
     let written = pending.seq;
     ctx.call_issuer.issued.pin().update(pending.term.clone(), move |i| Issued { durable_seq: i.durable_seq.max(written), ..i.clone() });
     #[cfg(feature = "metrics")]
@@ -535,7 +536,11 @@ pub(crate) fn reassert(ctx: &Arc<TaskCtx>, term: &str) -> bool {
     if let Some(stamp) = ctx.kv_state.store.pin().get(key.as_str()).map(|e| e.timestamp) {
         ctx.hlc.observe(stamp);
     }
-    super::state_machine::write_owned_kv(ctx, &key, ours);
+    // ER43's review, M2: counted, and answered as written, only when the store took it — at the live-entry cap a
+    // re-assertion over a tombstoned key is refused, and nothing was written.
+    if !super::state_machine::write_owned_kv(ctx, &key, ours).is_current() {
+        return false;
+    }
     ctx.call_issuer.reasserted.fetch_add(1, Ordering::Relaxed);
     #[cfg(feature = "metrics")]
     metrics::counter!("mycelium_gateway_call_checkpoints_reasserted_total").increment(1);

@@ -639,7 +639,13 @@ impl AgentStateMachine {
                     now_ms,
                     expires_at_ms,
                 });
-                self.write_kv(&self.grant_key(&request), record.to_string().into_bytes());
+                // ER43's review, M2: a request the store refused stands nowhere for a supervisor to answer; waiting out
+                // the window for it would only end in "no grant presented". Refused at once, by name.
+                if self.write_kv(&self.grant_key(&request), record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
+                    return Err(PolicyViolation::GrantNotPresented(format!(
+                        "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
+                    )));
+                }
                 count_grant_requested(&self.ctx, now_ms);
                 (request, expires_at_ms)
             }
@@ -733,9 +739,10 @@ impl AgentStateMachine {
 
     /// One KV write from the state machine: applied, **appended to the WAL** when the node persists (the request must
     /// survive this node's restart — #673's review, finding 4), then gossiped.
+    /// Answers the local-application rung: `Refused` at the store's live-entry cap (ER43's review, M2).
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    fn write_kv(&self, key: &str, value: Vec<u8>) {
-        write_owned_kv(&self.ctx, key, value);
+    fn write_kv(&self, key: &str, value: Vec<u8>) -> mycelium_core::receipt::LocalApplication {
+        write_owned_kv(&self.ctx, key, value)
     }
 
     /// Emits `AGENT_APPROVE` and waits up to 30 s for a matching `AGENT_VETO`.

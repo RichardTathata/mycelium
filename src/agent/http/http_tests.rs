@@ -2278,6 +2278,23 @@ async fn a_full_store_is_answered_507_store_full_by_every_kv_write_door() {
     let ok = client.post(&base).json(&serde_json::json!({"key": "app/room", "value_b64": v})).send().await.unwrap();
     let ok_status = ok.status().as_u16();
     let ok_body: serde_json::Value = ok.json().await.unwrap_or_default();
+    // ER43's review, M4: every door that holds the write's application names it on its 200.
+    let mut answered = Vec::new();
+    for min_acks in [0, 1] {
+        let r = client.post(format!("{base}/quorum"))
+            .json(&serde_json::json!({"key": format!("app/room-q{min_acks}"), "value_b64": v, "min_acks": min_acks, "timeout_secs": 1}))
+            .send().await.unwrap();
+        answered.push((format!("quorum min_acks {min_acks}"), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    let r = client.post(format!("http://127.0.0.1:{http_port}/gateway/govern/topology-override"))
+        .json(&serde_json::json!({"group": "room", "override": true})).send().await.unwrap();
+    answered.push(("govern/topology-override".into(), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    #[cfg(feature = "llm")]
+    {
+        let r = client.put(format!("http://127.0.0.1:{http_port}/gateway/prompts/room/p"))
+            .json(&serde_json::json!({"system": "s", "user_template": "{{input}}", "max_tokens": 8, "temperature": 0.0, "metadata": {}})).send().await.unwrap();
+        answered.push(("prompts PUT".into(), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
     let held: Vec<&str> = ["app/full", "app/full-q0", "app/full-q1"].into_iter().filter(|k| agent.kv().get(k).is_some()).collect();
     agent.shutdown().await;
 
@@ -2295,6 +2312,13 @@ async fn a_full_store_is_answered_507_store_full_by_every_kv_write_door() {
     for (door, status, body) in &others {
         assert_eq!(*status, 507, "{door} at the cap: {body}");
         assert_eq!(body["error"], "store_full", "{door}: {body}");
+        // The nit: these doors mint no operation, so their refusal names none.
+        assert!(body.get("operation_id").is_none(), "{door}: an operation_id that names no write: {body}");
+    }
+    assert!(quorum[0].2.get("operation_id").is_none(), "quorum min_acks 0: an operation_id that names no write: {}", quorum[0].2);
+    for (door, status, body) in &answered {
+        assert_eq!(*status, 200, "{door}: {body}");
+        assert_eq!(body["application"], "applied", "{door} names rung 1 on its 200: {body}");
     }
     assert!(held.is_empty(), "the store refused them: {held:?}");
     assert_eq!(ok_status, 200, "{ok_body}");

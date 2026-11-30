@@ -833,6 +833,10 @@ pub enum GatewayDispatchError {
     /// Identity-and-lifecycle I4, PR 3: the door that dispatched the call cancelled it before it was sent
     /// (`cancelled_before_sent`) — its term is revoked on disk, and nothing was sent or ran.
     CancelledBeforeSent,
+    /// Engineering review ER43's review, M3: the call's `call:` mandate was minted and this node's store refused a
+    /// record of it at its live-entry cap (`store_full`) — nothing written, appended or gossiped, nothing sent; nothing
+    /// ran. The node's state, not the disk's: make room, or call through another gateway.
+    StoreFull,
     /// #864: the request was never handed on — this gateway's writer to the provider stayed full (its own traffic, a
     /// flood of its own gossip) until the dispatch's timeout (`not_sent`). Nothing left this node, so nothing ran; a
     /// minted call's term is revoked on disk. Unlike [`Rpc`](Self::Rpc)`(Timeout)`, a negative: the fact is this
@@ -852,6 +856,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::Exchange(_) => -32024,
             GatewayDispatchError::CallNotDurable => -32025,
             GatewayDispatchError::CancelledBeforeSent => -32026,
+            GatewayDispatchError::StoreFull => -32027,
             GatewayDispatchError::NotSent => -32028,
         }
     }
@@ -866,6 +871,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::Exchange(reason) => reason,
             GatewayDispatchError::CallNotDurable => "call_mandate_not_durable",
             GatewayDispatchError::CancelledBeforeSent => "cancelled_before_sent",
+            GatewayDispatchError::StoreFull => "store_full",
             GatewayDispatchError::NotSent => "not_sent",
         }
     }
@@ -895,6 +901,9 @@ impl std::fmt::Display for GatewayDispatchError {
                 "the call's call: mandate could not be recorded durably at this gateway, so the call is not sent: it could not be cancelled after a restart",
             ),
             GatewayDispatchError::CancelledBeforeSent => f.write_str("the call was cancelled before it was sent; nothing ran"),
+            GatewayDispatchError::StoreFull => f.write_str(
+                "store_full: this gateway's store is at its live-entry cap and refused the call's call: mandate records, so the call is not sent; nothing ran",
+            ),
             GatewayDispatchError::NotSent => f.write_str(
                 "the call was not sent: this gateway's queue to the provider stayed full until the call's timeout; nothing ran",
             ),
@@ -981,6 +990,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             if let Some(minted) = minted {
                 let term = minted.term.clone();
                 if let Err(e) = super::call_issuer::record(ctx, minted).await {
+                    if matches!(e, mycelium_core::receipt::ReceiptError::StoreFull { .. }) {
+                        tracing::warn!(target = %target, "the call's call: mandate records were refused by the store, so the call is not sent: {e}");
+                        refused("store_full");
+                        return Err(GatewayDispatchError::StoreFull);
+                    }
                     tracing::warn!(target = %target, "the call's call: mandate is not on disk, so the call is not sent: {e}");
                     refused("call_mandate_not_durable");
                     return Err(GatewayDispatchError::CallNotDurable);
