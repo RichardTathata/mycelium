@@ -670,7 +670,13 @@ appends nor gossips (`ops.rs` `kv_set_reporting`/`kv_set_async`/`kv_set_with_rec
 WAL sync to its apply — every new-key apply takes its slot by the same atomic read-modify-write, so the record synced is
 the one applied and a racing new key is the one refused (ER43's review, S1: a check-then-sync let a racing write take
 the slot, and replay under the cap then kept the refused record and lost the acknowledged one). The receipt verbs answer
-`ReceiptError::StoreFull`, the gateway `507 store_full`. The fire-and-forget substrate writers that answer nothing
+`ReceiptError::StoreFull`, the gateway `507 store_full`. **Replay applies no cap** (`store::apply_and_notify_uncapped`,
+review round 2): an apply and its WAL append are not atomic across tasks, so a tombstone's record can land after the
+record of the new key that took its slot, and replay under the cap in WAL order lost that acknowledged key. The cap is
+a runtime admission rule; replay restores what the store applied (LWW per key commutes). Trade-offs, by design: a value
+a substrate writer below appended though refused loads at restart (its peers hold it anyway), and a cap lowered between
+runs is loaded over, new keys refused until the store falls below it. The cap can be exceeded by the overwrites in
+flight whose key is deleted before their apply (`reserve_slot`'s doc). The fire-and-forget substrate writers that answer nothing
 (mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) are not yet held to it.
 **The apply-then-append window** (stated in #602's round 5, not changed): both the anti-entropy and the
 inbound `Data` paths apply a record to the store and then await its WAL append, so between the two the

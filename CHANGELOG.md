@@ -88,10 +88,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` and
   `a_line_the_full_store_refuses_is_answered_store_full`. **The required-sync race** (#863's review, S1): that path now
   holds a live-entry slot from before its WAL sync to its apply (`store::reserve_slot`, `KvStore::reserved_slots`), so a
-  racing new key is the one refused, and the inbound path appends nothing the store refused — after a crash a key is held
-  exactly when its write was answered current (`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged`,
+  racing new key is the one refused, and the inbound path appends nothing the store refused; and replay applies no cap
+  (review round 2), so a write acknowledged `on_disk` is held after a crash unless a later write replaced it, whatever
+  the WAL's order (`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged`,
+  `replay_restores_an_acknowledged_write_whatever_the_wal_order_of_the_slot_it_took`,
   `a_record_from_a_peer_the_store_refuses_is_not_appended_to_the_wal`, `a_grant_answered_store_full_does_not_stand_after_a_crash`,
-  each seen failing first). With it: an MCP tool registration the store refuses holds nothing; an agent's grant request
+  each seen failing first). A value a substrate writer appended though the store refused it, and a store over a cap
+  lowered between runs, now load at restart. With it: an MCP tool registration the store refuses holds nothing; an agent's grant request
   the store refuses fails at once naming `store_full`; a mint the store refuses is `store_full` (-32027, raw 507) and a
   refused re-assertion is not counted. *Not built:* the substrate's fire-and-forget writers that answer nothing
   (mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) still append and gossip

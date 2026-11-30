@@ -129,6 +129,7 @@ the notice.
 | 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` that read `200` as written on a node with `max_store_entries`; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
 | 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, or an empty list | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvState` literal (new field `reserved_slots`); Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
+| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
 | 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 173 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§173](#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 
@@ -7313,11 +7314,25 @@ Now a write this node's store refuses is **not handed to the WAL and not gossipe
   until its apply (`store::reserve_slot`), so a write the cap refuses is refused before the WAL is touched and the
   record it synced is the one applied: no other write can take the slot meanwhile, and that other write is the one
   refused (`StoreFull`, never appended). Every new-key apply takes its slot the same way, by one atomic counter
-  (`KvStore::reserved_slots`, new — code that builds a `KvState` literal adds it). `set`, `set_async`,
+  (`KvStore::reserved_slots`, a new public field of `KvStore`, the struct inside `KvState`: a `KvStore { … }` literal
+  no longer compiles until it adds the field). **The cap can be exceeded** by at most the number of required-sync
+  overwrites in flight whose key is deleted between their reservation and their apply (each applies as a new key into
+  its own slot), plus, on the per-apply path, one for each concurrent overwrite whose key is deleted between its
+  overwrite check and its insert. And for the moment between an apply's `live_count` increment and its slot's release
+  the entry counts twice, so a concurrent new key can be refused one early — erring only toward refusing. `set`, `set_async`,
   `ops::kv_set_reporting` and `kv_write_local` apply nothing, append nothing and send nothing; `set`/`set_async` answer `false`.
 - **A record a peer sends** that this node's cap refuses is not appended to this node's WAL (it was: the inbound path
   appended whatever it received, and a restart applied it). The WAL holds what the store applied, so **a value answered
-  `StoreFull`, and a peer's record refused here, is on no WAL of this node and a restart does not bring it back.**
+  `StoreFull`, and a peer's record refused here, is on no WAL of this node**, and this node's disk does not bring it
+  back (a peer holding it can, by anti-entropy).
+- **Replay applies no cap** (`store::apply_and_notify_uncapped`, review round 2). An apply and its WAL append are not
+  atomic across tasks: a tombstone could free a slot, a new key take it and be acknowledged `on_disk`, and the
+  tombstone's record land later on the WAL — replay under the cap, in WAL order, then refused the acknowledged key.
+  Replay now restores what the store applied: **a write acknowledged `on_disk` is held after a crash unless a later
+  write replaced it**, whatever the WAL's order (LWW per key commutes; the snapshot's WAL-tail merge never applied the
+  cap). Two consequences: (i) a value one of the substrate's own writers (below) appended though the store refused it
+  now loads at restart — its peers hold it anyway; (ii) a `max_store_entries` lowered between runs is loaded over
+  rather than enforced by dropping entries at random — new keys are refused until the store falls below it.
 - **An MCP tool's registration** (`HeldKey::register_written`) the cap refuses registers nothing: no append, no
   gossip, `store_full` logged, and `holds()` false (it reported a registration no key carried).
 - **Gateway:** `POST /gateway/kv` and `POST /gateway/kv/quorum` (both `min_acks: 0` and above) answer

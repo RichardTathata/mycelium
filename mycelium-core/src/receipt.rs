@@ -638,7 +638,8 @@ pub enum ReceiptError {
     /// until its apply (`store::reserve_slot`; ER43's review, S1): a write the cap refuses is refused before the WAL is
     /// touched, and once the record is synced no other write can take its slot, so the record synced is the record
     /// applied. A record a peer sends that the store refuses is not appended either. So a value answered `StoreFull`
-    /// is on no WAL of this node, and a restart does not bring it back.
+    /// is on no WAL of this node, and this node's disk does not bring it back at a restart (a peer holding the same
+    /// value can, by anti-entropy). Replay applies no cap (`store::apply_and_notify_uncapped`).
     StoreFull {
         /// The key the store refused.
         key: Arc<str>,

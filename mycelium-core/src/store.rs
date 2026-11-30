@@ -845,6 +845,16 @@ pub enum Reserve {
 /// An overwrite of a key live **now** is never refused (the cap's exemption) but still holds a slot when there is a
 /// cap: the key may stop being live before the apply, and the record synced first must not then be the one refused.
 /// That keeps the synced record's apply certain at the cost of one slot held while it syncs.
+///
+/// **The overshoot bound.** The store can exceed `max_store_entries` by at most the number of required-sync
+/// overwrites in flight whose key was deleted between their reservation and their apply (each was admitted as an
+/// overwrite, then applies as a new key into its own slot without asking the cap). The per-apply path has the same
+/// shape: its overwrite test reads the store before its insert, so an overwrite whose key is deleted between that
+/// read and the insert lands as a new key unasked — at most one per such concurrent apply. Nothing else adds a live
+/// entry past the cap: every other new-key apply takes its slot by one atomic read-modify-write.
+///
+/// **One benign double count.** A slot is released after the apply has incremented `live_count`, so for that moment
+/// the entry counts twice and a concurrent new key can be refused one early. It errs only toward refusing.
 pub fn reserve_slot(kv: &KvState, update: &GossipUpdate) -> Reserve {
     if kv.max_store_entries == 0 || update.is_tombstone {
         return Reserve::NotNeeded;
@@ -857,6 +867,15 @@ pub fn reserve_slot(kv: &KvState, update: &GossipUpdate) -> Reserve {
         return Reserve::Refused;
     }
     Reserve::Held(reservation)
+}
+
+/// [`apply_and_notify_reporting`] **without the live-entry cap** — for **replay only** (the WAL and snapshot loaded at
+/// start; ER43's review round 2, N1). Replay restores what the store applied before the crash: the cap is a runtime
+/// admission rule, refused records are kept off the WAL, and LWW per key commutes, so the pre-crash state is rebuilt
+/// whatever the WAL's order. Under the cap, in WAL order, a new key acknowledged after a tombstone freed its slot was
+/// refused whenever the tombstone's record landed later — an acknowledged write lost. Never call it on a live path.
+pub fn apply_and_notify_uncapped(kv: &KvState, update: &GossipUpdate) -> crate::receipt::LocalApplication {
+    apply_and_notify_inner(kv, update, true)
 }
 
 /// [`apply_and_notify_reporting`] for a write that holds a [`SlotReservation`]: the cap is not asked again — the slot

@@ -1241,7 +1241,8 @@ mod store_full_tests {
     /// **A grant record answered `store_full` does not stand after a crash, and one answered written does** (ER43's
     /// review, S1). The grant's `issued` record goes through the required-sync write: here it passes the cap and is held
     /// after its WAL sync, a new key is written meanwhile, and then it goes on; the node then crashes (its files as they
-    /// stood) and restarts. The grant stands after the restart exactly when its write was answered `Ok`.
+    /// stood) and restarts. The grant record (written by nothing else here) stands after the restart exactly when its
+    /// write was answered `Ok`.
     ///
     /// Seen failing first on #863's head with the hold added: the grant was answered `store_full` (the other key took
     /// the last slot after its sync) and the restart replayed it from the WAL — a grant that stands though the route

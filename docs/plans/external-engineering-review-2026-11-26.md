@@ -770,11 +770,15 @@ Several are wider than filed; the siblings below were found by reading and are n
   `write_own`/`write_owned_kv`/`_reporting` and `HeldKey::register_written` stop at `Refused`:
   `a_write_the_store_refuses_is_store_full_and_reaches_neither_the_wal_nor_a_peer` (`src/lib_tests.rs`; the peer B and
   a restart from A's directory hold none of the four refused keys — seen failing first with all four at B and all four
-  replayed); `a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (after a crash a key is
-  held exactly when its write was answered current — seen failing first: K1 answered `StoreFull` and replayed, K2
+  replayed); `a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (after a crash the write
+  acknowledged `on_disk` is held and the one answered `StoreFull` is not — seen failing first: K1 answered `StoreFull` and replayed, K2
   acknowledged `on_disk`), `a_record_from_a_peer_the_store_refuses_is_not_appended_to_the_wal` (seen failing first:
   `in/x` on A's WAL), `a_grant_answered_store_full_does_not_stand_after_a_crash` (seen failing first: a `507` grant
-  replayed), `a_registration_the_store_refuses_holds_nothing` (seen failing first: `holds()` true). *"answered by name (`507 store_full`)"* —
+  replayed), `a_registration_the_store_refuses_holds_nothing` (seen failing first: `holds()` true). Review round 2 (N1): replay
+  applies no cap (`store::apply_and_notify_uncapped`, the one replay path in `lifecycle.rs`), so a write acknowledged
+  after a tombstone freed its slot survives a crash whatever the WAL's order:
+  `replay_restores_an_acknowledged_write_whatever_the_wal_order_of_the_slot_it_took` (seen failing first: K, acknowledged
+  `on_disk`, absent after the restart). *"answered by name (`507 store_full`)"* —
   `ReceiptError::StoreFull`; `POST /gateway/kv`, `/gateway/kv/quorum` at `min_acks` 0 and 1, `govern/topology-override`
   and the prompt `PUT`: `a_full_store_is_answered_507_store_full_by_every_kv_write_door` (seen failing first: `200`;
   the review's nit — no `operation_id` on a 507 from a door that makes none — seen failing first too). A mint the store

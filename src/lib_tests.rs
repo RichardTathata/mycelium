@@ -11690,11 +11690,12 @@ mod receipt_tests {
         keys
     }
 
-    /// **A required-sync write keeps the slot it synced for; every acknowledged write survives a crash, and no refused
-    /// one comes back** (ER43's review, S1). The store's cap is N with N − 1 live: `set_requiring_sync(K1)` passes the
+    /// **A required-sync write keeps the slot it synced for; after a crash the acknowledged write is held and the refused
+    /// one is not** (ER43's review, S1). The store's cap is N with N − 1 live: `set_requiring_sync(K1)` passes the
     /// cap and is held after its WAL sync, before its apply; `set_with_receipt(K2)`, a new key, is written meanwhile;
     /// then K1 goes on. The node then crashes (its `snapshot.bin` and `wal.bin` as they stood, no shutdown snapshot) and
-    /// restarts under the same cap: a key is held after the restart exactly when its write was answered as current.
+    /// restarts under the same cap: each of the two keys is held after the restart exactly when its write was answered
+    /// as current (nothing else writes them).
     ///
     /// Seen failing first, on #863's head with the hold added: K2 was applied and acknowledged `on_disk` and K1, already
     /// synced, was refused `StoreFull` — and the restart replayed K1 from the WAL, the value the node said it refused.
@@ -11759,6 +11760,59 @@ mod receipt_tests {
             moved.push(format!("K2 took the slot K1 held: {k2:?}"));
         }
         assert!(moved.is_empty(), "{} reading(s) moved:\n{}", moved.len(), moved.join("\n"));
+    }
+
+    /// **Replay restores what the store applied, whatever the WAL's order: it applies no cap** (ER43's review round 2,
+    /// N1). An apply and its WAL append are not atomic across tasks: a tombstone T frees a slot, a new key K takes it
+    /// and is acknowledged `on_disk`, and T's record can land on the WAL after K's. Replay under the cap, in WAL order,
+    /// then meets K while T's key is still live and refuses it — an acknowledged write lost. Built here directly: the
+    /// tombstone applied to the store, K written through the receipt path, then T's record appended; then a crash
+    /// (the files as they stood) and a restart under a cap the WAL's order reaches before T.
+    ///
+    /// Seen failing first on c64f92f4: K, acknowledged `Applied`/`OnDisk`, was absent after the restart.
+    #[tokio::test]
+    async fn replay_restores_an_acknowledged_write_whatever_the_wal_order_of_the_slot_it_took() {
+        let (p, base) = persistence("replay-uncapped", SyncMode::Flush);
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.persistence = Some(p);
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        a.kv().set_with_receipt(&OperationId::new("op-x"), "slot/x", b"x".to_vec()).await.expect("x");
+        let ctx = Arc::clone(&a.task_ctx);
+        // T: the tombstone of x, applied — its WAL record held back.
+        let t = crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::from("slot/x"), Bytes::new(), true, &ctx.hlc);
+        crate::store::apply_and_notify(&ctx.kv_state, &t);
+        // K takes the slot T freed, and is acknowledged on disk.
+        let k = a.kv().set_with_receipt(&OperationId::new("op-k"), "slot/k", b"k".to_vec()).await.expect("k");
+        assert!(k.application.is_current() && k.local_durability.is_durable(), "K acknowledged on disk: {k:?}");
+        // T's record lands after K's.
+        ctx.wal.get().unwrap().append_sync(crate::framing::sync_entry_from(&t)).await.expect("T appended");
+        let live = ctx.kv_state.live_count.load(std::sync::atomic::Ordering::SeqCst);
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+        // The cap the store held when it crashed — reached in WAL order at K, while x is still live.
+        let mut cfg_b = cfg;
+        cfg_b.max_store_entries = live;
+        let b = Arc::new(GossipAgent::new(id, cfg_b));
+        b.start().await.unwrap();
+        let k_held = b.kv().get("slot/k").is_some();
+        let x_held = b.kv().get("slot/x").is_some();
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(!x_held, "x's tombstone replays");
+        assert!(k_held, "K, acknowledged on disk, was lost at replay: the cap refused it in WAL order (cap {live})");
     }
 
     /// **A record a peer sends that this node's store refuses is not appended to its WAL** (ER43's review, S1(b)). A,
