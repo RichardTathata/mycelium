@@ -11,6 +11,12 @@ Now `ReceiptError::StoreFull`, `507 store_full` with `application: refused`, and
 fire-and-forget writers that answer nothing (mailbox, overlay, capability, opacity, consensus, emergent groups) are
 *not built*: they still append and gossip a refused value.
 
+**ER43, review round 1 (S1).** Checking the cap before a persist-first sync is not enough: a write that takes the
+last slot during the sync leaves the synced record refused, and replay (under the cap, in WAL order) then keeps the
+refused record and drops the acknowledged one. The finding: **a check that must outlive an await is a reservation** —
+every new-key apply now takes its slot through one atomic read-modify-write (`KvStore::reserved_slots`), and the
+required-sync path holds its slot across the sync. And the WAL logs only what the store applied, inbound too.
+
 **ER44 (R25).** A `filter_map` over caller input dropped bad entries silently; with nothing left the door still
 decided and recorded `unknown`. A list is validated whole, before the door decides.
 

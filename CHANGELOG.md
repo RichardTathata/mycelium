@@ -86,14 +86,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (seen failing first: both receipt verbs `Ok`, all four refused keys at the peer and replayed from the WAL), with
   `a_full_store_is_answered_507_store_full_by_every_kv_write_door`,
   `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` and
-  `a_line_the_full_store_refuses_is_answered_store_full`. *Not built:* the substrate's fire-and-forget writers that
-  answer nothing (mailbox, overlay, capability, opacity, consensus, emergent groups) still append and gossip a value
-  the store refused. [deprecations §171](docs/guide/deprecations.md#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
+  `a_line_the_full_store_refuses_is_answered_store_full`. **The required-sync race** (#863's review, S1): that path now
+  holds a live-entry slot from before its WAL sync to its apply (`store::reserve_slot`, `KvStore::reserved_slots`), so a
+  racing new key is the one refused, and the inbound path appends nothing the store refused — after a crash a key is held
+  exactly when its write was answered current (`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged`,
+  `a_record_from_a_peer_the_store_refuses_is_not_appended_to_the_wal`, `a_grant_answered_store_full_does_not_stand_after_a_crash`,
+  each seen failing first). With it: an MCP tool registration the store refuses holds nothing; an agent's grant request
+  the store refuses fails at once naming `store_full`; a mint the store refuses is `store_full` (-32027, raw 507) and a
+  refused re-assertion is not counted. *Not built:* the substrate's fire-and-forget writers that answer nothing
+  (mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) still append and gossip
+  a value the store refused. [deprecations §171](docs/guide/deprecations.md#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
 - **A scatter with a bad or no address is refused whole, `400 invalid_targets`** (engineering review ER44, R25).
   `POST /gateway/scatter` dropped every entry that was not a node address: with only bad ones nothing was sent, yet a
   companion kind's door recorded the act `unknown` and the caller got an unfixable `504`; with one good entry the
   scatter ran against a list the caller did not send. Now the list is refused before the door decides, naming each
-  bad entry (`a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides`, seen failing first).
+  bad entry (and a `min_ok` above the list's length is `400 min_ok_unreachable`) (`a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides`, seen failing first).
   [deprecations §172](docs/guide/deprecations.md#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)
 - **A replayed ticker keeps tokio's deadlines** (engineering review ER45, R26; extends ER33). Under the scheduler
   seam's paused clock a replayed `sim_seam::interval_ms` anchored at its first poll and moved one period per tick

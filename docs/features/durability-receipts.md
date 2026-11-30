@@ -47,10 +47,13 @@ what it proves, run in CI.
 
 - **A write this node's own store refuses climbs no rung** (engineering review ER43): at the live-entry cap
   ([`max_store_entries`](../reference/configuration.md#max_store_entries)) `set_with_receipt`, `commit_prepared` and
-  the required-sync verbs answer `ReceiptError::StoreFull` — nothing applied, appended to the WAL or gossiped (the
-  required-sync path checks the cap before the WAL; a concurrent write taking the last room after that check leaves a
-  synced record that may replay, as that variant's doc says). Over HTTP the KV doors answer `507 store_full` with
-  `application: refused`, and a success names rung 1 as `application`.
+  the required-sync verbs answer `ReceiptError::StoreFull` — nothing applied, appended to the WAL or gossiped. The
+  required-sync path holds a live-entry slot from before its WAL sync to its apply, so the record it synced is the one
+  applied and a concurrent new key is the one refused; a peer's record the store refuses is not appended either. So a
+  value answered `StoreFull` is on no WAL of this node, and every write answered as applied survives a crash
+  (`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged`). Over HTTP the KV doors answer
+  `507 store_full` with `application: refused`, and a 200 from `POST /gateway/kv`, `/gateway/kv/quorum`,
+  `govern/topology-override` and the prompt `PUT` names rung 1 as `application`.
 - No guarantee or rule id of its own: rung 2's meaning under each sync mode is
   [`persist.sync_mode`](../reference/guarantee-catalogue.md#persist.sync_mode), on the [persistence](persistence.md) page, and the regression floor pins today's `bool`s and `persisted`.
 - **Not built:** a receipt never proves that a lower rung implies a higher one, that an operation did not happen,

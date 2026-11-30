@@ -73,7 +73,8 @@ This feature is turned on in code, through `agent.service()`.
   - a companion's door kind — a tuple take, a board claim — runs that door's
     [exposure](exposure-policy.md) decision first, when this node hosts the companion (row Y11);
   - a scatter's `targets` must all be node addresses, at least one: a bad entry or an empty list is
-    `400 invalid_targets` naming each bad entry, before the door decides or anything is sent (engineering review ER44).
+    `400 invalid_targets` naming each bad entry, and a `min_ok` above the number of targets `400 min_ok_unreachable`,
+    before the door decides or anything is sent (engineering review ER44).
 
   The serve stream refuses the built-in protected kinds, the reply kinds `rpc.result` and `bulk.result` and the
   substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) (`403 protected_kind`), and any kind a receiver on this node

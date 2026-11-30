@@ -128,6 +128,8 @@ the notice.
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 | 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` that read `200` as written on a node with `max_store_entries`; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
 | 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, or an empty list | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
+| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvState` literal (new field `reserved_slots`); Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
+| 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 173 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§173](#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7307,27 +7309,41 @@ value its origin refused, and a restart replayed it. `POST /gateway/kv` never re
 
 Now a write this node's store refuses is **not handed to the WAL and not gossiped**, and is answered by name:
 - **Rust:** the receipt and required-sync verbs return `Err(ReceiptError::StoreFull { key, cap })` (a new variant;
-  `ReceiptError` is `#[non_exhaustive]`). The required-sync path checks the cap before it touches the WAL; a concurrent
-  write that takes the last room between that check and the apply leaves the record synced but refused — still
-  `StoreFull`, not gossiped, and (like `DurabilityNotEstablished`) it may replay after a restart. `set`, `set_async`,
+  `ReceiptError` is `#[non_exhaustive]`). The required-sync path **holds a live-entry slot** from before its WAL sync
+  until its apply (`store::reserve_slot`), so a write the cap refuses is refused before the WAL is touched and the
+  record it synced is the one applied: no other write can take the slot meanwhile, and that other write is the one
+  refused (`StoreFull`, never appended). Every new-key apply takes its slot the same way, by one atomic counter
+  (`KvStore::reserved_slots`, new — code that builds a `KvState` literal adds it). `set`, `set_async`,
   `ops::kv_set_reporting` and `kv_write_local` apply nothing, append nothing and send nothing; `set`/`set_async` answer `false`.
+- **A record a peer sends** that this node's cap refuses is not appended to this node's WAL (it was: the inbound path
+  appended whatever it received, and a restart applied it). The WAL holds what the store applied, so **a value answered
+  `StoreFull`, and a peer's record refused here, is on no WAL of this node and a restart does not bring it back.**
+- **An MCP tool's registration** (`HeldKey::register_written`) the cap refuses registers nothing: no append, no
+  gossip, `store_full` logged, and `holds()` false (it reported a registration no key carried).
 - **Gateway:** `POST /gateway/kv` and `POST /gateway/kv/quorum` (both `min_acks: 0` and above) answer
   **`507 store_full`** with `{"ok": false, "error": "store_full", "application": "refused", "operation_id", "detail"}`
   — no `local_durability`, since nothing reached the WAL. A success now carries `"application"` (`applied`,
-  `already_current` or `superseded`) beside `local_durability`: additive. The WASM host's catalogue publish answers
+  `already_current` or `superseded`) beside `local_durability`: additive. `govern/topology-override` and the prompt
+  `PUT` answer the same `507` (with no `operation_id`: they make none; the quorum route's `min_acks: 0` path neither),
+  and their 200s and both quorum answers carry `application` too. The WASM host's catalogue publish answers
   `507 store_full` where it answered `503 not written`.
 - **The grant door and the call issuer** (`grants.rs` `write_record`/`write_record_durable`,
   `call_issuer::write_durable`) read the receipt's `Ok` as written, so at the cap a grant, a refusal, a revoke or a
   call's checkpoint was answered as recorded with nothing at its key. They now fail: the grant routes (request, issue, refuse, revoke) answer `507 store_full` where a WAL failure is
-  `503 not_durable`, and the request stays pending; a mint is refused before its call is sent; a call revoke is refused
-  as for a WAL failure (`RevokeRefusal::NotDurable`, its message naming `store_full`).
+  `503 not_durable`, and the request stays pending; a mint is refused before its call is sent, answered **`store_full`**
+  (MCP and A2A JSON-RPC `-32027`, a raw route `507`; it was `call_mandate_not_durable`, `-32025`, as though the disk
+  had failed — `GatewayDispatchError::StoreFull` is new, the enum `#[non_exhaustive]`); a call revoke is refused as for a
+  WAL failure (`RevokeRefusal::NotDurable`, its message naming `store_full`); and a checkpoint re-assertion the store
+  refuses is neither answered as written nor counted on `reasserted`.
+- **An agent's grant request** the store refuses fails at once, `GrantNotPresented` naming `store_full`, rather than
+  waiting out its window for a request no supervisor could see.
 - **A grant's use marker** (CR2) is unchanged in effect: a refused marker is still answered `grant_use_not_stored`
   and the use stands in the door's journal; the record is no longer on the WAL or with a peer.
 
 Tombstones and overwrites of a key already live are never refused, as before. The fire-and-forget writers that keep
-no receipt — the substrate's own records (mailbox, overlay, capability, opacity, consensus and emergent-group writes)
-— still append and gossip a value the store refused; they answer nothing about it (engineering review ER43, *not
-built*).
+no receipt — the substrate's own records (mailbox, overlay, capability, opacity, consensus and emergent-group writes,
+and the quorum evidence a signal's arrival writes, `sys/quorum/…`) — still append and gossip a value the store refused;
+they answer nothing about it (engineering review ER43, *not built*).
 
 **What you do.** On a node with `max_store_entries`, treat `507 store_full` (SDK: an HTTP error with that body;
 Rust: `ReceiptError::StoreFull`) as *not written here*: free room or write through another node. Nothing to change
@@ -7344,10 +7360,11 @@ address (`host:port` string). With only bad entries nothing was sent, yet the do
 claim) recorded the act `unknown`, and the caller got `504 insufficient replies` — which no retry could fix. With one
 good entry among bad ones the scatter ran against a list the caller did not send. Now any entry that is not a node
 address, or an empty list, is answered **`400 invalid_targets`** with `invalid` naming each bad entry by position
-and value, before the door decides or anything is sent. The Rust `scatter_gather` takes typed `NodeId`s and is
+and value, before the door decides or anything is sent. A `min_ok` above the number of targets — as many replies as
+can never come — is **`400 min_ok_unreachable`**, as early. The Rust `scatter_gather` takes typed `NodeId`s and is
 unchanged.
 
-**What you do.** Send only node addresses, at least one.
+**What you do.** Send only node addresses, at least one, and a `min_ok` no larger than the list.
 
 *Check:* `curl -s -XPOST $NODE/gateway/scatter -d '{"targets":["nope"],"method":"m"}' -H 'content-type:
 application/json'` answers `400` with `"error":"invalid_targets"`.
