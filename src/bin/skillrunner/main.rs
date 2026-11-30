@@ -488,6 +488,23 @@ fn skill_arg(args: &[String]) -> Result<String, String> {
     Err("skillrunner: --skill is required".into())
 }
 
+async fn shutdown_signal() {
+    use tokio::signal;
+    let ctrl_c = async { signal::ctrl_c().await.ok(); };
+
+    #[cfg(unix)]
+    {
+        let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = sigterm.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    ctrl_c.await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::skill_arg;
@@ -506,21 +523,4 @@ mod tests {
         }
         assert!(skill_arg(&args(&[])).unwrap_err().contains("required"));
     }
-}
-
-async fn shutdown_signal() {
-    use tokio::signal;
-    let ctrl_c = async { signal::ctrl_c().await.ok(); };
-
-    #[cfg(unix)]
-    {
-        let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("failed to install SIGTERM handler");
-        tokio::select! {
-            _ = ctrl_c => {}
-            _ = sigterm.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    ctrl_c.await;
 }
