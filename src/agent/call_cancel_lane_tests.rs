@@ -137,12 +137,14 @@ async fn no_gateway_client_reaches_the_lane() {
 /// **T4c: a storm of cancels is bounded by the lane.** 4 × 64 terms minted toward `p` and cancelled at once, with the
 /// gateway's lane to `p` held in a write: the lane takes what its depth holds (64, and the batch in hand), counts the
 /// rest `full`, and every cancel is still served by the provider — the shared path carries it — and gossip converges.
-/// Async, every receipt is an answer (none `DeliveryUnknown`). Run again under `flush` with the provider's
-/// quorum-evidence appends held (M4): every forward is still served; a receipt may then be `DeliveryUnknown`, since the
-/// shared copies wait, under `flush`, behind the provider's reader applying the revocations' own records one fsync at
-/// a time — the wait the lane exists to avoid, which this test holds the lane to force. Seen failing first with the
-/// depth unbounded
-/// (`CONTROL_LANE_DEPTH` 100 000): nothing was counted `full`, every copy queued behind the held write.
+/// Async, every forward is answered — within its receipt's window or, on a loaded machine, after it (that receipt is
+/// then `DeliveryUnknown`, never a negative; how fast 256 at once are answered is not what this tests). Run again under
+/// `flush` with the provider's quorum-evidence appends held (M4): every forward is still served; a receipt may then be
+/// `DeliveryUnknown`, since the shared copies wait, under `flush`, behind the provider's reader applying the
+/// revocations' own records one fsync at a time — the wait the lane exists to avoid, which this test holds the lane to
+/// force. Seen failing first with the depth unbounded (`CONTROL_LANE_DEPTH` 100 000): nothing was counted `full`,
+/// every copy queued behind the held write; and, async, with the provider's answer to a forward withheld: `every
+/// cancel was answered by the shared path`.
 async fn a_storm_of_cancels_is_bounded_by_the_lane(persist: bool) {
     let (g, p, cert_dir) = pair(Opts { mint: true, provider_persist: persist, ..Opts::default() }).await;
     let g = Arc::new(g);
@@ -161,18 +163,38 @@ async fn a_storm_of_cancels_is_bounded_by_the_lane(persist: bool) {
         let g = Arc::clone(&g);
         tokio::spawn(async move { g.a.cancel_call(&t).await })
     }).collect();
-    let mut unanswered = 0;
+    let mut classes = std::collections::BTreeMap::<String, u32>::new();
     for c in cancels {
         let r = tokio::time::timeout(Duration::from_secs(60), c).await.expect("a cancel is answered").unwrap().expect("recorded");
-        if r.class == CancelClass::DeliveryUnknown { unanswered += 1; }
+        assert!(matches!(r.class, CancelClass::NotRegistered | CancelClass::DeliveryUnknown), "a term never sent is not registered at the provider: {r:?}");
+        *classes.entry(format!("{:?}", r.class)).or_default() += 1;
     }
+    // What the counters say, for a failure's message: the forwards, the provider's subscriber drops, the lanes.
+    let diag = || {
+        let (gs, ps) = (g.a.system_stats(), p.a.system_stats());
+        format!(
+            "receipts {classes:?}; forwards {}; p served {}, p handler_drops {}; g lane sent {} full {}; p lane sent {} full {}",
+            g.ctx().call_issuer.cancel_forwards.to_json(), test_hooks::served(&to) - served, p.ctx().signal_handlers.handler_drops(),
+            gs.control_lane_sent, gs.control_lane_full, ps.control_lane_sent, ps.control_lane_full,
+        )
+    };
     let s = g.a.system_stats();
     assert!(lane_hold.reached() >= 1, "the lane reached its hold");
     assert!(s.control_lane_full >= 1, "UNBOUNDED: no lane copy was refused full behind the held write (sent {})", s.control_lane_sent);
     assert!(s.control_lane_sent <= 64 + 256, "sent {}", s.control_lane_sent);
-    assert!(until(|| test_hooks::served(&to) - served >= 256, Duration::from_secs(60)).await, "every forward was served by the provider: {}", test_hooks::served(&to) - served);
+    assert!(until(|| test_hooks::served(&to) - served >= 256, Duration::from_secs(60)).await, "every forward was served by the provider: {}", diag());
     if !persist {
-        assert_eq!(unanswered, 0, "every cancel was answered by the shared path");
+        // Every forward is answered, the gateway's lane held: the shared path carried each request. Not "every
+        // receipt is an answer" (PR #838's CI, 2026-11-24, 52 of 256 `DeliveryUnknown`): a receipt is an answer only
+        // if one came within `CANCEL_FORWARD_TIMEOUT_MS`, and how many of 256 at once a provider answers in that
+        // time is its speed — on a loaded runner its serve loop fell behind, its re-sends filled its subscriber
+        // channel (`handler_drops` in the hundreds, reproduced locally under CPU load), and a receipt said
+        // `DeliveryUnknown`, as the receipt's contract has it. The answer still comes, counted
+        // `answered_after_receipt`. The class of each receipt is checked above.
+        let f = &g.ctx().call_issuer.cancel_forwards;
+        let answered = || [&f.answered_first, &f.answered_on_retry, &f.answered_after_receipt].iter().map(|n| n.load(Ordering::Relaxed)).sum::<u64>();
+        assert!(until(|| answered() >= 256, Duration::from_secs(60)).await, "every cancel was answered by the shared path: {}", diag());
+        assert_eq!(f.unanswered.load(Ordering::Relaxed), 0, "no forward ended unanswered: {}", diag());
     }
     let _ = g.a.kv().set("b1/t4c/after", b"v".to_vec());
     assert!(until(|| p.kv("b1/t4c/after").is_some(), Duration::from_secs(15)).await, "gossip converges");
