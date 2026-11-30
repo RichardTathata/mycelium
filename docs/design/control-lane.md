@@ -311,8 +311,12 @@ during the lane's handshake is seen only once the handshake completes or fails.
 
 **A reply rides the lane only for a request that passed its receive boundary as its own sender** (PR 2, #832's
 round-3 review): the provider's `serve` answers through `rpc_respond_control` only when the request's envelope verified
-signed as its sender and its `via` is the frame's `sender`. A refusal, and an admitted request whose `via` is another
-node, is answered by the shared path only; and the lane opens no M7 lane for a reply to a node this one does not know.
+signed as its sender and its `via` is the frame's `sender`. A refusal at the receive boundary (`rpc_rx`'s, or `admit`'s
+in `serve`) is answered by the shared path only — its request's `sender` is unproven; `serve`'s own answers to an
+admitted request, refusals among them (`not_verified`, `malformed`, `no_authority`), ride the lane. `admit` also checks
+that `via` is the frame's `sender`, a second guard: today `verify` already refuses any other (`ViaMismatch`), so no
+admitted request reaches `serve` with another node's `via`. The lane opens no M7 lane for a reply to a node this one
+does not know.
 A forged `sender` therefore cannot make a provider dial an address of the forger's choosing.
 
 **Per-source caps (M1).**

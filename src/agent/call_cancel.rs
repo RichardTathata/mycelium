@@ -888,7 +888,9 @@ fn refused(ctx: &TaskCtx, reason: &'static str, detail: &str) -> Vec<u8> {
 /// signed as itself (`principal` = `node:{via}`, `via` its verified sender), and the checkpoint that gateway's. `Err`:
 /// the refusal to answer with.
 /// What `admit` hands on: the issuer, its checkpoint, and whether the reply may ride the control lane — the request
-/// passed its receive boundary signed as its own sender (`via` is the frame's `sender`).
+/// passed its receive boundary signed as its own sender (`via` is the frame's `sender`). The `via` check is a second
+/// guard: `verify` already refuses a `via` that is not the frame's sender (`ViaMismatch`), so today it is always true
+/// here; it stays so that a change to `verify` cannot let a reply ride the lane to an unproven sender.
 type Admitted = (PrincipalId, SignedRevocationCheckpoint, bool);
 
 fn admit(ctx: &TaskCtx, req: &super::rpc::RpcRequest) -> Result<Admitted, Vec<u8>> {
@@ -998,7 +1000,7 @@ pub(crate) fn serve(agent: &crate::GossipAgent) {
             #[cfg(test)]
             test_hooks::note_served(&ctx.node_id);
             match admit(&ctx, &req) {
-                // A refusal goes by the shared path only (#832's round-3 review): its request's `sender` is unproven.
+                // `admit`'s refusal goes by the shared path only (#832's round-3 review): its request's `sender` is unproven.
                 Err(reply) => super::rpc::rpc_respond_ctx(&ctx, &req, reply),
                 Ok((by, signed, lane)) => {
                     // B1: the answer rides the control lane back only for a request signed as its own sender.

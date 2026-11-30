@@ -78,7 +78,10 @@ pub const CONTROL_LANE_REFUSED_BACKOFF_MS: u64 = 300_000;
 /// The backoff a lane's yield tick is derived from: the smaller of the node's live reconnect backoff (`hot`) and the
 /// one it started with (`start`). A data writer keeps the backoff it was spawned with, so a writer spawned before an
 /// operator raised the backoff still retries at the start value; deriving the tick from the raised value alone would
-/// let that writer's retry beat the lane's yield, and be refused twice (#832's round-3 review).
+/// let that writer's retry beat the lane's yield, and be refused twice (#832's round-3 review). **Not covered:** a
+/// backoff lowered and then raised again. A writer spawned while it was low keeps the low value, but once it is raised
+/// back `min(hot, start)` is the start value again, so the tick can again outlast that writer's retry and it can be
+/// refused twice under a per-source cap of 1. The node keeps no record of the lowest backoff a live writer holds.
 pub fn lane_backoff(hot_secs: u64, start_secs: u64) -> std::time::Duration {
     std::time::Duration::from_secs(hot_secs.min(start_secs))
 }

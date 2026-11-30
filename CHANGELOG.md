@@ -1109,7 +1109,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `deprecations.md` §169; [feature page](docs/features/mandates.md)). Each attempt of a gateway's cancel-forward
   (`sys.call-cancel.v1`) goes by the shared path and, as the same encoded frame, on the gateway's lane to the provider
   (`rpc_call_ctx_control`); the provider answers on its lane back (`rpc_respond_control`) only for a request that passed
-  the receive boundary signed as its own sender — a refusal goes by the shared path only. A cancel can now overtake its
+  the receive boundary signed as its own sender — a receive-boundary refusal goes by the shared path only. A cancel can now overtake its
   call: the provider holds the revocation, answers `NotRegistered`, and refuses the call `revoked`. The lane's yield tick
   follows the smaller of the live and the start reconnect backoff; the reader's evidence append covers `rpc.result`.
   The mints test (`under_the_default_mode_…_behind_concurrent_mints`, on main without #824: 460 to 726 mints) passed 28

@@ -420,7 +420,8 @@ pub(crate) fn rpc_respond_ctx(ctx: &TaskCtx, request: &RpcRequest, result: impl 
 /// ([`emit_signal_control`](mycelium_core::ops::emit_signal_control) with `ReplyTo`). **Call it only for a request
 /// that passed its receive boundary** — its envelope verified and its `via` its sender (#832's round-3 review): the
 /// request's `sender` is not authenticated by the signal layer, and a reply to a forged one must not make this node
-/// dial an address of the forger's choosing. A refusal is answered with [`rpc_respond_ctx`], by the shared path only.
+/// dial an address of the forger's choosing. A receive-boundary refusal is answered with [`rpc_respond_ctx`], by the
+/// shared path only.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
 pub(crate) fn rpc_respond_control(ctx: &TaskCtx, request: &RpcRequest, result: impl Into<Bytes>) {
     respond(ctx, request, result.into(), true);

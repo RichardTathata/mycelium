@@ -103,7 +103,7 @@ work.
   [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
   on the gateway's second connection to the provider, so it waits behind none of the gateway's gossip in its writer nor
   behind the provider's reader of it. The provider's answer rides its lane back **only** for a request that passed the
-  receive boundary signed as its own sender (`via` is the frame's `sender`); a refusal goes by the shared path only, so a
+  receive boundary signed as its own sender (`via` is the frame's `sender`); a receive-boundary refusal goes by the shared path only, so a
   forged sender cannot make a provider dial an address of its choosing. **A cancel can now overtake its call** (M6):
   the provider holds the revocation of a term it has not registered, answers `NotRegistered`, and refuses the call
   `revoked` when it arrives. Behind the gateway's own concurrent mints (on main, without #824's group commit: bursts of 460 to 726 mints) the stop came inside *F* in every run that reached the cancel — 10.8 to 35 ms after it, 28 of 30 debug runs and 10 of 10 release runs passing, the two failures in the test's setup before any cancel; behind #824's 12 000-mint flood it is still to be run
