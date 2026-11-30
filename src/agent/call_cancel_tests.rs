@@ -682,21 +682,22 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
     panic!("in three rounds, up to {} {burst:?}, the burst never held the revocation's durable write until the stop: the calibration ({per:?} a unit) overshot the disk, so the test showed nothing", n / 2);
 }
 
-/// **§9 O10 under `sync_mode = "flush"`: the forward does not wait for the gateway's own sync, whatever the disk
-/// does.** A gateway with `[persistence]` under `Flush` and a provider; a client's call runs at the provider; the
-/// gateway's revoke write is **held at a gate** (`hold_revoke_writes`, before `finish_revoke`'s required-sync write) —
-/// the gateway's disk not yet done with the revocation, deterministically. Asserted: the call stops at the provider
-/// inside *F* (bound 1) **while `cancel_call` has not answered** and the gateway's KV still holds the first checkpoint;
-/// released, the cancel is answered once the revocation is on disk, and the record is the revoking checkpoint.
+/// **§9 O10: the forward does not wait for the gateway's own durable write, under `mode`, whatever the disk does.** A
+/// gateway with `[persistence]` under `mode` and a provider; a client's call runs at the provider; the gateway's revoke
+/// write is **held at a gate** (`hold_revoke_writes`, before `finish_revoke`'s required-sync write) — the gateway's
+/// disk not yet done with the revocation, deterministically. Asserted: the call stops at the provider inside *F*
+/// (bound 1) **while `cancel_call` has not answered** and the gateway's KV still holds the first checkpoint; released,
+/// the cancel is answered once the revocation is on disk, and the record is the revoking checkpoint.
 ///
-/// It used to hold the disk with a burst of WAL-only appends sized to about 3·*F* of syncs. Since the WAL's writer
-/// commits what is queued under one sync (§9 O11, #824) such a burst drains in one or a few syncs, so it no longer held
-/// the acknowledgement and the test's premise was gone (#824's CI, 2026-11-21); the gate holds the same thing without
-/// depending on the disk. Seen failing first with the old order planted (`finish_revoke` awaited before the forward
-/// in `cancel`): the call ran on at the provider until the gate was released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn under_flush_the_providers_stop_beats_the_acknowledgement_behind_a_burst_of_writes() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((crate::config::SyncMode::Flush, 1_000_000)), ..Opts::default() }).await;
+/// These tests used to hold the disk with a burst sized to about 3·*F* of syncs: WAL-only appends under `flush`,
+/// concurrent mints under the default mode. Since the WAL's writer commits what is queued under one sync (§9 O11,
+/// #824) a burst drains in one or a few syncs: the `flush` burst no longer held the acknowledgement (#824's CI,
+/// 2026-11-21), and the mints' calibration, at about 0.4 ms a mint, queued 10⁴ to 4·10⁴ of them — a test of the
+/// forward behind the gateway's own gossip flood (§9 O13, B1's T1b on the control lane, #838: kept as the mints test
+/// below), not behind its disk (#824's review, S1). The gate holds the disk without depending on it. Seen failing first, both modes, with the old order planted (`finish_revoke` awaited before the forward is
+/// spawned in `call_cancel::cancel`): the call ran on at the provider until the gate was released.
+async fn the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(mode: crate::config::SyncMode) {
+    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
     let checkpoint_seq = |term: &str| serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), term)).unwrap()).unwrap().checkpoint.seq;
     let g2 = Arc::clone(&g);
@@ -716,7 +717,7 @@ async fn under_flush_the_providers_stop_beats_the_acknowledgement_behind_a_burst
     assert_eq!(checkpoint_seq(&term), 1, "nothing in the gateway's KV before the sync");
     held.release(1);
     let receipt = tokio::time::timeout(Duration::from_secs(30), cancel).await.expect("answered once on disk").unwrap().expect("on disk");
-    eprintln!("§9 O10, Flush, the gateway's revoke write held: the provider's stop seen {stop_took:?} after the cancel; receipt {receipt:?}");
+    eprintln!("§9 O10, {mode:?}, the gateway's revoke write held: the provider's stop seen {stop_took:?} after the cancel; receipt {receipt:?}");
     // Under `flush` the provider's answer can wait at the gateway's connection reader (O11's PR 2), so the receipt may
     // be `DeliveryUnknown` — never a negative.
     assert!(matches!(receipt.class, CancelClass::Stopped | CancelClass::DeliveryUnknown), "{receipt:?}");
@@ -730,8 +731,24 @@ async fn under_flush_the_providers_stop_beats_the_acknowledgement_behind_a_burst
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// §9 O10 under `sync_mode = "flush"`, the gateway's revoke write held at its gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_flush_the_providers_stop_beats_the_acknowledgement_while_the_revoke_write_is_held() {
+    the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(crate::config::SyncMode::Flush).await;
+}
+
+/// §9 O10 under the default `sync_mode` (`async`), the gateway's revoke write held at its gate: the revoke's write is a
+/// required-sync write under any mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_while_the_revoke_write_is_held() {
+    the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(crate::config::SyncMode::default()).await;
+}
+
 /// §9 O10 under the default `sync_mode` (`async`), behind concurrent mints — required-sync writes queue behind each
-/// other under any mode. Seen failing first on main at 7e9486f7.
+/// other under any mode. Seen failing first on main at 7e9486f7. **Since the WAL's group commit (§9 O11, #824) it is
+/// §9 O13's test, B1's T1b**: a mint drains in about 0.4 ms, so the calibration queues 10⁴ or more of them, and their
+/// gossip floods the gateway's own outbound queues; the cancel-forward keeps bound 1 behind that flood on the control
+/// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints() {
     the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints).await;
