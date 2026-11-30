@@ -126,6 +126,9 @@ the notice.
 | 173 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§173](#173-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
 | 174 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§174](#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
+| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` that read `200` as written on a node with `max_store_entries`; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
+| 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, or an empty list | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
+| 173 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§173](#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7290,3 +7293,74 @@ reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes
   `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
   `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
   [`gateway-own-flood.md`](../design/gateway-own-flood.md).
+## 171. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
+
+**What changed.** A node with `max_store_entries` set refuses a new live key once its live-entry count is at the cap
+(`LocalApplication::Refused`). The write paths did not act on that refusal: the receipt path
+(`kv_set_with_receipt` — `KvHandle::set_with_receipt`, `retry_with_receipt`, `commit_prepared`) appended the record
+to the WAL, gossiped it and answered `Ok` with `application: Refused` beside a local-sync rung (`on_disk` under
+`flush`); the required-sync path (`set_requiring_sync`, `commit_prepared_requiring_sync`) fsynced the record before
+the store refused it and answered `Ok` the same way; `set`, `set_async` and the gateway's KV routes appended and
+gossiped and answered as written. So a receipt could say `on_disk` for a value the node does not hold, a peer held a
+value its origin refused, and a restart replayed it. `POST /gateway/kv` never read `application` and answered
+`{"ok": true}`, so both SDKs reported success.
+
+Now a write this node's store refuses is **not handed to the WAL and not gossiped**, and is answered by name:
+- **Rust:** the receipt and required-sync verbs return `Err(ReceiptError::StoreFull { key, cap })` (a new variant;
+  `ReceiptError` is `#[non_exhaustive]`). The required-sync path checks the cap before it touches the WAL; a concurrent
+  write that takes the last room between that check and the apply leaves the record synced but refused — still
+  `StoreFull`, not gossiped, and (like `DurabilityNotEstablished`) it may replay after a restart. `set`, `set_async`,
+  `ops::kv_set_reporting` and `kv_write_local` apply nothing, append nothing and send nothing; `set`/`set_async` answer `false`.
+- **Gateway:** `POST /gateway/kv` and `POST /gateway/kv/quorum` (both `min_acks: 0` and above) answer
+  **`507 store_full`** with `{"ok": false, "error": "store_full", "application": "refused", "operation_id", "detail"}`
+  — no `local_durability`, since nothing reached the WAL. A success now carries `"application"` (`applied`,
+  `already_current` or `superseded`) beside `local_durability`: additive. The WASM host's catalogue publish answers
+  `507 store_full` where it answered `503 not written`.
+- **The grant door and the call issuer** (`grants.rs` `write_record`/`write_record_durable`,
+  `call_issuer::write_durable`) read the receipt's `Ok` as written, so at the cap a grant, a refusal, a revoke or a
+  call's checkpoint was answered as recorded with nothing at its key. They now fail: the grant routes (request, issue, refuse, revoke) answer `507 store_full` where a WAL failure is
+  `503 not_durable`, and the request stays pending; a mint is refused before its call is sent; a call revoke is refused
+  as for a WAL failure (`RevokeRefusal::NotDurable`, its message naming `store_full`).
+- **A grant's use marker** (CR2) is unchanged in effect: a refused marker is still answered `grant_use_not_stored`
+  and the use stands in the door's journal; the record is no longer on the WAL or with a peer.
+
+Tombstones and overwrites of a key already live are never refused, as before. The fire-and-forget writers that keep
+no receipt — the substrate's own records (mailbox, overlay, capability, opacity, consensus and emergent-group writes)
+— still append and gossip a value the store refused; they answer nothing about it (engineering review ER43, *not
+built*).
+
+**What you do.** On a node with `max_store_entries`, treat `507 store_full` (SDK: an HTTP error with that body;
+Rust: `ReceiptError::StoreFull`) as *not written here*: free room or write through another node. Nothing to change
+on a node without the cap — the default — where no write is refused.
+
+*Check:* on a capped node at its cap, `curl -s -XPOST $NODE/gateway/kv -d '{"key":"app/x","value_b64":""}' -H
+'content-type: application/json' -w '%{http_code}'` answers `507` with `"error":"store_full"`; below the cap a `200`
+body carries `"application":"applied"`.
+
+## 172. A scatter with a bad or no address is refused whole, `400 invalid_targets` (unreleased, engineering review ER44)
+
+**What changed.** `POST /gateway/scatter` parsed `targets` with a filter that dropped every entry that was not a node
+address (`host:port` string). With only bad entries nothing was sent, yet the door of a companion kind (a raw take or
+claim) recorded the act `unknown`, and the caller got `504 insufficient replies` — which no retry could fix. With one
+good entry among bad ones the scatter ran against a list the caller did not send. Now any entry that is not a node
+address, or an empty list, is answered **`400 invalid_targets`** with `invalid` naming each bad entry by position
+and value, before the door decides or anything is sent. The Rust `scatter_gather` takes typed `NodeId`s and is
+unchanged.
+
+**What you do.** Send only node addresses, at least one.
+
+*Check:* `curl -s -XPOST $NODE/gateway/scatter -d '{"targets":["nope"],"method":"m"}' -H 'content-type:
+application/json'` answers `400` with `"error":"invalid_targets"`.
+
+## 173. A replayed ticker keeps tokio's deadlines (unreleased, engineering review ER45)
+
+**What changed.** Under feature `sim`, a ticker replayed on the scheduler seam's paused clock
+(`sim_seam::interval_ms` after `pause_clock_for_replay`) anchored its schedule at its first poll and moved every
+deadline one period on, whatever its missed-tick behaviour. `tokio::time::Interval`, which the recording ran,
+anchors at the ticker's creation and, after a late tick, moves the deadline by the behaviour: `Burst` the grid,
+`Delay` one period from the late tick, `Skip` the next grid point after it. 22 of the 23 production tickers use `Skip`
+or `Delay`, so their ticks replayed at times the recording never had — the order of decisions held. The replay now
+applies tokio's rule, its 5 ms tolerance included. Recordings are unchanged (the recorded request is the nominal
+wait, as before); no checked-in corpus moved.
+
+**What you do.** Nothing. Off in every shipped build.

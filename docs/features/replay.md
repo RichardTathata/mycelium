@@ -44,6 +44,10 @@ build caught at its first departure. CI runs it, and CI also records the co-op f
 
 - **A bundle written over a used directory replaces it; a trace that cannot be written as lines is refused at write**
   (engineering review ER33).
+- **A replayed ticker returns when the recording's did** (engineering review ER45): under the paused clock a ticker is
+  anchored at its creation and, after a late tick, moves its deadline by its missed-tick behaviour (`Burst`, `Delay`,
+  `Skip`) as `tokio::time::Interval` does — `a_replayed_ticker_keeps_tokios_next_deadline_rules`, in
+  [`mycelium-core/src/sim_seam.rs`](../../mycelium-core/src/sim_seam.rs).
 - **Not built:** under the core adapter a named random stream yields one value per seed — every draw of a stream in a
   recording is its first (engineering review R10-06). Making draws differ needs the streams split per caller, which
   changes the paused-clock timer interleaving the `replay` fault class reproduces; the co-op fixture's replay then

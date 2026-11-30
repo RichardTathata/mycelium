@@ -661,6 +661,13 @@ ack first, and the writer runs its threshold snapshot **in the same poll as the 
 — so the store scan lacked the acknowledged write and step 4 (WAL truncation) erased its only
 copy. Do not "restore" WAL-first ordering for a durability-before-visibility feel: the sync path
 never had it, and the snapshot is taken from the store.
+**A refused apply stops the climb** (engineering review ER43, 2026-11-30). The live-entry cap can refuse a new
+live key (`LocalApplication::Refused`); an own-write verb that applies first reads that answer and then neither
+appends nor gossips (`ops.rs` `kv_set_reporting`/`kv_set_async`/`kv_set_with_receipt`/`kv_write_local`, gateway
+`kv_write`, the state machine's `write_own`/`write_owned_kv`), and the persist-first `kv_set_requiring_sync` asks
+`store::cap_refuses` before it touches the WAL. The receipt verbs answer `ReceiptError::StoreFull`, the gateway
+`507 store_full`. The fire-and-forget substrate writers that answer nothing (mailbox, overlay, capability, opacity,
+consensus, emergent groups) are not yet held to it.
 **The apply-then-append window** (stated in #602's round 5, not changed): both the anti-entropy and the
 inbound `Data` paths apply a record to the store and then await its WAL append, so between the two the
 store holds a record its WAL does not yet — the window invariant 1 accepts; a crash inside it loses the

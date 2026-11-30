@@ -762,13 +762,43 @@ Several are wider than filed; the siblings below were found by reading and are n
   `call_issuer.rs:346`. The store limit is opt-in, hence Medium — but it is a wrong ack, first in its PR.
   **Decision:** a write the node's own store refused is neither WAL-appended nor gossiped, and is answered by name
   (`507 store_full`), with `application` in the receipt; changes a `floor_*` pin in the open (recommended). S–M.
+  **State: delivered, unreleased (bucket K, 2026-11-30).** *"neither WAL-appended nor gossiped"* — `kv_set_with_receipt`
+  returns before the WAL on `Refused`, `kv_set_requiring_sync` checks `store::cap_refuses` before it touches the WAL,
+  and `kv_set`/`kv_set_reporting`, `kv_set_async`, `kv_write_local`, the gateway's `kv_write` and the state machine's
+  `write_own`/`write_owned_kv`/`_reporting` stop at `Refused`: `a_write_the_store_refuses_is_store_full_and_reaches_neither_the_wal_nor_a_peer`
+  (`src/lib_tests.rs`; the peer B and a restart from A's directory hold none of the four refused keys — seen failing
+  first with all four at B and all four replayed). *"answered by name (`507 store_full`)"* —
+  `ReceiptError::StoreFull`; `POST /gateway/kv`, `/gateway/kv/quorum` at `min_acks` 0 and 1, `govern/topology-override`
+  and the prompt `PUT`: `a_full_store_is_answered_507_store_full_by_every_kv_write_door` (seen failing first: `200`).
+  *"with `application` in the receipt"* — the 507 carries `application: refused`, a 200 `application: applied` (same
+  test; `LocalApplication::tag`, pinned by `the_application_tags_are_the_wire_vocabulary`). *"changes a `floor_*` pin in
+  the open"* — `contracts-receipts.md` §8's new row. *Siblings* `grants.rs` and `call_issuer.rs`:
+  `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` (seen failing first: `Ok` at the cap); the grant
+  routes answer `507 store_full`. The WASM host's publish: `a_line_the_full_store_refuses_is_answered_store_full`.
+  *Not built:* the fire-and-forget writers that answer nothing — mailbox, overlay, capability, opacity, consensus and
+  emergent-group records — still append and gossip a value the store refused; the SDKs raise their generic HTTP error
+  on `507` (no named error class, no `application` on `KvReceipt`).
 - **ER44 · Scatter with bad addresses** *(R25, Low; wider)* — `mesh.rs:795` `filter_map` drops them; with only bad
   addresses nothing is dispatched yet the door records `Unknown` and the caller gets an unfixable 504. Reject the
   whole list with 400 before the door decision (recommended). S.
+  **State: delivered, unreleased (bucket K, 2026-11-30).** *"Reject the whole list with 400 before the door decision"* —
+  `gw_scatter` answers `400 invalid_targets` naming each bad entry (`index`, `value`) before `door::decide_raw`; an
+  empty list too (nothing to dispatch is the same unfixable 504):
+  `a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides` (`tests/exposure_doors.rs`; only-bad, empty
+  and one-good-among-bad all `400`, no `gateway:scatter` record, nothing taken — seen failing first: `504`, `504`,
+  `200` with the item taken, six records). The only door that parses addresses: the Rust `scatter_gather` takes
+  `NodeId`s, and `rpc/call` already refused a bad `target` with 400.
 - **ER45 · Replay's interval ignores Skip/Delay and anchors at first poll** *(R26 sim, Medium + Low; extends ER33)* —
   `sim_seam.rs:788` always adds one period, `:744/:785` anchor at the first poll; 22 of 23 production tickers use
   Skip or Delay, so tick completion times replay wrong (decision order holds). Copy tokio's next-deadline rules. S–M;
   re-records any corpus it moves, in the open.
+  **State: delivered, unreleased (bucket K, 2026-11-30).** *"Copy tokio's next-deadline rules"* — `sim_seam::next_deadline`
+  (`Burst` the grid, `Delay` now + period, `Skip` the next grid point, on time within 5 ms) and the replay's deadline
+  anchored at the ticker's creation: `a_replayed_ticker_keeps_tokios_next_deadline_rules` (recorded and replayed tick
+  times equal for all three behaviours — seen failing first for all three, e.g. `Delay` recorded `[21, 87, 118, 148,
+  178]`, replayed `[22, 88, 94, 112, 142]`). *"re-records any corpus it moves"* — none moved: a recording's requests
+  are unchanged (nominal waits), and the replays `faults_replay`, `faults_recovery_replay`, `decision_trace_replay` and
+  `schedule_replay` pass unchanged.
 
 **T · CLI and binaries** (`src/main.rs`, `src/bin/`, `doctor.rs`)
 - **ER46 · `doctor` names the wrong source** *(R25)* — `doctor.rs:269` compares values, not presence; breaks

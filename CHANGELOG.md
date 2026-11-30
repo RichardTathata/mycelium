@@ -72,6 +72,35 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   manifest loads, naming `capability.policy.max_concurrent`; the limit is built before the skill is advertised. Tests,
   seen failing first: `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`,
   `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`. Upgrade note: `deprecations.md` §174.
+- **A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped** (engineering
+  review ER43, R23; extends ER12). At the live-entry cap (`max_store_entries`) the receipt path answered `Ok` with
+  `application: Refused` beside `local_durability: on_disk` — the record appended (on the required-sync path, fsynced),
+  gossiped and replayed after a restart — and `POST /gateway/kv` answered `{"ok": true}`, so both SDKs reported success
+  for a value the node does not hold. Now `kv_set_with_receipt` and `kv_set_requiring_sync` (the latter checking the cap
+  before the WAL) return `ReceiptError::StoreFull` (new); `set`, `set_async`, `ops::kv_set_reporting`, `kv_write_local`, the
+  gateway's `kv_write` and the state machine's owned writes append and send nothing for it; `POST /gateway/kv`,
+  `/gateway/kv/quorum` (any `min_acks`), `govern/topology-override` and the prompt `PUT` answer **`507 store_full`**
+  with `application: refused`; a success carries `application` (additive); the grant door answers `507 store_full`
+  and the call issuer refuses the mint; the WASM host's catalogue publish answers `507 store_full`. The regression
+  floor's pin moved in the open: `a_write_the_store_refuses_is_store_full_and_reaches_neither_the_wal_nor_a_peer`
+  (seen failing first: both receipt verbs `Ok`, all four refused keys at the peer and replayed from the WAL), with
+  `a_full_store_is_answered_507_store_full_by_every_kv_write_door`,
+  `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` and
+  `a_line_the_full_store_refuses_is_answered_store_full`. *Not built:* the substrate's fire-and-forget writers that
+  answer nothing (mailbox, overlay, capability, opacity, consensus, emergent groups) still append and gossip a value
+  the store refused. [deprecations §171](docs/guide/deprecations.md#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
+- **A scatter with a bad or no address is refused whole, `400 invalid_targets`** (engineering review ER44, R25).
+  `POST /gateway/scatter` dropped every entry that was not a node address: with only bad ones nothing was sent, yet a
+  companion kind's door recorded the act `unknown` and the caller got an unfixable `504`; with one good entry the
+  scatter ran against a list the caller did not send. Now the list is refused before the door decides, naming each
+  bad entry (`a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides`, seen failing first).
+  [deprecations §172](docs/guide/deprecations.md#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)
+- **A replayed ticker keeps tokio's deadlines** (engineering review ER45, R26; extends ER33). Under the scheduler
+  seam's paused clock a replayed `sim_seam::interval_ms` anchored at its first poll and moved one period per tick
+  whatever its missed-tick behaviour; it now anchors at creation and applies `Interval`'s rule (`Burst`, `Delay`,
+  `Skip`, the 5 ms tolerance), so the tick times of the 22 `Skip`/`Delay` production tickers replay as recorded
+  (`a_replayed_ticker_keeps_tokios_next_deadline_rules`, seen failing first for all three behaviours). Feature `sim`
+  only; no corpus moved. [deprecations §173](docs/guide/deprecations.md#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)
 - **A gateway's collector pass no longer holds its worker while it deletes a backlog** (I4, the CI soak's bound 1).
   `call_issuer::collect` verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes;
   the minute pass ran as one synchronous stretch, seconds long over a backlog in a debug build, and, probed,
