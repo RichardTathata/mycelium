@@ -463,8 +463,9 @@ setInterval(refresh,4000);
 fn parse_skill_arg() -> String {
     let args: Vec<String> = std::env::args().collect();
     skill_arg(&args[1.min(args.len())..]).unwrap_or_else(|e| {
+        // A usage error is exit 2, as in every other binary (#862's review, M1).
         eprintln!("{e}\nusage: skillrunner --skill <path/to/skill.toml>");
-        std::process::exit(1);
+        std::process::exit(2);
     })
 }
 
@@ -476,7 +477,8 @@ fn skill_arg(args: &[String]) -> Result<String, String> {
     while let Some(a) = it.next() {
         if a == "--skill" || a == "-s" {
             return match it.next() {
-                Some(v) if !v.starts_with("--") => Ok(v.clone()),
+                // An option where the value should be — `--…`, or `-` and one letter (#862's review, M2) — is missing.
+                Some(v) if !(v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())) => Ok(v.clone()),
                 Some(v) => Err(format!("skillrunner: {a} needs a value, not the option `{v}`")),
                 None => Err(format!("skillrunner: {a} needs a value")),
             };
@@ -517,10 +519,12 @@ mod tests {
         assert_eq!(skill_arg(&args(&["--skill", "a.toml"])), Ok("a.toml".into()));
         assert_eq!(skill_arg(&args(&["-s", "a.toml"])), Ok("a.toml".into()));
         assert_eq!(skill_arg(&args(&["--skill=a.toml"])), Ok("a.toml".into()));
-        for bad in [&["--skill"][..], &["-s"], &["--skill", "--other"], &["--skill="]] {
+        for bad in [&["--skill"][..], &["-s"], &["--skill", "--other"], &["--skill="], &["-s", "-x"], &["--skill", "-s"]] {
             let e = skill_arg(&args(bad)).expect_err("refused");
             assert!(e.contains("needs a value"), "{bad:?}: {e}");
         }
         assert!(skill_arg(&args(&[])).unwrap_err().contains("required"));
+        // Only `-` and one letter reads as an option: a path that begins with `-` otherwise is still a path.
+        assert_eq!(skill_arg(&args(&["--skill", "-weird.toml"])), Ok("-weird.toml".into()));
     }
 }

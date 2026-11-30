@@ -26,6 +26,9 @@ fn an_option_without_its_value_is_refused_naming_it() {
         (&["wire-check", UNITS, "--revision"], "--revision"),
         (&["wire-check", UNITS, "--format"], "--format"),
         (&["wire-check", UNITS, "--library", "--strict-deployed"], "--library"),
+        // A short flag where the value should be is missing too (#862's review, M2).
+        (&["wire-check", UNITS, "--library", "-h"], "--library"),
+        (&["explain", "decisions.jsonl", "--target", "-x"], "--target"),
         (&["doctor", "--format"], "--format"),
         (&["doctor", "--units"], "--units"),
         (&["doctor", "--units", UNITS, "--library"], "--library"),
@@ -63,7 +66,15 @@ fn an_option_without_its_value_is_refused_naming_it() {
 /// built. Seen failing first: `-c --port` read `--port` as the configuration file's path.
 #[test]
 fn the_nodes_options_need_their_values_too() {
-    for (args, flag) in [(&["-c"][..], "-c/--config"), (&["-c", "--port", "7000"], "-c/--config"), (&["--host"], "--host"), (&["-r"], "-r/--peers")] {
+    for (args, flag) in [
+        (&["-c"][..], "-c/--config"),
+        (&["-c", "--port", "7000"], "-c/--config"),
+        (&["--host"], "--host"),
+        (&["-r"], "-r/--peers"),
+        // A short flag where the value should be (#862's review, M2): `--host -c node.toml` read `-c` as the host.
+        (&["--host", "-c", "node.toml"], "--host"),
+        (&["-c", "-p", "7000"], "-c/--config"),
+    ] {
         let o = run(args);
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(1), "{args:?}: {err}");
@@ -98,5 +109,27 @@ fn help_on_tls_and_dev_subcommands_is_exit_0() {
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(o.status.code(), Some(0), "{args:?}: {err}");
         assert!(err.contains("Usage:"), "{args:?}: {err}");
+    }
+}
+
+/// #862's review, M2: only `-` and one ASCII letter reads as an option; a negative number and a lone `-` stay values.
+/// `--seed -1` reaches the number check ("takes a number"), not "needs a value".
+#[test]
+fn a_negative_number_is_a_value_not_a_missing_one() {
+    let o = run(&["test", "--faults", UNITS, "--seed", "-1"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(2), "{err}");
+    assert!(err.contains("--seed takes a number") && !err.contains("needs a value"), "{err}");
+}
+
+/// #862's review, M1: `skillrunner --skill` with no value, or a short flag in its place, is a usage error, exit 2 —
+/// as every other binary's. Seen failing first: exit 1.
+#[test]
+fn skillrunner_refuses_skill_without_its_value_with_exit_2() {
+    for args in [&["--skill"][..], &["-s", "-x"], &["--skill", "--other"]] {
+        let o = Command::new(env!("CARGO_BIN_EXE_skillrunner")).args(args).output().expect("skillrunner runs");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("needs a value"), "{args:?}: {err}");
     }
 }

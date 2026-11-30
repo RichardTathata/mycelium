@@ -24,6 +24,7 @@ fn mycelium_artifact_refuses_an_option_without_its_value() {
     refused(bin, &["verify", lib, "--trusted"], "--trusted");
     refused(bin, &["verify", lib, "--reviewer"], "--reviewer");
     refused(bin, &["verify", lib, "--descriptions", "--trusted", "ed25519:00"], "--descriptions");
+    refused(bin, &["verify", lib, "--descriptions", "-x"], "--descriptions");
     refused(bin, &["publish", "d.toml", "--library"], "--library");
     refused(bin, &["publish", "d.toml", "--library", lib, "--key"], "--key");
     refused(bin, &["accept", lib, "ns/name", "--key-env"], "--key-env");
@@ -39,4 +40,7 @@ fn mycelium_stem_refuses_an_option_without_its_value() {
     refused(bin, &["--units", "--config", "g.toml"], "--units");
     refused(bin, &["--units", "u.toml", "--trace-dir"], "--trace-dir");
     refused(bin, &["--units", "u.toml", "-p"], "-p");
+    // A short flag where the value should be (#862's review, M2).
+    refused(bin, &["--units", "-c", "g.toml"], "--units");
+    refused(bin, &["--units", "u.toml", "--library", "-r"], "--library");
 }

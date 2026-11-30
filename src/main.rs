@@ -33,14 +33,20 @@ fn parse_format(value: Option<String>) -> Result<bool, String> {
 }
 
 /// The value of an option that takes one (engineering review ER47): the next argument, unless there is none or it is
-/// itself an option (it begins with `--`), which is a usage error naming the option — never a run without the value.
-/// Every option parser in this binary takes its values through here or [`secret_value`].
+/// itself an option, which is a usage error naming the option — never a run without the value. An argument is an
+/// option when it begins with `--`, or is `-` and one ASCII letter (`-c`, `-h`; #862's review, M2); a negative number
+/// and a lone `-` are values. Every option parser in this binary takes its values through here or [`secret_value`].
 fn option_value(it: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
     match it.next() {
-        Some(v) if !v.starts_with("--") => Ok(v),
+        Some(v) if !is_option(&v) => Ok(v),
         Some(v) => Err(format!("{flag} needs a value, not the option `{v}`")),
         None => Err(format!("{flag} needs a value")),
     }
+}
+
+/// Whether an argument is an option rather than a value: `--…`, or `-` and exactly one ASCII letter.
+fn is_option(v: &str) -> bool {
+    v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())
 }
 
 /// [`option_value`] for a bearer token, whose value may begin with `--` (a base64url string can): only a missing value

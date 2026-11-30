@@ -44,10 +44,11 @@ fn usage() -> ! {
 }
 
 /// The value of an option that takes one (engineering review ER47): the next argument, unless there is none or it is
-/// itself an option (it begins with `--`) — a usage error naming the option, exit 2, never a run without the value.
+/// itself an option (`--…`, or `-` and one ASCII letter — #862's review, M2; a negative number and a lone `-` are
+/// values) — a usage error naming the option, exit 2, never a run without the value.
 fn option_value<'a>(it: &mut std::slice::Iter<'a, String>, flag: &str) -> &'a String {
     match it.next() {
-        Some(v) if !v.starts_with("--") => v,
+        Some(v) if !(v.starts_with("--") || matches!(v.as_bytes(), [b'-', c] if c.is_ascii_alphabetic())) => v,
         Some(v) => {
             eprintln!("mycelium-artifact: {flag} needs a value, not the option `{v}`");
             std::process::exit(2)
