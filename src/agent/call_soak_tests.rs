@@ -1312,9 +1312,11 @@ async fn the_reassertion_yields_to_the_runtime_when_it_falls_back_to_every_held_
 /// `Flush`, 1.25 s under the default `Async`, where the collector's deletes hold nothing: 15 ms). This test pins the
 /// one trigger the soak met.
 ///
-/// Asserted — **structure, not a wall clock**: the cancel is on disk within ten times the least of five asked just
-/// before the pass (and 25 ms), so a disk that syncs in a millisecond does not pass it unfixed. **It was not, before O11's
-/// PR 1** — 4.3 s on one run and 13.7 s on another against 5 and 8 ms quiet, on the machine of the dated run — during
+/// Asserted — **structure, not a wall clock**: the cancel waits behind at most three syncs of the WAL's writer
+/// ([`WalHandle::syncs_run`](mycelium_core::persistence::WalHandle::syncs_run), between the ask and the answer): the
+/// batch in progress, its own, and one begun before the count was read. Until #824's second review it was a time, within
+/// ten times the least of five quiet writes, and a disk stalled under a loaded machine failed it with the writer right.
+/// **It was not, before O11's PR 1** — 4.3 s on one run and 13.7 s on another against 5 and 8 ms quiet, on the machine of the dated run — during
 /// which the call ran on, to its window if that came first. That is why the 10⁵ soak failed over a `Flush` gateway.
 /// **It is the test of the WAL's group commit (the plan's §9 O11), not of O10's fix** (#816's confirm round, R2): the
 /// fix the maintainer chose for O10 forwards the cancel at once and holds only the caller's acknowledgement for the
@@ -1357,16 +1359,21 @@ async fn a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlo
     // The collector's pass: every expired pair deleted, the two fresh calls kept.
     let collected = call_issuer::collect(n.ctx(), n.now()).await;
     assert_eq!(collected.call_records, 2 * BACKLOG, "the backlog is collected in one pass");
+    let wal = Arc::clone(n.ctx().wal.get().expect("persists"));
+    let synced_before = wal.syncs_run();
     let asked = Instant::now();
     assert_eq!(call_issuer::revoke_call(n.ctx(), &during).await, Ok(true), "the cancel is recorded");
     let behind = asked.elapsed();
-    eprintln!("i4-pr4 finding: a cancel recorded with the WAL quiet took {quiet:?}; asked as the collector deleted {} records, {behind:?}", 2 * BACKLOG);
+    let syncs = wal.syncs_run() - synced_before;
+    eprintln!("i4-pr4 finding: a cancel recorded with the WAL quiet took {quiet:?}; asked as the collector deleted {} records, {behind:?}, behind {syncs} syncs", 2 * BACKLOG);
     n.a.shutdown().await;
-    // Structure, not a wall clock (#816's review): against the quiet write, so a disk that syncs in a millisecond does
-    // not pass it unfixed. A cancel that waits for its own sync, or for one more that was under way, costs a few
-    // quiet writes; one that waits for a thousand costs a thousand.
-    let allowed = quiet * 10 + Duration::from_millis(25);
-    assert!(behind < allowed, "a cancel asked while the collector deleted {} records was on disk only after {behind:?} — {:.0} times the {quiet:?} it takes with the WAL quiet (allowed: ten times, and 25 ms)", 2 * BACKLOG, behind.as_secs_f64() / quiet.as_secs_f64());
+    // Structure, not a wall clock (#816's review): **how many syncs the cancel waited behind** (#824's second round).
+    // A cancel that waits for its own sync, or for one more that was under way, waits behind two; one that waits for a
+    // sync per delete, behind a thousand. Against the quiet write, as before, the time was one sample beside the least
+    // of five, and a disk stalled for half a second under a loaded machine failed it with the writer right (the
+    // strict `compliance` line, 2026-11-30: 635 ms against 9 ms). Counted between the ask and the answer, so a third
+    // sync — the next batch, begun before this task read the count — is allowed for; a fourth is not.
+    assert!(syncs <= 3, "a cancel asked while the collector deleted {} records waited behind {syncs} syncs ({behind:?}; quiet {quiet:?}): the writer synced the deletes ahead of it one by one", 2 * BACKLOG);
 }
 
 /// **The bursts ahead of one revoke, re-measured on group commit** (identity-and-lifecycle §9 O11, PR 1) — the table

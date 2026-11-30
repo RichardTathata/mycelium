@@ -190,6 +190,9 @@ pub struct WalHandle {
     /// [`WalHandle::hold_appends_under`]). Test builds only; set once.
     #[cfg(any(test, feature = "test-support"))]
     append_hold: std::sync::OnceLock<Arc<AppendHold>>,
+    /// The syncs the writer has run ([`WalHandle::syncs_run`]). Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    syncs_run: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// A hold on every [`WalHandle::append`] of a key under a prefix, until [`AppendHold::release`] — the
@@ -388,6 +391,14 @@ impl WalHandle {
 }
 
 impl WalHandle {
+    /// The syncs this handle's writer has run for appends or a `Sync` (not a snapshot's). Test builds
+    /// only (`test-support` for a dependent crate's tests): how many syncs a write waited behind is
+    /// what group commit changes, and a count does not move with the disk's latency.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn syncs_run(&self) -> u64 {
+        self.syncs_run.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// `Some(reason)` while the writer refuses every append after a failed write, until a snapshot
     /// truncates the torn tail; `None` otherwise. Surfaced on `/health` as `wal_refusing_appends`.
     pub fn refusing_appends(&self) -> Option<String> {
@@ -554,6 +565,7 @@ impl WalHandle {
             inbound_pause: std::sync::OnceLock::new(),
             answer_pause: std::sync::OnceLock::new(),
             append_hold: std::sync::OnceLock::new(),
+            syncs_run: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -1029,6 +1041,15 @@ type Faults = Option<Arc<WalFaults>>;
 #[cfg(not(test))]
 type Faults = ();
 
+/// The syncs this writer ran for appends or a `Sync` (not a snapshot's): counted only in test builds
+/// (`test-support` for a dependent crate's tests), where [`WalHandle::syncs_run`] reads it — so a test
+/// can assert how many syncs a write waited behind, structure rather than a wall clock (#824's review).
+#[cfg(any(test, feature = "test-support"))]
+type SyncsRun = Arc<std::sync::atomic::AtomicU64>;
+/// Not counted in a shipped writer (the metric `gossip_wal_syncs_total` is).
+#[cfg(not(any(test, feature = "test-support")))]
+type SyncsRun = ();
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_wal_writer_inner(
     dir:                    PathBuf,
@@ -1056,7 +1077,13 @@ fn spawn_wal_writer_inner(
         answer_pause: std::sync::OnceLock::new(),
         #[cfg(any(test, feature = "test-support"))]
         append_hold: std::sync::OnceLock::new(),
+        #[cfg(any(test, feature = "test-support"))]
+        syncs_run: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
+    #[cfg(any(test, feature = "test-support"))]
+    let syncs_run: SyncsRun = Arc::clone(&handle.syncs_run);
+    #[cfg(not(any(test, feature = "test-support")))]
+    let syncs_run: SyncsRun = ();
 
     tokio::spawn(wal_writer_task(
         rx,
@@ -1073,6 +1100,7 @@ fn spawn_wal_writer_inner(
         dropped_appends,
         refusing_tx,
         faults,
+        syncs_run,
     ));
 
     handle
@@ -1213,6 +1241,7 @@ async fn wal_writer_task(
     dropped_appends:        Arc<std::sync::atomic::AtomicU64>,
     refusing_tx:            tokio::sync::watch::Sender<Option<String>>,
     faults:                 Faults,
+    syncs_run:              SyncsRun,
 ) {
     let wal_path = dir.join("wal.bin");
     let mut wal_file = match open_wal(&wal_path).await {
@@ -1309,7 +1338,7 @@ async fn wal_writer_task(
                     other => { boundary = other; None }
                 };
                 if !members.is_empty() || sync_ack.is_some() {
-                    let committed = commit_batch(&mut wal_file, members, sync_ack, sync_mode, cipher.as_ref(), &mut state, &dropped_appends, &faults, ended_by).await;
+                    let committed = commit_batch(&mut wal_file, members, sync_ack, sync_mode, cipher.as_ref(), &mut state, &dropped_appends, &faults, &syncs_run, ended_by).await;
                     wal_entry_count += committed.written;
                     if (committed.written > 0 || committed.failed)
                         && (state.poison.is_some() || wal_entry_count >= snapshot_wal_threshold)
@@ -1417,6 +1446,7 @@ async fn commit_batch(
     state:           &mut WriterState,
     dropped_appends: &std::sync::atomic::AtomicU64,
     faults:          &Faults,
+    syncs_run:       &SyncsRun,
     ended_by:        &'static str,
 ) -> Committed {
     #[cfg(not(test))]
@@ -1439,7 +1469,7 @@ async fn commit_batch(
         || members.iter().any(|m| m.force_sync)
         || (sync_mode == SyncMode::Flush && !members.is_empty());
     let written = members.len();
-    match write_batch(file, &members, sync, cipher, faults).await {
+    match write_batch(file, &members, sync, cipher, faults, syncs_run).await {
         Ok(()) => {
             #[cfg(feature = "metrics")]
             if written > 0 {
@@ -1485,7 +1515,10 @@ async fn write_batch(
     sync:    bool,
     cipher:  Cipher<'_>,
     faults:  &Faults,
+    syncs_run: &SyncsRun,
 ) -> io::Result<()> {
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = syncs_run;
     if let Some((first, rest)) = members.split_first() {
         // A lone member's frame is written as it is, with no copy.
         let mut buf = wal_frame(&first.entry, cipher)?;
@@ -1515,6 +1548,8 @@ async fn write_batch(
         // did not see. Counted, and in a test subject to `WalFaults`' gate and fault.
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_wal_syncs_total").increment(1);
+        #[cfg(any(test, feature = "test-support"))]
+        syncs_run.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         #[cfg(test)]
         if let Some(f) = faults {
             use std::sync::atomic::Ordering::SeqCst;
@@ -2875,7 +2910,7 @@ mod durability_tests {
         }
         let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
         let writer = wal_writer_task(rx, dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, hlc, 1, None, None,
-            Arc::new(AtomicU64::new(0)), refusing_tx, None);
+            Arc::new(AtomicU64::new(0)), refusing_tx, None, Arc::new(AtomicU64::new(0)));
         let mut out = Vec::new();
         if appends > 1 {
             // Queued before the writer runs: its first batch drains the rest and the `Shutdown`.
@@ -2970,7 +3005,7 @@ mod durability_tests {
         let (tx, rx) = mpsc::channel::<WalMsg>(64);
         let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
         let writer = wal_writer_task(rx, dir.clone(), SyncMode::Async, 1_000_000, 3_600, state, node, hlc, 1, None, None,
-            Arc::new(AtomicU64::new(0)), refusing_tx, None);
+            Arc::new(AtomicU64::new(0)), refusing_tx, None, Arc::new(AtomicU64::new(0)));
         let mut out = Vec::new();
         let driver = async {
             let (ptx, prx) = oneshot::channel();

@@ -3970,7 +3970,13 @@ Items found while building a row that the row does not own. Each names its home,
       its refusal records no file effect, so the replay read the next batch's drain count as its own and hung; a
       poisoned writer now records every drain (`a_poisoned_batch_that_drained_nothing_replays_without_a_later_batchs_drain`,
       seen failing first: the replay timed out). M2, `gossip_wal_syncs_total`'s reading holds under `flush` only. A
-      first record over the byte cap now reports its batch ended by the cap (test telemetry).
+      first record over the byte cap now reports its batch ended by the cap (test telemetry). And the pinned test,
+      `a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog`, failed the strict `compliance`
+      line once on a loaded machine (635 ms behind the pass against 9 ms quiet; reproduced in 6 of 12 copies run at
+      once, 350 to 545 ms, then not in 24 more): its one timed sample against the least of five quiet ones measured
+      the disk's stalls. It now counts the syncs the cancel waited behind (`WalHandle::syncs_run`, test builds only)
+      and allows three: 1 or 2 in 34 runs, loaded and not; 850 with group commit planted out (`BATCH_MAX_RECORDS =
+      1`). Inferred, not shown in a failing run: the stall was the disk's latency on one or two syncs.
 - **O12 · The evidence and identity journals sync one record at a time, on a runtime worker** *(open; a row of its
   own by the maintainer's decision of 2026-11-21, from O11's scoping; **wave 1b**; not built)*. `src/agent/journal.rs`'s
   writer — the evidence journal, the identity journals (`identity/client-certs`, `identity/revocations`), the
