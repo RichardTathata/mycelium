@@ -143,6 +143,8 @@ impl ServiceHandle {
             #[cfg(all(feature = "gateway", feature = "tls"))]
             closed: false,
             stops_on_lapse: false,
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            repeats: None,
         }
     }
 

@@ -36,15 +36,14 @@ pub struct RpcRequest(
 /// C4's cohort-budget slot, so a call counts as in flight for exactly as long as its serve loop
 /// holds it. Opaque to applications.
 #[derive(Clone, Default)]
-pub(crate) struct Held(#[allow(dead_code)] Option<Arc<dyn std::any::Any + Send + Sync>>);
+pub(crate) struct Held(
+    #[allow(dead_code)] Option<Arc<dyn std::any::Any + Send + Sync>>,
+    /// §9 O14: the exact-repeat entry of a frame its receiver verified and remembered; the first reply to the request
+    /// is recorded there, and a repeat of the frame is answered with it.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    Option<Arc<super::exact_repeats::Entry>>,
+);
 
-impl Held {
-    /// Hold `value` for the request's lifetime.
-    #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))]
-    pub(crate) fn new(value: impl std::any::Any + Send + Sync) -> Self {
-        Self(Some(Arc::new(value)))
-    }
-}
 
 /// Closure plan C10: cooperative cancellation for work served through `rpc_rx`.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -153,6 +152,11 @@ pub struct RpcRequestRx {
     /// ([`stops_when_authority_lapses`](Self::stops_when_authority_lapses)).
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))]
     pub(crate) stops_on_lapse: bool,
+    /// §9 O14: the frames this receiver verified, whose exact repeats it answers from its own answer before its
+    /// receive boundary ([`answers_exact_repeats`](Self::answers_exact_repeats)). `None`: every request takes the full
+    /// path, as before.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) repeats: Option<Arc<super::exact_repeats::ExactRepeats>>,
 }
 
 impl RpcRequestRx {
@@ -169,6 +173,16 @@ impl RpcRequestRx {
     /// `rpc_rx_answered_after_lapse`, by kind), and nothing is refused because of it.
     pub fn stops_when_authority_lapses(mut self) -> Self {
         self.stops_on_lapse = true;
+        self
+    }
+
+    /// **§9 O14: answer an exact repeat of a frame this receiver verified from the answer already given to it**, before
+    /// the receive boundary — no verify, no replay window, nothing yielded ([`exact_repeats`](super::exact_repeats)).
+    /// Every reply to a remembered request, by any path, is recorded as that frame's answer. Enabled by the cancel
+    /// kind's receiver only (`call_cancel::serve`).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) fn answers_exact_repeats(mut self, repeats: Arc<super::exact_repeats::ExactRepeats>) -> Self {
+        self.repeats = Some(repeats);
         self
     }
 
@@ -213,9 +227,21 @@ impl RpcRequestRx {
                 _ = shutdown.wait_for(|v| *v) => return None,
                 s = self.rx.recv() => s?,
             };
-            let req = RpcRequest::from(next);
+            #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_mut))]
+            let mut req = RpcRequest::from(next);
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            if let Some(repeats) = &self.repeats
+                && repeats.take_repeat(&self.ctx, &req)
+            {
+                continue;
+            }
             match super::gateway_caller::verify_received(&self.ctx, &req) {
-                Ok(_) => {
+                #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_variables))]
+                Ok(verified) => {
+                    #[cfg(all(feature = "gateway", feature = "tls"))]
+                    if let (Some(repeats), Some(caller)) = (&self.repeats, &verified) {
+                        req.1.1 = repeats.remember(&self.ctx, &req, caller);
+                    }
                     // Closure plan C3: protected work is decided at this boundary, so every serve
                     // loop built on `rpc_rx`, in this crate or a companion, gets it without calling
                     // anything. Inert unless provider enforcement is on.
@@ -260,7 +286,7 @@ impl RpcRequestRx {
         match checked {
             Ok(mut admission) => {
                 admission.promised_stop = self.stops_on_lapse;
-                req.1 = Held::new(admission);
+                req.1.0 = Some(Arc::new(admission));
                 Some(req)
             }
             Err(refusal) => {
@@ -499,6 +525,11 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
     // I4: a receiver that declared it stops on a lapse, answering well after its call's authority lapsed, is counted.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     super::provider_enforcement::assess_answer(ctx, request);
+    // §9 O14: the first reply to a remembered frame is what its exact repeats are answered.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if let Some(entry) = &request.1.1 {
+        entry.answered(&result_bytes);
+    }
     let nonce_bytes = request.0.payload.slice(..8);
     let mut buf = BytesMut::with_capacity(8 + result_bytes.len());
     buf.put_slice(&nonce_bytes);
@@ -543,23 +574,31 @@ pub(crate) async fn rpc_call_ctx(
     rpc_call_framed(ctx, target, kind, payload, timeout).await
 }
 
-/// [`rpc_call_ctx`] for a request of a **control kind** (B1, `mycelium_core::control_lane::CONTROL_KINDS`): the
-/// request goes by the shared path as always, and the same encoded frame rides the control lane to `target`, so it
-/// waits behind no gossip in this node's writer or the target's reader.
+/// The node's own envelope around `payload` for `target`, as [`rpc_call_ctx`] wraps it: signed once here, so a caller
+/// that re-sends the result sends **the same signed bytes** (§9 O14). The bare payload where the node promises no
+/// envelopes.
 #[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
-pub(crate) async fn rpc_call_ctx_control(
+pub(crate) fn frame_own(ctx: &TaskCtx, target: &NodeId, payload: Bytes) -> Bytes {
+    if super::gateway_caller::promises_envelopes(&ctx.config) {
+        super::gateway_caller::frame_self(ctx, target, payload)
+    } else {
+        payload
+    }
+}
+
+/// [`rpc_call_framed`] for a request of a **control kind** (B1, `mycelium_core::control_lane::CONTROL_KINDS`): the
+/// request goes by the shared path as always, and the same encoded frame rides the control lane to `target`, so it
+/// waits behind no gossip in this node's writer or the target's reader. `framed` is [`frame_own`]'s: a re-send passes
+/// the same bytes, and only the correlation nonce differs (§9 O14).
+#[cfg(all(feature = "gateway", feature = "tls"))] // its one caller, `call_cancel`, is
+pub(crate) async fn rpc_call_framed_control(
     ctx:     &TaskCtx,
     target:  NodeId,
     kind:    Arc<str>,
-    payload: Bytes,
+    framed:  Bytes,
     timeout: Duration,
 ) -> Result<Bytes, RpcError> {
-    let payload = if super::gateway_caller::promises_envelopes(&ctx.config) {
-        super::gateway_caller::frame_self(ctx, &target, payload)
-    } else {
-        payload
-    };
-    call_framed(ctx, target, kind, payload, timeout, true).await
+    call_framed(ctx, target, kind, framed, timeout, true).await
 }
 
 /// `rpc_call` over an already-framed payload (a client envelope from the gateway, or a self

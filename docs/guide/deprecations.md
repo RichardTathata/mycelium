@@ -131,6 +131,7 @@ the notice.
 | 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 | 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
+| 179 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14; **provisional number — compacts at merge**) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§179](#179-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7102,7 +7103,7 @@ re-drained into a body the old merge wrote, is appended once more (the stored co
 
 **What changes.** §126 built the control lane and put no frame on it. From this release the cancel-forward
 (`sys.call-cancel.v1`, identity-and-lifecycle I4) rides it: `call_cancel`'s forward is sent by the shared path as
-before **and** as the same encoded frame on the gateway's lane to the provider (`rpc_call_ctx_control`). The provider's
+before **and** as the same encoded frame on the gateway's lane to the provider (`rpc_call_ctx_control`, since §179 `rpc_call_framed_control`). The provider's
 answer rides its lane back (`rpc_respond_control`) — **only** for a request that passed the receive boundary signed as
 its own sender (its envelope's `via` is the frame's `sender`); a refusal at the receive boundary goes by the shared path
 only. So a cancel no longer waits behind the gateway's own gossip in its writer, nor behind the provider's reader of
@@ -7132,7 +7133,7 @@ it answers, which a gateway's per-source cap of 1 refuses (`control_lane_connect
 
 - ***Check:*** after a cancel, `GET /stats` at the gateway has `control_lane_sent` ≥ 1 and `control_lanes_open` ≥ 1;
   `control_lane_connect_failed` rising under TLS means a provider's per-source cap refuses the lane.
-- **Code:** `src/agent/call_cancel.rs` (`attempt`, `admit`, `serve`), `src/agent/rpc.rs` (`rpc_call_ctx_control`,
+- **Code:** `src/agent/call_cancel.rs` (`attempt`, `admit`, `serve`), `src/agent/rpc.rs` (`rpc_call_framed_control`, formerly `rpc_call_ctx_control`;
   `rpc_respond_control`). Tests: `src/agent/call_cancel_lane_tests.rs`.
 
 ## 170. The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it (unreleased, identity-and-lifecycle §9 O11, PR 1)
@@ -7424,3 +7425,44 @@ unit-file or trace-reason change.
   fields, `stop`), `activation.rs` (`reprobe_round`), `mesh_source.rs` (`serve_artifacts`' doc). Tests:
   `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks` (`stem.rs`),
   `queued_reprobes_do_not_start_after_the_round_is_aborted` (`activation.rs`).
+## 179. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (unreleased, identity-and-lifecycle §9 O14)
+
+*Provisional number: §178 is on main and #863 holds §175–§177; this entry is renumbered (compacted) when it merges.*
+
+**What changes.** Under a storm of cancels at a slow provider, a gateway's re-sends (every 500 ms while the receipt
+waited) were about 4× the requests and overflowed the provider's 256-deep `sys.call-cancel.v1` subscriber channel
+(§9 O14, found by #838's CI). The maintainer's decision of 2026-11-30: each agent governs only its own behaviour.
+- **The gateway paces its own re-sends.** The gap is 500 ms, then twice the last, to 30 s: attempts leave at 0, 0.5, 1.5,
+  3.5, 7.5 … s. **Three attempts now leave inside *F* = 2 s, not four**, and four while the receipt waits (5 s), not
+  ten. `MAX_CANCEL_FORWARD_ATTEMPTS` is **16, not 24** — the sixteenth still leaves about 301.5 s after the first, past
+  the default 300 s window. It does not stop re-sending on a belief about the provider.
+- **The gateway signs a forward's envelope once** and re-sends those bytes (only the correlation nonce is new), signing
+  afresh at 270 s (`CANCEL_FORWARD_RESIGN_AFTER_MS`: one 30 s cap gap inside the provider's 300 s freshness bound).
+- **The provider answers an exact repeat from its own answer.** Before its receive boundary, the cancel kind's receiver
+  looks the frame's SHA-256 up among frames it has verified (signed) and still holds; a match is answered what it
+  already answered — or joins the answer in progress — by the shared path, to the envelope's own `via` only, with no
+  signature check and no new work. A frame from another sender, or a removed member, is dropped unanswered. The set
+  holds at most 16 384 frames, each forgotten when the replay window would refuse it as stale.
+
+**What you see.**
+- `GET /stats` `call_cancel_forwards` gains `resigned` (gateway) and `provider_exact_repeats`,
+  `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held` (provider); the metric
+  `mycelium_provider_call_cancel_exact_repeats_total{outcome}`.
+- Fewer `retries` per forward, and a provider's `handler_drops` lower under a cancel storm. The lookup runs **after**
+  the 256-deep channel — it drains it faster, it does not widen it.
+- A re-send that met the provider's answer in progress is now counted `provider_exact_repeats` where it was counted
+  `provider_joined`; `provider_joined` still counts a re-signed or separate forward of the same term.
+
+**Mixed fleets.** A provider at an older release verifies every frame: a gateway's re-send of the same bytes reaches its
+replay window and is dropped unanswered (counted `control_late_duplicates` there). Against such a provider a re-send
+covers a lost send, not a lost answer: the receipt is then `DeliveryUnknown`, never a negative, and the KV carries the
+revocation. Upgrade providers with or before their gateways. A gateway at an older release re-sends fresh envelopes,
+which a new provider verifies as before.
+
+**Will the compiler tell me?** No — behaviour only; the constants are crate-private.
+
+- ***Check:*** after a cancel whose first answer was slow, a provider's `GET /stats` `call_cancel_forwards.provider_exact_repeats`
+  rises, and `caller_envelopes_replayed` does not.
+- **Code:** `src/agent/call_cancel.rs` (`retry_delay_ms`, `needs_resign`, `forward`, `serve`), `src/agent/exact_repeats.rs`,
+  `src/agent/rpc.rs` (`RpcRequestRx::answers_exact_repeats`, `frame_own`, `rpc_call_framed_control`). Tests: the §9 O14
+  section of `src/agent/call_cancel_tests.rs`; `the_resend_schedule_fits_bound_1_and_ends_past_the_default_window`.

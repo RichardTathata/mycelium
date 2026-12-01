@@ -4019,6 +4019,10 @@ Items found while building a row that the row does not own. Each names its home,
   - **Decided 2026-11-22 (the maintainer): (A).** The gateway keeps its promise — the provider hears of the cancel
     within bound 1 — by its own effort. (B) is deferred, to be decided later on evidence from the re-send counters.
     (C) is not taken.
+  - **Changed by §9 O14 (2026-12-01), in the open:** the schedule below is now 500 ms doubling to 30 s — **three
+    attempts inside *F* = 2 s, not four**, four while the receipt waits, not ten — and `MAX_CANCEL_FORWARD_ATTEMPTS` is
+    16, not 24; a re-send is the same signed envelope, which a provider that verified it answers from its own answer.
+    The text of this bullet is O13's as built.
   - **Built (this row's PR):** `call_cancel::forward` sends an attempt at once and again every
     `CANCEL_FORWARD_RETRY_MS` (500 ms: four attempts inside *F* = 2 s, ten while the receipt waits) until any attempt is
     answered; each attempt waits `CANCEL_FORWARD_TIMEOUT_MS` (5 s) for its own answer, so the attempts overlap and a
@@ -4088,9 +4092,9 @@ Items found while building a row that the row does not own. Each names its home,
     `a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_join`.
   - **To close it:** the maintainer's decision on option B, and the mints test passing on #824 as often as it is run;
     the figures on the [ledger](../operations/what-is-proven.md#call-cancel-forward-resent).
-- **O14 · A gateway's re-sends crowd a slow provider's cancel channel** *(**open; direction decided 2026-11-30, not
-  built**; found 2026-11-30 by B1 PR 2's CI, #838; the re-send schedule is #826's, O13's option A, not changed by
-  the lane)*. The gateway re-sends an unanswered cancel-forward every 500 ms while its receipt waits, whether the
+- **O14 · A gateway's re-sends crowd a slow provider's cancel channel** *(**built 2026-12-01, closed on evidence
+  below**, pending review; direction decided 2026-11-30; the build's option, 1b, chosen 2026-12-01 under the
+  maintainer's delegation; found 2026-11-30 by B1 PR 2's CI, #838; the re-send schedule was #826's, O13's option A)*. The gateway re-sends an unanswered cancel-forward every 500 ms while its receipt waits, whether the
   provider dropped it or is only slow. Under a storm at a reachable but slow provider the re-sends are about 4× the
   requests, and they overflow the provider's 256-deep `sys.call-cancel.v1` subscriber channel. The re-sends of
   attempts still queued there then push other terms' first attempts out.
@@ -4122,3 +4126,67 @@ Items found while building a row that the row does not own. Each names its home,
       gateway's own promise for a guess about another agent, and helps only when every sender is polite.
     - One small PR after #838, fail-first: a storm at a slow provider whose `handler_drops` falls, with T4c's
       assertions unchanged, and a forged same-term copy sent first that does not suppress the genuine cancel.
+  - **Found when the build began (2026-12-01): the decision's premise did not hold in the code.** Every attempt was
+    framed afresh — `frame_envelope_at` draws `id = hlc.tick()` and signs again — so no gateway re-send was
+    byte-identical to an envelope the provider had verified, and a re-send of the same envelope would have been dropped
+    unanswered by the replay window (`verify_received`). Put as three options; **chosen (1b), checked against the
+    architecture and Promise Theory:** the gateway signs once and so makes its own repeats recognisable; the provider
+    declines to re-process what it verified and answers only from its own answer; only a verified frame enters the set,
+    so a forged copy never suppresses a genuine cancel; O13's cover for a lost answer is kept.
+  - **Enumerated** (`git grep -n "CANCEL_RPC_KIND\|rpc_call_ctx_control(\|emit_signal_control(\|retry_delay_ms(\|fn forward(\|forward_once(\|rpc_rx(CANCEL\|frame_self(" -- src mycelium-core/src`):
+    the re-send is `call_cancel::forward` (one caller, `forward_once`, from `cancel` and `cancel_at_door`), each attempt
+    by `attempt` on the shared path and the lane (`emit_signal_control`); the other lane sender is the reply
+    (`rpc_respond_control`). The provider receives at `call_cancel::serve` → `rpc_rx(CANCEL_RPC_KIND)` →
+    `RpcRequestRx::recv` (`verify_received`, `provider_enforcement::check`) → `admit` (`verify` again) →
+    `hold_call_revocation`; a send's lane twin is dropped by the node-wide seen-set, or late at the replay window. The
+    test helpers `forward_from` and `send_framed` send the kind directly.
+  - **Built, each promise beside what delivers it:**
+    - *"The gateway backs off its own re-sends (500 ms, then doubling to a cap)"* — `retry_delay_ms`: 500 ms doubling to
+      `CANCEL_FORWARD_RETRY_CAP_MS` (30 s); attempts at 0, 0.5, 1.5, 3.5 s — **three inside *F* = 2 s, not four** (O13's
+      text changed in the open), four while the receipt waits, not ten; `MAX_CANCEL_FORWARD_ATTEMPTS` **16, not 24**
+      (the sixteenth at about 301.5 s, past the default window). Test:
+      `the_resend_schedule_fits_bound_1_and_ends_past_the_default_window` (grows, never shrinks, bounded).
+    - *"It does not stop re-sending on a belief about the provider"* — `forward`'s loop reads only its own schedule,
+      the window, the attempt bound and shutdown; unchanged.
+    - **Sign once** — `forward` frames once (`rpc::frame_own`) and re-sends those bytes (`rpc_call_framed_control`),
+      only the correlation nonce new; it signs again at `CANCEL_FORWARD_RESIGN_AFTER_MS` = 270 s: the provider's 300 s
+      freshness bound less one 30 s cap gap, so no attempt carries an envelope older than 270 s and each stays fresh
+      through its own 5 s wait with 25 s for transit and a provider clock ahead; a forward re-signs at most once per cap
+      gap. Counted `resigned`. Tests: `a_forward_signs_again_one_cap_gap_before_the_envelope_goes_stale`,
+      `a_forward_re_sends_its_signed_bytes_and_signs_again_near_max_age`.
+    - *"The provider drops an exact repeat before verifying it — matched by a hash of the whole signed envelope against
+      envelopes it has already verified and still holds"* — `exact_repeats::ExactRepeats`, enabled on the cancel kind's
+      receiver only (`RpcRequestRx::answers_exact_repeats`, from `serve`): the SHA-256 of the whole frame after the
+      correlation nonce, looked up before `verify_received`, remembered after it and only for a signed verified frame;
+      a match does no verify and no new work and is answered by the shared path from the answer the provider gave
+      (`rpc::respond` records the first reply to a remembered request, `Held`'s second slot) or joins the one in
+      progress. Answered to the envelope's `via` only; a removed member, another sender, or more than eight waiters on
+      one answer are dropped unanswered and counted; a send's late lane twin stays a `control_late_duplicates`. Bounded
+      at 16 384 entries, each expiring with the replay window (issue time + 300 s + drift). No lock: papaya, atomics,
+      `OnceLock`. Tests: `an_exact_repeat_is_answered_from_the_providers_answer_without_a_verify`,
+      `a_replayed_captured_envelope_gets_only_the_cached_answer_never_new_work`.
+    - *"It is never matched by term id alone before verification … anything else is verified as now"* —
+      `a_frame_with_the_same_id_that_is_not_byte_identical_takes_the_full_path` (refused `bad_signature` at the boundary),
+      `a_forged_copy_arriving_first_does_not_suppress_the_genuine_cancel`.
+    - *"A storm at a slow provider whose `handler_drops` falls, with T4c's assertions unchanged"* —
+      `a_storm_at_a_slow_provider_sends_fewer_attempts_and_drops_fewer`, measured structurally (the provider's serve loop
+      held, `HOLD_SERVE`, so its channel fills): 64 cancels send at most four attempts each by their receipts and the
+      channel loses at most 64; released, every forward is answered and the provider serves exactly one frame per
+      forward. T4c (`a_storm_of_cancels_is_bounded_by_the_lane_async`) unchanged and passing.
+    - **Counters** on `GET /stats` `call_cancel_forwards`: `resigned`, `provider_exact_repeats`,
+      `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`; metric
+      `mycelium_provider_call_cancel_exact_repeats_total{outcome}`.
+  - **Seen failing first** (plants applied by script, restored by copy and `touch`, compared byte for byte): with the
+    lookup planted off — the exact-repeat, replay, re-sign and storm tests (the storm: no forward answered in 60 s, the
+    re-sends of the signed-once frame dropped at the replay window) and #826's F1 join test; with the key planted to the
+    envelope's bytes alone — the not-identical test (answered the cached `not_registered`); with that key and refused
+    frames remembered — the forged-first test (the genuine cancel answered `bad_signature`); with the `via` check out —
+    the replay test; with `needs_resign` planted `false` — both re-sign tests; with main's gateway planted back (flat
+    schedule, each attempt framed afresh) — the schedule test (`(500, 1000, 1500)`), the re-sign test (three distinct
+    frames) and the storm test (640 attempts by the receipts).
+  - **Consequences, stated:** bound 1 has three attempts inside *F*, not four; 24 → 16 attempts
+    (`deprecations.md` §179, provisional); **the lookup runs after the 256-deep subscriber channel** — it drains it
+    faster, it does not widen it; the back-off is what sends fewer. **Mixed fleets:** an older provider drops a re-send
+    of the same bytes at its replay window, so against it a re-send covers a lost send but not a lost answer (the
+    receipt `DeliveryUnknown`, never a negative; the KV carries the revocation) — upgrade providers with or before
+    their gateways. Not changed: the provider's double verify of a *first* frame (`rpc_rx`, then `admit`).

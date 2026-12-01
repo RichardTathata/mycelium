@@ -84,20 +84,33 @@ pub const CANCEL_CONFIRM_WAIT_MS: u64 = super::provider_enforcement::LAPSE_ANSWE
 /// own answer.
 pub const CANCEL_FORWARD_TIMEOUT_MS: u64 = 5_000;
 
-/// **How soon an unanswered cancel-forward is sent again** while its receipt waits (§9 O13, the maintainer's decision
-/// of 2026-11-22): every 500 ms, so four attempts leave inside *F* = 2 s (bound 1) and ten inside
-/// [`CANCEL_FORWARD_TIMEOUT_MS`]. Short enough that a send lost on a full outbound queue is replaced well inside bound
-/// 1; long enough that a provider answering in the ordinary tens of milliseconds is never sent a second.
+/// **The first gap before an unanswered cancel-forward is sent again** (§9 O13, the maintainer's decision of
+/// 2026-11-22; §9 O14, the decision of 2026-11-30): 500 ms, and each gap after it twice the last, to
+/// [`CANCEL_FORWARD_RETRY_CAP_MS`] ([`retry_delay_ms`]). Attempts leave at 0, 0.5, 1.5 and 3.5 s: **three inside
+/// *F* = 2 s** (bound 1; four before O14) and four while the receipt waits ([`CANCEL_FORWARD_TIMEOUT_MS`]; ten before).
+/// Short enough that a send lost on a full outbound queue is replaced inside bound 1; long enough that a provider
+/// answering in the ordinary tens of milliseconds is never sent a second. The gateway paces its own re-sends: it does
+/// not stop re-sending on a belief about the provider (O14's rejected option).
 pub const CANCEL_FORWARD_RETRY_MS: u64 = 500;
 
-/// The longest gap between two attempts. Once the receipt has said [`CancelClass::DeliveryUnknown`] the gap doubles
-/// from one second to this, the order of the KV's anti-entropy interval, which carries the same revocation.
+/// The longest gap between two attempts: the order of the KV's anti-entropy interval, which carries the same
+/// revocation.
 pub const CANCEL_FORWARD_RETRY_CAP_MS: u64 = 30_000;
 
-/// **The most attempts one cancel-forward makes**, the first among them: ten while the receipt waits, and fourteen
-/// more on the back-off, which reach about 305 s — past the default 300 s call window. A forward stops sooner on an
-/// answer, at the call's window, or at shutdown.
-pub const MAX_CANCEL_FORWARD_ATTEMPTS: u32 = 24;
+/// **The most attempts one cancel-forward makes**, the first among them: the sixteenth leaves about 301.5 s after the
+/// first — past the default 300 s call window, no further than one more cap (24 before O14, on the flat 500 ms
+/// schedule). A forward stops sooner on an answer, at the call's window, or at shutdown.
+pub const MAX_CANCEL_FORWARD_ATTEMPTS: u32 = 16;
+
+/// **When a forward signs its envelope again** (§9 O14): it signs the envelope once and re-sends those bytes, so the
+/// provider answers an exact repeat from its own answer without verifying it; the envelope is signed afresh once it is
+/// this old. The provider refuses an envelope older than
+/// [`CALLER_CONTEXT_MAX_AGE_MS`](super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS) (300 s, plus its drift bound); the
+/// margin is one cap gap ([`CANCEL_FORWARD_RETRY_CAP_MS`], 30 s), so an attempt never carries an envelope older than
+/// 270 s — fresh through its own [`CANCEL_FORWARD_TIMEOUT_MS`] wait with 25 s for transit and a provider's clock
+/// running ahead — and a forward re-signs at most once per cap gap. A call window up to `GRANT_TTL_CAP_SECS` (3 600 s)
+/// is outlived by the attempt bound before it, so a forward signs at most twice.
+pub const CANCEL_FORWARD_RESIGN_AFTER_MS: u64 = super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS - CANCEL_FORWARD_RETRY_CAP_MS;
 
 /// How many cancel-forwards a provider waits on at once. Past it, an answer is given at once, from what the sweep
 /// left running ([`CancelClass::StopRequested`] where something still runs).
@@ -299,14 +312,15 @@ fn note_receipt(ctx: &TaskCtx, class: &CancelClass) {
     metrics::counter!("mycelium_gateway_call_cancel_receipts_total", "class" => label).increment(1);
 }
 
-/// How long to wait before the attempt after the `sent`-th (`sent` ≥ 1): [`CANCEL_FORWARD_RETRY_MS`] while the receipt
-/// waits, then doubling from one second to [`CANCEL_FORWARD_RETRY_CAP_MS`].
+/// How long to wait before the attempt after the `sent`-th (`sent` ≥ 1): [`CANCEL_FORWARD_RETRY_MS`], doubling with
+/// each attempt to [`CANCEL_FORWARD_RETRY_CAP_MS`] (§9 O14).
 pub(crate) fn retry_delay_ms(sent: u32) -> u64 {
-    let while_the_receipt_waits = (CANCEL_FORWARD_TIMEOUT_MS / CANCEL_FORWARD_RETRY_MS) as u32;
-    if sent < while_the_receipt_waits {
-        return CANCEL_FORWARD_RETRY_MS;
-    }
-    1_000u64.saturating_mul(2u64.saturating_pow(sent - while_the_receipt_waits)).min(CANCEL_FORWARD_RETRY_CAP_MS)
+    CANCEL_FORWARD_RETRY_MS.saturating_mul(2u64.saturating_pow(sent.saturating_sub(1))).min(CANCEL_FORWARD_RETRY_CAP_MS)
+}
+
+/// Does an envelope signed at `signed_at_ms` need signing again before an attempt at `now_ms`? (§9 O14)
+pub(crate) fn needs_resign(signed_at_ms: u64, now_ms: u64, after_ms: u64) -> bool {
+    now_ms.saturating_sub(signed_at_ms) >= after_ms
 }
 
 /// §9 O13: what this gateway's cancel-forwards did — `GET /stats` `call_cancel_forwards`, and
@@ -337,6 +351,11 @@ pub(crate) struct ForwardStats {
     /// As a provider: repeats of a forward that joined the answer already in progress for the same term instead of
     /// waiting on their own (#826's review, F1).
     pub(crate) provider_joined: AtomicU64,
+    /// Forwards' envelopes signed again, at [`CANCEL_FORWARD_RESIGN_AFTER_MS`] (§9 O14).
+    pub(crate) resigned: AtomicU64,
+    /// As a provider: the frames the cancel receiver verified, whose exact repeats it answers from its own answer
+    /// (§9 O14).
+    pub(crate) repeats: Arc<super::exact_repeats::ExactRepeats>,
     /// The forward running for each term, by term.
     in_flight: papaya::HashMap<String, Arc<InFlight>>,
 }
@@ -421,6 +440,10 @@ impl ForwardStats {
             "superseded": n(&self.superseded),
             "joined": n(&self.joined),
             "provider_joined": n(&self.provider_joined),
+            "resigned": n(&self.resigned),
+            "provider_exact_repeats": n(&self.repeats.answered),
+            "provider_exact_repeats_unanswered": n(&self.repeats.unanswered),
+            "provider_exact_repeats_not_held": n(&self.repeats.full),
         })
     }
 }
@@ -474,11 +497,16 @@ async fn forward_once(ctx: &Arc<TaskCtx>, term: &str, target: NodeId, checkpoint
 /// attempt (`rpc_call_ctx`), which is what lets the provider know it came from the issuing gateway.
 ///
 /// The cancel-forward is a best-effort Individual signal on the gateway's outbound queues, which drop a frame when they
-/// are full; nothing tells the gateway a send was dropped. So an attempt is sent at once and again every
-/// [`CANCEL_FORWARD_RETRY_MS`] while no answer has come, each waiting [`CANCEL_FORWARD_TIMEOUT_MS`] for its own
-/// answer — the attempts overlap, so a provider still waiting for the work to end ([`CANCEL_CONFIRM_WAIT_MS`]) is not
-/// cut off — and the first answer of any attempt ends the forward. A re-send is the same signed checkpoint, which the
-/// provider holds idempotently and answers from what it holds.
+/// are full; nothing tells the gateway a send was dropped. So an attempt is sent at once and again on the back-off
+/// ([`retry_delay_ms`]: 500 ms, doubling to [`CANCEL_FORWARD_RETRY_CAP_MS`]) while no answer has come, each waiting
+/// [`CANCEL_FORWARD_TIMEOUT_MS`] for its own answer — the attempts overlap, so a provider still waiting for the work to
+/// end ([`CANCEL_CONFIRM_WAIT_MS`]) is not cut off — and the first answer of any attempt ends the forward.
+///
+/// **A re-send is the same signed envelope** (§9 O14): the envelope is signed once and its bytes sent again, only the
+/// correlation nonce new, so a provider that verified it answers the repeat from its own answer — the first attempt's,
+/// given or in progress — without verifying it again or doing anything new; one whose first copy never arrived
+/// verifies it as the first. It is signed afresh at [`CANCEL_FORWARD_RESIGN_AFTER_MS`], before the provider would
+/// refuse it as stale.
 ///
 /// `settle` is called **once**, with the receipt's class: the first answer, if one comes within
 /// [`CANCEL_FORWARD_TIMEOUT_MS`] of the first attempt, else [`CancelClass::DeliveryUnknown`] — when the caller is
@@ -490,6 +518,12 @@ async fn forward_once(ctx: &Arc<TaskCtx>, term: &str, target: NodeId, checkpoint
 async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocationCheckpoint, window_end_ms: u64, in_flight: &InFlight, settle: impl FnOnce(CancelClass)) {
     let Ok(payload) = serde_json::to_vec(&json!({ "v": 1, "checkpoint": checkpoint })) else { return settle(CancelClass::DeliveryUnknown) };
     let payload = Bytes::from(payload);
+    #[cfg(not(test))]
+    let resign_after = CANCEL_FORWARD_RESIGN_AFTER_MS;
+    #[cfg(test)]
+    let resign_after = test_hooks::resign_after(&ctx.node_id).unwrap_or(CANCEL_FORWARD_RESIGN_AFTER_MS);
+    // §9 O14: signed once, re-sent as the same bytes; signed again only near the provider's freshness bound.
+    let mut signed: Option<(u64, Bytes)> = None;
     // A test stands in for a forward never sent: the receipt says `DeliveryUnknown` at once, and only the KV carries it.
     #[cfg(test)]
     test_hooks::forward_gate(&ctx.node_id).await;
@@ -519,9 +553,21 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
         if let Some(at) = next_at
             && at <= now
         {
-            if sent < MAX_CANCEL_FORWARD_ATTEMPTS && (sent == 0 || ctx.hlc.decision_now_ms() < window_end_ms) {
-                let (ctx2, payload, target, i) = (Arc::clone(ctx), payload.clone(), target.clone(), sent);
-                attempts.spawn(async move { (i, attempt(&ctx2, target, payload).await) });
+            let now_ms = ctx.hlc.decision_now_ms();
+            if sent < MAX_CANCEL_FORWARD_ATTEMPTS && (sent == 0 || now_ms < window_end_ms) {
+                let framed = match &signed {
+                    Some((at, framed)) if !needs_resign(*at, now_ms, resign_after) => framed.clone(),
+                    _ => {
+                        if signed.is_some() {
+                            stats.resigned.fetch_add(1, Ordering::Relaxed);
+                        }
+                        let framed = super::rpc::frame_own(ctx, &target, payload.clone());
+                        signed = Some((now_ms, framed.clone()));
+                        framed
+                    }
+                };
+                let (ctx2, target, i) = (Arc::clone(ctx), target.clone(), sent);
+                attempts.spawn(async move { (i, attempt(&ctx2, target, framed).await) });
                 sent += 1;
                 stats.note_attempt(sent > 1);
                 next_at = (sent < MAX_CANCEL_FORWARD_ATTEMPTS).then(|| now + Duration::from_millis(retry_delay_ms(sent)));
@@ -580,11 +626,12 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
     }
 }
 
-/// One attempt of a cancel-forward: the request, and the provider's answer within [`CANCEL_FORWARD_TIMEOUT_MS`].
-async fn attempt(ctx: &TaskCtx, target: NodeId, payload: Bytes) -> Result<Bytes, super::rpc::RpcError> {
+/// One attempt of a cancel-forward: the request — `framed`, the forward's signed envelope — and the provider's answer
+/// within [`CANCEL_FORWARD_TIMEOUT_MS`].
+async fn attempt(ctx: &TaskCtx, target: NodeId, framed: Bytes) -> Result<Bytes, super::rpc::RpcError> {
     #[cfg(test)]
     {
-        test_hooks::note_attempt(&ctx.node_id, ctx.hlc.decision_now_ms());
+        test_hooks::note_attempt(&ctx.node_id, ctx.hlc.decision_now_ms(), &framed);
         // A test stands in for a send the gateway's outbound queue dropped: nothing reaches the provider, and the
         // attempt's answer never comes.
         if test_hooks::send_dropped(&ctx.node_id) {
@@ -594,7 +641,7 @@ async fn attempt(ctx: &TaskCtx, target: NodeId, payload: Bytes) -> Result<Bytes,
     }
     // B1: the forward rides the control lane too, so it waits behind none of this node's gossip to the provider, nor
     // behind the provider's reader of that gossip (`docs/design/control-lane.md`).
-    let reply = super::rpc::rpc_call_ctx_control(ctx, target, Arc::from(CANCEL_RPC_KIND), payload, Duration::from_millis(CANCEL_FORWARD_TIMEOUT_MS)).await;
+    let reply = super::rpc::rpc_call_framed_control(ctx, target, Arc::from(CANCEL_RPC_KIND), framed, Duration::from_millis(CANCEL_FORWARD_TIMEOUT_MS)).await;
     // A test stands in for a forward delivered whose answer is lost (#821's confirm round): the provider acted on it.
     #[cfg(test)]
     if reply.is_ok() && test_hooks::answer_lost(&ctx.node_id) {
@@ -984,10 +1031,12 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
 
 /// **Serve the cancel-forward** on every node, for the life of the agent: a gateway cancelling a call it sent here.
 /// The receive boundary (`rpc_rx`) verifies the caller envelope first; each verified request is answered on a task of
-/// its own, so one cancel's wait does not hold the next.
+/// its own, so one cancel's wait does not hold the next. **An exact repeat of a frame it verified** — a gateway's
+/// re-send, signed once (§9 O14) — is answered before that boundary from the answer already given to it, or joins the
+/// one in progress, and never reaches this loop ([`exact_repeats`](super::exact_repeats)).
 pub(crate) fn serve(agent: &crate::GossipAgent) {
-    let mut rx = agent.service().rpc_rx(CANCEL_RPC_KIND);
     let ctx = Arc::clone(&agent.service().ctx);
+    let mut rx = agent.service().rpc_rx(CANCEL_RPC_KIND).answers_exact_repeats(Arc::clone(&ctx.call_issuer.cancel_forwards.repeats));
     let waits = Arc::new(tokio::sync::Semaphore::new(MAX_CONFIRM_WAITS));
     // §9 O13 (#826's review, F1): one answer in progress per `(issuer, scope)`. A gateway re-sends a forward it has not
     // heard back from, so a repeat can arrive while the first is still waiting for the work to end; it joins that wait
@@ -997,6 +1046,9 @@ pub(crate) fn serve(agent: &crate::GossipAgent) {
     // Detached, as `replica_sync::serve` is: the loop ends when `rpc_rx` yields `None` at shutdown.
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
+            // A test holds the loop, so the receiver's channel fills as a slow provider's does.
+            #[cfg(test)]
+            test_hooks::serve_gate(&ctx.node_id).await;
             #[cfg(test)]
             test_hooks::note_served(&ctx.node_id);
             match admit(&ctx, &req) {
@@ -1201,9 +1253,50 @@ pub(crate) mod test_hooks {
     pub(crate) static LAST_ATTEMPT_AT: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>> =
         std::sync::LazyLock::new(papaya::HashMap::new);
 
-    pub(super) fn note_attempt(node: &crate::node_id::NodeId, at_ms: u64) {
+    pub(super) fn note_attempt(node: &crate::node_id::NodeId, at_ms: u64, framed: &bytes::Bytes) {
         if let Some(last) = LAST_ATTEMPT_AT.pin().get(&node.to_string()).cloned() {
             last.fetch_max(at_ms, std::sync::atomic::Ordering::AcqRel);
+        }
+        if let Some(sent) = SENT_FRAMES.pin().get(&node.to_string()).cloned() {
+            let seq = SENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            sent.pin().insert(seq, (at_ms, framed.clone()));
+        }
+    }
+
+    /// Per gateway node (§9 O14): each attempt's send time and the framed bytes it carried, by send order, once the
+    /// node is in the map. Lock-free: no row in the lock table.
+    #[allow(clippy::type_complexity)]
+    pub(crate) static SENT_FRAMES: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<papaya::HashMap<u64, (u64, bytes::Bytes)>>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+    static SENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The frames `node`'s attempts carried, in send order.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    pub(crate) fn sent_frames(node: &crate::node_id::NodeId) -> Vec<(u64, bytes::Bytes)> {
+        let Some(sent) = SENT_FRAMES.pin().get(&node.to_string()).cloned() else { return Vec::new() };
+        let mut v: Vec<(u64, (u64, bytes::Bytes))> = sent.pin().iter().map(|(k, v)| (*k, v.clone())).collect();
+        v.sort_by_key(|(k, _)| *k);
+        v.into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// Per gateway node (§9 O14): sign a forward's envelope again once it is this old, in place of
+    /// `CANCEL_FORWARD_RESIGN_AFTER_MS`, so a test reaches the re-sign without waiting 270 s.
+    pub(crate) static RESIGN_AFTER_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) fn resign_after(node: &crate::node_id::NodeId) -> Option<u64> {
+        RESIGN_AFTER_MS.pin().get(&node.to_string()).copied()
+    }
+
+    /// Per provider node (§9 O14): the cancel serve loop holds the request it took, and takes no other, while this
+    /// gate has no permit — the shape of a provider too slow to drain its channel. Opened by adding permits; each pass
+    /// takes one and gives it back.
+    pub(crate) static HOLD_SERVE: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) async fn serve_gate(node: &crate::node_id::NodeId) {
+        let gate = HOLD_SERVE.pin().get(&node.to_string()).cloned();
+        if let Some(gate) = gate {
+            let _ = gate.acquire().await;
         }
     }
 
@@ -1270,20 +1363,42 @@ mod tests {
         }
     }
 
-    /// **§9 O13: the re-send schedule.** Four attempts leave inside *F* = 2 s and ten while the receipt waits
-    /// ([`CANCEL_FORWARD_TIMEOUT_MS`]); then the gap doubles from 1 s to [`CANCEL_FORWARD_RETRY_CAP_MS`], and the
-    /// [`MAX_CANCEL_FORWARD_ATTEMPTS`] reach past the default 300 s window, no further than one more cap.
+    /// **§9 O13, as O14 changed it: the re-send schedule.** The gap starts at 500 ms and doubles with each attempt to
+    /// [`CANCEL_FORWARD_RETRY_CAP_MS`], never shrinking and never past the cap: attempts leave at 0, 0.5, 1.5 and 3.5 s
+    /// — **three inside *F* = 2 s** (four before O14) and four while the receipt waits (ten before) — and the
+    /// [`MAX_CANCEL_FORWARD_ATTEMPTS`] (16, 24 before) reach past the default 300 s window, no further than one more
+    /// cap. Seen failing first on the flat schedule (`retry_delay_ms` as main had it): the second gap was 500 ms, not
+    /// 1 000.
     #[test]
     fn the_resend_schedule_fits_bound_1_and_ends_past_the_default_window() {
         // When attempt k (0-based) leaves, from the first.
         let at = |k: u32| (1..=k).map(retry_delay_ms).sum::<u64>();
-        assert_eq!((at(1), at(3)), (500, 1_500), "four attempts inside F = 2 s");
-        assert!(at(4) >= 2_000);
-        assert_eq!(at(9), 4_500, "ten while the receipt waits");
-        assert!(at(10) > CANCEL_FORWARD_TIMEOUT_MS);
-        assert_eq!((retry_delay_ms(10), retry_delay_ms(11), retry_delay_ms(14), retry_delay_ms(15)), (1_000, 2_000, 16_000, 30_000));
+        assert_eq!((at(1), at(2), at(3)), (500, 1_500, 3_500), "the gap doubles from 500 ms");
+        assert!(at(2) < 2_000 && at(3) >= 2_000, "three attempts inside F = 2 s");
+        assert!(at(3) < CANCEL_FORWARD_TIMEOUT_MS && at(4) > CANCEL_FORWARD_TIMEOUT_MS, "four while the receipt waits");
+        for sent in 1..64 {
+            assert!(retry_delay_ms(sent + 1) >= retry_delay_ms(sent), "the gap never shrinks ({sent})");
+            assert!(retry_delay_ms(sent) <= CANCEL_FORWARD_RETRY_CAP_MS, "the gap is bounded ({sent})");
+        }
+        assert_eq!((retry_delay_ms(6), retry_delay_ms(7)), (16_000, CANCEL_FORWARD_RETRY_CAP_MS));
         assert_eq!(retry_delay_ms(u32::MAX), CANCEL_FORWARD_RETRY_CAP_MS, "the gap is capped, never an overflow");
         let last = at(MAX_CANCEL_FORWARD_ATTEMPTS - 1);
         assert!((300_000..300_000 + CANCEL_FORWARD_RETRY_CAP_MS).contains(&last), "the last attempt at {last} ms");
+        assert!(at(MAX_CANCEL_FORWARD_ATTEMPTS - 2) < 300_000, "and no attempt is wasted before it");
+    }
+
+    /// **§9 O14: a forward signs its envelope again before the provider would refuse it as stale.** The margin is one
+    /// cap gap: no attempt carries an envelope older than 270 s, and one signed at 270 s stays fresh through its own
+    /// 5 s wait. Seen failing first with `needs_resign` planted to `false` (an envelope never signed again).
+    #[test]
+    fn a_forward_signs_again_one_cap_gap_before_the_envelope_goes_stale() {
+        let after = CANCEL_FORWARD_RESIGN_AFTER_MS;
+        let max_age = super::super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS;
+        assert_eq!(after, max_age - CANCEL_FORWARD_RETRY_CAP_MS);
+        assert!(!needs_resign(1_000, 1_000 + after - 1, after), "younger than the margin: the same bytes");
+        assert!(needs_resign(1_000, 1_000 + after, after), "at the margin: signed again");
+        assert!(needs_resign(1_000, 1_000 + max_age, after), "past the provider's bound: signed again");
+        assert!(after + CANCEL_FORWARD_TIMEOUT_MS < max_age, "an attempt's whole wait inside the provider's bound");
+        assert!(!needs_resign(5_000, 1_000, after), "a clock read behind the signing is no age");
     }
 }

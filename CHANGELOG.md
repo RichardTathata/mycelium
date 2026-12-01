@@ -1497,6 +1497,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer**
+  (identity-and-lifecycle §9 O14, the maintainer's decision of 2026-11-30; `deprecations.md` §179, provisional). Under
+  a storm of cancels at a slow provider the gateway's flat 500 ms re-sends overflowed the provider's 256-deep cancel
+  channel (#838's CI). The gateway now paces its own re-sends — 500 ms, doubling to 30 s; **three attempts inside
+  *F* = 2 s, not four**; `MAX_CANCEL_FORWARD_ATTEMPTS` **16, not 24** — and signs a forward's envelope once, re-sending
+  those bytes and signing again at 270 s (one 30 s gap inside the provider's 300 s freshness bound). The provider's
+  cancel receiver answers a frame byte-identical to one it verified (SHA-256 of the whole frame) from its own answer,
+  given or in progress, before its receive boundary — no signature check, no new work — to the envelope's own `via`
+  only. Only a verified frame enters the set (bounded at 16 384, expiring with the replay window), so a forged copy
+  sent first never suppresses the genuine cancel, and a lost answer is still recovered by a re-send. The lookup runs
+  after the 256-deep channel: it drains it faster, it does not widen it. Counted: `GET /stats` `call_cancel_forwards`
+  `resigned`, `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`;
+  `mycelium_provider_call_cancel_exact_repeats_total{outcome}`. **Upgrade note:** upgrade providers with or before
+  their gateways — an older provider drops a re-send of the same bytes at its replay window, so against it a re-send
+  covers a lost send but not a lost answer (the receipt `DeliveryUnknown`, never a negative; the KV carries the
+  revocation).
+  - ***Check:*** a provider's `GET /stats` `call_cancel_forwards.provider_exact_repeats` rises with a gateway's re-sends
+    while `caller_envelopes_replayed` does not.
+
 - **A failed KV WAL `sync()` poisons the writer** (identity-and-lifecycle §9 O11, PR 1; `deprecations.md` §170). It
   used to return `Err` and carry on; after an `fsync` error a later one can succeed without the data, so a later
   replica-sync answer could claim `Persisted` wrongly. Now every later `sync()` and append is refused until a snapshot

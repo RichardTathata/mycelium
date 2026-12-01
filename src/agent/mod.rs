@@ -73,6 +73,9 @@ pub(crate) mod call_issuer;
 /// Identity-and-lifecycle I4, PR 3: the cancel-forward, the cancel receipt, and the doors' handle on a call.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod call_cancel;
+/// §9 O14: the cancel receiver answers an exact repeat of a frame it verified from its own answer, before verifying.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod exact_repeats;
 /// Identity-and-lifecycle I0: `[authority]` — this node's evaluator, execution authority, provider enforcement and
 /// evidence journal, built from its declaration at `start()`.
 #[cfg(feature = "compliance")]

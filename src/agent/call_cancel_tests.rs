@@ -1452,7 +1452,10 @@ async fn no_cancel_forward_is_sent_past_the_calls_window_or_after_shutdown() {
 /// (`CONFIRM_WAITS_CAP` = 1); its skill takes 800 ms to stop once asked (`linger`), so the gateway's second attempt,
 /// 500 ms in, arrives during the first's wait. The receipt is `Stopped`, a re-send was sent, and the provider counts it
 /// joined. Seen failing first with the join planted out of `serve` (every request answered on its own): the re-send
-/// found no permit, was answered `stop_requested` at once, and the receipt was `StopRequested`.
+/// found no permit, was answered `stop_requested` at once, and the receipt was `StopRequested`. Since §9 O14 the re-send
+/// is the first attempt's signed bytes and joins the wait as an exact repeat, before the receive boundary (counted
+/// `provider_exact_repeats`); seen failing with that lookup planted off (the re-send dropped at the replay window,
+/// nothing joined).
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_answer() {
@@ -1470,7 +1473,10 @@ async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_ans
     let (f, pf) = (forwards(&g), forwards(&p));
     assert_eq!(receipt.class, CancelClass::Stopped, "the first attempt's waited answer, not a re-send's unwaited one: {receipt:?}; gateway {f}, provider {pf}");
     assert!(f["retries"].as_u64() >= Some(1), "a re-send went while the provider waited: {f}");
-    assert!(pf["provider_joined"].as_u64() >= Some(1), "the provider joined it to the wait: {pf}");
+    // §9 O14: the re-send is the first attempt's signed bytes, so it joins the wait as an exact repeat, before the
+    // receive boundary; a re-send signed afresh would join it in `serve` (`provider_joined`). Either is a join.
+    let joined = pf["provider_joined"].as_u64().unwrap_or(0) + pf["provider_exact_repeats"].as_u64().unwrap_or(0);
+    assert!(joined >= 1, "the provider joined it to the wait: {pf}");
     let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered");
     g.a.shutdown().await;
     p.a.shutdown().await;
@@ -1557,6 +1563,250 @@ async fn a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_jo
     let r = tokio::time::timeout(Duration::from_secs(20), g.a.cancel_call(&term)).await.expect("answered").expect("recorded");
     assert_eq!(r.class, CancelClass::NotRegistered, "a forward of its own, answered by the provider: {r:?}");
     assert_eq!(forwards(&g)["joined"].as_u64(), Some(0), "{}", forwards(&g));
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+// ── §9 O14: the gateway signs once and backs off; the provider answers an exact repeat from its own answer ──────────
+
+/// A cancel-forward's frame for `to`, signed once by `from` as its own envelope — what `forward` sends on every attempt.
+fn signed_once(from: &super::TaskCtx, to: &NodeId, checkpoint: &SignedRevocationCheckpoint) -> Bytes {
+    let payload = serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": checkpoint })).unwrap();
+    super::rpc::frame_own(from, to, Bytes::from(payload))
+}
+
+/// Send `framed` from `from` to `to` by the shared path, a fresh correlation nonce, and read the answer.
+async fn send_framed(from: &super::TaskCtx, to: &NodeId, framed: &Bytes) -> Option<serde_json::Value> {
+    let reply = super::rpc::rpc_call_framed(from, to.clone(), Arc::from(CANCEL_RPC_KIND), framed.clone(), Duration::from_secs(10)).await.ok()?;
+    serde_json::from_slice(&reply).ok()
+}
+
+/// The same frame with one byte more in the payload it signs: its envelope, id and signature unchanged, its bytes not.
+fn not_identical(framed: &Bytes) -> Bytes {
+    let mut v = framed.to_vec();
+    v.push(b' ');
+    Bytes::from(v)
+}
+
+fn repeats(n: &N) -> (u64, u64) {
+    let f = forwards(n);
+    (f["provider_exact_repeats"].as_u64().unwrap_or(0), f["provider_exact_repeats_unanswered"].as_u64().unwrap_or(0))
+}
+
+/// **§9 O14: an exact repeat is answered from the provider's own answer, without a verify, and counted.** The gateway's
+/// revoking checkpoint, signed once, is sent; then the same bytes again under a new correlation nonce — what a re-send
+/// is. The repeat is answered the first answer, counted `provider_exact_repeats` (on `GET /stats` too), and never
+/// reaches the receive boundary or the serve loop: the replay window, which would have dropped it unanswered, counts
+/// nothing, and the loop serves nothing more. Seen failing first with the lookup planted off (`serve` not calling
+/// `answers_exact_repeats`): the repeat reached the replay window, was dropped as `Replayed`, and was never answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exact_repeat_is_answered_from_the_providers_answer_without_a_verify() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let first = send_framed(g.ctx(), &to, &framed).await.expect("the first is answered");
+    assert!(first["class"].is_string(), "{first}");
+    let (served, replayed, late) = (call_cancel::test_hooks::served(&to), p.ctx().caller_replay.replayed.load(Ordering::Relaxed), p.a.system_stats().control_late_duplicates);
+    let again = send_framed(g.ctx(), &to, &framed).await;
+    assert_eq!(again.as_ref(), Some(&first), "the repeat is answered the provider's first answer");
+    assert_eq!(repeats(&p), (1, 0), "counted: {}", forwards(&p));
+    assert_eq!(p.ctx().caller_replay.replayed.load(Ordering::Relaxed), replayed, "the receive boundary never saw the repeat");
+    assert_eq!(p.a.system_stats().control_late_duplicates, late, "not a late twin");
+    assert_eq!(call_cancel::test_hooks::served(&to), served, "no new work: the serve loop served nothing more");
+    let stats: serde_json::Value = reqwest::Client::new().get(format!("http://127.0.0.1:{}/stats", p.http_port)).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stats["call_cancel_forwards"]["provider_exact_repeats"], 1, "GET /stats carries it");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O14: a frame with the same envelope id that is not byte-identical takes the full path.** After the genuine frame
+/// is answered, the same envelope — id, issue time and signatures unchanged — over a payload one byte longer is sent: it
+/// is verified as now, and refused there (`bad_signature`: the envelope signs the payload's digest), never answered the
+/// genuine frame's cached answer. Seen failing first with the key planted to the envelope's bytes alone (the payload it
+/// signs left out): the altered frame was answered the cached class.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frame_with_the_same_id_that_is_not_byte_identical_takes_the_full_path() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let first = send_framed(g.ctx(), &to, &framed).await.expect("answered");
+    let altered = send_framed(g.ctx(), &to, &not_identical(&framed)).await.expect("the altered frame is answered at the receive boundary");
+    assert_eq!(altered["reason"], "bad_signature", "verified, and refused there — not answered {first}: {altered}");
+    assert_eq!(repeats(&p), (0, 0), "not a repeat: {}", forwards(&p));
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O14: a forged copy arriving first does not suppress the genuine cancel.** A client's call runs at the provider.
+/// A copy of the gateway's frame altered in the payload it signs arrives first, from the gateway's own address: it
+/// fails verification, is refused, enters nothing, and stops nothing. The genuine frame then takes the full path — it is
+/// not a repeat of anything — and stops the call: `stopped`. Seen failing first with the key planted to the envelope's
+/// bytes alone and a frame the boundary refused remembered too: the genuine frame was answered the forged copy's
+/// refusal (`bad_signature`) and the call ran on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forged_copy_arriving_first_does_not_suppress_the_genuine_cancel() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running(1).await;
+    p.began(1).await;
+    let to = p.a.node_id().clone();
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let forged = send_framed(g.ctx(), &to, &not_identical(&framed)).await.expect("the forged copy is refused, by name");
+    assert_eq!(forged["reason"], "bad_signature", "{forged}");
+    assert_eq!(p.authority.running_count(), 1, "the forged copy stopped nothing");
+    let served = call_cancel::test_hooks::served(&to);
+    let genuine = send_framed(g.ctx(), &to, &framed).await.expect("the genuine cancel is answered");
+    assert_eq!(genuine["class"], "stopped", "the genuine cancel was acted on, not suppressed: {genuine}");
+    assert_eq!(call_cancel::test_hooks::served(&to), served + 1, "the genuine frame took the full path");
+    assert_eq!(repeats(&p), (0, 0), "{}", forwards(&p));
+    p.running(0).await;
+    let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
+    assert!(reply.to_string().contains("cancelled"), "{reply}");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O14: a replayed captured envelope gets only the cached answer, never new work.** The gateway's frame stops a
+/// running call (`stopped`, one stop record). The captured bytes replayed from the gateway's address are answered that
+/// same `stopped`: no stop record, hold, refusal or served request more. Replayed from another sender (the provider's
+/// own address, which is not the envelope's `via`) they are answered nothing at all and counted
+/// `provider_exact_repeats_unanswered`. Seen failing first with the lookup planted off (the replay dropped unanswered at
+/// the replay window) and with the `via` check planted out of `take_repeat` (the replay from another sender was
+/// answered, `provider_exact_repeats` 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replayed_captured_envelope_gets_only_the_cached_answer_never_new_work() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running(1).await;
+    p.began(1).await;
+    let to = p.a.node_id().clone();
+    let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let first = send_framed(g.ctx(), &to, &framed).await.expect("answered");
+    assert_eq!(first["class"], "stopped", "{first}");
+    let (stops, holds_refused, served) = (p.authority.named_stop_records().len(), p.authority.call_holds_refused(), call_cancel::test_hooks::served(&to));
+    let refused: u64 = p.ctx().call_issuer.cancel_forwards_refused.pin().iter().map(|(_, n)| *n).sum();
+    for _ in 0..3 {
+        let replay = send_framed(g.ctx(), &to, &framed).await;
+        assert_eq!(replay.as_ref(), Some(&first), "the cached answer");
+    }
+    assert_eq!(repeats(&p), (3, 0), "{}", forwards(&p));
+    assert_eq!(p.authority.named_stop_records().len(), stops, "no stop record");
+    assert_eq!(p.authority.call_holds_refused(), holds_refused, "no hold");
+    assert_eq!(p.ctx().call_issuer.cancel_forwards_refused.pin().iter().map(|(_, n)| *n).sum::<u64>(), refused, "no refusal");
+    assert_eq!(call_cancel::test_hooks::served(&to), served, "nothing served");
+    // From a sender that is not the envelope's `via`: dropped unanswered.
+    let p2 = Arc::clone(p.ctx());
+    let (to2, framed2) = (to.clone(), framed.clone());
+    let replay = tokio::spawn(async move { send_framed(&p2, &to2, &framed2).await });
+    assert!(until(|| repeats(&p).1 == 1, Duration::from_secs(10)).await, "the replay from another sender was dropped: {}", forwards(&p));
+    assert_eq!(repeats(&p).0, 3, "and not answered");
+    replay.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O14: a forward signs its envelope once and re-sends the same bytes; it signs again near the provider's
+/// freshness bound.** The answers to the gateway's first two attempts are lost (`LOSE_FIRST_ANSWERS`), so it sends
+/// three. On the shipped margin the three frames are byte-identical, the provider serves the first and answers the two
+/// re-sends from that answer (`provider_exact_repeats` 2), and the receipt is that answer (`answered_on_retry`). With
+/// the margin set below the gap (`RESIGN_AFTER_MS` = 1 ms) every re-send is signed afresh (`resigned` 2): three
+/// distinct frames, each served on the full path. Seen failing first with each attempt framed afresh, as main did (three
+/// distinct frames on the shipped margin), with `needs_resign` planted to `false` (one frame under the 1 ms margin), and
+/// with the lookup planted off (the re-sends dropped at the replay window: the receipt `DeliveryUnknown`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_re_sends_its_signed_bytes_and_signs_again_near_max_age() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (gn, to) = (g.a.node_id().to_string(), p.a.node_id().clone());
+    let sent = Arc::new(papaya::HashMap::new());
+    call_cancel::test_hooks::SENT_FRAMES.pin().insert(gn.clone(), Arc::clone(&sent));
+    let distinct = |frames: &[(u64, Bytes)]| frames.iter().map(|(_, b)| b.clone()).collect::<std::collections::HashSet<_>>().len();
+    for (resign, frames_wanted, repeats_wanted) in [(None, 1, 2), (Some(1u64), 3, 0)] {
+        sent.pin().clear();
+        if let Some(ms) = resign {
+            call_cancel::test_hooks::RESIGN_AFTER_MS.pin().insert(gn.clone(), ms);
+        }
+        let (served, before, resigned) = (call_cancel::test_hooks::served(&to), repeats(&p).0, forwards(&g)["resigned"].as_u64().unwrap_or(0));
+        call_cancel::test_hooks::LOSE_FIRST_ANSWERS.pin().insert(gn.clone(), Arc::new(std::sync::atomic::AtomicU32::new(2)));
+        let (_, term) = g.framed(&to, "quick").await;
+        let receipt = tokio::time::timeout(Duration::from_secs(20), g.a.cancel_call(&term)).await.expect("answered").expect("recorded");
+        call_cancel::test_hooks::LOSE_FIRST_ANSWERS.pin().remove(&gn);
+        call_cancel::test_hooks::RESIGN_AFTER_MS.pin().remove(&gn);
+        assert_eq!(receipt.class, CancelClass::NotRegistered, "the third attempt's answer: {receipt:?}");
+        let frames = call_cancel::test_hooks::sent_frames(g.a.node_id());
+        assert_eq!(frames.len(), 3, "three attempts: {}", forwards(&g));
+        assert_eq!(distinct(&frames), frames_wanted, "frames signed, margin {resign:?}");
+        assert_eq!(forwards(&g)["resigned"].as_u64().unwrap_or(0) - resigned, frames_wanted as u64 - 1, "{}", forwards(&g));
+        assert_eq!(call_cancel::test_hooks::served(&to) - served, frames_wanted as u64, "each distinct frame served once");
+        assert_eq!(repeats(&p).0 - before, repeats_wanted, "{}", forwards(&p));
+    }
+    call_cancel::test_hooks::SENT_FRAMES.pin().remove(&gn);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **§9 O14: a storm of cancels at a slow provider sends fewer attempts and loses fewer to its channel.** 64 terms are
+/// minted toward the provider and cancelled at once while its cancel serve loop takes nothing (`HOLD_SERVE`), so its
+/// 256-deep subscriber channel fills as a slow provider's does. Measured structurally, at the moment every receipt has
+/// settled (`DeliveryUnknown`, 5 s): each forward has sent at most four attempts (0, 0.5, 1.5, 3.5 s; ten on the flat
+/// 500 ms schedule), and the channel lost at most what exceeded its depth. Released, every forward is answered — the
+/// provider serves exactly one frame per forward and answers each re-send still queued from that answer — and none ends
+/// unanswered. Seen failing first with main's gateway planted back (the flat 500 ms schedule, each attempt framed
+/// afresh): 640 attempts by the receipts, ten each; and with the provider's lookup planted off: the re-sends of the
+/// signed-once frame dropped at the replay window, and no forward answered in 60 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_storm_at_a_slow_provider_sends_fewer_attempts_and_drops_fewer() {
+    const TERMS: u64 = 64;
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let to = p.a.node_id().clone();
+    let mut terms = Vec::new();
+    for _ in 0..TERMS {
+        terms.push(g.framed(&to, "quick").await.1);
+    }
+    let minted = crate::store::scan_kv_prefix(&g.ctx().kv_state, "call/").len();
+    assert!(until(|| crate::store::scan_kv_prefix(&p.ctx().kv_state, "call/").len() >= minted, Duration::from_secs(60)).await, "the mints' records reached the provider");
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_SERVE.pin().insert(to.to_string(), Arc::clone(&gate));
+    let (served, drops, attempts) = (call_cancel::test_hooks::served(&to), p.ctx().signal_handlers.handler_drops(), forwards(&g)["attempts"].as_u64().unwrap_or(0));
+    let cancels: Vec<_> = terms.iter().cloned().map(|t| {
+        let g = Arc::clone(&g);
+        tokio::spawn(async move { g.a.cancel_call(&t).await })
+    }).collect();
+    for c in cancels {
+        let r = tokio::time::timeout(Duration::from_secs(60), c).await.expect("a cancel is answered").unwrap().expect("recorded");
+        assert_eq!(r.class, CancelClass::DeliveryUnknown, "the provider takes nothing: no answer, never a negative");
+    }
+    let sent = forwards(&g)["attempts"].as_u64().unwrap_or(0) - attempts;
+    let lost = p.ctx().signal_handlers.handler_drops() - drops;
+    // At most four each by the receipt; a fifth (7.5 s) only for a cancel that returned late.
+    assert!(sent <= 5 * TERMS, "FLAT: {sent} attempts by the receipts, four each at most ({}): {}", 4 * TERMS, forwards(&g));
+    assert!(lost <= TERMS, "the channel lost {lost} of {sent}");
+    gate.add_permits(1 << 20);
+    let f = &g.ctx().call_issuer.cancel_forwards;
+    assert!(until(|| f.answered_after_receipt.load(Ordering::Relaxed) >= TERMS, Duration::from_secs(60)).await, "every forward was answered: {}", forwards(&g));
+    assert_eq!(f.unanswered.load(Ordering::Relaxed), 0, "{}", forwards(&g));
+    assert_eq!(call_cancel::test_hooks::served(&to) - served, TERMS, "one frame served per forward; its re-sends answered from it: {}", forwards(&p));
+    assert!(repeats(&p).0 >= 1, "the queued re-sends were answered as repeats: {}", forwards(&p));
+    call_cancel::test_hooks::HOLD_SERVE.pin().remove(&to.to_string());
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
