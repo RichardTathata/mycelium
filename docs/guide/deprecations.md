@@ -121,21 +121,15 @@ the notice.
 | 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
 | 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
 | 169 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | unreleased (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` on both ends (gateways and providers) | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§169](#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)) |
+| 170 | code or dashboards that relied on one WAL sync per synced record, or on a failed `sync()` leaving the KV WAL's writer accepting appends | unreleased (identity-and-lifecycle §9 O11, PR 1) | nothing to change; after a failed sync the writer refuses appends until a snapshot repairs the file — watch `/health`'s `persistence.wal_refusing_appends` | **No** — a behaviour change only ([§170](#170-the-kv-wals-writer-commits-what-is-queued-under-one-sync-a-failed-sync-poisons-it-unreleased-identity-and-lifecycle-9-o11-pr-1)) |
 | 171 | a reader of `mycelium doctor`'s effective configuration (text or `mycelium.doctor/1`) that took `default` to mean "not set": a field the file writes at its default value now reads `file`, and one a set `GOSSIP_*` variable overrides with the value it already had reads `env` | unreleased (engineering review ER46; R25) | nothing to do; read `source` as the layer that set the field | **No** — behaviour; `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present` and `GossipConfig::ENV_OVERRIDES` are additive ([§171](#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46)) |
 | 172 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another option: `--…`, or `-` and one ASCII letter such as `-c`; a negative number and a lone `-` are values) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` or `list` on a directory or store URL with no manifest and read exit 0; a script that passed a value spelt `-` and one letter (`--host -c`) | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§172](#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
 | 173 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§173](#173-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
 | 174 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§174](#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
-| 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
-| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` that read `200` as written on a node with `max_store_entries`; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
-| 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, or an empty list | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
-| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvState` literal (new field `reserved_slots`); Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **No** — a behaviour change; `ReceiptError` is `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
-| 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
-| 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
-| 173 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§173](#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
-| 170 | code or dashboards that relied on one WAL sync per synced record, or on a failed `sync()` leaving the KV WAL's writer accepting appends | unreleased (identity-and-lifecycle §9 O11, PR 1) | nothing to change; after a failed sync the writer refuses appends until a snapshot repairs the file — watch `/health`'s `persistence.wal_refusing_appends` | **No** — a behaviour change only ([§170](#170-the-kv-wals-writer-commits-what-is-queued-under-one-sync-a-failed-sync-poisons-it-unreleased-identity-and-lifecycle-9-o11-pr-1)) |
 | 175 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§175](#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
 | 176 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§176](#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
+| 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7262,45 +7256,6 @@ every call) and a value above `MAX_PERMITS` are refused when the manifest loads,
   `src/bin/skillrunner/main.rs`. Tests: `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
   `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`.
 
-## 178. A node's own RPC request waits for room toward its target, or is answered `not_sent` (unreleased, #864)
-
-*Numbered after #863's §175–§177, which are not merged yet; renumbered to follow them when either merges.*
-
-**What changes.** A node's own RPC request — `rpc_call`, `rpc_call_with_mandate`, and every gateway door's dispatch
-(`/mcp`, `/a2a`, `/gateway/rpc`, `/gateway/llm/call`, the overlay) — was an Individual signal handed to a gossip shard,
-whose hand-off to the target's writer **dropped it when that writer's queue was full**, silently: the caller waited out
-its whole timeout and was told `Timeout`, *unknown*, about a request that had never left the node. A gateway whose own
-gossip floods its writer to a provider — thousands of mints committed in one group — lost client calls this way
-(#864). Now the request goes to the target's data writer **directly, waiting for room**, for at most the call's own
-timeout; only the caller's task waits. With no live writer to the target holding a connected socket (a target reached by
-relays, a first contact, a writer in its reconnect backoff) it goes through a shard as before.
-
-**What you see.**
-- **`RpcError::NotSent`**, new: no queue toward the target took the request before the timeout. Nothing left the node,
-  so nothing ran at the target — a negative, safe to retry. Given at the timeout, where `Timeout` was.
-- **At the gateway's doors, `not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a` (an A2A stream's failed event
-  names it); HTTP **`503`** `{"error": "not_sent"}` at the raw routes — except the reliable-emit route,
-  which answers `{"ack": "timeout"}` (unacknowledged, never a false negative), as `emit_reliable` reads it in process.
-  At `/mcp` and `/a2a` a grant's use the door claimed is given back, as
-  for the gateway's other refusals before sending; a minted call's `call:` term is revoked on disk, as for
-  `cancelled_before_sent`; the evidence records execution `none`.
-- **`Timeout` is unchanged**: a request handed on and unanswered may have run — unknown, never a negative.
-- **A call behind a full writer is slower, not lost**: it waits behind the frames already queued — when the gateway has
-  a connected writer to the provider. Without one (relays, a first contact, a writer in its backoff) the request goes
-  through a shard, whose hand-off can still drop it; `bulk_call`'s ticket is still sent that way. The LLM doors give
-  back no grant use on any refusal before sending, this one included (as before).
-- **`GET /stats` `rpc_requests`**: `direct`, `room_waits`, `via_shard`, `via_shard_unconnected`, `not_sent`.
-
-**Will the compiler tell me?** No — `RpcError` is `#[non_exhaustive]`, so a `_` arm takes `NotSent`; `emit_reliable`
-reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes sees `-32028`.
-
-- ***Check:*** under a gateway's mint flood, `GET /stats` `rpc_requests.room_waits` rises and `not_sent` stays 0; a
-  client call is answered, never left to time out for a request the gateway dropped.
-- **Code:** `mycelium-core/src/ops.rs` (`emit_request`), `mycelium-core/src/outbound.rs` (`send_counted_until`),
-  `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
-  `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
-  [`gateway-own-flood.md`](../design/gateway-own-flood.md).
-## 171. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
 ## 175. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
 
 **What changed.** A node with `max_store_entries` set refuses a new live key once its live-entry count is at the cap
@@ -7401,3 +7356,42 @@ applies tokio's rule, its 5 ms tolerance included. Recordings are unchanged (the
 wait, as before); no checked-in corpus moved.
 
 **What you do.** Nothing. Off in every shipped build.
+
+## 178. A node's own RPC request waits for room toward its target, or is answered `not_sent` (unreleased, #864)
+
+*Numbered after #863's §175–§177, which are not merged yet; renumbered to follow them when either merges.*
+
+**What changes.** A node's own RPC request — `rpc_call`, `rpc_call_with_mandate`, and every gateway door's dispatch
+(`/mcp`, `/a2a`, `/gateway/rpc`, `/gateway/llm/call`, the overlay) — was an Individual signal handed to a gossip shard,
+whose hand-off to the target's writer **dropped it when that writer's queue was full**, silently: the caller waited out
+its whole timeout and was told `Timeout`, *unknown*, about a request that had never left the node. A gateway whose own
+gossip floods its writer to a provider — thousands of mints committed in one group — lost client calls this way
+(#864). Now the request goes to the target's data writer **directly, waiting for room**, for at most the call's own
+timeout; only the caller's task waits. With no live writer to the target holding a connected socket (a target reached by
+relays, a first contact, a writer in its reconnect backoff) it goes through a shard as before.
+
+**What you see.**
+- **`RpcError::NotSent`**, new: no queue toward the target took the request before the timeout. Nothing left the node,
+  so nothing ran at the target — a negative, safe to retry. Given at the timeout, where `Timeout` was.
+- **At the gateway's doors, `not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a` (an A2A stream's failed event
+  names it); HTTP **`503`** `{"error": "not_sent"}` at the raw routes — except the reliable-emit route,
+  which answers `{"ack": "timeout"}` (unacknowledged, never a false negative), as `emit_reliable` reads it in process.
+  At `/mcp` and `/a2a` a grant's use the door claimed is given back, as
+  for the gateway's other refusals before sending; a minted call's `call:` term is revoked on disk, as for
+  `cancelled_before_sent`; the evidence records execution `none`.
+- **`Timeout` is unchanged**: a request handed on and unanswered may have run — unknown, never a negative.
+- **A call behind a full writer is slower, not lost**: it waits behind the frames already queued — when the gateway has
+  a connected writer to the provider. Without one (relays, a first contact, a writer in its backoff) the request goes
+  through a shard, whose hand-off can still drop it; `bulk_call`'s ticket is still sent that way. The LLM doors give
+  back no grant use on any refusal before sending, this one included (as before).
+- **`GET /stats` `rpc_requests`**: `direct`, `room_waits`, `via_shard`, `via_shard_unconnected`, `not_sent`.
+
+**Will the compiler tell me?** No — `RpcError` is `#[non_exhaustive]`, so a `_` arm takes `NotSent`; `emit_reliable`
+reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes sees `-32028`.
+
+- ***Check:*** under a gateway's mint flood, `GET /stats` `rpc_requests.room_waits` rises and `not_sent` stays 0; a
+  client call is answered, never left to time out for a request the gateway dropped.
+- **Code:** `mycelium-core/src/ops.rs` (`emit_request`), `mycelium-core/src/outbound.rs` (`send_counted_until`),
+  `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
+  `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
+  [`gateway-own-flood.md`](../design/gateway-own-flood.md).
