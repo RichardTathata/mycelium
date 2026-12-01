@@ -613,14 +613,24 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // (`rpc_requests`: to the writer, after a wait, through the shard, or not at all), the gateway's drops, and how
         // far its `call/` records had reached the provider. The bound is `N::running`'s.
         let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
+        // Where the call is, read at the start and at a miss: the gateway's mints (did this round's call mint?), the
+        // provider's `call/` records (how fast the gateway's connection to it drains), the gateway's writer to it.
+        let mints_at = |g: &super::call_mint_tests::N| g.ctx().call_issuer.mints.load(Ordering::Relaxed);
+        let writer = |g: &super::call_mint_tests::N| g.a.peer_writers.pin().get(&target).map(|e| (e.is_live(), e.connected.load(Ordering::Acquire), e.tx.capacity(), e.tx.max_capacity()));
+        let (mints_before, provider_records_before, began) = (mints_at(&g), call_records(&p), std::time::Instant::now());
         if !until(|| p.authority.running_count() == 1 || answered.is_finished(), Duration::from_secs(20)).await || p.authority.running_count() != 1 {
             let reply = if answered.is_finished() { answered.await.ok() } else { None };
             let (gs, ps) = (g.a.system_stats(), p.a.system_stats());
+            let waiting = mycelium_core::ops::TEST_REQUESTS_WAITING.pin().get(&target.to_string()).map_or(0, |c| c.load(Ordering::SeqCst));
             panic!(
-                "round {round}: the client's call never registered at the provider (running_count {}, started {}); client answer {reply:?}; the gateway's requests {}, dropped_frames {}, outbound unsent {}; `call/` records: provider {}, gateway {}; provider windows {:?}, call_windows_refused {}, signal_handler_drops {}",
-                p.authority.running_count(), p.started.load(Ordering::SeqCst), g.ctx().request_sends.to_json(), gs.dropped_frames,
-                g.ctx().gossip_txs.unsent().get(), call_records(&p), call_records(&g), p.authority.view_sizes(),
-                p.authority.call_windows_refused(), ps.signal_handler_drops,
+                "round {round}: the client's call never registered at the provider (running_count {}, started {}); client answer {reply:?}; \
+                 the gateway's mints {mints_before} -> {}, requests {} (counted once sent; waiting for room toward the provider now: {waiting}), \
+                 its writer to the provider (live, connected, room, depth) {:?}, dropped_frames {}, outbound unsent {}, outbound_stalls {}; \
+                 `call/` records: provider {provider_records_before} -> {} in {:?}, gateway {}; provider windows {:?}, call_windows_refused {}, \
+                 signal_handler_drops {}, inbound_frames_stalled {}",
+                p.authority.running_count(), p.started.load(Ordering::SeqCst), mints_at(&g), g.ctx().request_sends.to_json(), writer(&g),
+                gs.dropped_frames, g.ctx().gossip_txs.unsent().get(), gs.outbound_stalls, call_records(&p), began.elapsed(), call_records(&g),
+                p.authority.view_sizes(), p.authority.call_windows_refused(), ps.signal_handler_drops, ps.inbound_frames_stalled,
             );
         }
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
