@@ -215,7 +215,8 @@ pub async fn run_peer_writer(
     // (when it failed, how long to wait) — monotonic nanoseconds from the clock seam, so a replay
     // reproduces a reconnect backoff instead of spending it.
     let mut last_fail: Option<(u64, Duration)> = None;
-    // Idle eviction: track when we last sent a frame. None = no timeout configured.
+    // Idle eviction: track when we last took or wrote a frame (refreshed after every batch's write, #867). None = no
+    // timeout configured.
     let idle_timeout = timing.idle;
     let mut idle_deadline: Option<ttime::Instant> = if idle_timeout.is_zero() {
         None
@@ -494,6 +495,12 @@ pub async fn run_peer_writer(
             let dropped = rx.len() + 1;
             last_fail = Some((crate::sim_seam::mono_now_ns(), jittered(backoff)));
             warn!("Write to {} failed; {} frame(s) will be dropped during backoff", peer, dropped);
+        }
+        // #867: idle counts from the end of the last write, not from the batch's first frame. A batch drains the queue
+        // for as long as it is refilled, so against a slow peer it can outlast the idle timeout; with the deadline set
+        // only at its first frame, the writer closed its connection the moment its queue was first empty.
+        if let Some(ref mut d) = idle_deadline {
+            *d = ttime::Instant::now() + idle_timeout;
         }
         // Written (or dropped by a failed write): no longer in flight.
         held.release();
@@ -1028,6 +1035,75 @@ mod tests {
         let dropped = writers.pin().get(&peer).unwrap().dropped.load(Ordering::Relaxed);
         assert!(dropped > 0, "the frames behind the stalled write are dropped and counted");
         assert!(stalls.load(Ordering::Relaxed) >= 1, "the expired progress bound is counted as an outbound stall");
+        let _ = sd.send(true);
+    }
+
+    /// **#867: a writer busy for longer than its idle timeout is not idle when its batch ends.** The idle timeout counts
+    /// from the writer's last write, not from the first frame of the batch it is writing. Before, the deadline was set
+    /// when a batch's first frame was dequeued and not again until the next batch: a batch that outlasted
+    /// `writer_idle_timeout_secs` — a long flood to a peer that applies slowly, the queue refilled behind every write —
+    /// ended with the deadline already past, and the writer closed its connection the moment its queue was first empty,
+    /// although it had written a moment before. On CI the gateway's data writer to its provider did that after a minute
+    /// of flood (run 46659544068): the next request found no live writer and went through the shard, and the control
+    /// lane, which opens only beside a connected data writer, had to reconnect. Here the batch is held past the idle
+    /// timeout (the fixed wait is that timeout, the thing under test); once it is written, the writer must still be
+    /// connected, and a frame sent then goes out on the same connection. Seen failing first: the writer had exited at
+    /// once, and the next frame found its queue closed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends() {
+        use tokio::io::AsyncReadExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = id(l.local_addr().unwrap().port());
+        let (received, accepted) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (r, a) = (Arc::clone(&received), Arc::clone(&accepted));
+        let _reader = tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                a.fetch_add(1, Ordering::SeqCst);
+                let r = Arc::clone(&r);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf).await {
+                        if n == 0 { break; }
+                        r.fetch_add(n as u64, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        async fn until(f: impl Fn() -> bool, within: Duration) -> bool {
+            let deadline = tokio::time::Instant::now() + within;
+            while tokio::time::Instant::now() < deadline {
+                if f() { return true; }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            f()
+        }
+        let hold = WriteHold::new();
+        TEST_WRITE_HOLD.pin().insert(peer.to_string(), Arc::clone(&hold));
+        let idle = Duration::from_secs(2);
+        let timing = WriterTiming { idle, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None };
+        let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
+        let (sd, _sd_rx) = watch::channel(false);
+        let sd = Arc::new(sd);
+        let tx = get_or_spawn_writer(&peer, &writers, 16, Duration::from_secs(30), &timing,
+                                     &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
+        let state = || writers.pin().get(&peer).map(|e| (e.is_live(), e.connected.load(Ordering::Acquire)));
+        // A frame is 5 bytes of header and its payload.
+        assert!(tx.send_counted(Bytes::from_static(b"one")).await);
+        assert!(until(|| hold.reached.load(Ordering::SeqCst) == 1, Duration::from_secs(10)).await, "the writer reached its batch's write");
+        assert_eq!(state(), Some((true, true)), "precondition: connected, writing its batch");
+        // The batch outlasts the idle timeout.
+        tokio::time::sleep(idle + idle / 2).await;
+        hold.release();
+        assert!(until(|| received.load(Ordering::SeqCst) == 8, Duration::from_secs(10)).await, "the batch reached the peer");
+        // Well inside the idle timeout after that write, the writer is still connected.
+        assert!(!until(|| state() != Some((true, true)), idle / 10).await,
+                "a writer that wrote a moment ago closed as idle: (live, connected) {:?}", state());
+        assert!(tx.send_counted(Bytes::from_static(b"two")).await, "the writer's queue is open");
+        assert!(until(|| received.load(Ordering::SeqCst) == 16, Duration::from_secs(10)).await, "the next frame reached the peer");
+        assert_eq!(accepted.load(Ordering::SeqCst), 1, "on the same connection");
+        // Idle for real now: the writer still closes.
+        assert!(until(|| state().is_some_and(|(live, _)| !live), idle * 5).await, "an idle writer closes");
+        TEST_WRITE_HOLD.pin().remove(&peer.to_string());
         let _ = sd.send(true);
     }
 
