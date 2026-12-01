@@ -634,20 +634,42 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             // bounds (A1, `docs/design/gateway-own-flood.md`): on CI the provider applied about 125 `call/` records/s and
             // the call's request, handed on, arrived after the 20 s below. A dropped request is not hidden by it: drops
             // are the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`). The marker's own
-            // frame can be dropped on a full writer, so it is written again on each poll it is not held.
+            // frame can be dropped on a full writer, so it is written again — only once the gateway's outbound holds
+            // nothing (the copy written before is then on the wire or lost) and the provider still lacks it, so the
+            // wait adds no flood of its own (#865's CI).
             let marker = format!("o13/after-round/{round}");
+            let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
             let reached = until(
                 || {
                     if p.kv(&marker).is_some() {
                         return true;
                     }
-                    let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
+                    if g.ctx().gossip_txs.unsent().get() == 0 {
+                        let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
+                    }
                     false
                 },
                 Duration::from_secs(300),
             )
             .await;
             assert!(reached, "round {round}: the gateway's marker never reached the provider (its `call/` records: provider {}, gateway {})", call_records(&p), call_records(&g));
+        }
+        // #865/#867: the connection's state when the round's call is made, and again at a miss — whether the gateway's
+        // data writer to the provider lost its socket before or after the call's request.
+        let connection = |g: &super::call_mint_tests::N, p: &super::call_mint_tests::N| {
+            let w = g.a.peer_writers.pin().get(&target).map(|e| (e.is_live(), e.connected.load(Ordering::Acquire), e.dropped.load(Ordering::Relaxed), e.tx.capacity()));
+            let back = p.a.peer_writers.pin().get(g.a.node_id()).map(|e| (e.is_live(), e.connected.load(Ordering::Acquire)));
+            let (gs, ps) = (g.a.system_stats(), p.a.system_stats());
+            format!(
+                "gateway's writer to the provider (live, connected, dropped in backoff, room) {w:?}, outbound_stalls {}, lane yielded {}, lanes open {}; \
+                 provider: knows the gateway {}, its writer back (live, connected) {back:?}, inbound_frames_stalled {}, inbound_connections_timed_out {}",
+                gs.outbound_stalls, gs.control_lane_yielded, gs.control_lanes_open,
+                p.a.peers().contains(g.a.node_id()), ps.inbound_frames_stalled, ps.inbound_connections_timed_out,
+            )
+        };
+        let at_call = connection(&g, &p);
+        if round > 0 {
+            eprintln!("round {round} at its call: {at_call}");
         }
         let g2 = Arc::clone(&g);
         let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -659,9 +681,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             panic!(
                 "round {round}: the client's call never registered at the provider (running_count {}); client answer {reply:?}; \
                  the gateway's mints {mints_before} -> {}, requests {} (counted once handed on; waiting for room now: {waiting}), \
-                 outbound unsent {}; `call/` records: provider {}, gateway {}",
+                 outbound unsent {}; `call/` records: provider {}, gateway {}; at the call: {at_call}; now: {}",
                 p.authority.running_count(), g.ctx().call_issuer.mints.load(Ordering::Relaxed), g.ctx().request_sends.to_json(),
-                g.ctx().gossip_txs.unsent().get(), call_records(&p), call_records(&g),
+                g.ctx().gossip_txs.unsent().get(), call_records(&p), call_records(&g), connection(&g, &p),
             );
         }
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
