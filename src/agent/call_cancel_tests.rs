@@ -609,7 +609,20 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
     for round in 0..3 {
         let g2 = Arc::clone(&g);
         let answered = tokio::spawn(async move { g2.client_call("slow").await });
-        p.running(1).await;
+        // #864/#865: on a miss, say which hop held the call — the client's answer, how the gateway sent its request
+        // (`rpc_requests`: to the writer, after a wait, through the shard, or not at all), the gateway's drops, and how
+        // far its `call/` records had reached the provider. The bound is `N::running`'s.
+        let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
+        if !until(|| p.authority.running_count() == 1 || answered.is_finished(), Duration::from_secs(20)).await || p.authority.running_count() != 1 {
+            let reply = if answered.is_finished() { answered.await.ok() } else { None };
+            let (gs, ps) = (g.a.system_stats(), p.a.system_stats());
+            panic!(
+                "round {round}: the client's call never registered at the provider (running_count {}, started {}); client answer {reply:?}; the gateway's requests {}, dropped_frames {}, outbound unsent {}; `call/` records: provider {}, gateway {}; provider windows {:?}, call_windows_refused {}, signal_handler_drops {}",
+                p.authority.running_count(), p.started.load(Ordering::SeqCst), g.ctx().request_sends.to_json(), gs.dropped_frames,
+                g.ctx().gossip_txs.unsent().get(), call_records(&p), call_records(&g), p.authority.view_sizes(),
+                p.authority.call_windows_refused(), ps.signal_handler_drops,
+            );
+        }
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
         let term = g.ctx().call_issuer.issued_terms().into_iter().max_by_key(|t| t[1..].parse::<u64>().unwrap_or(0)).expect("minted");
         let tasks = queue_burst(&g, &target, burst, n, "burst").await;
