@@ -102,6 +102,21 @@ pub(super) fn door_outcome(dispatched: &Result<Bytes, GatewayDispatchError>) -> 
     }
 }
 
+/// **What a scatter did, for its door's record.** A reply is a take done somewhere: `Completed`. With none, `Nothing` only
+/// when **every** target refused before dispatch (`refused`, the gateway's own refusals, `not_sent` among them) and none
+/// may have run unanswered (`unknown`: a timeout, a task that did not finish); otherwise `Unknown`, never a negative
+/// (#865's review: a timeout beside a `not_sent` was recorded `Nothing`).
+pub(super) fn scatter_outcome(replies: usize, unknown: usize, refused: usize) -> crate::agent::door::DoorOutcome {
+    use crate::agent::door::DoorOutcome;
+    if replies > 0 {
+        DoorOutcome::Completed
+    } else if unknown == 0 && refused > 0 {
+        DoorOutcome::Nothing
+    } else {
+        DoorOutcome::Unknown
+    }
+}
+
 pub(super) async fn gw_rpc_call(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
@@ -843,6 +858,8 @@ pub(super) async fn gw_scatter(
     // Item 7: a target refused before dispatch (no caller-context marker) is reported per
     // target, not folded into "insufficient replies".
     let mut refused: Vec<serde_json::Value> = Vec::new();
+    // Targets whose call may have run unanswered: a dispatch timeout (handed on, no reply) or a task that did not finish.
+    let mut unknown = 0usize;
     while let Some(res) = js.join_next().await {
         match res {
             Ok((nid, Ok(bytes))) => {
@@ -856,20 +873,11 @@ pub(super) async fn gw_scatter(
             Ok((nid, Err(e))) if !matches!(e, GatewayDispatchError::Rpc(_)) => {
                 refused.push(json!({ "target": nid.to_string(), "error": e.reason(), "detail": e.to_string() }));
             }
-            _ => {}
+            _ => unknown += 1,
         }
     }
     if let Some(pass) = door {
-        use crate::agent::door::DoorOutcome;
-        // A reply is a take done somewhere; no reply, and every target refused before dispatch, is nothing; otherwise
-        // a target may have acted without answering.
-        pass.finish(if !replies.is_empty() {
-            DoorOutcome::Completed
-        } else if refused.is_empty() {
-            DoorOutcome::Unknown
-        } else {
-            DoorOutcome::Nothing
-        }).await;
+        pass.finish(scatter_outcome(replies.len(), unknown, refused.len())).await;
     }
 
     if replies.len() >= min_ok {
@@ -1154,5 +1162,24 @@ mod queue_pass_tests {
         let mut q = queue();
         assert!(take_lapsed(&mut q, true, |(_, lapsed)| *lapsed).is_empty());
         assert_eq!(q, queue());
+    }
+}
+
+#[cfg(test)]
+mod scatter_outcome_tests {
+    use super::scatter_outcome;
+    use crate::agent::door::DoorOutcome;
+
+    /// **#865's review, 1: a scatter with a timed-out target beside a `not_sent` one is `Unknown`, not `Nothing`.** The
+    /// timed-out target was handed the request and may have run it; only a scatter every target of which was refused
+    /// before dispatch did nothing. Seen failing first with the decision as it was (any refusal and no reply read as
+    /// `Nothing`, timeouts not counted): the mixed scatter was `Nothing`.
+    #[test]
+    fn a_scatter_with_a_timeout_beside_a_refusal_is_unknown_not_nothing() {
+        assert_eq!(scatter_outcome(0, 1, 1), DoorOutcome::Unknown, "a timeout and a not_sent: the timed-out target may have run");
+        assert_eq!(scatter_outcome(0, 0, 2), DoorOutcome::Nothing, "every target refused before dispatch");
+        assert_eq!(scatter_outcome(0, 2, 0), DoorOutcome::Unknown, "every target timed out");
+        assert_eq!(scatter_outcome(1, 1, 1), DoorOutcome::Completed, "a reply is a take done");
+        assert_eq!(scatter_outcome(0, 0, 0), DoorOutcome::Unknown, "nothing known");
     }
 }

@@ -67,7 +67,11 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   `notifications/cancelled` for the id the bridge forwarded under — its own (`mycelium-bridge-{node}-{token}-{n}`), one
   per forward, never the requester's
   — and never reads its reply — and promises nothing about the work in
-  the server, so a cancel's receipt says `Unbounded`. **`notifications/cancelled`** at `/mcp` cancels the caller's own in-flight `tools/call` of that
+  the server, so a cancel's receipt says `Unbounded`. **A call the gateway could not hand on** — its queue to the
+  provider full of its own gossip until the dispatch's 30 s — is answered **`-32028` `not_sent`**: nothing left the
+  gateway, so nothing ran; a grant's use is given back and a minted term revoked. A call handed on and unanswered is
+  still `-32000` timeout, unknown ([service calls](service-calls.md#a-request-the-node-could-not-send), #864,
+  [§178](../guide/deprecations.md)). **`notifications/cancelled`** at `/mcp` cancels the caller's own in-flight `tools/call` of that
   `requestId` on a gateway that mints `call:` mandates, and is answered `202` with no body
   ([§114](../guide/deprecations.md); another principal's finds nothing and is counted, `mcp_cancels.unmatched`). **The gateway issues no
   `Mcp-Session-Id`**, so the cancel is keyed by principal and request id: clients that share one token can cancel

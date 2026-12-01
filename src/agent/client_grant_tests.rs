@@ -712,7 +712,8 @@ async fn a_grant_the_provider_refused_before_running_is_given_back() {
 /// (`oidc_exchange_unreachable`), or the envelope is too large, or the provider has no caller context, or no context
 /// reached the dispatch (`caller_context_missing`, a handler outside the auth layer) — and nothing
 /// ran. The use is released (a signed release over the marker), and the retry is admitted once; a timeout, which may have run, leaves it
-/// spent. Seen failing first with the release reading only a provider's reply (the retry refused: the grant used).
+/// spent. Seen failing first with the release reading only a provider's reply (the retry refused: the grant used). #864 adds
+/// `not_sent` — the request never handed on — seen failing first with it left out of the release (`None`).
 #[tokio::test]
 async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     use crate::agent::gateway_caller::GatewayDispatchError;
@@ -734,6 +735,8 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         GatewayDispatchError::ContextTooLarge,
         GatewayDispatchError::ProviderWithoutContext(a.node_id().clone()),
         GatewayDispatchError::MissingContext,
+        // #864: a request this gateway never handed on — its writer to the provider full until the timeout.
+        GatewayDispatchError::NotSent,
     ] {
         let p = permit().await;
         let claimed = matches!(&p, Preflight::Proceed { grant_claim: Some(_), .. });
@@ -756,6 +759,7 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             (true, Some("caller_context_too_large".to_string())),
             (true, Some("provider_without_caller_context".to_string())),
             (true, Some("caller_context_missing".to_string())),
+            (true, Some("not_sent".to_string())),
         ],
         "RELEASED: each claimed, each given back"
     );

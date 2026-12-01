@@ -833,6 +833,11 @@ pub enum GatewayDispatchError {
     /// Identity-and-lifecycle I4, PR 3: the door that dispatched the call cancelled it before it was sent
     /// (`cancelled_before_sent`) — its term is revoked on disk, and nothing was sent or ran.
     CancelledBeforeSent,
+    /// #864: the request was never handed on — this gateway's writer to the provider stayed full (its own traffic, a
+    /// flood of its own gossip) until the dispatch's timeout (`not_sent`). Nothing left this node, so nothing ran; a
+    /// minted call's term is revoked on disk. Unlike [`Rpc`](Self::Rpc)`(Timeout)`, a negative: the fact is this
+    /// gateway's own (`docs/design/gateway-own-flood.md`).
+    NotSent,
 }
 
 #[cfg(any(feature = "gateway", test))]
@@ -847,6 +852,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::Exchange(_) => -32024,
             GatewayDispatchError::CallNotDurable => -32025,
             GatewayDispatchError::CancelledBeforeSent => -32026,
+            GatewayDispatchError::NotSent => -32028,
         }
     }
 
@@ -860,6 +866,7 @@ impl GatewayDispatchError {
             GatewayDispatchError::Exchange(reason) => reason,
             GatewayDispatchError::CallNotDurable => "call_mandate_not_durable",
             GatewayDispatchError::CancelledBeforeSent => "cancelled_before_sent",
+            GatewayDispatchError::NotSent => "not_sent",
         }
     }
 }
@@ -888,6 +895,9 @@ impl std::fmt::Display for GatewayDispatchError {
                 "the call's call: mandate could not be recorded durably at this gateway, so the call is not sent: it could not be cancelled after a restart",
             ),
             GatewayDispatchError::CancelledBeforeSent => f.write_str("the call was cancelled before it was sent; nothing ran"),
+            GatewayDispatchError::NotSent => f.write_str(
+                "the call was not sent: this gateway's queue to the provider stayed full until the call's timeout; nothing ran",
+            ),
         }
     }
 }
@@ -932,7 +942,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
         // `rpc_call_ctx`) so no self envelope is attached either: legacy is legacy.
         GatewayCallerProfile::Legacy => super::rpc::rpc_call_framed(ctx, target, kind, payload, timeout)
             .await
-            .map_err(GatewayDispatchError::Rpc),
+            .map_err(dispatch_error),
         GatewayCallerProfile::Secure => {
             let Some(caller) = caller else {
                 refused("caller_context_missing");
@@ -966,6 +976,8 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
                 return Err(GatewayDispatchError::ContextTooLarge);
             };
             #[cfg(all(feature = "gateway", feature = "tls"))]
+            let minted_term = minted.as_ref().map(|m| m.term.clone());
+            #[cfg(all(feature = "gateway", feature = "tls"))]
             if let Some(minted) = minted {
                 let term = minted.term.clone();
                 if let Err(e) = super::call_issuer::record(ctx, minted).await {
@@ -980,10 +992,30 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
                     return Err(GatewayDispatchError::CancelledBeforeSent);
                 }
             }
-            super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout)
-                .await
-                .map_err(GatewayDispatchError::Rpc)
+            let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
+            // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
+            // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            if let (Err(GatewayDispatchError::NotSent), Some(term)) = (&sent, &minted_term)
+                && let Err(e) = super::call_issuer::revoke(ctx, term).await
+            {
+                tracing::warn!(term, "a call not sent could not be revoked on disk: {e:?}");
+            }
+            if matches!(sent, Err(GatewayDispatchError::NotSent)) {
+                refused("not_sent");
+            }
+            sent
         }
+    }
+}
+
+/// The dispatch's error for an RPC error: `NotSent` is the gateway's own fact (#864); every other is the provider's
+/// silence or a size refusal, carried as [`GatewayDispatchError::Rpc`].
+#[cfg(any(feature = "gateway", test))]
+fn dispatch_error(e: RpcError) -> GatewayDispatchError {
+    match e {
+        RpcError::NotSent => GatewayDispatchError::NotSent,
+        other => GatewayDispatchError::Rpc(other),
     }
 }
 

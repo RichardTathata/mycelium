@@ -858,5 +858,9 @@ mod resource_bounds_tests;
 #[cfg(test)]
 mod control_lane_tests;
 
+/// #864: a node's own RPC request waits for room toward its target, or is answered `NotSent`.
+#[cfg(test)]
+mod request_room_tests;
+
 #[cfg(test)]
 mod swim_oracle_tests;

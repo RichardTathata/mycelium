@@ -946,6 +946,12 @@ pub(super) async fn gw_overlay_emit_reliable(
     match dispatched {
         Ok(_) => Json(json!({ "ack": "acknowledged" })).into_response(),
         Err(GatewayDispatchError::Rpc(super::rpc::RpcError::Timeout)) => Json(json!({ "ack": "timeout" })).into_response(),
+        // #864: a request never handed on is unacknowledged too, read here as `emit_reliable` reads it in process (its
+        // `AckResult` has two values): `timeout`, the safe direction, never a false negative (the maintainer's decision,
+        // #865's review). This route does answer the gateway's other refusals before sending as 4xx/5xx
+        // (`dispatch_refused`), so `503 not_sent` here, telling a caller a retry is safe, is a possible follow-up
+        // (`docs/design/gateway-own-flood.md`). `GET /stats` `rpc_requests.not_sent` counts it.
+        Err(GatewayDispatchError::NotSent) => Json(json!({ "ack": "timeout" })).into_response(),
         Err(e) => dispatch_refused(e),
     }
 }

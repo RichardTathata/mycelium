@@ -764,12 +764,13 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
     let reason = match dispatched {
         Ok(reply) => pre_execution_refusal(reply)?,
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
-        // token, an envelope too large, a provider without the caller context, no context at all. This gateway knows
+        // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
         Err(
             e @ (GatewayDispatchError::Exchange(_)
             | GatewayDispatchError::CallNotDurable
             | GatewayDispatchError::CancelledBeforeSent
+            | GatewayDispatchError::NotSent
             | GatewayDispatchError::ContextTooLarge
             | GatewayDispatchError::ProviderWithoutContext(_)
             | GatewayDispatchError::MissingContext),
@@ -1760,7 +1761,8 @@ pub(crate) fn observed_execution(
         | Err(GatewayDispatchError::ContextTooLarge)
         | Err(GatewayDispatchError::Exchange(_))
         | Err(GatewayDispatchError::CallNotDurable)
-        | Err(GatewayDispatchError::CancelledBeforeSent) => Execution::None,
+        | Err(GatewayDispatchError::CancelledBeforeSent)
+        | Err(GatewayDispatchError::NotSent) => Execution::None,
         Err(_) => Execution::Unknown,
     }
 }
@@ -1944,6 +1946,9 @@ pub(super) fn dispatch_refused(e: GatewayDispatchError) -> Response {
         // I4, PR 3: the caller's own cancel reached the call before it was sent — a stop, not a refusal (as `409`
         // answers a provider's `cancelled`).
         GatewayDispatchError::CancelledBeforeSent => StatusCode::CONFLICT,
+        // #864: this gateway's own queue to the provider stayed full until the call's timeout — the node's state, not
+        // the request's; nothing was sent, so a retry is safe.
+        GatewayDispatchError::NotSent => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::PRECONDITION_FAILED,
     };
     (status, Json(json!({ "ok": false, "error": e.reason(), "detail": e.to_string(), "provider": provider })))

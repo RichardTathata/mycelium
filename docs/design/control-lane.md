@@ -445,6 +445,10 @@ Each test is collected by discovery and seen failing first with the plant named.
 
 **Decided 2026-11-22: a separate row, outside B1.**
 
+**2026-12-01 (#864):** the same flood also dropped a client's *call request*; the maintainer's decision and PR 1 (a
+node's own request waits for room, else `not_sent`) are in [`gateway-own-flood.md`](gateway-own-flood.md). Pacing the
+flood (its option A1, this row's options (1)–(2)) stays this row, after O11-2.
+
 - **Observed** (*measured*, debug, the mints probes). Under a burst of about 12,000 concurrent mints the gateway drops
   **15,000–18,000 of its own gossip frames per run**. 900–2,100 are already gone when a cancel is emitted. All are
   dropped at its writer channel to the provider (`send_to_peer!` → `Full`, `tasks.rs:264`). The provider drops none.

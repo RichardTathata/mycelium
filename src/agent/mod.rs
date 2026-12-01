@@ -250,6 +250,9 @@ mod call_cancel_tests;
 /// B1, PR 2: the cancel-forward and its reply on the control lane.
 #[cfg(all(test, feature = "compliance"))]
 mod call_cancel_lane_tests;
+/// #864: a client's call behind the gateway's full writer waits for room, or is answered `not_sent`.
+#[cfg(all(test, feature = "compliance"))]
+mod call_not_sent_tests;
 /// Identity-and-lifecycle I4, PR 4: the soak (exit 14) and the measurements (exit 18).
 #[cfg(all(test, feature = "compliance", feature = "a2a"))]
 mod call_soak_tests;
@@ -1243,6 +1246,8 @@ pub(crate) struct TaskCtx {
     /// Post-360 row E: each gateway's recent caller-envelope ids, checked once per received request
     /// (`gateway_caller::verify_received`), so a captured envelope is not served twice.
     pub(crate) caller_replay: gateway_caller::ReplayWindows,
+    /// #864: this node's own RPC requests, by how each left (`GET /stats` `rpc_requests`).
+    pub(crate) request_sends: rpc::RequestSends,
     /// #802's review, M1: providers a choosing door passed over for want of their caller-context marker, by door.
     #[cfg(feature = "gateway")]
     pub(crate) passed_over: gateway_caller::PassedOver,
@@ -1912,6 +1917,7 @@ impl GossipAgent {
             #[cfg(feature = "tls")]
             client_key_sinks: papaya::HashMap::new(),
             caller_replay: Default::default(),
+            request_sends: Default::default(),
             #[cfg(feature = "gateway")]
             passed_over: Default::default(),
             #[cfg(feature = "tls")]
