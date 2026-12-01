@@ -259,7 +259,8 @@ frame on a lane** (D7): the receive path forwards through the shard only. Do not
 taking a frame *off* the shared path — that would be a carve-out, and it is the one thing the design refused
 (`docs/design/control-lane.md` D3).
 
-**A node's own RPC request waits for room; it is never dropped on a full writer (#864, 2026-12-01).** The shard's
+**A node's own RPC request waits for room at a connected writer to its target; it is never dropped on that writer's
+full queue (#864, 2026-12-01).** The shard's
 hand-off to a peer writer is `try_send` and drops a frame on a full queue — right for gossip (anti-entropy repairs it)
 and for frames a node relays, wrong for a request the node itself sends and waits on: the caller was told `Timeout`,
 *unknown*, about a request that never left (a gateway's group-committed mints filled its writer to a provider and lost
@@ -268,8 +269,10 @@ directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::se
 — relays, a first contact, a writer in its backoff, which drops what it takes — through the shard as before, awaiting
 shard room. No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
-stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: replies
-(`rpc_respond`, PR 2) and every other best-effort signal — `docs/design/gateway-own-flood.md`.
+stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
+fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
+(`emit_signal`), replies (`rpc_respond`, PR 2) and every other best-effort signal — `docs/design/gateway-own-flood.md`.
+One deadline bounds the whole wait, so a writer that closes mid-wait leaves the fallback only the time left.
 
 **Flood-relay is correct but slow for RPC — pin RPC-heavy pairs.** The direct-send path only
 fires for a peer in the *forwarding-target set*, and that set **deliberately de-pins non-active

@@ -7269,12 +7269,16 @@ relays, a first contact, a writer in its reconnect backoff) it goes through a sh
 - **`RpcError::NotSent`**, new: no queue toward the target took the request before the timeout. Nothing left the node,
   so nothing ran at the target — a negative, safe to retry. Given at the timeout, where `Timeout` was.
 - **At the gateway's doors, `not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a` (an A2A stream's failed event
-  names it); HTTP **`503`** `{"error": "not_sent"}` at the raw routes — except the reliable emit
-  (`emitReliable`), which answers acknowledged or not and reads it as `"timeout"`, as `emit_reliable` does. A grant's use the door claimed is given back, as
+  names it); HTTP **`503`** `{"error": "not_sent"}` at the raw routes — except the reliable-emit route,
+  which answers `{"ack": "timeout"}` (unacknowledged, never a false negative), as `emit_reliable` reads it in process.
+  At `/mcp` and `/a2a` a grant's use the door claimed is given back, as
   for the gateway's other refusals before sending; a minted call's `call:` term is revoked on disk, as for
   `cancelled_before_sent`; the evidence records execution `none`.
 - **`Timeout` is unchanged**: a request handed on and unanswered may have run — unknown, never a negative.
-- **A call behind a full writer is slower, not lost**: it waits behind the frames already queued.
+- **A call behind a full writer is slower, not lost**: it waits behind the frames already queued — when the gateway has
+  a connected writer to the provider. Without one (relays, a first contact, a writer in its backoff) the request goes
+  through a shard, whose hand-off can still drop it; `bulk_call`'s ticket is still sent that way. The LLM doors give
+  back no grant use on any refusal before sending, this one included (as before).
 - **`GET /stats` `rpc_requests`**: `direct`, `room_waits`, `via_shard`, `via_shard_unconnected`, `not_sent`.
 
 **Will the compiler tell me?** No — `RpcError` is `#[non_exhaustive]`, so a `_` arm takes `NotSent`; `emit_reliable`

@@ -11,16 +11,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **A node's own RPC request is never dropped silently on a full queue toward its target** (#864; design
+- **A node's own RPC request with a connected writer to its target is never dropped on that writer's full queue** (#864; design
   `docs/design/gateway-own-flood.md`, PR 1; `deprecations.md` §178). An `rpc_call`, and every gateway door's dispatch,
   was an Individual signal whose shard hand-off dropped it when the target's writer queue was full — behind the node's
   own gossip, as a gateway's group-committed mints flood it — and the caller was told `Timeout` (unknown) 30 s later
   about a request that never left the node; the flaky `…_behind_concurrent_mints` test's `running_count 0 (wanted 1)`
   was this hop, pinned by a probe (`DROPPED signal mcp.invoke to writer (full)`, 3 of 8 runs under load). The request
   now goes to the target's data writer directly and waits for room, up to the call's own timeout; with no connected
-  writer (relays, a first contact, a writer in its backoff) it goes through a shard as before, counted. A request no
+  writer (relays, a first contact, a writer in its backoff) it goes through a shard as before, counted — and the shard's
+  hand-off can still drop it there (not built, as `bulk_call`'s ticket). A request no
   queue took by the timeout is the new `RpcError::NotSent` — at the doors `not_sent`, JSON-RPC `-32028`, HTTP `503`,
-  the grant's use given back and a minted term revoked; `Timeout` stays unknown. Counted: `GET /stats`
+  at `/mcp` and `/a2a` the grant's use given back, and a minted term revoked; `Timeout` stays unknown. Counted: `GET /stats`
   `rpc_requests`. Tests, each seen failing first: `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,
   `a_request_whose_writer_stays_full_past_its_timeout_is_not_sent`,
   `a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted`,

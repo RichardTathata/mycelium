@@ -242,8 +242,6 @@ pub async fn emit_request(
     payload: Bytes,
     wait_ms: u64,
 ) -> RequestSend {
-    use crate::outbound::RoomVerdict;
-    use crate::sim_seam::ChanVerdict;
     let scope = SignalScope::Individual(target.clone());
     if target == ctx.node_id {
         // Delivered here, inside `emit_signal`: there is no queue to wait for.
@@ -265,17 +263,39 @@ pub async fn emit_request(
         let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
         deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
     }
-    #[cfg(feature = "metrics")]
-    metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label(&scope)).increment(1);
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
         ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
     });
+    let sent = offer_request(ctx, &kind, &target, &scope, frame, wait_ms).await;
+    // A request no queue took was not emitted (#865's review, 6).
+    #[cfg(feature = "metrics")]
+    if sent != RequestSend::NotSent {
+        metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label(&scope)).increment(1);
+    }
+    sent
+}
+
+/// [`emit_request`]'s offer of the encoded `frame`: the target's connected writer, else a shard. **One deadline bounds
+/// every wait** (#865's review, 2): `wait_ms` from the first offer, so a writer that closes mid-wait (an eviction, a
+/// roots change, an abort) leaves the shard fallback only the time that is left, never a fresh `wait_ms`.
+async fn offer_request(
+    ctx:     &CoreCtx,
+    kind:    &Arc<str>,
+    target:  &crate::node_id::NodeId,
+    scope:   &SignalScope,
+    frame:   Bytes,
+    wait_ms: u64,
+) -> RequestSend {
+    use crate::outbound::RoomVerdict;
+    use crate::sim_seam::ChanVerdict;
+    let started = crate::sim_seam::mono_now_ns();
+    let left_ms = || wait_ms.saturating_sub(u64::try_from(crate::sim_seam::mono_since(started).as_millis()).unwrap_or(u64::MAX));
     // The writer's sender and whether it holds a socket, read and released before any wait (no guard across an await).
-    let writer = if ctx.removed.is_node_removed(&target) {
+    let writer = if ctx.removed.is_node_removed(target) {
         None
     } else {
-        ctx.control_lane.data_writers().pin().get(&target)
+        ctx.control_lane.data_writers().pin().get(target)
             .filter(|e| e.is_live())
             .map(|e| (e.tx.clone(), e.connected.load(std::sync::atomic::Ordering::Acquire)))
     };
@@ -284,7 +304,7 @@ pub async fn emit_request(
             let stream = format!("writer/request/{target}");
             match tx.try_send_counted(&stream, frame.clone()) {
                 ChanVerdict::Sent => return RequestSend::Handed { waited: false },
-                ChanVerdict::Full => match waiting(&target, tx.send_counted_until(frame.clone(), crate::sim_seam::sleep_ms("rpc-request-room", wait_ms))).await {
+                ChanVerdict::Full => match waiting(target, tx.send_counted_until(frame.clone(), crate::sim_seam::sleep_ms("rpc-request-room", left_ms()))).await {
                     RoomVerdict::Sent => return RequestSend::Handed { waited: true },
                     RoomVerdict::GaveUp => return RequestSend::NotSent,
                     // The writer stopped while this waited (idled out, evicted): the shard respawns one.
@@ -296,12 +316,12 @@ pub async fn emit_request(
         Some((_, false)) => true,
         None => false,
     };
-    let shard = crate::framing::shard_for_key(&kind, ctx.gossip_txs.len());
-    let item = (frame, ctx.node_id.id_hash(), forward_hint(&scope));
+    let shard = crate::framing::shard_for_key(kind, ctx.gossip_txs.len());
+    let item = (frame, ctx.node_id.id_hash(), forward_hint(scope));
     match ctx.gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item.clone()) {
         ChanVerdict::Sent => RequestSend::ViaShard { unconnected },
         ChanVerdict::Closed => RequestSend::NotSent,
-        ChanVerdict::Full => match waiting(&target, ctx.gossip_txs.send_counted_until(shard, item, crate::sim_seam::sleep_ms("rpc-request-room", wait_ms))).await {
+        ChanVerdict::Full => match waiting(target, ctx.gossip_txs.send_counted_until(shard, item, crate::sim_seam::sleep_ms("rpc-request-room", left_ms()))).await {
             RoomVerdict::Sent => RequestSend::ViaShard { unconnected },
             RoomVerdict::GaveUp | RoomVerdict::Closed => RequestSend::NotSent,
         },

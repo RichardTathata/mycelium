@@ -213,6 +213,21 @@ To verify it:
 4. **Re-send after an unknown fate,** with the provider's envelope-hash join, only if the counters show writer-side
    losses (Q2).
 
+### As built in PR 1 (#865), beyond §5
+
+- **One deadline bounds every wait** (#865's review, 2): the writer's room wait and, if that writer closes mid-wait (an
+  eviction, a roots change, an abort), the shard fallback's, from one start — never a fresh full wait.
+- **The reliable-emit route answers `{"ack": "timeout"}` for `not_sent`** (the maintainer's decision, #865's review, 5):
+  the safe direction, never a false negative. The reason is `emit_reliable`'s `AckResult` and the SDKs' `emitReliable`,
+  which have two values — not the route, which already answers the gateway's other refusals before sending as 4xx/5xx
+  (`dispatch_refused`). **A possible follow-up:** answer `503 not_sent` there, so a caller learns a retry is safe.
+- **Not covered, stated:** the shard fallback's own hand-off still drops on a full writer, silently (→ `Timeout`), and
+  `bulk_call`'s ticket still goes by `emit_signal`; the grant's use is given back at `/mcp` and `/a2a` only — the LLM
+  doors give back none on any refusal before sending (pre-existing); the room wait does not watch a door's cancel (a call
+  cancelled while it waits is sent once room comes, and stopped by the cancel's forward).
+- **A scatter's door outcome** (#865's review, 1, a pre-existing sibling made likelier by `not_sent`): a timed-out target
+  beside a refused one is `Unknown`, never `Nothing` (`mesh::scatter_outcome`).
+
 ## 6. Questions, answered (the maintainer, 2026-12-01)
 
 - **Q1 → a new client-visible code, `not_sent`, JSON-RPC `-32028`** (the number after #863's `-32027`, `store_full`);

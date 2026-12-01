@@ -4,9 +4,10 @@
 
 Three ways for one node to call another by kind, over the [signal mesh](signal-mesh.md). An RPC (`rpc_call`) sends
 an Individual-scoped request to one node and waits for its reply on `rpc.result`, or returns `Timeout`; the payload
-rides in the signal frame. The request is the caller's own, so it is never dropped on a full queue toward the target:
-it waits for room there, up to the call's timeout, and a request no queue took by then is `NotSent` — nothing left the
-node (#864, [below](#a-request-the-node-could-not-send)). Scatter-gather (`scatter_gather`) sends the same request to several nodes at once and
+rides in the signal frame. A request with a connected writer to its target is never dropped on that writer's full
+queue: it waits for room there, up to the call's timeout, and a request no queue took by then is `NotSent` — nothing
+left the node (#864, [below](#a-request-the-node-could-not-send)). One without such a writer goes through a shard, whose
+hand-off can still drop it. Scatter-gather (`scatter_gather`) sends the same request to several nodes at once and
 returns as soon as `min_ok` of them have replied, or `InsufficientReplies`. A bulk call (`bulk_call`) is for a payload
 too large to put in a frame: the caller stages it at `GET /bulk/{id}` on its own gateway and sends only a ticket, and
 the responder fetches the bytes from the caller over HTTP — or over HTTPS when the caller's gateway serves TLS,
@@ -116,16 +117,22 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
 - **`RpcError::NotSent`** — no queue toward the target took the request before the timeout. Nothing left this node, so
   nothing ran at the target: a negative, and the only one a caller is given. At the gateway's doors it is
   **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
-  routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable emit (`emit_reliable`, `emitReliable`), which answers
-  acknowledged or not, reads it as `timeout`. A grant's use the door claimed is given back, and a minted
-  call's `call:` term is revoked on disk, as for a call cancelled before it was sent.
+  routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable-emit route answers `{"ack": "timeout"}` (unacknowledged,
+  never a false negative). At `/mcp` and `/a2a` a grant's use the door claimed is given back; a minted call's `call:`
+  term is revoked on disk, as for a call cancelled before it was sent.
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
   a socket), `not_sent`.
-- **Not built:** a request handed on and then lost — by the writer (a failed write, its backoff), by a relay, or by
-  the target's intake — is still a `Timeout`; no re-send ([gateway's own flood](../design/gateway-own-flood.md), Q2). A
-  provider's **reply** still goes through the shard and can be dropped on a full queue of the provider's own (PR 2).
+- **Not built:** a request on the **shard fallback** (no connected writer: relays, a first contact, a writer without a
+  socket) can still be dropped at the shard's hand-off to a full writer, silently, and is then a `Timeout`; so can
+  **`bulk_call`'s ticket**, which is still sent by `emit_signal`. A request handed on and then lost — by the writer (a
+  failed write, its backoff), by a relay, or by the target's intake — is still a `Timeout`; no re-send ([gateway's own
+  flood](../design/gateway-own-flood.md), Q2). A provider's **reply** still goes through the shard and can be dropped
+  on a full queue of the provider's own (PR 2). The **LLM doors** (`/gateway/llm/call` and its stream) give back no
+  grant use on any refusal before sending, `not_sent` among them (pre-existing for all their refusals). The room
+  wait does not watch a door's cancel: a call cancelled while its request waits for room is sent once room comes, and
+  stopped by the cancel's forward.
 - **Evidence:** `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,
   `a_request_whose_writer_stays_full_past_its_timeout_is_not_sent`,
   `a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted` and
