@@ -840,7 +840,8 @@ pub enum Reserve {
 
 /// Hold a live-entry slot for `update` **before** an await that must not let another write take it — the required-sync
 /// path's WAL sync (engineering review ER43 S1). The check is the counter's own read-modify-write: two reservers are
-/// ordered by it, and every new-key apply reserves the same way, so a held slot is never given to anyone else.
+/// ordered by it, and every writer's new-key apply reserves the same way except replay, which uses
+/// [`apply_and_notify_uncapped`], so a held slot is never given to anyone else.
 ///
 /// An overwrite of a key live **now** is never refused (the cap's exemption) but still holds a slot when there is a
 /// cap: the key may stop being live before the apply, and the record synced first must not then be the one refused.
@@ -851,7 +852,8 @@ pub enum Reserve {
 /// overwrite, then applies as a new key into its own slot without asking the cap). The per-apply path has the same
 /// shape: its overwrite test reads the store before its insert, so an overwrite whose key is deleted between that
 /// read and the insert lands as a new key unasked — at most one per such concurrent apply. Nothing else adds a live
-/// entry past the cap: every other new-key apply takes its slot by one atomic read-modify-write.
+/// entry past the cap: every other new-key apply takes its slot by one atomic read-modify-write — except replay's
+/// ([`apply_and_notify_uncapped`]), which applies no cap.
 ///
 /// **One benign double count.** A slot is released after the apply has incremented `live_count`, so for that moment
 /// the entry counts twice and a concurrent new key can be refused one early. It errs only toward refusing.
