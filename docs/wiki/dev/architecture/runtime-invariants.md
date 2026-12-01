@@ -454,6 +454,12 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   A closed socket returns its `max_connections` permit. `validate()` keeps `inbound_idle_timeout_secs`
   above `writer_idle_timeout_secs` — **do not lower it below the fleet's writer idle**: the reader
   closing a link first costs the writer's next frame.
+- **Writer idle is time since the last write** (#867) — `run_peer_writer` refreshes its idle deadline after
+  every batch's write, not only when a batch's first frame is taken. A batch drains the queue for as long as it
+  is refilled, so against a slow peer one batch can outlast `writer_idle_timeout_secs`; with the deadline set only
+  at its first frame the writer closed a connection it had just written on (the next request found no live writer
+  and took the shard; the control lane had to reconnect). **Do not measure idleness from a dequeue.** Gate:
+  `a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends` (`mycelium-core/src/writer.rs`).
 - **Progress, not frames** — a frame in flight, either direction, is under `StallGuard`
   (`mycelium-core/src/stall.rs`): no byte for `peer_read_stall_timeout_ms` (60 s) receiving, or for
   `peer_write_stall_timeout_ms` sending, and below `peer_min_rate_bytes_per_sec` (1 KiB/s, reads only,
