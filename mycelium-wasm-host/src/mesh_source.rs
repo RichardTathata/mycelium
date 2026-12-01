@@ -84,7 +84,9 @@ fn held_range(source: &(dyn ArtifactSource + Send + Sync), id: &ArtifactId, offs
 /// `artifact.fetch` (whole object, payload = 32-byte [`ArtifactId`], empty if not held),
 /// `artifact.size` and `artifact.fetch_range` (zero-gaps Z3: a blob past the frame cap crosses in
 /// ranges; a ranged `source` serves them from disk, any other from the whole object). Returns the
-/// serve task handle (drop/abort to stop serving; it also ends on shutdown).
+/// serve task handle: **abort the handle to stop serving; dropping it detaches the task**, which then
+/// serves until the agent's receivers close at shutdown (ER5 PR 2, D5b — a stem holds it in a guard
+/// that aborts it when the stem goes).
 ///
 /// Each read of `source` runs on the blocking pool, as an install's does (ER25): a source's reads are synchronous —
 /// a file, a staged blob, a blocking store — so read inline they held a runtime worker for as long as they took, and on

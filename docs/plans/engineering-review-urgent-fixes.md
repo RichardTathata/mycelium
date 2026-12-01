@@ -1,6 +1,6 @@
 # The engineering review of 2026-11-26 — the urgent rows, as built
 
-**Status:** **rev 0.4, 2026-11-30 — built and merged, unreleased**, except ER5 PR 2 (*not built*): ER8 #839, ER1 #840,
+**Status:** **rev 0.4, 2026-11-30 — built and merged, unreleased**, except ER5 PR 2 (built, in review, 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
 ER9 #841, ER3 #842, ER5 PR 1 #843, ER2 #844, ER7 #845, ER4 #846, ER6 PR A and B with ER6-T's fence #847 (2026-11-28);
 the follow-ups found while building in #848 (SF-1), #855 (E1: ER4-F1, ER4-F2, ER5-F1–F3, ER10-F3) and #857 (E2:
 ER8-F1, ER9-F2, ER9-F3, ER10-F1, SF-F1, ER3-F1). Each PR was reviewed independently until its finder confirmed the
@@ -538,6 +538,33 @@ cancel-safe (`runtime.rs:505-508`); returning from the loop drops it, which is t
 **Size M, two PRs: PR 1 is items 1–4 and the ticker, the urgent half; PR 2 is items 5–7. PR 1 before ER4.
 State: buildable (D5a–D5c).** **Not determined:** the mirror task's lifetime; whether an embedder relies on a
 dropped `Provisioner` leaving its installs serving.
+
+**ER5 PR 2, closed on evidence (2026-12-01, branch `er5-pr2-stem-tasks`; rule 2, each promise beside what delivers it).**
+The enumeration, re-run at `cc0d1fb5`: `grep -n -E 'tokio::spawn|spawn_blocking|JoinHandle|JoinSet|abort\(\)|impl Drop|AbortOnDrop'
+mycelium-wasm-host/src/*.rs mycelium-wasm-host/src/bin/*.rs`. Since the table above was written, PR 1, ER4 and E1 moved
+the install task (now `provisioner.rs:989`, watched by `watch_install_task`, `:123`, which holds the entry's release
+guard) and the serve loop (`runtime.rs:811`, started by `activate`, stopped by the retire channel); the stem's three
+tasks and the re-probe round were as the table says.
+
+| Promise | Delivered by |
+|---|---|
+| Item 5: `AbortOnDrop` moves to a crate-private `task.rs` and holds `_peer_serve`, `reprobe` and `serve` | `mycelium-wasm-host/src/task.rs`; the three `Stem` fields are `Option<AbortOnDrop>` (`stem.rs`); the egress proxy's naming task uses it (`activation_egress.rs`) |
+| A drop and `stop()` are the same for them | `stop()` drops the three guards after awaiting the ticker; a drop drops them with the struct. Test `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks` (`stem.rs`): each task's `AbortHandle` taken before an implicit drop, all three finish. Seen failing first: `a dropped stem's tasks still run: ["peer_serve", "reprobe", "serve"]` |
+| `stop()` ends in `prov.shutdown()` | Already true since PR 1: the ticker `stop()` awaits ends in `prov.shutdown()` (`stem.rs`, the ticker) |
+| The struct doc at `stem.rs:116-118` becomes true | The doc now names the three tasks; the test above is its evidence |
+| Item 6: a `JoinSet` in place of the `Vec<JoinHandle>`; aborting the round aborts every task waiting for a permit | `reprobe_round` (`activation.rs`). Test `queued_reprobes_do_not_start_after_the_round_is_aborted`: twelve entries, probes gated on a FIFO, the round aborted with eight slots full, the gate opened, then a wait until no task of the round holds any entry — at most eight started. Seen failing first: `at most 8 probes started, saw 12` |
+| A probe already in `spawn_blocking` is not cancelled; a kill path listed as not built | `declared-activation.md` (*Not built*), the `reprobe_round` doc |
+| Item 7: `serve_artifacts`' doc says *abort the handle to stop; dropping it detaches* (D5b) | `mesh_source.rs`; return type unchanged |
+| No direct tokio sleep added; the baseline counts for `activation.rs`, `serve.rs`, `stem.rs` do not rise | `scripts/check-sim-seams.sh` passes with `sim-seams-baseline.txt` unchanged; no production clock or timer call was added |
+| Locks | None added or changed; no lock-order row changes |
+| Documents | `docs/features/stem.md`, `declared-activation.md`; `deprecations.md` §179 (provisional); `CHANGELOG.md`; wiki `dev/.log/2026-12-01-er5-pr2-stem-tasks.md` |
+
+**The two questions left open, answered by reading.** *The mirror task's lifetime:* the `--library <store-url>`
+mirror (`bin/mycelium-stem.rs`, spawned beside `spawn_librarian`) is not a stem task and is held by nothing; it lives
+for the process's runtime, past `stem.stop()` and `agent.shutdown()`, and ends when `main` returns. The binary starts
+one `Stem` per process (a `SIGHUP` re-applies egress hosts, it does not restart the stem), so no restart doubles it;
+left as it is. *Whether an embedder relies on a dropped `Provisioner` leaving its installs serving* is not
+determinable from the repository; §132 and §179 name it as the case the change breaks.
 
 ## 8 · ER6 — a promoted blackboard does not bring back, or reuse, what was completed *(R11-01, R11-04)*
 

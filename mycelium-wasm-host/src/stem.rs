@@ -41,6 +41,7 @@ use crate::mesh_source::{serve_artifacts, MeshRangedFetcher};
 use crate::provisioner::Provisioner;
 use crate::resources::SystemResourceProbe;
 use crate::runtime::{BlobRuntime, FuelPolicy};
+use crate::task::AbortOnDrop;
 use crate::FsLibrarySource;
 
 /// Where a stem node pulls artifact bytes from.
@@ -117,9 +118,9 @@ impl std::fmt::Display for StemError {
 impl std::error::Error for StemError {}
 
 /// A running stem node. Dropping it retracts every advertisement, requirement and group it
-/// declared and stops the provisioner's ticker; installed capabilities are withdrawn with the
-/// provisioner, which stops their serving and keeps what they placed (ER5). Prefer
-/// [`stop`](Self::stop) to wait for the ticker.
+/// declared, stops the provisioner's ticker, and ends its re-probe, `[[serve]]` and peer-serve
+/// tasks; installed capabilities are withdrawn with the provisioner, which stops their serving and
+/// keeps what they placed (ER5). Prefer [`stop`](Self::stop) to wait for the ticker.
 pub struct Stem {
     _caps:   Vec<CapabilityReg>,
     _reqs:   Vec<RequirementHandle>,
@@ -130,11 +131,12 @@ pub struct Stem {
     /// X2: on the mesh path a hosting stem re-serves its verified cache to peers (the late
     /// joiner's source once the librarian is gone), advertised as `artifact/librarian` with
     /// `role = "cache"` only once the cache holds something.
-    _peer_serve: Option<tokio::task::JoinHandle<()>>,
+    /// ER5 PR 2: this and the next two are aborted when the stem is dropped or stopped.
+    _peer_serve: Option<AbortOnDrop>,
     /// X2: the `[[activation]]` re-probe task, when the unit declares any.
-    reprobe: Option<tokio::task::JoinHandle<()>>,
+    reprobe: Option<AbortOnDrop>,
     /// X2: the `[[serve]]` task, when the unit declares any (feature `llm`).
-    serve: Option<tokio::task::JoinHandle<()>>,
+    serve: Option<AbortOnDrop>,
     /// Row M: what applies to each `[[activation]]` on this node, as assessed at start.
     confinement: Vec<(String, crate::activation_sandbox::Confinement)>,
     /// Rows L and M: each `[activation.confine.egress]` activation's proxy (or why it could not start),
@@ -409,7 +411,7 @@ impl Stem {
                 // X2: whatever this stem staged and verified, it will answer for — in ranges too — so
                 // a peer's pull finds it here before the library of record.
                 let peer_serve = mesh.as_ref().map(|m| {
-                    serve_artifacts(Arc::clone(&agent), Arc::clone(m) as Arc<dyn ArtifactSource + Send + Sync>)
+                    AbortOnDrop::new(serve_artifacts(Arc::clone(&agent), Arc::clone(m) as Arc<dyn ArtifactSource + Send + Sync>))
                 });
                 let mut prov = Provisioner::new(
                     Arc::clone(&agent),
@@ -577,7 +579,7 @@ impl Stem {
                 Refused { reason } => tracing::warn!(activation = %at, %reason, "activation refused: its [activation.confine] profile cannot be applied on this node, and it will not run unconfined"),
             }
         }
-        let reprobe = (!units.activations.is_empty()).then(|| crate::activation::spawn_reprobe(watch, opts.reprobe_every));
+        let reprobe = (!units.activations.is_empty()).then(|| AbortOnDrop::new(crate::activation::spawn_reprobe(watch, opts.reprobe_every)));
         #[cfg(feature = "llm")]
         let serve = if units.serves.is_empty() {
             None
@@ -604,10 +606,10 @@ impl Stem {
                     return Err(StemError(format!("[[serve]] {}/{}: its endpoint is not one credential `{binding}` authorises — {e}", d.ns, d.name)));
                 }
             }
-            Some(crate::serve::spawn(Arc::clone(&agent), resolved, opts.tick))
+            Some(AbortOnDrop::new(crate::serve::spawn(Arc::clone(&agent), resolved, opts.tick)))
         };
         #[cfg(not(feature = "llm"))]
-        let serve: Option<tokio::task::JoinHandle<()>> = None;
+        let serve: Option<AbortOnDrop> = None;
         let activation_names = units.activations.iter().map(|a| format!("{}/{}", a.ns, a.name)).collect();
         Ok(Self { _caps: caps, _reqs: reqs, _groups: groups, stop, ticker, hosted, _peer_serve: peer_serve, reprobe, serve, confinement, egress, activation_names })
     }
@@ -684,7 +686,18 @@ impl Stem {
         self.hosted.load(Ordering::Relaxed)
     }
 
-    /// Stop the provisioner's ticker and wait for it; declarations are retracted on drop.
+    /// ER5 PR 2's test: an abort handle per background task the stem holds besides its ticker — what a drop must end.
+    #[cfg(test)]
+    fn background_tasks(&self) -> Vec<(&'static str, tokio::task::AbortHandle)> {
+        [("peer_serve", &self._peer_serve), ("reprobe", &self.reprobe), ("serve", &self.serve)]
+            .into_iter()
+            .filter_map(|(n, t)| t.as_ref().map(|t| (n, t.abort_handle())))
+            .collect()
+    }
+
+    /// Stop the provisioner's ticker and wait for it — it ends in `Provisioner::shutdown` — then end the re-probe,
+    /// `[[serve]]` and peer-serve tasks; declarations are retracted on drop. A drop does the same without the wait
+    /// (ER5): it aborts the ticker, whose provisioner shuts down as it drops, and the three tasks' guards abort them.
     pub async fn stop(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(true);
@@ -692,15 +705,7 @@ impl Stem {
         if let Some(t) = self.ticker.take() {
             let _ = t.await;
         }
-        if let Some(s) = self._peer_serve.take() {
-            s.abort();
-        }
-        if let Some(r) = self.reprobe.take() {
-            r.abort();
-        }
-        if let Some(s) = self.serve.take() {
-            s.abort();
-        }
+        drop((self._peer_serve.take(), self.reprobe.take(), self.serve.take()));
     }
 }
 
@@ -1459,6 +1464,46 @@ mod tests {
         assert!(!placed.exists(), "a withdraw removes the placed file");
         drop(prov);
         node.shutdown().await;
+    }
+
+    /// ER5 PR 2 (R14-01, item 5): **a stem dropped without [`Stem::stop`] ends its re-probe, `[[serve]]` and peer-serve
+    /// tasks**, as `stop` does. A mesh-sourced stem (so it re-serves its stage) with an `[[activation]]` (so it
+    /// re-probes) and, under `llm`, a `[[serve]]`; each task's abort handle is taken before the drop and the test
+    /// waits for each to finish. Seen failing first: the drop aborted only the ticker, and the three ran on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks() {
+        let lib_dir = scratch("dropped-tasks");
+        let place = lib_dir.join("placed");
+        let key = SigningKey::from_bytes(&[15u8; 32]);
+        let publisher_hex: String = key.verifying_key().to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let serve = if cfg!(feature = "llm") {
+            "[[serve]]\nname=\"pack-model\"\nendpoint=\"http://127.0.0.1:9/v1\"\nmodel=\"pack\"\n[serve.while_live]\nns=\"data\"\nname=\"pack\"\n"
+        } else {
+            ""
+        };
+        let units = NodeCapabilityConfig::from_toml_str(&format!(
+            "principal=\"stem\"\n[hosts]\nkinds=[\"blob\"]\ntrusted_publishers=[\"ed25519:{publisher_hex}\"]\nplacement_root=\"{}\"\n\
+             [[activation]]\nns=\"data\"\nname=\"pack\"\ncommand=[\"true\"]\nprobe=[\"true\"]\n{serve}",
+            place.display()
+        ))
+        .unwrap();
+        let node = agent(alloc_port(), None).await;
+        let opts = StemOptions {
+            source: StemSource::Mesh { timeout: Duration::from_secs(1) },
+            stage_dir: Some(lib_dir.join("stage")),
+            ..stem_opts(&lib_dir)
+        };
+        let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
+        let tasks = stem.background_tasks();
+        let names: Vec<_> = tasks.iter().map(|(n, _)| *n).collect();
+        let expected: &[&str] = if cfg!(feature = "llm") { &["peer_serve", "reprobe", "serve"] } else { &["peer_serve", "reprobe"] };
+        assert_eq!(names, expected, "the stem holds each task the unit asks for");
+        assert!(tasks.iter().all(|(_, t)| !t.is_finished()), "each runs while the stem lives");
+        drop(stem);
+        let ended = wait_until(10, || tasks.iter().all(|(_, t)| t.is_finished())).await;
+        let running: Vec<_> = tasks.iter().filter(|(_, t)| !t.is_finished()).map(|(n, _)| *n).collect();
+        node.shutdown().await;
+        assert!(ended, "a dropped stem's tasks still run: {running:?}");
     }
 
     /// X2 (the model demos' gap): a unit's `[[activation]]` hands a placed blob to the local

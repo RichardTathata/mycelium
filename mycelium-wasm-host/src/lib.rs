@@ -50,6 +50,7 @@ mod provisioner;
 mod resources;
 mod runtime;
 mod stem;
+mod task;
 mod tools;
 #[cfg(feature = "object_store")]
 mod object_store_source;
