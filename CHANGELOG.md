@@ -574,8 +574,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `docs/plans/engineering-review-urgent-fixes.md` §7, items 5–7). Only `Stem::stop()` aborted them: a dropped stem
   detached all three, so its activations kept being re-probed, its `[[serve]]` skills stayed registered and its stage
   kept answering `artifact.fetch`. Each is now held by an abort-on-drop guard (`mycelium-wasm-host/src/task.rs`, moved
-  from the egress proxy), so a drop and a stop end them alike. A re-probe round owns its entries' tasks as a `JoinSet`,
-  so an aborted round starts none of the probes still waiting for a slot; a probe already running is not killed and
+  from the egress proxy), so a drop and a stop end them alike. A re-probe round owns its entries' tasks as a `JoinSet`
+  and closes its slots before aborting them, so an aborted round starts none of the probes still waiting for a slot; a probe already running is not killed and
   ends at its own timeout. `serve_artifacts`' doc now says dropping its handle detaches the task. Tests, each seen
   failing first: `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks`,
   `queued_reprobes_do_not_start_after_the_round_is_aborted`. Upgrade note: deprecations §179 (provisional number).

@@ -7408,7 +7408,7 @@ so aborting the round left the probes still waiting for one of its eight slots t
 
 **Now.** The three tasks are held by a guard that aborts its task when dropped, so a drop and `stop()` end them alike
 (the `[[serve]]` task's abort retracts its skills). A re-probe round owns its entries' tasks as a `JoinSet`: aborting
-the round aborts every one, and a queued probe never starts. `serve_artifacts`'s return type is unchanged; its doc now
+the round closes its slots and aborts every task, and a queued probe never starts. `serve_artifacts`'s return type is unchanged; its doc now
 says *abort the handle to stop serving; dropping it detaches*.
 
 **What did not change.** A probe already running when its round is aborted is not killed — it is on the blocking pool

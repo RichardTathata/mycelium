@@ -5,7 +5,9 @@ detaches its task, so a `Stem` field of that type is an ownership claim the drop
 re-probe, `[[serve]]` and peer-serve tasks. They are now held by a crate-private `AbortOnDrop` (`mycelium-wasm-host/src/task.rs`,
 moved from the egress proxy), so a drop and a stop are the same by construction. The same shape inside the re-probe
 round: each entry's task was a detached `JoinHandle`, so aborting the round left queued probes to start on the freed
-slots; a `JoinSet` owned by the round aborts them with it. A probe already on the blocking pool is not cancellable and
+slots; a `JoinSet` owned by the round aborts them with it — **after closing the slots**, because an abort is not
+immediate: a slot freed by an aborted holder could wake a queued task whose own abort had not landed (the test caught
+it once under load). Abort a group of tasks that share a semaphore by closing the semaphore first. A probe already on the blocking pool is not cancellable and
 ends at its own timeout (stated *not built*).
 
 The lesson worth keeping: **a task whose life belongs to an owner is held by a guard that aborts it, never by a bare

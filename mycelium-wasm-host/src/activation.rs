@@ -469,24 +469,40 @@ pub fn spawn_reprobe(watch: WatchList, every: Duration) -> tokio::task::JoinHand
 /// D). The next round starts when the slowest finishes.
 ///
 /// The entries' tasks are a [`JoinSet`](tokio::task::JoinSet) the round owns (ER5 PR 2): when the round is aborted —
-/// its stem dropped or stopped — the set drops and aborts every task, so a probe still waiting for a slot never
-/// starts. A probe already on its blocking thread cannot be cancelled; it ends at its own timeout.
+/// its stem dropped or stopped — [`Round`]'s drop closes the slots and then aborts every task, so a probe still waiting
+/// for a slot never starts. A probe already on its blocking thread cannot be cancelled; it ends at its own timeout.
 async fn reprobe_round(live: Vec<Watched>) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(REPROBE_CONCURRENCY));
-    let mut probes = tokio::task::JoinSet::new();
+    let mut round = Round { slots: Arc::new(tokio::sync::Semaphore::new(REPROBE_CONCURRENCY)), probes: tokio::task::JoinSet::new() };
     for w in live {
-        let slots = Arc::clone(&slots);
-        probes.spawn(async move {
-            let _slot = slots.acquire_owned().await;
-            tokio::task::spawn_blocking(move || reprobe_one(&w)).await
+        let slots = Arc::clone(&round.slots);
+        round.probes.spawn(async move {
+            // Closed: the round was aborted; this probe does not start.
+            let Ok(_slot) = slots.acquire_owned().await else { return None };
+            Some(tokio::task::spawn_blocking(move || reprobe_one(&w)).await)
         });
     }
-    while let Some(p) = probes.join_next().await {
+    while let Some(p) = round.probes.join_next().await {
         // `reprobe_one` warns on a failed probe, naming the activation and why.
         match p {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) | Err(e) => tracing::warn!("activation re-probe task failed: {e}"),
+            Ok(Some(Ok(_)) | None) => {}
+            Ok(Some(Err(e))) | Err(e) => tracing::warn!("activation re-probe task failed: {e}"),
         }
+    }
+}
+
+/// One re-probe round's slots and tasks. Dropped — the round ended or was aborted — it **closes the slots before it
+/// aborts the tasks**: an abort is not immediate, so a slot a just-aborted holder frees could otherwise wake a queued
+/// task whose own abort has not landed yet, and that task would start its probe (seen once in nine under load). With
+/// the slots closed first, every waiter's `acquire` fails and none starts.
+struct Round {
+    slots:  Arc<tokio::sync::Semaphore>,
+    probes: tokio::task::JoinSet<Option<Result<bool, tokio::task::JoinError>>>,
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        self.slots.close();
+        self.probes.abort_all();
     }
 }
 
@@ -1095,11 +1111,13 @@ except OSError as e:
     }
 
     /// ER5 PR 2 (R14-01, item 6): **a re-probe round that is aborted starts none of the probes still queued for a
-    /// slot.** Twelve entries, each probe gated on a FIFO no one writes; the round fills its `REPROBE_CONCURRENCY`
+    /// slot.** Twelve entries, each probe gated on a FIFO; the round fills its `REPROBE_CONCURRENCY`
     /// slots, is aborted, and the gate is opened. The test then waits until no task of the round holds any entry
     /// (each `Watched` clone is dropped) and counts the probes that started. Seen failing first: the round's tasks
     /// were detached `JoinHandle`s, so the four queued probes took the freed slots after the abort — twelve started,
-    /// and four held their entries, blocked at the closed gate.
+    /// and four held their entries, blocked at the closed gate. With a `JoinSet` alone it failed again under the full
+    /// suite's load, nine started: an aborted holder's freed slot woke a queued task before its own abort landed, the
+    /// race `Round`'s drop closes by closing the slots first.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn queued_reprobes_do_not_start_after_the_round_is_aborted() {
         let s = Scene::new("aborted-round");
@@ -1108,8 +1126,8 @@ except OSError as e:
         assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success(), "mkfifo");
         let n = 12;
         assert!(n > REPROBE_CONCURRENCY, "some entries queue for a slot");
-        // At activation (`armed` absent) the probe passes at once; armed, it records its start and blocks reading the
-        // gate until a writer opens and closes it.
+        // At activation (`armed` absent) the probe passes at once; armed, it records its start and blocks reading a
+        // line from the gate.
         let decls: Vec<ActivationDecl> = (0..n)
             .map(|i| ActivationDecl {
                 ns: "data".into(), name: format!("e{i}"), command: vec!["true".into()], timeout_secs: Some(10),
@@ -1149,15 +1167,18 @@ except OSError as e:
         assert!(poll(|| count_started() == REPROBE_CONCURRENCY).await, "the round fills its slots");
         round.abort();
         assert!(round.await.unwrap_err().is_cancelled(), "the round ended by the abort");
-        // Open the gate: every probe blocked on it reads EOF and exits, freeing its slot.
-        tokio::task::spawn_blocking({
-            let gate = gate.clone();
-            move || drop(std::fs::OpenOptions::new().write(true).open(gate).unwrap())
-        })
-        .await
-        .unwrap();
+        // Open the gate and hold it open, one line per entry: every probe that reaches it — blocked in its `open`, or
+        // arriving after — reads a line and exits, freeing its slot. (A single open-and-close lost a probe that had
+        // touched its marker but not yet opened the FIFO: it then blocked until its timeout.)
+        let held_open = {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&gate).unwrap();
+            f.write_all("\n".repeat(n).as_bytes()).unwrap();
+            f
+        };
         let released = poll(|| entries.iter().zip(&at_rest).all(|(e, rest)| Arc::strong_count(e) == *rest)).await;
         let ran = count_started();
+        drop(held_open);
         drop(healths);
         assert!(ran <= REPROBE_CONCURRENCY, "at most {REPROBE_CONCURRENCY} probes started, saw {ran}: a queued probe ran after the abort");
         assert!(released, "no task of the aborted round still holds an entry");
