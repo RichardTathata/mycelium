@@ -238,6 +238,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     }
     // #802's review, M1: providers each choosing door passed over for want of their caller-context marker.
     body["providers_passed_over_unpromised"] = ctx.agent_ctx.passed_over.to_json();
+    // #864: this node's own RPC requests by how each left — to the target's writer (waiting for room when it was full),
+    // through a gossip shard (no connected writer: relays, a first contact, a writer in its backoff), or not at all
+    // within the call's timeout (`not_sent`, answered as such).
+    body["rpc_requests"] = ctx.agent_ctx.request_sends.to_json();
     // Identity-and-lifecycle I1: client signatures' `cn`s dropped as replays, and new instances refused at the cap.
     #[cfg(feature = "tls")]
     {

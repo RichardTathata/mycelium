@@ -12,7 +12,7 @@
 use crate::node_id::NodeId;
 use crate::signal::{Signal, SignalScope, signal_kind};
 use bytes::{BufMut, Bytes, BytesMut};
-use std::{sync::Arc, time::Duration};
+use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Duration};
 use tokio::sync::mpsc;
 
 use super::TaskCtx;
@@ -297,11 +297,65 @@ impl RpcRequestRx {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RpcError {
-    /// No reply arrived before the timeout elapsed.
+    /// No reply arrived before the timeout elapsed. The request was handed on — to the target's writer or to a
+    /// gossip shard — so it may have reached the target and run: **unknown**, never a negative.
     Timeout,
     /// The caller envelope, with the mandate it carries, would exceed the size a provider accepts;
     /// nothing was sent ([`ServiceHandle::rpc_call_with_mandate`](super::service_handle::ServiceHandle::rpc_call_with_mandate)).
     ContextTooLarge,
+    /// **Nothing was sent** (#864): no queue toward the target took the request before the timeout — this node's
+    /// writer to the target stayed full (its own outbound traffic, a flood of its own gossip) — so the target cannot
+    /// have received it, and nothing ran there. Answered at the timeout, as [`Timeout`](Self::Timeout) would be;
+    /// unlike it, a negative, because the fact is this node's own.
+    NotSent,
+}
+
+/// **This node's own RPC requests, by how each left** (#864, `docs/design/gateway-own-flood.md`): `GET /stats`
+/// `rpc_requests`. In memory. Relaxed: counters, read whole by no decision.
+#[derive(Debug, Default)]
+pub(crate) struct RequestSends {
+    /// Handed to the target's own data writer queue.
+    pub(crate) direct:                AtomicU64,
+    /// …of which waited for room first (the queue was full).
+    pub(crate) room_waits:            AtomicU64,
+    /// Given to a gossip shard: no live, connected writer to the target (relays, or a first contact).
+    pub(crate) via_shard:             AtomicU64,
+    /// …of which a writer existed without a connected socket (in its backoff, or connecting): Q4's rule.
+    pub(crate) via_shard_unconnected: AtomicU64,
+    /// Not handed to any queue within the call's timeout: answered `RpcError::NotSent`.
+    pub(crate) not_sent:              AtomicU64,
+}
+
+impl RequestSends {
+    fn note(&self, sent: mycelium_core::ops::RequestSend) {
+        use mycelium_core::ops::RequestSend;
+        let bump = |c: &AtomicU64| { c.fetch_add(1, Ordering::Relaxed); };
+        match sent {
+            RequestSend::Local => {}
+            RequestSend::Handed { waited } => {
+                bump(&self.direct);
+                if waited { bump(&self.room_waits); }
+            }
+            RequestSend::ViaShard { unconnected } => {
+                bump(&self.via_shard);
+                if unconnected { bump(&self.via_shard_unconnected); }
+            }
+            RequestSend::NotSent => bump(&self.not_sent),
+        }
+    }
+
+    /// The `GET /stats` object.
+    #[cfg(any(feature = "gateway", test))]
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        serde_json::json!({
+            "direct": n(&self.direct),
+            "room_waits": n(&self.room_waits),
+            "via_shard": n(&self.via_shard),
+            "via_shard_unconnected": n(&self.via_shard_unconnected),
+            "not_sent": n(&self.not_sent),
+        })
+    }
 }
 
 /// A call's claim on its reply: registered in `ctx.rpc_pending` **before** the request is emitted, and removed when
@@ -401,6 +455,7 @@ impl std::fmt::Display for RpcError {
         match self {
             RpcError::Timeout => f.write_str("rpc call timed out — no reply from target"),
             RpcError::ContextTooLarge => f.write_str("rpc call not sent — the caller envelope with its mandate is over the size limit"),
+            RpcError::NotSent => f.write_str("rpc call not sent — no queue toward the target took the request before the timeout (this node's writer to it stayed full); nothing ran there"),
         }
     }
 }
@@ -534,15 +589,23 @@ async fn call_framed(
     buf.put_u64_le(reply.nonce());
     buf.put(payload);
 
+    let deadline = tokio::time::Instant::now() + timeout;
     if lane {
         let _ = mycelium_core::ops::emit_signal_control(ctx, kind, target.clone(), buf.freeze(), mycelium_core::control_lane::ControlFrame::Request);
     } else {
-        emit_signal(ctx, kind, SignalScope::Individual(target.clone()), buf.freeze());
+        // #864: the request is this node's own, so it waits for room toward the target — up to the call's own timeout
+        // — instead of being dropped on a full writer queue behind this node's own gossip. Not handed on by then, it
+        // is answered `NotSent`: nothing left this node.
+        let wait_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        let sent = mycelium_core::ops::emit_request(ctx, kind, target.clone(), buf.freeze(), wait_ms).await;
+        ctx.request_sends.note(sent);
+        if sent == mycelium_core::ops::RequestSend::NotSent {
+            return Err(RpcError::NotSent);
+        }
     }
     #[cfg(test)]
     after_emit::run(&ctx.node_id);
 
-    let deadline = tokio::time::Instant::now() + timeout;
     #[cfg(feature = "metrics")]
     let rpc_start = std::time::Instant::now();
     let result = match reply.wait(deadline).await {

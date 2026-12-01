@@ -583,7 +583,13 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// is asserted is the receipt's rung — **when `cancel_call` returns `Stopped`, the provider's work has stopped** —
 /// read inside the cancel's own task, not by a racing poll, beside the pending write above, which is what shows the
 /// stop did not wait for the disk.
-async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst) {
+///
+/// **`round_one`** (#864): round 0 is taken as inconclusive whatever it showed, so every run also runs round 1 — a
+/// client's call started while round 0's flood of the gateway's own gossip is still in its writer queue to the provider.
+/// Before #864's fix that call's request was dropped at the shard's hand-off to the full writer, never retried, and the
+/// call never registered (`running_count 0 (wanted 1)`, seen only when round 0 happened to be inconclusive); it now
+/// waits for room. Nothing waits for the flood to drain between rounds: that would hide the defect this exercises.
+async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool) {
     let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
     let target = p.a.node_id().clone();
@@ -599,6 +605,7 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
     // first checkpoint (1) read at the stop proves the stop did not wait for the disk. A calibration that overshot —
     // the disk drained the burst inside F, as when writes are committed in groups — is inconclusive, not a pass: the
     // burst is doubled and the round run again, at most three rounds.
+    let mut conclusive = false;
     for round in 0..3 {
         let g2 = Arc::clone(&g);
         let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -645,9 +652,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         );
         let gs = g.a.system_stats();
         eprintln!(
-            "B1 T1b: at the stop the provider held {} `call/` records, the gateway {}; the gateway's lane: sent {}, full {}, connect {} ms, connect_failed {}, dropped {}",
+            "B1 T1b: at the stop the provider held {} `call/` records, the gateway {}; the gateway's lane: sent {}, full {}, connect {} ms, connect_failed {}, dropped {}; its requests (#864) {}",
             records_at_stop.load(Ordering::SeqCst), call_records(&g), gs.control_lane_sent, gs.control_lane_full,
-            gs.control_lane_last_connect_ms, gs.control_lane_connect_failed, gs.control_lane_dropped,
+            gs.control_lane_last_connect_ms, gs.control_lane_connect_failed, gs.control_lane_dropped, g.ctx().request_sends.to_json(),
         );
         assert!(stopped, "the call stopped at the provider");
         assert!(
@@ -666,7 +673,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         assert_eq!(seq_of(&term), Some(2), "acknowledged with the revoking checkpoint in the gateway's own record");
         let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
         assert!(reply.to_string().contains("cancelled"), "{reply}");
-        if seq_at_stop == 1 {
+        // `round_one`: a conclusive round 0 still counts, once round 1 has also passed every assertion above.
+        conclusive |= seq_at_stop == 1;
+        if conclusive && !(round_one && round == 0) {
             // Conclusive: the stop came inside F while the revocation's write still waited behind the burst.
             assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
             assert_eq!(g.ctx().wal.get().expect("persists").dropped_appends(), 0, "every append of the burst reached the WAL");
@@ -676,8 +685,10 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             return;
         }
         // Clamped (#826's review): a calibration that keeps overshooting must not double the burst past what one test
-        // should queue.
-        n = (n * 2).min(100_000);
+        // should queue. A conclusive round 0 run on only for `round_one` keeps its burst.
+        if seq_at_stop != 1 {
+            n = (n * 2).min(100_000);
+        }
     }
     panic!("in three rounds, up to {} {burst:?}, the burst never held the revocation's durable write until the stop: the calibration ({per:?} a unit) overshot the disk, so the test showed nothing", n / 2);
 }
@@ -751,7 +762,7 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_whi
 /// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints() {
-    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints).await;
+    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, true).await;
 }
 
 /// **A cancel the disk refuses still stops the call, and the caller is told it is not durable** (§9 O10, the

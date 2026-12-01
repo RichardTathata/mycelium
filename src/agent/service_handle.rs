@@ -285,7 +285,7 @@ impl ServiceHandle {
             Ok(_)                  => AckResult::Acknowledged,
             // `rpc_call_ctx` never returns `ContextTooLarge` (only `rpc_call_with_mandate` can); an
             // unsent call is unacknowledged either way.
-            Err(RpcError::Timeout | RpcError::ContextTooLarge) => AckResult::Timeout,
+            Err(RpcError::Timeout | RpcError::ContextTooLarge | RpcError::NotSent) => AckResult::Timeout,
         }
     }
 

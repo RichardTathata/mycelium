@@ -174,6 +174,140 @@ pub fn emit_signal_control(
     crate::control_lane::ControlSend { shared, lane }
 }
 
+/// **Test-only:** requests now waiting in [`emit_request`] for room in a full queue toward a target, by the target's
+/// `NodeId` string — so a test can see, by structure, that a request waits rather than was dropped (#864).
+#[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_REQUESTS_WAITING: std::sync::LazyLock<papaya::HashMap<String, Arc<std::sync::atomic::AtomicU64>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Counts a request waiting for room toward `target` while it lives (test builds only).
+struct WaitingMark(#[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))] Option<Arc<std::sync::atomic::AtomicU64>>);
+
+impl WaitingMark {
+    fn new(_target: &crate::node_id::NodeId) -> Self {
+        #[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+        {
+            let c = TEST_REQUESTS_WAITING.pin().get_or_insert_with(_target.to_string(), Default::default).clone();
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Self(Some(c))
+        }
+        #[cfg(not(any(test, feature = "test-frame-filter", feature = "test-support")))]
+        Self()
+    }
+}
+
+impl Drop for WaitingMark {
+    fn drop(&mut self) {
+        #[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+        if let Some(c) = self.0.take() { c.fetch_sub(1, std::sync::atomic::Ordering::SeqCst); }
+    }
+}
+
+/// Await `wait`, marked as a request waiting for room toward `target` while it runs (the test hook above).
+async fn waiting<F: std::future::Future>(target: &crate::node_id::NodeId, wait: F) -> F::Output {
+    let _mark = WaitingMark::new(target);
+    wait.await
+}
+
+/// How [`emit_request`] sent a request (#864, `docs/design/gateway-own-flood.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestSend {
+    /// Addressed to this node: delivered here, inside `emit_signal`; no queue was involved.
+    Local,
+    /// In the target's own data writer queue — at once, or after `waited` for room. Not a delivery: the writer can still lose it (a failed write, its backoff), and the target can.
+    Handed { waited: bool },
+    /// Given to a gossip shard instead: there is no live data writer to the target, or (`unconnected`) there is one
+    /// without a connected socket — in its reconnect backoff, or not yet connected — where it drops whatever it
+    /// dequeues. The shard routes it as any Individual frame, by a direct route or by relays, and its hand-off to a
+    /// writer can still drop it.
+    ViaShard { unconnected: bool },
+    /// No queue took it within the wait: **nothing left this node**. The one negative a requester may answer.
+    NotSent,
+}
+
+/// [`emit_signal`] for a **request this node sends on its own behalf** to one `target` (`rpc_call_framed`, #864): the
+/// frame is offered to the target's data writer **directly, awaiting room** for at most `wait_ms`, rather than
+/// through a shard whose hand-off drops it when that writer's queue is full. Only the requester's own task waits:
+/// no shard worker and no other emitter is held. With no live, connected writer to the target (Q4) the frame goes
+/// through a shard as before — awaiting room in the shard's queue, within the same wait — and is counted by the
+/// caller. A frame neither queue took within `wait_ms` is [`RequestSend::NotSent`]. The wait runs on the timer seam;
+/// the first offer to each queue goes through the channel seam, an awaited one does not (as `send_counted`).
+///
+/// A removed member is no data-path target (closure plan C5): its frame goes to the shard, which does not send it.
+pub async fn emit_request(
+    ctx:     &CoreCtx,
+    kind:    Arc<str>,
+    target:  crate::node_id::NodeId,
+    payload: Bytes,
+    wait_ms: u64,
+) -> RequestSend {
+    use crate::outbound::RoomVerdict;
+    use crate::sim_seam::ChanVerdict;
+    let scope = SignalScope::Individual(target.clone());
+    if target == ctx.node_id {
+        // Delivered here, inside `emit_signal`: there is no queue to wait for.
+        emit_signal(ctx, kind, scope, payload);
+        return RequestSend::Local;
+    }
+    let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
+    let ts = crate::hlc::physical_ms(ctx.hlc.current()); // C11: dedup TTL, fails closed
+    ctx.seen.mark_and_check(nonce, ts);
+    // What `emit_signal` does before its dispatch, unchanged: the interceptor, then local delivery (which, for a frame
+    // addressed elsewhere, only records the boundary's refusal).
+    let sig = Signal { kind: Arc::clone(&kind), scope: scope.clone(), payload, sender: ctx.node_id.clone(), nonce };
+    let nonce_claimed = match ctx.reply_interceptor.as_ref() {
+        Some(claim) => claim(&sig),
+        None => false,
+    };
+    if !nonce_claimed {
+        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
+        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
+        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
+    }
+    #[cfg(feature = "metrics")]
+    metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label(&scope)).increment(1);
+    let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
+        ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
+        kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
+    });
+    // The writer's sender and whether it holds a socket, read and released before any wait (no guard across an await).
+    let writer = if ctx.removed.is_node_removed(&target) {
+        None
+    } else {
+        ctx.control_lane.data_writers().pin().get(&target)
+            .filter(|e| e.is_live())
+            .map(|e| (e.tx.clone(), e.connected.load(std::sync::atomic::Ordering::Acquire)))
+    };
+    let unconnected = match writer {
+        Some((tx, true)) => {
+            let stream = format!("writer/request/{target}");
+            match tx.try_send_counted(&stream, frame.clone()) {
+                ChanVerdict::Sent => return RequestSend::Handed { waited: false },
+                ChanVerdict::Full => match waiting(&target, tx.send_counted_until(frame.clone(), crate::sim_seam::sleep_ms("rpc-request-room", wait_ms))).await {
+                    RoomVerdict::Sent => return RequestSend::Handed { waited: true },
+                    RoomVerdict::GaveUp => return RequestSend::NotSent,
+                    // The writer stopped while this waited (idled out, evicted): the shard respawns one.
+                    RoomVerdict::Closed => false,
+                },
+                ChanVerdict::Closed => false,
+            }
+        }
+        Some((_, false)) => true,
+        None => false,
+    };
+    let shard = crate::framing::shard_for_key(&kind, ctx.gossip_txs.len());
+    let item = (frame, ctx.node_id.id_hash(), forward_hint(&scope));
+    match ctx.gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item.clone()) {
+        ChanVerdict::Sent => RequestSend::ViaShard { unconnected },
+        ChanVerdict::Closed => RequestSend::NotSent,
+        ChanVerdict::Full => match waiting(&target, ctx.gossip_txs.send_counted_until(shard, item, crate::sim_seam::sleep_ms("rpc-request-room", wait_ms))).await {
+            RoomVerdict::Sent => RequestSend::ViaShard { unconnected },
+            RoomVerdict::GaveUp | RoomVerdict::Closed => RequestSend::NotSent,
+        },
+    }
+}
+
 /// Like [`emit_signal`] but stamps an HLC sequence number for ordered delivery.
 pub fn emit_signal_ordered(
     ctx:     &CoreCtx,

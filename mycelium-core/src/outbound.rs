@@ -38,6 +38,34 @@ use tokio::sync::mpsc;
 /// One item on a gossip shard queue: the encoded frame, the sender's id hash, and how to forward it.
 pub type GossipItem = (Bytes, u64, ForwardHint);
 
+/// What a bounded wait for room in a queue came to (`send_counted_until`, #864).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoomVerdict {
+    /// The item is in the queue, counted.
+    Sent,
+    /// The wait ended first: the item is in no queue and nothing is counted for it.
+    GaveUp,
+    /// The queue's consumer has stopped: nothing is counted.
+    Closed,
+}
+
+/// Wait for a slot in `tx` until `give_up` completes. **Cancel-safe**: a slot is reserved before `unsent`
+/// is raised and the item placed in the same step, so a wait that gives up — or whose future is dropped —
+/// leaves no count behind (an awaited `send` raised first could not promise that).
+async fn reserve_counted<T, F: std::future::Future>(tx: &mpsc::Sender<T>, unsent: &Unsent, item: T, give_up: F) -> RoomVerdict {
+    tokio::select! { biased;
+        permit = tx.reserve() => match permit {
+            Ok(permit) => {
+                unsent.add(1);
+                permit.send(item);
+                RoomVerdict::Sent
+            }
+            Err(_) => RoomVerdict::Closed,
+        },
+        _ = give_up => RoomVerdict::GaveUp,
+    }
+}
+
 /// The node-wide count of outbound frames not yet on the wire (module docs).
 ///
 /// **`Relaxed` is enough.** The count publishes no data; a reader only asks whether it is zero. Every
@@ -236,6 +264,12 @@ impl GossipTxs {
         }
         sent
     }
+
+    /// Enqueue `item` on `shard`, waiting for room only until `give_up` completes, counted; cancel-safe
+    /// (`reserve_counted`). A requester's own frame that must not be dropped on a full shard (#864).
+    pub async fn send_counted_until<F: std::future::Future>(&self, shard: usize, item: GossipItem, give_up: F) -> RoomVerdict {
+        reserve_counted(&self.txs[shard], &self.unsent, item, give_up).await
+    }
 }
 
 /// A peer writer's queue, with the count every send through it raises. The sender is not exposed.
@@ -269,6 +303,12 @@ impl WriterTx {
             self.unsent.sub(1);
         }
         sent
+    }
+
+    /// Enqueue `frame`, waiting for room only until `give_up` completes, counted; cancel-safe
+    /// (`reserve_counted`). A requester's own request to this writer's peer (#864).
+    pub async fn send_counted_until<F: std::future::Future>(&self, frame: Bytes, give_up: F) -> RoomVerdict {
+        reserve_counted(&self.tx, &self.unsent, frame, give_up).await
     }
 
     /// Room left in the queue.
@@ -336,5 +376,54 @@ mod tests {
             held.add_one();
         }
         assert_eq!(unsent.get(), 1);
+    }
+
+    /// #864: a bounded wait for room counts the frame only once it is in the queue. Giving up, or dropping the wait,
+    /// leaves no count behind; room that comes in time counts it once; a stopped consumer counts nothing. Seen failing
+    /// first with the count raised before an awaited `send` (a dropped wait left 1 counted, and every later shutdown
+    /// flush would have waited out its bound).
+    #[tokio::test]
+    async fn a_bounded_wait_for_room_counts_only_a_frame_it_queued() {
+        let unsent = Unsent::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        let wtx = WriterTx::new(tx, unsent.clone());
+        assert_eq!(wtx.try_send_counted("t", Bytes::from_static(b"a")), ChanVerdict::Sent);
+        assert_eq!(unsent.get(), 1);
+        // Full: the wait gives up.
+        assert_eq!(wtx.send_counted_until(Bytes::from_static(b"b"), std::future::ready(())).await, RoomVerdict::GaveUp);
+        assert_eq!(unsent.get(), 1, "a wait that gave up counts nothing");
+        // Full: the wait is dropped mid-way.
+        {
+            let wait = wtx.send_counted_until(Bytes::from_static(b"c"), std::future::pending::<()>());
+            tokio::pin!(wait);
+            assert!(futures_poll_once(wait.as_mut()).await.is_none(), "still waiting for room");
+        }
+        assert_eq!(unsent.get(), 1, "a dropped wait counts nothing");
+        // Room in time: counted once.
+        let wait = wtx.send_counted_until(Bytes::from_static(b"d"), std::future::pending::<()>());
+        let taken = rx.recv().await;
+        assert_eq!(taken.as_deref(), Some(&b"a"[..]));
+        unsent.sub(1);
+        assert_eq!(wait.await, RoomVerdict::Sent);
+        assert_eq!(unsent.get(), 1, "the frame that found room is counted once");
+        // A stopped consumer: nothing counted.
+        drop(rx);
+        let (gtx, grx) = mpsc::channel::<GossipItem>(1);
+        drop(grx);
+        let g = GossipTxs::new(vec![gtx], unsent.clone());
+        assert_eq!(
+            g.send_counted_until(0, (Bytes::from_static(b"e"), 0, ForwardHint::All), std::future::pending::<()>()).await,
+            RoomVerdict::Closed
+        );
+        assert_eq!(unsent.get(), 1);
+    }
+
+    /// Poll `f` once: `Some` if it completed.
+    async fn futures_poll_once<F: std::future::Future + Unpin>(mut f: F) -> Option<F::Output> {
+        std::future::poll_fn(|cx| match std::pin::Pin::new(&mut f).poll(cx) {
+            std::task::Poll::Ready(v) => std::task::Poll::Ready(Some(v)),
+            std::task::Poll::Pending => std::task::Poll::Ready(None),
+        })
+        .await
     }
 }

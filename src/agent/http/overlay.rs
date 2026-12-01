@@ -946,6 +946,10 @@ pub(super) async fn gw_overlay_emit_reliable(
     match dispatched {
         Ok(_) => Json(json!({ "ack": "acknowledged" })).into_response(),
         Err(GatewayDispatchError::Rpc(super::rpc::RpcError::Timeout)) => Json(json!({ "ack": "timeout" })).into_response(),
+        // #864: a request never handed on is unacknowledged too. The reliable emit answers two values (`AckResult`, and
+        // the SDKs' `emitReliable`), so it reads `timeout` here as `emit_reliable` does in process; `GET /stats`
+        // `rpc_requests.not_sent` counts it.
+        Err(GatewayDispatchError::NotSent) => Json(json!({ "ack": "timeout" })).into_response(),
         Err(e) => dispatch_refused(e),
     }
 }
