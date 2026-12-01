@@ -11,6 +11,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A node's own RPC request is never dropped silently on a full queue toward its target** (#864; design
+  `docs/design/gateway-own-flood.md`, PR 1; `deprecations.md` §178). An `rpc_call`, and every gateway door's dispatch,
+  was an Individual signal whose shard hand-off dropped it when the target's writer queue was full — behind the node's
+  own gossip, as a gateway's group-committed mints flood it — and the caller was told `Timeout` (unknown) 30 s later
+  about a request that never left the node; the flaky `…_behind_concurrent_mints` test's `running_count 0 (wanted 1)`
+  was this hop, pinned by a probe (`DROPPED signal mcp.invoke to writer (full)`, 3 of 8 runs under load). The request
+  now goes to the target's data writer directly and waits for room, up to the call's own timeout; with no connected
+  writer (relays, a first contact, a writer in its backoff) it goes through a shard as before, counted. A request no
+  queue took by the timeout is the new `RpcError::NotSent` — at the doors `not_sent`, JSON-RPC `-32028`, HTTP `503`,
+  the grant's use given back and a minted term revoked; `Timeout` stays unknown. Counted: `GET /stats`
+  `rpc_requests`. Tests, each seen failing first: `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,
+  `a_request_whose_writer_stays_full_past_its_timeout_is_not_sent`,
+  `a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted`,
+  `a_request_with_no_direct_writer_is_relayed_through_the_shard_counted`,
+  `a_clients_call_behind_the_gateways_full_writer_waits_for_room_and_runs_once`,
+  `a_clients_call_the_gateway_never_handed_on_is_answered_not_sent_and_never_runs`,
+  `a_bounded_wait_for_room_counts_only_a_frame_it_queued`; the mints test now always runs round 1 behind round 0's
+  flood, with no wait for it to drain.
 - **`mycelium doctor` names the layer that set a field, not the layer whose value differs** (engineering review ER46,
   R25). The effective configuration's `source` compared values, so a field the file writes at its default value read
   `default` and a `GOSSIP_*` override equal to the file's value (or the default) read `file` (or `default`) —

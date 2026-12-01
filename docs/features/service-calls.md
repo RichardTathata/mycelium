@@ -4,7 +4,9 @@
 
 Three ways for one node to call another by kind, over the [signal mesh](signal-mesh.md). An RPC (`rpc_call`) sends
 an Individual-scoped request to one node and waits for its reply on `rpc.result`, or returns `Timeout`; the payload
-rides in the signal frame. Scatter-gather (`scatter_gather`) sends the same request to several nodes at once and
+rides in the signal frame. The request is the caller's own, so it is never dropped on a full queue toward the target:
+it waits for room there, up to the call's timeout, and a request no queue took by then is `NotSent` — nothing left the
+node (#864, [below](#a-request-the-node-could-not-send)). Scatter-gather (`scatter_gather`) sends the same request to several nodes at once and
 returns as soon as `min_ok` of them have replied, or `InsufficientReplies`. A bulk call (`bulk_call`) is for a payload
 too large to put in a frame: the caller stages it at `GET /bulk/{id}` on its own gateway and sends only a ticket, and
 the responder fetches the bytes from the caller over HTTP — or over HTTPS when the caller's gateway serves TLS,
@@ -102,6 +104,40 @@ payload and its node checked), and
 
 ## What it guarantees, and what it does not
 
+### A request the node could not send
+
+<a id="a-request-the-node-could-not-send"></a>A node's own RPC request (`rpc_call`, `rpc_call_with_mandate`, every
+gateway door's dispatch) goes **to the target's data writer directly, waiting for room** when that writer's queue is
+full — behind the node's own gossip, as when a gateway's mints flood it — rather than through a gossip shard whose
+hand-off drops a frame on a full writer queue. Only the caller's task waits, and only up to its own timeout. Without a
+live writer to the target holding a connected socket (a target reached by relays, a first contact, or a writer in its
+reconnect backoff, which drops what it takes) the request goes through a shard as before, counted.
+
+- **`RpcError::NotSent`** — no queue toward the target took the request before the timeout. Nothing left this node, so
+  nothing ran at the target: a negative, and the only one a caller is given. At the gateway's doors it is
+  **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
+  routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable emit (`emit_reliable`, `emitReliable`), which answers
+  acknowledged or not, reads it as `timeout`. A grant's use the door claimed is given back, and a minted
+  call's `call:` term is revoked on disk, as for a call cancelled before it was sent.
+- **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
+- **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
+  after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
+  a socket), `not_sent`.
+- **Not built:** a request handed on and then lost — by the writer (a failed write, its backoff), by a relay, or by
+  the target's intake — is still a `Timeout`; no re-send ([gateway's own flood](../design/gateway-own-flood.md), Q2). A
+  provider's **reply** still goes through the shard and can be dropped on a full queue of the provider's own (PR 2).
+- **Evidence:** `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,
+  `a_request_whose_writer_stays_full_past_its_timeout_is_not_sent`,
+  `a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted` and
+  `a_request_with_no_direct_writer_is_relayed_through_the_shard_counted`
+  ([`src/request_room_tests.rs`](../../src/request_room_tests.rs)); at the gateway's door,
+  `a_clients_call_behind_the_gateways_full_writer_waits_for_room_and_runs_once` and
+  `a_clients_call_the_gateway_never_handed_on_is_answered_not_sent_and_never_runs`
+  ([`src/agent/call_not_sent_tests.rs`](../../src/agent/call_not_sent_tests.rs)); the ledger's
+  [`#rpc-request-not-dropped`](../operations/what-is-proven.md#rpc-request-not-dropped).
+
+### Otherwise
+
 - No guarantee or rule id of its own: a protected kind's call is decided by
   [`ae.preflight`](../reference/rule-catalogue.md#aepreflight) at a gateway and by
   [`provider.enforcement`](../reference/rule-catalogue.md#providerenforcement) at a provider that turns it on. A
@@ -121,6 +157,7 @@ payload and its node checked), and
   [03, signals](../guide/03-signals.md) for the kinds.
 - **Runbook:** [gateway TLS](../operations/gateway-tls.md) for `bulk_ca_pem_path`; [rbac](../operations/rbac.md) for the
   scopes.
-- **Design:** no design record; the module docs are the record.
+- **Design:** [the gateway's own flood](../design/gateway-own-flood.md) (#864: why a request waits for room, and
+  `not_sent`); otherwise the module docs are the record.
 - **Code:** [`src/agent/rpc.rs`](../../src/agent/rpc.rs), [`src/agent/scatter.rs`](../../src/agent/scatter.rs),
   [`src/agent/bulk.rs`](../../src/agent/bulk.rs) and [`src/agent/service_handle.rs`](../../src/agent/service_handle.rs).

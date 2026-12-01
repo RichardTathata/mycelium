@@ -125,6 +125,7 @@ the notice.
 | 172 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another option: `--…`, or `-` and one ASCII letter such as `-c`; a negative number and a lone `-` are values) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` or `list` on a directory or store URL with no manifest and read exit 0; a script that passed a value spelt `-` and one letter (`--host -c`) | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§172](#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
 | 173 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§173](#173-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
 | 174 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§174](#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
+| 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7250,3 +7251,38 @@ every call) and a value above `MAX_PERMITS` are refused when the manifest loads,
 - **Code:** `src/bin/skillrunner/config.rs` (`SkillFile::validate`), `src/bin/skillrunner/runner.rs` (`Limit`),
   `src/bin/skillrunner/main.rs`. Tests: `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
   `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`.
+
+## 178. A node's own RPC request waits for room toward its target, or is answered `not_sent` (unreleased, #864)
+
+*Numbered after #863's §175–§177, which are not merged yet; renumbered to follow them when either merges.*
+
+**What changes.** A node's own RPC request — `rpc_call`, `rpc_call_with_mandate`, and every gateway door's dispatch
+(`/mcp`, `/a2a`, `/gateway/rpc`, `/gateway/llm/call`, the overlay) — was an Individual signal handed to a gossip shard,
+whose hand-off to the target's writer **dropped it when that writer's queue was full**, silently: the caller waited out
+its whole timeout and was told `Timeout`, *unknown*, about a request that had never left the node. A gateway whose own
+gossip floods its writer to a provider — thousands of mints committed in one group — lost client calls this way
+(#864). Now the request goes to the target's data writer **directly, waiting for room**, for at most the call's own
+timeout; only the caller's task waits. With no live writer to the target holding a connected socket (a target reached by
+relays, a first contact, a writer in its reconnect backoff) it goes through a shard as before.
+
+**What you see.**
+- **`RpcError::NotSent`**, new: no queue toward the target took the request before the timeout. Nothing left the node,
+  so nothing ran at the target — a negative, safe to retry. Given at the timeout, where `Timeout` was.
+- **At the gateway's doors, `not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a` (an A2A stream's failed event
+  names it); HTTP **`503`** `{"error": "not_sent"}` at the raw routes — except the reliable emit
+  (`emitReliable`), which answers acknowledged or not and reads it as `"timeout"`, as `emit_reliable` does. A grant's use the door claimed is given back, as
+  for the gateway's other refusals before sending; a minted call's `call:` term is revoked on disk, as for
+  `cancelled_before_sent`; the evidence records execution `none`.
+- **`Timeout` is unchanged**: a request handed on and unanswered may have run — unknown, never a negative.
+- **A call behind a full writer is slower, not lost**: it waits behind the frames already queued.
+- **`GET /stats` `rpc_requests`**: `direct`, `room_waits`, `via_shard`, `via_shard_unconnected`, `not_sent`.
+
+**Will the compiler tell me?** No — `RpcError` is `#[non_exhaustive]`, so a `_` arm takes `NotSent`; `emit_reliable`
+reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes sees `-32028`.
+
+- ***Check:*** under a gateway's mint flood, `GET /stats` `rpc_requests.room_waits` rises and `not_sent` stays 0; a
+  client call is answered, never left to time out for a request the gateway dropped.
+- **Code:** `mycelium-core/src/ops.rs` (`emit_request`), `mycelium-core/src/outbound.rs` (`send_counted_until`),
+  `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
+  `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
+  [`gateway-own-flood.md`](../design/gateway-own-flood.md).
