@@ -132,6 +132,10 @@ the notice.
 | 171 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§171](#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
 | 172 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§172](#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 173 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§173](#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
+| 170 | code or dashboards that relied on one WAL sync per synced record, or on a failed `sync()` leaving the KV WAL's writer accepting appends | unreleased (identity-and-lifecycle §9 O11, PR 1) | nothing to change; after a failed sync the writer refuses appends until a snapshot repairs the file — watch `/health`'s `persistence.wal_refusing_appends` | **No** — a behaviour change only ([§170](#170-the-kv-wals-writer-commits-what-is-queued-under-one-sync-a-failed-sync-poisons-it-unreleased-identity-and-lifecycle-9-o11-pr-1)) |
+| 175 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§175](#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
+| 176 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§176](#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
+| 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7297,6 +7301,7 @@ reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes
   `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
   [`gateway-own-flood.md`](../design/gateway-own-flood.md).
 ## 171. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
+## 175. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
 
 **What changed.** A node with `max_store_entries` set refuses a new live key once its live-entry count is at the cap
 (`LocalApplication::Refused`). The write paths did not act on that refusal: the receipt path
@@ -7368,7 +7373,7 @@ on a node without the cap — the default — where no write is refused.
 'content-type: application/json' -w '%{http_code}'` answers `507` with `"error":"store_full"`; below the cap a `200`
 body carries `"application":"applied"`.
 
-## 172. A scatter with a bad or no address is refused whole, `400 invalid_targets` (unreleased, engineering review ER44)
+## 176. A scatter with a bad or no address is refused whole, `400 invalid_targets` (unreleased, engineering review ER44)
 
 **What changed.** `POST /gateway/scatter` parsed `targets` with a filter that dropped every entry that was not a node
 address (`host:port` string). With only bad entries nothing was sent, yet the door of a companion kind (a raw take or
@@ -7384,7 +7389,7 @@ unchanged.
 *Check:* `curl -s -XPOST $NODE/gateway/scatter -d '{"targets":["nope"],"method":"m"}' -H 'content-type:
 application/json'` answers `400` with `"error":"invalid_targets"`.
 
-## 173. A replayed ticker keeps tokio's deadlines (unreleased, engineering review ER45)
+## 177. A replayed ticker keeps tokio's deadlines (unreleased, engineering review ER45)
 
 **What changed.** Under feature `sim`, a ticker replayed on the scheduler seam's paused clock
 (`sim_seam::interval_ms` after `pause_clock_for_replay`) anchored its schedule at its first poll and moved every

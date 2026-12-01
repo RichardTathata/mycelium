@@ -26,4 +26,4 @@ seam that replays a library's timing must copy the library's rule, not approxima
 
 Pages: `dev/architecture/runtime-invariants.md` (Persistence, invariant 1: a refused apply stops the climb). Outside the wiki: feature pages
 `durability-receipts.md`, `service-calls.md`, `replay.md`; `contracts-receipts.md` §8; `configuration.md`
-(`max_store_entries`); `what-is-proven.md`; `deprecations.md` §171–§173; `CHANGELOG.md`; the plan's rows ER43–ER45.
+(`max_store_entries`); `what-is-proven.md`; `deprecations.md` §175–§177; `CHANGELOG.md`; the plan's rows ER43–ER45.

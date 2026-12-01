@@ -98,19 +98,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the store refuses fails at once naming `store_full`; a mint the store refuses is `store_full` (-32027, raw 507) and a
   refused re-assertion is not counted. *Not built:* the substrate's fire-and-forget writers that answer nothing
   (mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) still append and gossip
-  a value the store refused. [deprecations §171](docs/guide/deprecations.md#171-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
+  a value the store refused. [deprecations §175](docs/guide/deprecations.md#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
 - **A scatter with a bad or no address is refused whole, `400 invalid_targets`** (engineering review ER44, R25).
   `POST /gateway/scatter` dropped every entry that was not a node address: with only bad ones nothing was sent, yet a
   companion kind's door recorded the act `unknown` and the caller got an unfixable `504`; with one good entry the
   scatter ran against a list the caller did not send. Now the list is refused before the door decides, naming each
   bad entry (and a `min_ok` above the list's length is `400 min_ok_unreachable`) (`a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides`, seen failing first).
-  [deprecations §172](docs/guide/deprecations.md#172-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)
+  [deprecations §176](docs/guide/deprecations.md#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)
 - **A replayed ticker keeps tokio's deadlines** (engineering review ER45, R26; extends ER33). Under the scheduler
   seam's paused clock a replayed `sim_seam::interval_ms` anchored at its first poll and moved one period per tick
   whatever its missed-tick behaviour; it now anchors at creation and applies `Interval`'s rule (`Burst`, `Delay`,
   `Skip`, the 5 ms tolerance), so the tick times of the 22 `Skip`/`Delay` production tickers replay as recorded
   (`a_replayed_ticker_keeps_tokios_next_deadline_rules`, seen failing first for all three behaviours). Feature `sim`
-  only; no corpus moved. [deprecations §173](docs/guide/deprecations.md#173-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)
+  only; no corpus moved. [deprecations §177](docs/guide/deprecations.md#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)
 - **A gateway's collector pass no longer holds its worker while it deletes a backlog** (I4, the CI soak's bound 1).
   `call_issuer::collect` verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes;
   the minute pass ran as one synchronous stretch, seconds long over a backlog in a debug build, and, probed,
