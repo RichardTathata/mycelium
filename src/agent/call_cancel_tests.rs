@@ -584,11 +584,13 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// read inside the cancel's own task, not by a racing poll, beside the pending write above, which is what shows the
 /// stop did not wait for the disk.
 ///
-/// **`round_one`** (#864): round 0 is taken as inconclusive whatever it showed, so every run also runs round 1 — a
-/// client's call started while round 0's flood of the gateway's own gossip is still in its writer queue to the provider.
-/// Before #864's fix that call's request was dropped at the shard's hand-off to the full writer, never retried, and the
-/// call never registered (`running_count 0 (wanted 1)`, seen only when round 0 happened to be inconclusive); it now
-/// waits for room. Nothing waits for the flood to drain between rounds: that would hide the defect this exercises.
+/// **`round_one`** (#864): round 0 is taken as inconclusive whatever it showed, so every run also runs round 1, after
+/// round 0's flood of the gateway's own gossip. **Round 1 starts once a marker the gateway writes after that flood has
+/// reached the provider** (#865, the maintainer's option (a)): the marker travels behind the flood on the same
+/// connection. The wait covers **in-order latency** behind the gateway's own gossip, which no promise bounds (A1): on
+/// CI the provider applied about 125 `call/` records/s, and round 1's request, minted and handed on after a wait for
+/// room, reached it only after the 20 s registration wait. It does not hide a **drop**: a request dropped on a full
+/// writer queue (#864's hop, fixed) is the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
 async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool) {
     let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
@@ -606,31 +608,43 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
     // the disk drained the burst inside F, as when writes are committed in groups — is inconclusive, not a pass: the
     // burst is doubled and the round run again, at most three rounds.
     let mut conclusive = false;
+    let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
     for round in 0..3 {
+        if round > 0 {
+            // #865: round 1 starts once the previous round's flood has reached the provider — a marker the gateway
+            // writes now travels behind it on the same connection, so the provider holding it means what was queued
+            // ahead has been applied. This covers in-order latency behind the gateway's own gossip, which no promise
+            // bounds (A1, `docs/design/gateway-own-flood.md`): on CI the provider applied about 125 `call/` records/s and
+            // the call's request, handed on, arrived after the 20 s below. A dropped request is not hidden by it: drops
+            // are the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`). The marker's own
+            // frame can be dropped on a full writer, so it is written again on each poll it is not held.
+            let marker = format!("o13/after-round/{round}");
+            let reached = until(
+                || {
+                    if p.kv(&marker).is_some() {
+                        return true;
+                    }
+                    let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
+                    false
+                },
+                Duration::from_secs(300),
+            )
+            .await;
+            assert!(reached, "round {round}: the gateway's marker never reached the provider (its `call/` records: provider {}, gateway {})", call_records(&p), call_records(&g));
+        }
         let g2 = Arc::clone(&g);
         let answered = tokio::spawn(async move { g2.client_call("slow").await });
-        // #864/#865: on a miss, say which hop held the call — the client's answer, how the gateway sent its request
-        // (`rpc_requests`: to the writer, after a wait, through the shard, or not at all), the gateway's drops, and how
-        // far its `call/` records had reached the provider. The bound is `N::running`'s.
-        let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
-        // Where the call is, read at the start and at a miss: the gateway's mints (did this round's call mint?), the
-        // provider's `call/` records (how fast the gateway's connection to it drains), the gateway's writer to it.
-        let mints_at = |g: &super::call_mint_tests::N| g.ctx().call_issuer.mints.load(Ordering::Relaxed);
-        let writer = |g: &super::call_mint_tests::N| g.a.peer_writers.pin().get(&target).map(|e| (e.is_live(), e.connected.load(Ordering::Acquire), e.tx.capacity(), e.tx.max_capacity()));
-        let (mints_before, provider_records_before, began) = (mints_at(&g), call_records(&p), std::time::Instant::now());
+        // #864/#865: on a miss, say which hop held the call. The bound is `N::running`'s.
+        let mints_before = g.ctx().call_issuer.mints.load(Ordering::Relaxed);
         if !until(|| p.authority.running_count() == 1 || answered.is_finished(), Duration::from_secs(20)).await || p.authority.running_count() != 1 {
             let reply = if answered.is_finished() { answered.await.ok() } else { None };
-            let (gs, ps) = (g.a.system_stats(), p.a.system_stats());
             let waiting = mycelium_core::ops::TEST_REQUESTS_WAITING.pin().get(&target.to_string()).map_or(0, |c| c.load(Ordering::SeqCst));
             panic!(
-                "round {round}: the client's call never registered at the provider (running_count {}, started {}); client answer {reply:?}; \
-                 the gateway's mints {mints_before} -> {}, requests {} (counted once sent; waiting for room toward the provider now: {waiting}), \
-                 its writer to the provider (live, connected, room, depth) {:?}, dropped_frames {}, outbound unsent {}, outbound_stalls {}; \
-                 `call/` records: provider {provider_records_before} -> {} in {:?}, gateway {}; provider windows {:?}, call_windows_refused {}, \
-                 signal_handler_drops {}, inbound_frames_stalled {}",
-                p.authority.running_count(), p.started.load(Ordering::SeqCst), mints_at(&g), g.ctx().request_sends.to_json(), writer(&g),
-                gs.dropped_frames, g.ctx().gossip_txs.unsent().get(), gs.outbound_stalls, call_records(&p), began.elapsed(), call_records(&g),
-                p.authority.view_sizes(), p.authority.call_windows_refused(), ps.signal_handler_drops, ps.inbound_frames_stalled,
+                "round {round}: the client's call never registered at the provider (running_count {}); client answer {reply:?}; \
+                 the gateway's mints {mints_before} -> {}, requests {} (counted once handed on; waiting for room now: {waiting}), \
+                 outbound unsent {}; `call/` records: provider {}, gateway {}",
+                p.authority.running_count(), g.ctx().call_issuer.mints.load(Ordering::Relaxed), g.ctx().request_sends.to_json(),
+                g.ctx().gossip_txs.unsent().get(), call_records(&p), call_records(&g),
             );
         }
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
@@ -646,7 +660,6 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         let seq_at_stop = std::sync::atomic::AtomicU64::new(0);
         // B1's T1b: how far the burst had got to the provider when the stop was seen — its `call/` records there against
         // the gateway's. Reported: with the cancel on the control lane the stop does not wait for them.
-        let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
         let records_at_stop = std::sync::atomic::AtomicUsize::new(0);
         let stopped = until(
             || {

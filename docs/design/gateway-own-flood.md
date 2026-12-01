@@ -225,6 +225,16 @@ To verify it:
   `bulk_call`'s ticket still goes by `emit_signal`; the grant's use is given back at `/mcp` and `/a2a` only — the LLM
   doors give back none on any refusal before sending (pre-existing); the room wait does not watch a door's cancel (a call
   cancelled while it waits is sent once room comes, and stopped by the cancel's forward).
+- **The mints test waits for the flood to reach the provider before round 1** (#865's CI, the maintainer's option
+  (a), 2026-12-01). With round 1 forced, CI failed it twice more (runs 46624176186, 46644657320), and the diagnostics
+  showed no drop: round 1's call was minted, waited for room, and was handed to the gateway's writer, which then held
+  nothing; it lay in order on the connection behind the gateway's own gossip, which CI's provider applied at about 125
+  `call/` records/s (557 → 3 057 in 20 s, the gateway holding 12 106), so it arrived after the 20 s registration wait.
+  That is in-order latency, which no promise bounds (A1; and option (d) alone would not reorder the connection). Round 1
+  now starts once a marker the gateway writes after round 0's flood is held by the provider (written again while it
+  is not, in case its own frame is dropped). Drops stay covered by the held-writer tests. **#864's own CI failures may
+  have been this latency rather than the hand-off drop** — inferred, not shown: CI never ran the probe, and the drop
+  was shown locally under load. The provider's slow apply on CI is its own issue, #866.
 - **A scatter's door outcome** (#865's review, 1, a pre-existing sibling made likelier by `not_sent`): a timed-out target
   beside a refused one is `Unknown`, never `Nothing` (`mesh::scatter_outcome`).
 
