@@ -235,6 +235,14 @@ To verify it:
   is not, in case its own frame is dropped). Drops stay covered by the held-writer tests. **#864's own CI failures may
   have been this latency rather than the hand-off drop** — inferred, not shown: CI never ran the probe, and the drop
   was shown locally under load. The provider's slow apply on CI is its own issue, #866.
+- **What the forced round asserts** (#865's CI, the maintainer's decision, 2026-12-01). With the marker wait, round 1
+  registered on CI, then missed bound 1 (the stop 3.56 s after the cancel, run 46659544068): after the long wait the
+  gateway's data writer to the provider had no socket, the request went through the shard, and the cancel-forward took
+  the shared path (D4) while the lane reconnected (425 ms). Why the writer was unconnected is #867 — a defect or
+  idle-timeout behaviour, not established. The forced round now asserts only #864's property: the call registers after
+  the flood and nothing is answered `not_sent`; its bound 1 is printed, not asserted. Bound 1 and every other assertion
+  stay on the rounds that asserted them before #864 (round 0, and a later round only when the earlier ones were
+  inconclusive).
 - **A scatter's door outcome** (#865's review, 1, a pre-existing sibling made likelier by `not_sent`): a timed-out target
   beside a refused one is `Unknown`, never `Nothing` (`mesh::scatter_outcome`).
 
