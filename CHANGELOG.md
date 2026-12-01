@@ -28,8 +28,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_request_with_no_direct_writer_is_relayed_through_the_shard_counted`,
   `a_clients_call_behind_the_gateways_full_writer_waits_for_room_and_runs_once`,
   `a_clients_call_the_gateway_never_handed_on_is_answered_not_sent_and_never_runs`,
-  `a_bounded_wait_for_room_counts_only_a_frame_it_queued`; the mints test now always runs round 1 behind round 0's
-  flood, with no wait for it to drain.
+  `a_bounded_wait_for_room_counts_only_a_frame_it_queued`; the mints test waits for a marker written after a round's
+  flood to reach the provider before the next round, and after the first conclusive round forces one more, which
+  asserts that the call registers and that nothing is answered `not_sent`.
 - **`mycelium doctor` names the layer that set a field, not the layer whose value differs** (engineering review ER46,
   R25). The effective configuration's `source` compared values, so a field the file writes at its default value read
   `default` and a `GOSSIP_*` override equal to the file's value (or the default) read `file` (or `default`) —

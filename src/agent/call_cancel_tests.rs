@@ -598,11 +598,13 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// writer was unconnected is #867, not established). Bound 1 stays asserted on every round that asserts.
 ///
 /// **Every round after the first starts once a marker the gateway writes after the previous flood has reached the
-/// provider** (#865, option (a)): the marker travels behind the flood on the same connection. The wait covers in-order
-/// latency behind the gateway's own gossip, which no promise bounds (A1; on CI the provider applied about 125 `call/`
-/// records/s, #866, and the call's request, handed on, arrived after the 20 s registration wait). It does not hide a
-/// drop: a request dropped on a full writer queue (#864's hop, fixed) is the held-writer tests'
-/// (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
+/// provider** (#865, option (a)). The marker is behind whatever was already in the gateway's writer queue to the
+/// provider; it can pass frames still in a shard queue, so the wait can end early — weaker, but it never makes an
+/// assertion pass falsely. A later inconclusive-retry round also starts after this wait now: a changed precondition,
+/// not a changed assertion. The wait covers in-order latency behind the gateway's own gossip, which no promise bounds
+/// (A1; on CI the provider applied about 125 `call/` records/s, #866, and the call's request, handed on, arrived after
+/// the 20 s registration wait). It does not hide a drop: a request dropped on a full writer queue (#864's hop, fixed)
+/// is the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
 async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool) {
     let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
@@ -628,24 +630,31 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             break;
         }
         if round > 0 {
-            // #865: round 1 starts once the previous round's flood has reached the provider — a marker the gateway
-            // writes now travels behind it on the same connection, so the provider holding it means what was queued
-            // ahead has been applied. This covers in-order latency behind the gateway's own gossip, which no promise
-            // bounds (A1, `docs/design/gateway-own-flood.md`): on CI the provider applied about 125 `call/` records/s and
-            // the call's request, handed on, arrived after the 20 s below. A dropped request is not hidden by it: drops
+            // #865: a later round starts once the previous round's flood has reached the provider — a marker the
+            // gateway writes now is behind what its writer queue to the provider already holds (it can pass frames
+            // still in a shard queue, so the wait can end early: weaker, never a false pass). An inconclusive-retry
+            // round waits too: a changed precondition, not a changed assertion. This covers in-order latency behind
+            // the gateway's own gossip, which no promise bounds (A1, `docs/design/gateway-own-flood.md`): on CI the
+            // provider applied about 125 `call/` records/s and the call's request, handed on, arrived after the 20 s
+            // below. A dropped request is not hidden by it: drops
             // are the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`). The marker's own
-            // frame can be dropped on a full writer, so it is written again — only once the gateway's outbound holds
-            // nothing (the copy written before is then on the wire or lost) and the provider still lacks it, so the
-            // wait adds no flood of its own (#865's CI).
+            // frame can be dropped on a full writer, so it is written again — when the gateway's outbound holds nothing
+            // (the copy written before is then on the wire or lost), the provider still lacks it, and at least
+            // `REWRITE` has passed since the last write: a few writes over the drain, not one per 10 ms poll (#865's
+            // review, round 3). The 300 s bound matches the cancel's 300 s answer bound below; what sits ahead of the
+            // marker is bounded by the writer's and shards' queue capacities and the TCP buffers, not by the burst `n`.
+            const REWRITE: Duration = Duration::from_secs(3);
             let marker = format!("o13/after-round/{round}");
             let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
+            let written = std::cell::Cell::new(std::time::Instant::now());
             let reached = until(
                 || {
                     if p.kv(&marker).is_some() {
                         return true;
                     }
-                    if g.ctx().gossip_txs.unsent().get() == 0 {
+                    if g.ctx().gossip_txs.unsent().get() == 0 && written.get().elapsed() >= REWRITE {
                         let _ = g.a.kv().set(marker.clone(), b"m".to_vec());
+                        written.set(std::time::Instant::now());
                     }
                     false
                 },
