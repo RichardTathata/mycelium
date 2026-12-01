@@ -218,11 +218,9 @@ pub async fn run_peer_writer(
     // Idle eviction: track when we last took or wrote a frame (refreshed after every batch's write, #867). None = no
     // timeout configured.
     let idle_timeout = timing.idle;
-    let mut idle_deadline: Option<ttime::Instant> = if idle_timeout.is_zero() {
-        None
-    } else {
-        Some(ttime::Instant::now() + idle_timeout)
-    };
+    // The one place the deadline is armed: at the start, when a batch's first frame is taken, and after its write.
+    let idle_from_now = || (!idle_timeout.is_zero()).then(|| ttime::Instant::now() + idle_timeout);
+    let mut idle_deadline: Option<ttime::Instant> = idle_from_now();
 
     loop {
         // biased: data path checked first so a burst of frames drains before shutdown.
@@ -276,9 +274,7 @@ pub async fn run_peer_writer(
             debug!("Control lane to {peer} yields: its data writer has no connected socket");
             break;
         }
-        if let Some(ref mut d) = idle_deadline {
-            *d = ttime::Instant::now() + idle_timeout;
-        }
+        idle_deadline = idle_from_now();
 
         if let Some((fail_time, fail_backoff)) = last_fail
             && crate::sim_seam::mono_since(fail_time) < fail_backoff {
@@ -499,9 +495,7 @@ pub async fn run_peer_writer(
         // #867: idle counts from the end of the last write, not from the batch's first frame. A batch drains the queue
         // for as long as it is refilled, so against a slow peer it can outlast the idle timeout; with the deadline set
         // only at its first frame, the writer closed its connection the moment its queue was first empty.
-        if let Some(ref mut d) = idle_deadline {
-            *d = ttime::Instant::now() + idle_timeout;
-        }
+        idle_deadline = idle_from_now();
         // Written (or dropped by a failed write): no longer in flight.
         held.release();
     }
