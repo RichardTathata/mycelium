@@ -766,16 +766,7 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
         // The gateway's own refusals before it sent anything (#760's review, M2): an exchange at the IdP that yielded no
         // token, an envelope too large, a provider without the caller context, no context at all, a request never handed on (#864: `not_sent`). This gateway knows
         // nothing ran, so the use is given back without trusting any provider.
-        Err(
-            e @ (GatewayDispatchError::Exchange(_)
-            | GatewayDispatchError::CallNotDurable
-            | GatewayDispatchError::StoreFull
-            | GatewayDispatchError::CancelledBeforeSent
-            | GatewayDispatchError::NotSent
-            | GatewayDispatchError::ContextTooLarge
-            | GatewayDispatchError::ProviderWithoutContext(_)
-            | GatewayDispatchError::MissingContext),
-        ) => e.reason().to_string(),
+        Err(e) if e.refused_before_sending() => e.reason().to_string(),
         Err(_) => return None,
     };
     release_unspent_grant_claim(ctx, preflight).await.then_some(reason)
@@ -963,7 +954,10 @@ impl crate::GossipAgent {
     /// Record what became of a dispatch [`gateway_preflight`](Self::gateway_preflight) permitted:
     /// a reply is `completed` (or `failed`, when it is a JSON object with an `error`), a refusal
     /// before sending is `none`, a timeout or transport error is `unknown` — never a negative.
-    /// Nothing is recorded for an inert or refused preflight.
+    /// Nothing is recorded for an inert or refused preflight. A grant's use the preflight claimed is
+    /// given back when the dispatch is the gateway's own refusal before sending (an exchange that yielded
+    /// no token, a provider without the caller context, `not_sent`, …), as at `/mcp` and `/a2a`; a reply,
+    /// a timeout or any other error leaves it spent.
     pub async fn gateway_record_execution(
         &self,
         preflight: &GatewayPreflight,
@@ -972,6 +966,14 @@ impl crate::GossipAgent {
         #[cfg(feature = "tls")]
         {
             use super::action_evaluator::Execution;
+            // The gateway's own refusal before it sent anything gives back a grant's use the preflight claimed, as at
+            // `/a2a` (deprecations §179): a reply is the companion's provider's bytes, which the node did not author,
+            // so only an `Err` releases.
+            if dispatched.is_err()
+                && let Some(reason) = release_grant_claim_after(&self.task_ctx, &preflight.inner, dispatched).await
+            {
+                tracing::debug!(reason, "refused before sending: the grant's use at this companion door is released");
+            }
             let mut observed = observed_execution(dispatched);
             if observed == Execution::Completed && dispatched.as_ref().is_ok_and(|b| reply_reports_failure(b)) {
                 observed = Execution::Failed;

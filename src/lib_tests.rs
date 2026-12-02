@@ -15485,6 +15485,327 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     assert!(!stream_again.contains("\"completed\""), "the stream grant spent after it ran: {stream_again}");
 }
 
+/// **A grant's use is given back at `/gateway/federation/call` when the gateway refused before sending** (the doors'
+/// release, deprecations §179). The federated-call door claims a single-use grant's use in its preflight; a refusal
+/// `call_as` makes before any request leaves — here `link`: the partner's link is down, the client never connected —
+/// ran nothing, so the use is released and the same grant presented again reaches the same refusal, not `policy`
+/// (the grant used at this door). Which refusals count is `refused_before_any_send`'s table, checked below: an egress
+/// refusal or a pin mismatch only for an at-most-once call (a repeatable one may meet them after failing over from a
+/// gateway that went silent), and never the partner's answer, an unknown delivery or an unreadable reply. Seen failing
+/// first: with the door releasing nothing, the second call was refused `policy`.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
+    use crate::agent::gateway_authority::{arguments_digest, possession_request, ExecutionAuthority, PresentedMandate};
+    use crate::config::{GatewayNamedToken, TlsConfig};
+    use crate::federation::client::{ClientError, FederationClient, GatewayEndpoint, TlsRefusal};
+    use crate::federation::gateway::{CallOutcome, Repeatability};
+    use crate::federation::DomainId;
+    use crate::knowledge::issuer::TrustedExternalIssuers;
+    use crate::knowledge::IssuerId;
+    use crate::mandate::authority::{
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+    };
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+    use crate::{ReferenceEvaluator, Rule};
+    use base64::Engine;
+    use ed25519_dalek::SigningKey;
+
+    // The table first: what counts as refused before any send.
+    let refused = crate::agent::refused_before_any_send;
+    let (once, again) = (Repeatability::AtMostOnce, Repeatability::Repeatable);
+    let pin = || ClientError::Tls(TlsRefusal::PinMismatch { gateway: "g".into(), presented: None });
+    let egress = || ClientError::Egress { gateway: "g".into(), base_url: "https://g".into() };
+    assert_eq!(refused(&ClientError::Principal("empty".into()), again), Some("principal"));
+    assert_eq!(refused(&ClientError::Tls(TlsRefusal::PlaintextEndpoint { gateway: "g".into(), base_url: "http://g".into() }), again), Some("tls"));
+    assert_eq!(refused(&ClientError::Outcome(CallOutcome::NoCapacity { partner: DomainId::new("b.example").unwrap(), slots_per_partner: 1 }), again), Some("capacity"));
+    assert_eq!((refused(&pin(), once), refused(&pin(), again)), (Some("tls"), None), "a pin mismatch: after a failover something may have run");
+    assert_eq!((refused(&egress(), once), refused(&egress(), again)), (Some("egress"), None), "an egress refusal: likewise");
+    for spent in [
+        ClientError::Outcome(CallOutcome::DeliveryUnknown { attempted_via: vec!["g".into()], reason: "silent".into() }),
+        ClientError::Refused { status: 502, code: None, message: "no".into() },
+        ClientError::Transport("not a task".into()),
+    ] {
+        assert_eq!((refused(&spent, once), refused(&spent, again)), (None, None), "{spent}: the use stays spent");
+    }
+
+    // The door.
+    const CALLER: &str = "token:gw/agent-1";
+    let authority_key = SigningKey::from_bytes(&[65u8; 32]);
+    let holder_key = SigningKey::from_bytes(&[66u8; 32]);
+    let gossip_port = alloc_port();
+    let http_port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("fed-grant-{http_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.gateway_identity_issuer = Some("gw".into());
+    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    // A client for `b.example` that never connected: its link is down, so `call_as` refuses before sending.
+    let client = Arc::new(FederationClient::new(
+        DomainId::new("a.example").unwrap(),
+        "node:x",
+        SigningKey::from_bytes(&[67u8; 32]),
+        DomainId::new("b.example").unwrap(),
+        vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
+        1,
+        Duration::from_secs(60),
+    ));
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_federation_clients([client]));
+    let resource = "export:demo/x@b.example";
+    agent.with_action_evaluator(Arc::new(
+        ReferenceEvaluator::new("rev-fed-grant")
+            .with_catalogue("cat-fed-grant", "1")
+            .map_action("federation.call", resource)
+            .allow(Rule::new("*", "federation.call", resource).requiring_grant()),
+    ));
+    let mut entitlements = EntitlementTable::new();
+    entitlements.entitle_grants(PrincipalId::new("operator:acme").unwrap());
+    let mut external = TrustedExternalIssuers::new();
+    external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
+    external.trust(IssuerId::new(CALLER).unwrap(), holder_key.verifying_key().to_bytes()).unwrap();
+    let gate = ExecutionGate::strict(
+        ResourceAuthority::new("depot", 1),
+        ResourceTier::Serialised,
+        ClockModel { skew_ms: 500 },
+        FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 },
+    )
+    .unwrap();
+    agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+    agent.start().await.unwrap();
+    let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let text = "go";
+    let arguments = serde_json::json!({ "domain": "b.example", "export": "demo/x", "text": text });
+    let digest = arguments_digest(&arguments);
+    let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let term = "fed-once";
+    let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
+    let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
+    agent
+        .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+        .expect("an authority is attached");
+    let mandate = Mandate {
+        holder: PrincipalId::new(CALLER).unwrap(),
+        established_by: PrincipalId::new("operator:acme").unwrap(),
+        purpose: "call once".into(),
+        scope,
+        operations: Mandate::grant_operations_on("federation.call:export:demo/x", &digest_hex, None, "export:demo/x"),
+        epoch: 1,
+        term: TermId::new(term).unwrap(),
+        valid_from_ms: 0,
+        valid_until_ms: wall_ms() + 600_000,
+    };
+    let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+    let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request("federation.call", resource, &digest)));
+    let presented = PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) };
+    let call = || async {
+        let r = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{http_port}/gateway/federation/call"))
+            .bearer_auth("s3cret")
+            .json(&serde_json::json!({ "domain": "b.example", "export": "demo/x", "text": text, "_meta": { "mandate": presented } }))
+            .send()
+            .await
+            .expect("/gateway/federation/call");
+        (r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap())
+    };
+    let first = call().await;
+    let second = call().await;
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((first.0, first.1["error"].as_str(), first.1["sent"].as_bool()), (409, Some("link"), Some(false)), "REFUSED BEFORE SENDING: {first:?}");
+    assert_eq!((second.0, second.1["error"].as_str()), (409, Some("link")), "RELEASED: the same grant reaches the same refusal, not `policy`: {second:?}");
+}
+
+/// **A grant's use is given back at the raw doors when the gateway refused before sending** (the doors' release,
+/// deprecations §179). `/gateway/rpc/call`, `/gateway/scatter` and `/gateway/overlay/emit_reliable` run a registered
+/// door kind's decision (`door::decide_raw`), and `/gateway/shard/emit` its own; each claims a single-use grant's use
+/// in that preflight. A refusal the gateway authors before sending ran nothing, so the use is given back and the same
+/// grant presented again reaches the same refusal rather than `policy`: the raw call, the scatter and the reliable emit
+/// to a node whose caller-context marker this gateway does not hold (`provider_without_caller_context`), the shard emit
+/// with no provider (`no providers`). Then each grant is spent by a call that runs, and refused after it. A scatter that
+/// reached any target leaves the grant spent. Seen failing first: with the raw doors releasing nothing, each second
+/// call was refused `policy` (the grant used at this door).
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
+    use crate::agent::exposure::{ExposureLimit, ExposurePolicy, ExposureRule};
+    use crate::agent::gateway_authority::{arguments_digest, possession_request, ExecutionAuthority, PresentedMandate};
+    use crate::config::{GatewayNamedToken, TlsConfig};
+    use crate::knowledge::issuer::TrustedExternalIssuers;
+    use crate::knowledge::IssuerId;
+    use crate::mandate::authority::{
+        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
+    };
+    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+    use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+    use crate::{ReferenceEvaluator, Rule};
+    use base64::Engine;
+    use ed25519_dalek::SigningKey;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CALLER: &str = "token:gw/agent-1";
+    // A door kind of this test's own (a `let`, not a kind constant: no gateway door classifies it).
+    let kind: &'static str = "demo.take";
+    const TAKE: (&str, &str) = ("tuple.take", "tuple:demo");
+    const SHARD: (&str, &str) = ("shard.emit", "signal:demo.shard");
+    let authority_key = SigningKey::from_bytes(&[68u8; 32]);
+    let holder_key = SigningKey::from_bytes(&[69u8; 32]);
+    let gossip_port = alloc_port();
+    let http_port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("raw-grant-{http_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.tls = Some({
+        let mut tls = TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.gateway_identity_issuer = Some("gw".into());
+    cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+    let me = agent.node_id().to_string();
+    let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
+    let mut evaluator = ReferenceEvaluator::new("rev-raw-grant").with_catalogue("cat-raw-grant", "1");
+    for (op, resource) in [TAKE, SHARD] {
+        evaluator = evaluator.map_action(op, resource).allow(Rule::new("*", op, resource).requiring_grant());
+    }
+    agent.with_action_evaluator(Arc::new(evaluator));
+    agent.with_exposure_policy(Arc::new(ExposurePolicy::new(
+        [TAKE.0, SHARD.0]
+            .iter()
+            .map(|op| ExposureRule { actor: "*".into(), operation: (*op).into(), resource: "*".into(), limit: ExposureLimit::new(Some(1), None, "enforcement_point").unwrap() })
+            .collect(),
+    )));
+    agent.register_door_kind(kind, TAKE.0, Arc::new(|_: &[u8]| TAKE.1.to_string()));
+    let mut entitlements = EntitlementTable::new();
+    entitlements.entitle_grants(PrincipalId::new("operator:acme").unwrap());
+    let mut external = TrustedExternalIssuers::new();
+    external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
+    external.trust(IssuerId::new(CALLER).unwrap(), holder_key.verifying_key().to_bytes()).unwrap();
+    let gate = ExecutionGate::strict(
+        ResourceAuthority::new("depot", 1),
+        ResourceTier::Serialised,
+        ClockModel { skew_ms: 500 },
+        FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 },
+    )
+    .unwrap();
+    agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+    agent.start().await.unwrap();
+    agent.set_control_profile(crate::control::Profile::EnforceLocal);
+    let served = Arc::new(AtomicUsize::new(0));
+    {
+        let (agent, served) = (Arc::clone(&agent), Arc::clone(&served));
+        let mut rx = agent.service().rpc_rx(kind);
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                served.fetch_add(1, Ordering::SeqCst);
+                agent.service().rpc_respond(&req, b"taken".to_vec());
+            }
+        });
+    }
+    let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    // The raw doors decide on no arguments.
+    let digest = arguments_digest(&serde_json::json!({}));
+    let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    // One single-use grant per door — every gateway door is one class, so one grant would admit one call across them.
+    let grant = |term: &str, (op, resource): (&str, &str)| {
+        let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
+        let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms(), revoked: Default::default() };
+        agent
+            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .expect("an authority is attached");
+        let mandate = Mandate {
+            holder: PrincipalId::new(CALLER).unwrap(),
+            established_by: PrincipalId::new("operator:acme").unwrap(),
+            purpose: "once".into(),
+            scope,
+            operations: Mandate::grant_operations_on(format!("{op}:{resource}"), &digest_hex, None, resource),
+            epoch: 1,
+            term: TermId::new(term).unwrap(),
+            valid_from_ms: 0,
+            valid_until_ms: wall_ms() + 600_000,
+        };
+        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
+        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+    };
+    let post = |path: &'static str, mut body: serde_json::Value, meta: &serde_json::Value| {
+        body["_meta"] = meta.clone();
+        async move {
+            let r = reqwest::Client::new()
+                .post(format!("http://127.0.0.1:{http_port}{path}"))
+                .bearer_auth("s3cret")
+                .json(&body)
+                .send()
+                .await
+                .expect(path);
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let rpc = |target: &str| serde_json::json!({ "target": target, "method": kind, "timeout_secs": 5 });
+    let scatter = |targets: Vec<&str>| serde_json::json!({ "targets": targets, "method": kind, "timeout_secs": 5 });
+    let reliable = |target: &str| serde_json::json!({ "target": target, "kind": kind, "timeout_secs": 5 });
+    let shard = serde_json::json!({ "kind": "demo.shard", "ns": "demo", "name": "sharded", "shard_key": "k" });
+    let (rpc_grant, scatter_grant, reliable_grant, shard_grant) =
+        (grant("raw-rpc", TAKE), grant("raw-scatter", TAKE), grant("raw-reliable", TAKE), grant("raw-shard", SHARD));
+
+    // Refused before sending, twice under the same grant: the second is the same refusal, not `policy`.
+    let mut before = Vec::new();
+    for _ in 0..2 {
+        before.push(("rpc", post("/gateway/rpc/call", rpc(&elsewhere), &rpc_grant).await));
+        before.push(("scatter", post("/gateway/scatter", scatter(vec![&elsewhere]), &scatter_grant).await));
+        before.push(("reliable", post("/gateway/overlay/emit_reliable", reliable(&elsewhere), &reliable_grant).await));
+        before.push(("shard", post("/gateway/shard/emit", shard.clone(), &shard_grant).await));
+    }
+    // Now each runs once, and is refused after.
+    let _reg = agent.capabilities().advertise_capability(crate::capability::Capability::new("demo", "sharded"), Duration::from_secs(30));
+    let own_ad = format!("cap/{me}/demo/sharded");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while agent.kv().get(&own_ad).is_none() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut ran = Vec::new();
+    let mut spent = Vec::new();
+    for (name, path, body, meta) in [
+        ("rpc", "/gateway/rpc/call", rpc(&me), &rpc_grant),
+        // A scatter that reached one target: spent, though the other was refused before sending.
+        ("scatter", "/gateway/scatter", scatter(vec![&elsewhere, &me]), &scatter_grant),
+        ("reliable", "/gateway/overlay/emit_reliable", reliable(&me), &reliable_grant),
+        ("shard", "/gateway/shard/emit", shard.clone(), &shard_grant),
+    ] {
+        ran.push((name, post(path, body.clone(), meta).await));
+        spent.push((name, post(path, body, meta).await));
+    }
+    let served = served.load(Ordering::SeqCst);
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+
+    let refused_as_used: Vec<&str> = before.iter().filter(|(_, (_, t))| t.contains("grant was already used")).map(|(n, _)| *n).collect();
+    assert!(refused_as_used.is_empty(), "RELEASED: the same grant was refused as used after a refusal before sending at {refused_as_used:?}: {before:?}");
+    for (name, (status, text)) in &before {
+        assert_ne!(*status, 200, "{name}: refused before sending: {text}");
+    }
+    assert!(before.iter().filter(|(n, _)| *n != "shard").all(|(_, (_, t))| t.contains("provider_without_caller_context")), "{before:?}");
+    assert!(before.iter().filter(|(n, _)| *n == "shard").all(|(_, (s, t))| *s == 404 && t.contains("no providers")), "{before:?}");
+    for (name, (status, text)) in &ran {
+        assert_eq!(*status, 200, "{name}: the call under the given-back grant ran: {text}");
+    }
+    assert_eq!(served, 3, "the raw call, the scatter and the reliable emit each reached the handler once");
+    for (name, (status, text)) in &spent {
+        assert_eq!(*status, 403, "{name}: the grant is spent after a call that ran: {text}");
+        assert!(text.contains("grant was already used"), "{name}: {text}");
+    }
+}
+
 /// **Closure plan C3: authority where the work happens.** One node with provider enforcement on,
 /// a policy requiring a mandate for `depot`, and its own execution authority.
 ///

@@ -689,4 +689,123 @@ mod with_member_keys {
         assert_eq!(d.fast.counts(), (2, 2), "no door ran the backend after the revocation");
         d.a.shutdown().await;
     }
+
+    /// **A grant's use is given back at the LLM doors when the gateway refused before sending** (the doors' release,
+    /// deprecations §179). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's use in their
+    /// preflight, as `/mcp` and `/a2a` do. A refusal the gateway authors before it sends — here
+    /// `provider_without_caller_context`: the prompt skill's only advertisement names a node whose caller-context
+    /// marker the gateway held when the door chose it and reads as withdrawn at the send (the #802 test hook, as in
+    /// `a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending`) — ran nothing, so the use is released and the
+    /// retry under the same grant runs once, at each door. A call that ran leaves the grant spent: the third call is
+    /// refused at the gateway and the backend's count does not move. Seen failing first: with neither door releasing,
+    /// each retry was refused `policy` (the grant used at this door) and the backend never ran.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn llm_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
+        use crate::mandate::grant::GRANT_SCOPE_PREFIX;
+        let (port, http_port) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+        let me = NodeId::new("127.0.0.1", port).unwrap();
+        let elsewhere = NodeId::new("127.0.0.1", 9).unwrap();
+        let dir = std::env::temp_dir().join(format!("llm-door-grant-{port}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.http_port = Some(http_port);
+        cfg.tls = Some({
+            let mut tls_cfg = crate::TlsConfig::default();
+            tls_cfg.auto_cert_dir = dir.join("tls");
+            tls_cfg
+        });
+        cfg.gateway_identity_issuer = Some("gw".into());
+        cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        let a = Arc::new(GossipAgent::new(me.clone(), cfg));
+        let at = |n: &NodeId| format!("prompt:review/granted@{n}");
+        a.with_action_evaluator(Arc::new(
+            ReferenceEvaluator::new("rev-llm-grant")
+                .with_catalogue("cat-llm-grant", "1")
+                .map_action(LLM, at(&me))
+                .map_action(LLM, at(&elsewhere))
+                .allow(Rule::new("*", LLM, at(&me)).requiring_grant())
+                .allow(Rule::new("*", LLM, at(&elsewhere)).requiring_grant()),
+        ));
+        let (operator, holder) = (SigningKey::from_bytes(&[63u8; 32]), SigningKey::from_bytes(&[64u8; 32]));
+        let mut entitlements = EntitlementTable::new();
+        entitlements.entitle_grants(PrincipalId::new("operator:acme").unwrap());
+        let mut external = TrustedExternalIssuers::new();
+        external.trust(IssuerId::new("operator:acme").unwrap(), operator.verifying_key().to_bytes()).unwrap();
+        external.trust(IssuerId::new(CALLER).unwrap(), holder.verifying_key().to_bytes()).unwrap();
+        let gate = ExecutionGate::strict(ResourceAuthority::new("depot", 1), ResourceTier::Serialised, ClockModel { skew_ms: 500 }, FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 }).unwrap();
+        a.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+        a.start().await.unwrap();
+        assert!(until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), Duration::from_secs(20)).await, "the gateway is listening");
+
+        let now = || a.task_ctx.hlc.decision_now_ms();
+        let (input, context) = ("the text", serde_json::json!({ "tone": "plain" }));
+        let digest = arguments_digest(&serde_json::json!({ "input": input, "context": context }));
+        let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        // One single-use grant per door, each in its own scope, its revocation standing known.
+        let grant = |term: &str| {
+            let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
+            let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: now(), revoked: Default::default() };
+            a.offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&operator, &c.canonical_bytes()).to_vec(), checkpoint: c }).unwrap();
+            let m = Mandate {
+                holder: PrincipalId::new(CALLER).unwrap(),
+                established_by: PrincipalId::new("operator:acme").unwrap(),
+                purpose: "review once".into(),
+                scope,
+                operations: Mandate::grant_operations_on(format!("{LLM}:prompt:review/granted"), &digest_hex, None, "prompt:review/granted"),
+                epoch: 1,
+                term: TermId::new(term).unwrap(),
+                valid_from_ms: 0,
+                valid_until_ms: now() + LONG_WINDOW_MS,
+            };
+            let proof = mycelium_core::tls::sign_bytes(&holder, &possession_message(&m, &possession_request(LLM, &at(&me), &digest)));
+            let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&operator, &m.canonical_bytes()).to_vec(), mandate: m };
+            serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) } })
+        };
+        let (call_grant, stream_grant) = (grant("llm-call"), grant("llm-stream"));
+        let http = reqwest::Client::new();
+        let send = |path: &'static str, meta: serde_json::Value| {
+            let (http, url) = (http.clone(), format!("http://127.0.0.1:{http_port}{path}"));
+            let body = serde_json::json!({ "ns": "review", "name": "granted", "input": input, "context": context, "_meta": meta });
+            async move {
+                let r = http.post(url).bearer_auth("s3cret").json(&body).send().await.unwrap();
+                (r.status().as_u16(), r.text().await.unwrap())
+            }
+        };
+
+        // The skill's only advertisement names a node whose marker the gateway holds at the choice and reads as
+        // withdrawn at the send: the gateway refuses before sending, at both doors.
+        let elsewhere_ad = format!("cap/{elsewhere}/review/granted");
+        mycelium_core::ops::kv_set(&a.task_ctx, Arc::from(elsewhere_ad.as_str()), crate::capability::Capability::new("review", "granted").encode());
+        mycelium_core::ops::kv_set(&a.task_ctx, Arc::from(super::super::gateway_caller::marker_key(&elsewhere).as_str()), Bytes::from_static(b"1"));
+        let withdrawn = format!("{me} {elsewhere}");
+        super::super::gateway_caller::TEST_WITHDRAWN_AT_SEND.pin().insert(withdrawn.clone());
+        let call_refused = send("/gateway/llm/call", call_grant.clone()).await;
+        let stream_refused = send("/gateway/llm/stream", stream_grant.clone()).await;
+        super::super::gateway_caller::TEST_WITHDRAWN_AT_SEND.pin().remove(&withdrawn);
+
+        // Now the skill is served here: the retries under the same grants run, once each.
+        mycelium_core::ops::kv_delete_async(&a.task_ctx, Arc::from(elsewhere_ad.as_str())).await;
+        let probe = Probe::new(Duration::ZERO, false);
+        let template = PromptTemplate { system: String::new(), user_template: "{{input}}".into(), max_tokens: 32, temperature: 0.0, metadata: Default::default() };
+        let _reg = a.llm().register_prompt_skill("review", "granted", template, Arc::new(ProbeBackend(Arc::clone(&probe)))).await.unwrap();
+        super::super::capability_ops::until_advertised(&a.task_ctx, "review", "granted").await;
+        let call_retry = send("/gateway/llm/call", call_grant.clone()).await;
+        let stream_retry = send("/gateway/llm/stream", stream_grant.clone()).await;
+        let call_again = send("/gateway/llm/call", call_grant).await;
+        let stream_again = send("/gateway/llm/stream", stream_grant).await;
+        let runs = probe.counts();
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(call_refused.1.contains("provider_without_caller_context"), "CALL REFUSED BEFORE SENDING: {call_refused:?}");
+        assert!(stream_refused.1.contains("provider_without_caller_context"), "STREAM REFUSED BEFORE SENDING: {stream_refused:?}");
+        assert_eq!(call_retry.0, 200, "CALL RELEASED: the retry under the same grant: {call_retry:?}");
+        assert!(call_retry.1.contains("ran: the text"), "CALL RELEASED: {call_retry:?}");
+        assert!(stream_retry.1.contains("\"type\":\"done\""), "STREAM RELEASED: the retry under the same grant: {stream_retry:?}");
+        assert_eq!(runs, (2, 2), "each retry ran once");
+        assert_eq!(call_again.0, 403, "the call grant is spent after it ran: {call_again:?}");
+        assert!(call_again.1.contains("policy"), "{call_again:?}");
+        assert!(stream_again.1.contains("\"error\":\"policy\""), "the stream grant is spent after it ran: {stream_again:?}");
+    }
 }

@@ -76,6 +76,33 @@ pub(super) async fn gw_federation_connect(
     }
 }
 
+/// **Did this gateway refuse a federated call before any request could reach the partner?** The reason, when it did —
+/// the answer that gives back a grant's use the door claimed (deprecations §179). `call_as` refuses a bad principal,
+/// a plaintext endpoint under pins, a link that is not ready, an export not in a fresh catalogue and a full pool
+/// before it sends anything. An egress refusal and a pin mismatch end the call before *that* gateway is sent to, but
+/// a repeatable call reaches them after failing over from a gateway that went silent — and may have run the call — so
+/// they count only for an at-most-once call, which never fails over. Everything else, `None`: the partner answered,
+/// or nobody can say.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) fn refused_before_any_send(
+    e: &crate::federation::client::ClientError,
+    repeatability: crate::federation::gateway::Repeatability,
+) -> Option<&'static str> {
+    use crate::federation::client::{ClientError, TlsRefusal};
+    use crate::federation::gateway::{CallOutcome, Repeatability};
+    let first_attempt_only = repeatability == Repeatability::AtMostOnce;
+    match e {
+        ClientError::Principal(_) => Some("principal"),
+        ClientError::Link(_) => Some("link"),
+        ClientError::Resolve(_) => Some("resolve"),
+        ClientError::Outcome(CallOutcome::NoCapacity { .. }) => Some("capacity"),
+        ClientError::Tls(TlsRefusal::PlaintextEndpoint { .. }) => Some("tls"),
+        ClientError::Tls(TlsRefusal::PinMismatch { .. }) if first_attempt_only => Some("tls"),
+        ClientError::Egress { .. } if first_attempt_only => Some("egress"),
+        _ => None,
+    }
+}
+
 /// `POST /gateway/federation/call` — invoke one of a partner's exports.
 ///
 /// `repeatable` is the caller's statement about **their own** effect, not ours, and it is the field
@@ -144,6 +171,17 @@ pub(super) async fn gw_federation_call(
         .unwrap_or_else(|| gateway_caller::PRINCIPAL_ANONYMOUS.to_string());
 
     let outcome = client.call_as(&principal, export, text, repeatability).await;
+
+    // A grant's use claimed above is given back when this gateway refused the call before any request could reach the
+    // partner (deprecations §179): nothing ran. Every other outcome — the partner's answer or refusal, an unknown
+    // delivery, a refusal that may follow a failover — leaves it spent.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if let Err(e) = &outcome
+        && let Some(reason) = refused_before_any_send(e, repeatability)
+        && release_unspent_grant_claim(&ctx.agent_ctx, &preflight).await
+    {
+        tracing::debug!(domain, export, reason, "refused before sending: the grant's use at this door is released");
+    }
 
     // What this gateway observed, in the evidence vocabulary. The mapping is the refusal
     // vocabulary's `delivery` field one more time, and it is the same rule: a refusal this side

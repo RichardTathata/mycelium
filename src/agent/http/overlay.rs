@@ -939,8 +939,11 @@ pub(super) async fn gw_overlay_emit_reliable(
     };
     let dispatched = gateway_caller::gateway_rpc_call(&ctx.agent_ctx, caller.as_ref(), target, kind, payload, timeout).await;
     let outcome = super::mesh::door_outcome(&dispatched);
+    // The gateway's own refusal before sending ran nothing: a grant's use either door claimed is given back (§179).
+    pass.give_back_if_refused_before_sending(&dispatched).await;
     pass.finish(outcome).await;
     if let Some(p) = kind_door {
+        p.give_back_if_refused_before_sending(&dispatched).await;
         p.finish(outcome).await;
     }
     match dispatched {

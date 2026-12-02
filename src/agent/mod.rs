@@ -133,6 +133,8 @@ mod http;
 /// The supervisor's grant decisions without the route (adopter-surface X3, fourth PR: the `grant` fault class).
 #[cfg(all(feature = "gateway", feature = "tls", feature = "compliance"))]
 pub(crate) use http::{decide_grant, GrantDecision, GrantRefusal};
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) use http::refused_before_any_send;
 mod mcp;
 pub(crate) mod opacity;
 #[cfg(feature = "consensus")]

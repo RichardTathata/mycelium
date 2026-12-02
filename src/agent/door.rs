@@ -130,6 +130,39 @@ impl DoorPass {
         false
     }
 
+    /// **Give back a grant's use this door claimed, for a dispatch the gateway refused before sending** (deprecations
+    /// §179): a raw door's `gateway_rpc_call` answered one of the gateway's own refusals before sending
+    /// (`release_grant_claim_after`'s set — `provider_without_caller_context`, `not_sent`, …), so nothing ran. Only an
+    /// `Err` releases: a reply is the provider's bytes, which the node did not author. A timeout leaves the use spent.
+    /// Call it before [`finish`](Self::finish). Nothing for an untouched door or a permit that claimed no grant.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn give_back_if_refused_before_sending(&self, dispatched: &Result<bytes::Bytes, super::gateway_caller::GatewayDispatchError>) {
+        #[cfg(feature = "tls")]
+        if dispatched.is_err()
+            && let Some((ctx, preflight)) = &self.decided
+            && let Some(reason) = super::http::release_grant_claim_after(ctx, preflight, dispatched).await
+        {
+            tracing::debug!(reason, "refused before sending: the grant's use at this door is released");
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = dispatched;
+    }
+
+    /// **Give back a grant's use this door claimed, for work the door itself knows it never sent** (deprecations §179):
+    /// a scatter whose every target the gateway refused before sending, a shard emit with no provider to send to. The
+    /// caller decides that nothing was sent; a door that handed anything on must not call this.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn give_back_unsent(&self, reason: &'static str) {
+        #[cfg(feature = "tls")]
+        if let Some((ctx, preflight)) = &self.decided
+            && super::http::release_unspent_grant_claim(ctx, preflight).await
+        {
+            tracing::debug!(reason, "nothing sent: the grant's use at this door is released");
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = reason;
+    }
+
     /// Record what the door did, on the decision record's execution (nothing for an untouched door).
     pub async fn finish(self, outcome: DoorOutcome) {
         #[cfg(all(feature = "gateway", feature = "tls"))]

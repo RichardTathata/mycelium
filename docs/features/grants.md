@@ -331,7 +331,14 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   node's door then admits the grant once more. **Every other door of the class reads the release as used**, so
   **a retry must return to the same gateway node**, and after a provider's give-back to the same provider node;
   elsewhere it
-  is refused *already used*. A door that did not record the use cannot tell a genuine release of the newest use
+  is refused *already used*. **The doors that give a use back on their own refusal before sending:** `/mcp`, both
+  A2A doors, both LLM doors (`/gateway/llm/call` and its stream) and the federation call (`/gateway/federation/call`,
+  for a refusal made before any request can reach the partner: a bad principal, a link not ready, an export not in a
+  fresh catalogue, a full pool, a plaintext endpoint under pins — and an egress refusal or a pin mismatch only for an
+  at-most-once call, since a repeatable one may meet them after failing over from a gateway that went silent;
+  `deprecations.md` §179), the raw doors that decide a registered door kind (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`,
+  and `/gateway/scatter` when every target was refused before sending) and `/gateway/shard/emit` with no provider, and a
+  companion's door through `gateway_record_execution` when its dispatch is the gateway's own refusal before sending. A timeout, a reply, or the partner's refusal leaves the use spent. A door that did not record the use cannot tell a genuine release of the newest use
   from an older one written back, from a member's own pair, or from a release that overlapped another door's
   admission. The release in the KV is never why a grant reads unused — the releasing door's journal is; it tells
   the other doors, an auditor and a later collector who released which use.

@@ -737,6 +737,11 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
         GatewayDispatchError::MissingContext,
         // #864: a request this gateway never handed on — its writer to the provider full until the timeout.
         GatewayDispatchError::NotSent,
+        // The minted `call:` term's durability, this node's store at its cap, a cancel before the send: each refused
+        // before anything was sent (the release handled them; the list did not name them).
+        GatewayDispatchError::StoreFull,
+        GatewayDispatchError::CallNotDurable,
+        GatewayDispatchError::CancelledBeforeSent,
     ] {
         let p = permit().await;
         let claimed = matches!(&p, Preflight::Proceed { grant_claim: Some(_), .. });
@@ -760,12 +765,52 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
             (true, Some("provider_without_caller_context".to_string())),
             (true, Some("caller_context_missing".to_string())),
             (true, Some("not_sent".to_string())),
+            (true, Some("store_full".to_string())),
+            (true, Some("call_mandate_not_durable".to_string())),
+            (true, Some("cancelled_before_sent".to_string())),
         ],
         "RELEASED: each claimed, each given back"
     );
     assert!(matches!(retry, Preflight::Proceed { grant_claim: Some(_), .. }), "the retry is admitted: {}", describe(&retry));
     assert_eq!(timed_out, None, "a timeout may have run: nothing given back");
     assert!(matches!(after_timeout, Preflight::Refuse(_)), "spent after the timeout");
+}
+
+/// **A companion's door gives a grant's use back when the gateway refused before sending** (deprecations §179). A route a
+/// companion mounts runs the gateway's preflight through `GossipAgent::gateway_preflight` — which claims a single-use
+/// grant's use as `/mcp` does — and reports the dispatch through `gateway_record_execution`. The gateway's own refusal
+/// before sending (`provider_without_caller_context`, `not_sent`) ran nothing, so the use is given back there and the
+/// next preflight under the same grant proceeds; a reply — even one carrying an `error` — or a timeout leaves it spent.
+/// Seen failing first: with `gateway_record_execution` releasing nothing, the second preflight was refused (the grant
+/// used at this door).
+#[tokio::test]
+async fn a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    let dir = scratch("release-companion");
+    let http_port = alloc_port();
+    let (a, _ran) = started(&dir, http_port).await;
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Brest"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let permit = || a.gateway_preflight(Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let mut admitted = Vec::new();
+    for refused in [GatewayDispatchError::ProviderWithoutContext(a.node_id().clone()), GatewayDispatchError::NotSent] {
+        let p = permit().await;
+        admitted.push(p.refusal().map(|r| r.reason));
+        a.gateway_record_execution(&p, &Err(refused)).await;
+    }
+    let replied = permit().await;
+    let replied_refusal = replied.refusal().map(|r| r.reason);
+    a.gateway_record_execution(&replied, &Ok(bytes::Bytes::from_static(br#"{"error":"the tool failed"}"#))).await;
+    let after_reply = permit().await.refusal().map(|r| r.reason);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(admitted, vec![None, None], "RELEASED: the retry after the gateway's refusal before sending was admitted");
+    assert_eq!(replied_refusal, None, "and the one after it too");
+    assert!(after_reply.is_some(), "a reply leaves the grant spent");
 }
 
 /// **Only the node authors a refusal that gives a grant back** (#745's confirm round). A bridged MCP server's tool runs

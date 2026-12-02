@@ -223,6 +223,15 @@ pub(super) async fn gw_llm_call(
         // The LLM doors bind no client signature (identity-and-lifecycle I1 binds `tools/call` and `skill.invoke`).
         None,
     ).await;
+    // The gateway's own refusal before it sent anything (a provider without the caller context, `not_sent`, a failed
+    // exchange, …) ran nothing: a grant's use claimed above is given back (deprecations §179). A reply is the provider's,
+    // which this door does not read as a refusal, so only an `Err` releases — as at `/a2a`. A timeout leaves it spent.
+    #[cfg(feature = "tls")]
+    if dispatched.is_err()
+        && let Some(reason) = release_grant_claim_after(&ctx.agent_ctx, &preflight, &dispatched).await
+    {
+        tracing::debug!(prompt = %format!("{}/{}", body.ns, body.name), reason, "refused before sending: the grant's use at this door is released");
+    }
     #[cfg(feature = "tls")]
     {
         use super::action_evaluator::Execution;
@@ -238,8 +247,8 @@ pub(super) async fn gw_llm_call(
                 .unwrap_or_else(|_| serde_json::json!({"error":"parse_error","detail":""}));
             if v.get("error").is_some() {
                 // The provider's own check refused the call, or stopped it (`data.reason`): a refusal, answered as
-                // one and forwarded whole. Nothing is given back on it — this door releases no grant claim on any
-                // provider-authored answer.
+                // one and forwarded whole. Nothing is given back on it — this door releases a grant claim only on the
+                // gateway's own refusal before sending, never on a provider-authored answer.
                 if let Some(status) = provider_refusal_status(&v) {
                     return (status, axum::Json(v)).into_response();
                 }
@@ -394,6 +403,13 @@ pub(super) async fn llm_stream_event(
         // The LLM doors bind no client signature (identity-and-lifecycle I1 binds `tools/call` and `skill.invoke`).
         None,
     ).await;
+    // As at `/gateway/llm/call`: the gateway's own refusal before sending gives a claimed grant use back.
+    #[cfg(feature = "tls")]
+    if dispatched.is_err()
+        && let Some(reason) = release_grant_claim_after(&ctx.agent_ctx, &preflight, &dispatched).await
+    {
+        tracing::debug!(prompt = %format!("{}/{}", body.ns, body.name), reason, "refused before sending: the grant's use at this door is released");
+    }
     #[cfg(feature = "tls")]
     {
         use super::action_evaluator::Execution;
