@@ -1108,8 +1108,9 @@ pub(crate) struct Settling {
     mandate_until_ms: Option<u64>,
     /// A grant's use **this same call** already claimed at an earlier decision of the same door class (the overlay's
     /// reliable emit decides its own door and then the kind's door, deprecations §181): a grant this decision would
-    /// claim under the same holder, scope, term and point is not claimed again — one call, one marker, one release,
-    /// owned by the earlier decision ([`Settling::reuse_claim`]).
+    /// claim under the same holder, scope, term and point is not claimed again — one marker, one release, owned by the
+    /// earlier decision ([`Settling::reuse_claim`]). It fires only when both decisions establish the grant, so decide the
+    /// same operation and resource (possession binds both); the overlay's two do not.
     held_claim: Option<GrantClaim>,
 }
 

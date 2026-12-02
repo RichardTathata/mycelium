@@ -849,10 +849,12 @@ async fn a_second_give_back_for_one_permit_does_not_clear_a_newer_claim() {
     assert!(still_held, "CLEARED: the second give-back dropped the newer presentation's in-memory claim");
 }
 
-/// **Two decisions of one call claim a grant once** (deprecations §181, the review's M1). The overlay's reliable emit
-/// decides its own door and then the kind's (`door::decide_raw` with the first pass); a grant both decisions establish is claimed by
-/// the first and reused by the second — admitted on the first's claim, neither read as used nor claimed again, its
-/// release the first's alone. Driven at `ae_preflight_door`: the second decision, holding the first's claim, proceeds
+/// **Two decisions of one call claim a grant once** (deprecations §181, the review's M1) — the mechanism, not the
+/// production overlay shape. A grant both decisions establish is claimed by the first and reused by the second —
+/// admitted on the first's claim, neither read as used nor claimed again, its release the first's alone. **This drives
+/// the same operation and resource twice**: possession binds both, so on the real overlay path (its own door, then the
+/// kind's, deciding different ones) a grant establishes at one decision only and the reuse never fires; that path's
+/// give-back is `the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after`. Driven at `ae_preflight_door`: the second decision, holding the first's claim, proceeds
 /// claiming nothing; the same decision without it is refused as used. Seen failing first: with the held claim ignored,
 /// the second decision was refused `GrantUsed`.
 #[tokio::test]

@@ -339,11 +339,16 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   `deprecations.md` §181), the raw doors that decide a registered door kind (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`,
   and `/gateway/scatter` when every target was refused before sending) and `/gateway/shard/emit` with no provider, and a
   companion's door through `gateway_record_execution` when its dispatch is the gateway's own refusal before sending.
-  One call that two doors decide (the overlay's reliable emit of a door kind) claims a grant once: the second decision
-  reuses the first's claim, and when the second refuses, the first gives its claim back. The in-memory claim goes only
+  The overlay's reliable emit of a door kind decides two doors, its own and the kind's: when the kind's door refuses,
+  the use the overlay's door claimed is given back (it was burnt on every attempt). A held-claim reuse
+  (`Settling::reuse_claim`) admits a second decision on the first's claim, but only when both decide the **same**
+  operation and resource — possession binds both, and the overlay and the kind decide different ones, so on the
+  production overlay path it never fires. The in-memory claim goes only
   with a release that took, so a second give-back for one call cannot clear a later presentation's claim. **Not
   built:** a companion's take or claim door (the tuple space's, the blackboard's) that refuses before the work —
-  `TupleError::NoProvider`, backpressure — cannot give a use back: the `DoorPass` give-back helpers are `pub(crate)`. A timeout, a reply, or the partner's refusal leaves the use spent. A door that did not record the use cannot tell a genuine release of the newest use
+  `TupleError::NoProvider`, backpressure — cannot give a use back: the `DoorPass` give-back helpers are `pub(crate)`.
+  **Not built:** one grant covering both doors' operations — when rules require a grant at both the overlay's door and
+  the kind's, the reliable emit still cannot run. A timeout, a reply, or the partner's refusal leaves the use spent. A door that did not record the use cannot tell a genuine release of the newest use
   from an older one written back, from a member's own pair, or from a release that overlapped another door's
   admission. The release in the KV is never why a grant reads unused — the releasing door's journal is; it tells
   the other doors, an auditor and a later collector who released which use.

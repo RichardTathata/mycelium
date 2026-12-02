@@ -7496,9 +7496,11 @@ refused as used although nothing had run (pre-existing; §178 listed the LLM doo
   it answers `not_sent` as `{"ack": "timeout"}` (unacknowledged, as before), since nothing was handed on; `/gateway/scatter` only when
   **every** target was refused before sending and none answered or timed out; `/gateway/shard/emit` when no provider
   was found to send to. The pre-send set is one exhaustive match, `GatewayDispatchError::refused_before_sending`.
-  The reliable emit decides two doors when rules select both (its own, then the kind's): a grant is claimed once, the
-  kind's decision reusing the overlay's claim, and when the kind's door refuses the overlay's claim is given back and
-  its record says nothing ran (before, the use was burnt on every attempt).
+  The reliable emit decides two doors when rules select both (its own, then the kind's): when the kind's door refuses,
+  the overlay's claim is given back and its record says nothing ran (before, the use was burnt on every attempt). A
+  held-claim reuse (`Settling::reuse_claim`) admits a second decision on the first's claim only when both decide the
+  same operation and resource; possession binds both, and the overlay and the kind decide different ones, so it does
+  not fire on the overlay path.
 - **The federated call's evidence and answer** follow the same rule: a repeatable call's egress refusal or pin mismatch
   is recorded `unknown` and answered `sent: true`, `delivery: "unknown"` (it was `none` / `sent: false`), because it may
   follow a failover from a gateway that went silent; at an at-most-once call, and at a connect, unchanged.
@@ -7509,7 +7511,8 @@ refused as used although nothing had run (pre-existing; §178 listed the LLM doo
 - **Unchanged:** a timeout (`delivery unknown`), any reply, and the partner's refusal leave the use spent. The give-back
   is honoured at the door that claimed it only, as before: the retry must come back to the same gateway node. A
   scatter that reached any target leaves the use spent. A raw call of a kind no door registered runs no preflight and
-  claims nothing. **Not built:** a companion's take or claim door that refuses before the work (`TupleError::NoProvider`,
+  claims nothing. **Not built:** one grant covering both doors' operations — when rules require a grant at both the
+  overlay's door and the kind's, the reliable emit still cannot run. **Not built:** a companion's take or claim door that refuses before the work (`TupleError::NoProvider`,
   backpressure) gives nothing back — the `DoorPass` give-back helpers are `pub(crate)`.
 
 **Will the compiler tell me?** No — no public signature changes. A client that treated a refusal before sending at these

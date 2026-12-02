@@ -24,8 +24,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `/gateway/scatter` only when every target was refused before sending — and `/gateway/shard/emit` with no provider. A
   timeout, a reply or the partner's refusal leaves the use spent. The pre-send set is now one exhaustive match,
   `GatewayDispatchError::refused_before_sending`. The overlay's reliable emit, deciding its own door and a kind's,
-  claims a grant once and gives the overlay's claim back when the kind's door refuses (it burnt the use on every
-  attempt); the in-memory claim is dropped only when the signed release took; a federated repeatable call's egress or
+  gives the overlay's claim back when the kind's door refuses (it burnt the use on every attempt); a held-claim reuse
+  applies only when two decisions of a call decide the same operation and resource, which the overlay's do not (one
+  grant covering both doors is not built); the in-memory claim is dropped only when the signed release took; a federated repeatable call's egress or
   pin refusal is recorded `unknown` and answered `sent: true`, `delivery: "unknown"` (it read as a negative). Not
   built: a companion's take or claim door gives nothing back. Tests, each seen failing first:
   `llm_doors_give_a_grant_back_when_the_gateway_refused_before_sending`,

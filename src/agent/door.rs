@@ -204,8 +204,8 @@ fn live(ctx: &super::TaskCtx) -> Option<(&super::exposure::ExposurePolicy, bool)
 
 /// Decide one door. `params` is the request's payload as the gateway reads it (`_meta` under it). `first`: `None`, or —
 /// for the **second** decision of one call (the overlay's reliable emit, after its own door) — the call's earlier door
-/// pass: a grant use it claimed is not claimed again here, so the call holds one marker and `first` owns its release
-/// (deprecations §181).
+/// pass: a grant use it claimed is not claimed again here, so the call holds one marker and `first` owns its release —
+/// when both decide the same operation and resource, the only case a grant can establish at both (deprecations §181).
 pub(crate) async fn decide(
     ctx: &Arc<super::TaskCtx>,
     actor: DoorActor<'_>,

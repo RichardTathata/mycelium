@@ -30,9 +30,11 @@ usually not the one you want in a partner's evidence: configure tokens.
 fields that matter are not the message:
 
 ``sent``
-    Did any byte reach the partner? ``False`` means the refusal happened at your own
-    gateway — a link that is down, an export not in a fresh catalogue, no free slot,
-    a TLS pin that did not match — so nothing ran and a retry is safe.
+    A byte *may have reached* the partner; ``False`` only when none can have — the
+    refusal happened at your own gateway before any request could cross (a link that is
+    down, an export not in a fresh catalogue, no free slot, a TLS pin that did not match
+    or an egress refusal on an at-most-once call), so nothing ran and a retry is safe.
+    ``delivery`` names the rung.
 
 ``delivery``
     ``none`` · ``refused`` · ``completed`` · ``unknown``.

@@ -20,8 +20,9 @@
  * and usually not what you want in a partner's evidence.
  *
  * **Reading a refusal.** Every failure throws a {@link FederationError}; the two fields that
- * matter are not the message. `sent` says whether any byte reached the partner — `false` means
- * the refusal happened at your own gateway and a retry is safe. `delivery` is `none` · `refused`
+ * matter are not the message. `sent` says a byte *may have reached* the partner — `false` only when
+ * none can have: the refusal happened at your own gateway before any request could cross, and a
+ * retry is safe. `delivery` names the rung: `none` · `refused`
  * · `completed` · `unknown`, and `unknown` throws {@link DeliveryUnknownError}, which is **not**
  * a failure: a gateway went silent and nobody can say whether the call ran.
  */

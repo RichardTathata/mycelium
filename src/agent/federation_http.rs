@@ -20,9 +20,12 @@
 //! live in [`crate::federation::client`]; what is this module's own is the vocabulary a refusal
 //! comes back in, and that vocabulary answers two questions rather than one:
 //!
-//! - **`sent`** — did any byte reach the partner? A local refusal (link down, export not in a
-//!   fresh catalogue, no slot, a pin mismatch) sent nothing, and saying so is what lets an
-//!   at-most-once caller retry without reasoning about our internals.
+//! - **`sent`** — a byte **may have reached** the partner; `false` only when none can have. A
+//!   local refusal before any request could cross (link down, export not in a fresh catalogue, no
+//!   slot, a pin mismatch or an egress refusal at an at-most-once call) is `false`, and saying so
+//!   is what lets an at-most-once caller retry without reasoning about our internals. A repeatable
+//!   call's pin mismatch or egress refusal may follow a failover from a gateway that went silent,
+//!   so it is `true` (deprecations §181). `delivery` names the rung.
 //! - **`delivery`** — `none`, `refused`, `completed` or **`unknown`**. `unknown` is not an error
 //!   dressed up: it is the hot invariant (*a timeout is `DeliveryUnknown`, never a negative*)
 //!   carried to an SDK, and a caller that treats it as failure will double-run effects.
