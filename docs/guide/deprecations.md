@@ -7396,6 +7396,7 @@ reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes
   `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
   `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
   [`gateway-own-flood.md`](../design/gateway-own-flood.md).
+
 ## 179. A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks; an aborted re-probe round starts no queued probe (unreleased, engineering review ER5, PR 2)
 
 *Provisional number: rows land in parallel; it compacts at merge.*
