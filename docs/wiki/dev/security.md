@@ -84,7 +84,7 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    one it already verified *signed* is answered that frame's own answer before the boundary, to the envelope's `via`
    only, never twice under one nonce, with no verify and no new work; only a frame that verified and that `admit`
    accepted enters the set, never keyed on an id, so a forged copy sent first cannot suppress the genuine one, and a
-   lead dropped unanswered abandons its entry so the next copy is processed afresh — `src/agent/exact_repeats.rs`),
+   lead dropped unanswered abandons its entry so the next copy is processed afresh — past the verify, whose replay window already holds those bytes, but through `provider_enforcement::check` (C3, its C4 admission) as a lead is — `src/agent/exact_repeats.rs`),
    and the LLM / MCP / explain receivers verify directly (**verifying the caller is not deciding the call**: the LLM
    receiver verified and ran until 2026-11-13, when #781's review found it never called
    `provider_enforcement::check` — the five receivers the node serves protected work through call both: `rpc_rx`,

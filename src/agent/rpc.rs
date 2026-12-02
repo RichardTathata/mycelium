@@ -239,10 +239,14 @@ impl RpcRequestRx {
                 match repeats.take_repeat(&self.ctx, &req) {
                     super::exact_repeats::Repeat::Miss => {}
                     super::exact_repeats::Repeat::Handled => continue,
-                    // An abandoned lead's repeat: those bytes verified already, and the replay window would drop them.
+                    // An abandoned lead's repeat: those bytes verified already, and the replay window would drop them. It
+                    // takes the lead's path from here: the provider's check, and the admission it holds (#869's round 2).
                     super::exact_repeats::Repeat::Promoted(lead) => {
                         req.1.1 = Some(lead);
-                        return Some(req);
+                        match self.enforce(req).await {
+                            Some(req) => return Some(req),
+                            None => continue,
+                        }
                     }
                 }
             }
@@ -257,17 +261,9 @@ impl RpcRequestRx {
                     // loop built on `rpc_rx`, in this crate or a companion, gets it without calling
                     // anything. Inert unless provider enforcement is on.
                     #[cfg(all(feature = "gateway", feature = "tls"))]
-                    {
-                        match super::provider_enforcement::check(&self.ctx, &req, true, super::provider_enforcement::Door::RpcRx { stops: self.stops_on_lapse }).await {
-                            super::provider_enforcement::Checked::Done(checked) => match self.admit_checked(req, checked) {
-                                Some(req) => return Some(req),
-                                None => continue,
-                            },
-                            super::provider_enforcement::Checked::Waiting(waiting) => {
-                                self.pending.spawn(waiting, req);
-                                continue;
-                            }
-                        }
+                    match self.enforce(req).await {
+                        Some(req) => return Some(req),
+                        None => continue,
                     }
                     #[cfg(not(all(feature = "gateway", feature = "tls")))]
                     return Some(req);
@@ -282,6 +278,22 @@ impl RpcRequestRx {
                         "rpc_rx: caller context refused, answering with an error: {e}");
                     rpc_respond_ctx(&self.ctx, &req, Bytes::from(caller_refusal_body(&e)));
                 }
+            }
+        }
+    }
+
+    /// **The provider's check of a request past its receive boundary** (closure plan C3): admitted and yielded, holding
+    /// its admission; refused and answered (`None`); or settling beside the loop (`None`, yielded later). A verified
+    /// request and a promoted exact repeat (§9 O14) both take it.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    async fn enforce(&mut self, req: RpcRequest) -> Option<RpcRequest> {
+        #[cfg(test)]
+        enforce_hooks::note(&self.ctx.node_id);
+        match super::provider_enforcement::check(&self.ctx, &req, true, super::provider_enforcement::Door::RpcRx { stops: self.stops_on_lapse }).await {
+            super::provider_enforcement::Checked::Done(checked) => self.admit_checked(req, checked),
+            super::provider_enforcement::Checked::Waiting(waiting) => {
+                self.pending.spawn(waiting, req);
+                None
             }
         }
     }
@@ -462,6 +474,25 @@ impl Drop for PendingReply<'_> {
         if pending.get(&self.nonce).is_some_and(|(_, _, registration)| *registration == self.registration) {
             pending.remove(&self.nonce);
         }
+    }
+}
+
+/// Test hook (§9 O14, #869's round 2): how many requests each node's `rpc_rx` receivers have put through the provider's
+/// check.
+#[cfg(all(test, feature = "gateway", feature = "tls"))]
+pub(crate) mod enforce_hooks {
+    static CHECKED: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) fn note(node: &crate::node_id::NodeId) {
+        let c = std::sync::Arc::clone(CHECKED.pin().get_or_insert_with(node.to_string(), Default::default));
+        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many requests `node`'s receivers have checked.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    pub(crate) fn checked(node: &crate::node_id::NodeId) -> u64 {
+        CHECKED.pin().get(&node.to_string()).map_or(0, |c| c.load(std::sync::atomic::Ordering::SeqCst))
     }
 }
 

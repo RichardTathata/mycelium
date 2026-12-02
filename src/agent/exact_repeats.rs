@@ -33,9 +33,10 @@
 //!   draw unbounded replies.
 //! - **An answer that never comes leaves nothing to wait on** (S1): the lead request carries a guard; dropped with no
 //!   answer given (its task panicked, the loop shut down), the entry is marked abandoned and its waiters are woken and
-//!   dropped. The next exact repeat is then **promoted** — yielded to the serve loop as a fresh request without the
-//!   receive boundary, whose replay window has already admitted those bytes and would drop them — so it is processed
-//!   and answered, as a re-signed re-send would be.
+//!   dropped. The next exact repeat is then **promoted** — it skips the receive boundary's verify, whose replay window
+//!   has already admitted those bytes and would drop them, and takes the lead's path from there: the provider's check
+//!   (closure plan C3, and the admission it holds, C4) and the serve loop — so it is processed and answered, as a
+//!   re-signed re-send would be.
 //! - An entry expires with the replay window — when its envelope's issue time falls past
 //!   [`CALLER_CONTEXT_MAX_AGE_MS`](super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS) + the drift bound, the point at
 //!   which `verify` would refuse the frame as stale — and the set holds at most [`MAX_EXACT_REPEATS`]. **At the cap**
@@ -219,7 +220,8 @@ impl ExactRepeats {
         let nonce = req.nonce();
         if entry.abandoned.load(Ordering::SeqCst) {
             // S1: the lead was dropped unanswered; this copy is processed afresh, as the new lead. The replacement is
-            // decided on the closure's arguments alone (retry-safe); lost to another promotion, this copy waits on it.
+            // decided on the closure's arguments alone (retry-safe). If the entry is no longer this one — an expiry
+            // sweep removed it between the read and the swap — the copy is dropped unanswered and counted.
             let fresh = Entry::new(entry.via.clone(), entry.expires_ms, nonce);
             let replaced = matches!(
                 self.entries.pin().compute(k, |cur| match cur {
@@ -230,6 +232,8 @@ impl ExactRepeats {
             );
             if replaced {
                 self.promoted.fetch_add(1, Ordering::Relaxed);
+                #[cfg(feature = "metrics")]
+                metrics::counter!("mycelium_provider_call_cancel_exact_repeats_total", "outcome" => "promoted").increment(1);
                 return Repeat::Promoted(Arc::new(Lead { entry: fresh, key: k, inserted: AtomicBool::new(true) }));
             }
             self.drop_unanswered();

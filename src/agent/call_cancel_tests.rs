@@ -1536,7 +1536,9 @@ async fn repeated_cancels_of_one_term_run_one_forward() {
 /// panics (`PANIC_IN_ANSWER`): that forward is answered nothing, and its lead request, dropped unanswered, abandons its
 /// exact-repeat entry. The same bytes sent again are answered at once — the copy is promoted and processed afresh
 /// (`provider_exact_repeats_promoted` 1), not joined to the dead answer (`provider_joined` unchanged) nor dropped by
-/// the replay window — and a third copy is answered that answer from the set. Seen failing first as the reviewer's
+/// the replay window — and goes through the provider's check, served holding its admission, as a lead does (#869's
+/// round 2; seen failing first with the promoted copy returned before the check: checked 0, served without an
+/// admission) — and a third copy is answered that answer from the set. Seen failing first as the reviewer's
 /// probe did on #869's first head, and again with that head's behaviour planted back (the lead's drop abandoning
 /// nothing): the copy answered nothing, `provider_exact_repeats_unanswered` 1 — it joined the dead entry, waited 2 s
 /// and was dropped, as every copy would until a re-sign at about 271.5 s.
@@ -1551,6 +1553,7 @@ async fn a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on(
     let lost = super::rpc::rpc_call_framed(g.ctx(), to.clone(), Arc::from(CANCEL_RPC_KIND), framed.clone(), Duration::from_millis(1_500)).await;
     assert!(lost.is_err(), "the panicking answer answered nothing");
     let joined_before = forwards(&p)["provider_joined"].as_u64();
+    let (checked, unadmitted) = (super::rpc::enforce_hooks::checked(&to), call_cancel::test_hooks::served_unadmitted(&to));
     let began = std::time::Instant::now();
     let v = send_framed(g.ctx(), &to, &framed).await;
     let took = began.elapsed();
@@ -1558,6 +1561,9 @@ async fn a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on(
     assert!(took < Duration::from_millis(1_500), "answered at once, not after the dead answer's wait: {took:?}");
     assert_eq!(forwards(&p)["provider_exact_repeats_promoted"].as_u64(), Some(1), "{}", forwards(&p));
     assert_eq!(forwards(&p)["provider_joined"].as_u64(), joined_before, "the repeat did not join the dead answer");
+    // #869's round 2: the promoted copy takes the lead's path — the provider's check, and the admission it holds.
+    assert_eq!(super::rpc::enforce_hooks::checked(&to), checked + 1, "the promoted copy went through the provider's check");
+    assert_eq!(call_cancel::test_hooks::served_unadmitted(&to), unadmitted, "and was served holding its admission");
     let again = send_framed(g.ctx(), &to, &framed).await;
     assert_eq!(again, v, "a third copy is answered that answer");
     assert_eq!(repeats(&p), (1, 0), "{}", forwards(&p));

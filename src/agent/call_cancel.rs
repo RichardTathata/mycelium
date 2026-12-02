@@ -1051,7 +1051,7 @@ pub(crate) fn serve(agent: &crate::GossipAgent) {
             #[cfg(test)]
             test_hooks::serve_gate(&ctx.node_id).await;
             #[cfg(test)]
-            test_hooks::note_served(&ctx.node_id);
+            test_hooks::note_served(&ctx.node_id, req.admission().is_some());
             match admit(&ctx, &req) {
                 // `admit`'s refusal goes by the shared path only (#832's round-3 review): its request's `sender` is unproven.
                 Err(reply) => super::rpc::rpc_respond_ctx(&ctx, &req, reply),
@@ -1196,9 +1196,24 @@ pub(crate) mod test_hooks {
     pub(crate) static SERVED: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>> =
         std::sync::LazyLock::new(papaya::HashMap::new);
 
-    pub(super) fn note_served(node: &crate::node_id::NodeId) {
+    pub(super) fn note_served(node: &crate::node_id::NodeId, admitted: bool) {
         let c = std::sync::Arc::clone(SERVED.pin().get_or_insert_with(node.to_string(), Default::default));
         c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !admitted {
+            let c = std::sync::Arc::clone(SERVED_UNADMITTED.pin().get_or_insert_with(node.to_string(), Default::default));
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Per provider node (§9 O14, #869's round 2): requests its serve loop took that held no admission from the
+    /// provider's check — none should, a promoted exact repeat included.
+    pub(crate) static SERVED_UNADMITTED: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    /// How many requests `node` served without an admission.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    pub(crate) fn served_unadmitted(node: &crate::node_id::NodeId) -> u64 {
+        SERVED_UNADMITTED.pin().get(&node.to_string()).map_or(0, |c| c.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// How many cancel-forwards `node` has served.

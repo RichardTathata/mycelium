@@ -4210,3 +4210,8 @@ Items found while building a row that the row does not own. Each names its home,
       `a_foreign_senders_replay_is_dropped_before_it_is_read_as_a_twin`.
     - **N1** — the repeated-cancels test's bound follows the back-off; **N2** a blank line; **N3** the docs say a repeat
       is answered the first answer even if state has since moved on — it matters only where that answer was lost.
+  - **#869's review, round 2 (2026-12-02):** a promoted copy returned before `provider_enforcement::check`, so with
+    the cancel kind listed in `protected_rpc_kinds` it would have run without a C3 decision or a C4 slot; it now takes
+    the lead's path (`RpcRequestRx::enforce`), seen failing first with the old return planted back (checked 0, served
+    without an admission). The metric gains `outcome="promoted"`; the promotion branch's comment says what the code
+    does (a copy that lost the swap to an expiry sweep is dropped unanswered and counted).
