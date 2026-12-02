@@ -169,6 +169,18 @@ impl LocalApplication {
     pub fn is_current(&self) -> bool {
         matches!(self, LocalApplication::Applied | LocalApplication::AlreadyCurrent)
     }
+
+    /// The outcome's stable name — what the gateway's KV receipts answer as `"application"`: `applied` ·
+    /// `already_current` · `superseded` · `refused`. Pinned by a test, as [`LocalDurability::tag`] is: a rename here is
+    /// a wire change for every SDK.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            LocalApplication::Applied => "applied",
+            LocalApplication::AlreadyCurrent => "already_current",
+            LocalApplication::Superseded => "superseded",
+            LocalApplication::Refused => "refused",
+        }
+    }
 }
 
 // ── Rung 2: local sync ───────────────────────────────────────────────────────
@@ -613,6 +625,27 @@ pub enum ReceiptError {
         /// What the WAL reported, or why it could not be asked.
         reason: String,
     },
+    /// **This node's own store refused the write**: its live-entry cap (`max_store_entries`) was reached, so the
+    /// local-application rung is [`LocalApplication::Refused`] and nothing above it was attempted — the record was
+    /// **not** handed to the WAL and **not** gossiped (engineering review ER43, 2026-11-30). Until then the receipt path
+    /// answered `Ok` with `application: Refused` beside a local-sync rung for a record it had appended, and gossiped
+    /// it: a receipt could say `on_disk` for a value the node does not hold, and a peer held what the origin refused.
+    ///
+    /// The gateway answers it `507 store_full`. A tombstone is never refused (it only reduces the live set), and
+    /// neither is an overwrite of a key already live.
+    ///
+    /// **The required-sync path** persists before it applies, so it holds a live-entry slot from before its WAL sync
+    /// until its apply (`store::reserve_slot`; ER43's review, S1): a write the cap refuses is refused before the WAL is
+    /// touched, and once the record is synced no other write can take its slot, so the record synced is the record
+    /// applied. A record a peer sends that the store refuses is not appended either. So a value answered `StoreFull`
+    /// is on no WAL of this node, and this node's disk does not bring it back at a restart (a peer holding the same
+    /// value can, by anti-entropy). Replay applies no cap (`store::apply_and_notify_uncapped`).
+    StoreFull {
+        /// The key the store refused.
+        key: Arc<str>,
+        /// The live-entry cap the store is at.
+        cap: usize,
+    },
 }
 
 impl std::fmt::Display for ReceiptError {
@@ -637,6 +670,11 @@ impl std::fmt::Display for ReceiptError {
                 f,
                 "a required-sync write did not establish durability ({reason}); this attempt applied \
                  nothing, though a written-but-unsynced record may still replay after a restart"
+            ),
+            ReceiptError::StoreFull { key, cap } => write!(
+                f,
+                "store_full: this node's store is at its live-entry cap (max_store_entries = {cap}) and refused \
+                 {key}; nothing was applied, and the record was neither appended to the WAL nor gossiped"
             ),
         }
     }
@@ -698,6 +736,16 @@ mod tests {
         for state in [LocalDurability::OnDisk, LocalDurability::Buffered, LocalDurability::NotConfigured] {
             assert_eq!(state.failure_reason(), None, "{state:?} carries no failure reason");
         }
+    }
+
+    /// The gateway's KV receipts answer rung 1 as `"application"` (engineering review ER43): the same pin, for the
+    /// same reason — a rename is a wire change.
+    #[test]
+    fn the_application_tags_are_the_wire_vocabulary() {
+        assert_eq!(LocalApplication::Applied.tag(), "applied");
+        assert_eq!(LocalApplication::AlreadyCurrent.tag(), "already_current");
+        assert_eq!(LocalApplication::Superseded.tag(), "superseded");
+        assert_eq!(LocalApplication::Refused.tag(), "refused");
     }
 
     #[test]

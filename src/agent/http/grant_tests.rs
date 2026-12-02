@@ -48,6 +48,8 @@ struct Opts {
     /// `/a2a` mounted.
     #[cfg_attr(not(feature = "a2a"), allow(dead_code))]
     a2a: bool,
+    /// `max_store_entries`, when set.
+    cap: usize,
 }
 
 async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::PathBuf, Arc<AtomicUsize>) {
@@ -72,6 +74,7 @@ async fn node_with(http_port: u16, opts: Opts) -> (Arc<GossipAgent>, std::path::
         use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
         cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
     }
+    cfg.max_store_entries = opts.cap;
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![
         GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["grant:read".into(), "grant:issue".into(), "mcp:invoke".into()] },
@@ -188,6 +191,28 @@ async fn supervisor(http_port: u16, token: &str, method: reqwest::Method, path: 
     }
     let resp = req.send().await.expect("gateway");
     (resp.status().as_u16(), resp.json().await.unwrap_or(serde_json::Value::Null))
+}
+
+/// **A grant request the store refuses fails at once, by name** (ER43's review, M2). The state machine wrote the
+/// request record and discarded what the store answered, so at the live-entry cap no request stood for a supervisor
+/// to answer and the agent waited out its whole window to be told no grant was presented. Seen failing first on #863's
+/// head: the refusal came after the 3 s window, naming no store.
+#[tokio::test]
+async fn a_grant_request_the_store_refuses_fails_at_once_naming_store_full() {
+    const CAP: usize = 1_000_000;
+    let http_port = alloc_port();
+    let (a, _journal, ran) = node_with(http_port, Opts { cap: CAP, ..Opts::default() }).await;
+    let sm = a.agent_state_machine(policy(3_000));
+    sm.transition(ExecutionState::Planning).await.unwrap();
+    let live = a.task_ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let err = sm.transition_invoking("deploy", &serde_json::json!({"env": "prod"})).await.unwrap_err();
+    let took = started.elapsed();
+    a.task_ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+    a.shutdown().await;
+    assert!(matches!(&err, PolicyViolation::GrantNotPresented(m) if m.contains("store_full")), "{err}");
+    assert!(took < Duration::from_millis(1_500), "the agent waited {took:?} for a request that was never written");
+    assert_eq!(ran.load(Ordering::SeqCst), 0);
 }
 
 /// **Silence refuses, never proceeds** — and a plain `transition` to a grant-required tool is refused outright, since

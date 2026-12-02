@@ -149,17 +149,19 @@ fn apply_inbound(
     self_hash: u64,
     counter: &std::sync::atomic::AtomicU64,
     observer: Option<&InboundObserver>,
-) {
-    if names_self_owned_sys_key(&update.key, self_node) {
+) -> crate::receipt::LocalApplication {
+    let outcome = if names_self_owned_sys_key(&update.key, self_node) {
         let prior = kv_state.store.pin().get(update.key.as_ref()).map(|e| e.data.clone());
         let outcome = apply_and_notify_reporting(kv_state, update);
         flag_foreign_sys_write(update, origin, self_hash, prior.as_ref(), outcome, counter);
+        outcome
     } else {
-        apply_and_notify(kv_state, update);
-    }
+        apply_and_notify_reporting(kv_state, update)
+    };
     if let Some(o) = observer && o.watches(&update.key) {
         (o.on_inbound)(update);
     }
+    outcome
 }
 
 /// One inbound record: [`apply_inbound`], then hand it to the WAL (persistence.rs durability
@@ -183,7 +185,16 @@ async fn apply_inbound_then_append(
     // The window closes once the record is on the WAL's channel (`WalHandle::append_inbound` says
     // why that is enough), not at a `flush` ack.
     let window = wal.map(|w| w.begin_inbound());
-    apply_inbound(kv_state, update, origin, self_node, self_hash, counter, observer);
+    let outcome = apply_inbound(kv_state, update, origin, self_node, self_hash, counter, observer);
+    // ER43's review, S1(b): the WAL logs what the store applied. A record this node's own cap refused is not appended
+    // — a restart would apply what the store declined, and the snapshot's WAL-tail merge applies no cap. Counted as the
+    // store counts every refusal; the window closes without a dropped append (the store holds nothing for it).
+    if outcome == crate::receipt::LocalApplication::Refused {
+        if let Some(window) = window {
+            window.not_applied();
+        }
+        return;
+    }
     if let (Some(wal), Some(window)) = (wal, window) {
         #[cfg(any(test, feature = "test-support"))]
         wal.inbound_pause_point(&update.key).await;

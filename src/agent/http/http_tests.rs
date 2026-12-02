@@ -2220,6 +2220,111 @@ async fn test_gateway_scoped_token_acl_end_to_end() {
     agent.shutdown().await;
 }
 
+/// **A full store's refusal is answered `507 store_full`, never `200`** (engineering review ER43, R23). The KV routes
+/// never read the receipt's `application`: a write the node's live-entry cap refused was answered `{"ok": true,
+/// "local_durability": "on_disk"}` — and on the quorum route's `min_acks: 0` path `{"ok": true}` — so an SDK reported
+/// success for a value the node does not hold. Each door is tried at the cap (the live count set to it, as a member's
+/// flood leaves it), and then with room: the success answer carries `application`.
+///
+/// Seen failing first on the unfixed code: `POST /gateway/kv` and both quorum paths answered `200` at the cap.
+#[tokio::test]
+async fn a_full_store_is_answered_507_store_full_by_every_kv_write_door() {
+    use base64::Engine as _;
+    use std::sync::atomic::Ordering;
+    const CAP: usize = 1_000_000;
+    let gossip_port = alloc_port();
+    let http_port   = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.http_addr = "127.0.0.1".to_string();
+    cfg.max_store_entries = CAP;
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+    agent.start().await.unwrap();
+    let base = format!("http://127.0.0.1:{http_port}/gateway/kv");
+    let client = reqwest::Client::new();
+    let v = base64::engine::general_purpose::STANDARD.encode(b"v");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while client.get(format!("{base}?key=app/probe")).send().await.is_err() {
+        assert!(tokio::time::Instant::now() < deadline, "the gateway serves");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let ctx = Arc::clone(&agent.task_ctx);
+    let live = ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+    let set = client.post(&base).json(&serde_json::json!({"key": "app/full", "value_b64": v})).send().await.unwrap();
+    let set_status = set.status().as_u16();
+    let set_body: serde_json::Value = set.json().await.unwrap_or_default();
+    let mut quorum = Vec::new();
+    for min_acks in [0, 1] {
+        let r = client.post(format!("{base}/quorum"))
+            .json(&serde_json::json!({"key": format!("app/full-q{min_acks}"), "value_b64": v, "min_acks": min_acks, "timeout_secs": 1}))
+            .send().await.unwrap();
+        let status = r.status().as_u16();
+        quorum.push((min_acks, status, r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    // The other doors that write a live value through the gateway's `kv_write` and answered `ok`.
+    let mut others = Vec::new();
+    let r = client.post(format!("http://127.0.0.1:{http_port}/gateway/govern/topology-override"))
+        .json(&serde_json::json!({"group": "full", "override": true})).send().await.unwrap();
+    others.push(("govern/topology-override", r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    #[cfg(feature = "llm")]
+    {
+        let r = client.put(format!("http://127.0.0.1:{http_port}/gateway/prompts/full/p"))
+            .json(&serde_json::json!({"system": "s", "user_template": "{{input}}", "max_tokens": 8, "temperature": 0.0, "metadata": {}})).send().await.unwrap();
+        others.push(("prompts PUT", r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+    let ok = client.post(&base).json(&serde_json::json!({"key": "app/room", "value_b64": v})).send().await.unwrap();
+    let ok_status = ok.status().as_u16();
+    let ok_body: serde_json::Value = ok.json().await.unwrap_or_default();
+    // ER43's review, M4: every door that holds the write's application names it on its 200.
+    let mut answered = Vec::new();
+    for min_acks in [0, 1] {
+        let r = client.post(format!("{base}/quorum"))
+            .json(&serde_json::json!({"key": format!("app/room-q{min_acks}"), "value_b64": v, "min_acks": min_acks, "timeout_secs": 1}))
+            .send().await.unwrap();
+        answered.push((format!("quorum min_acks {min_acks}"), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    let r = client.post(format!("http://127.0.0.1:{http_port}/gateway/govern/topology-override"))
+        .json(&serde_json::json!({"group": "room", "override": true})).send().await.unwrap();
+    answered.push(("govern/topology-override".into(), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    #[cfg(feature = "llm")]
+    {
+        let r = client.put(format!("http://127.0.0.1:{http_port}/gateway/prompts/room/p"))
+            .json(&serde_json::json!({"system": "s", "user_template": "{{input}}", "max_tokens": 8, "temperature": 0.0, "metadata": {}})).send().await.unwrap();
+        answered.push(("prompts PUT".into(), r.status().as_u16(), r.json::<serde_json::Value>().await.unwrap_or_default()));
+    }
+    let held: Vec<&str> = ["app/full", "app/full-q0", "app/full-q1"].into_iter().filter(|k| agent.kv().get(k).is_some()).collect();
+    agent.shutdown().await;
+
+    assert_eq!(set_status, 507, "POST /gateway/kv at the cap: {set_body}");
+    assert_eq!(set_body["error"], "store_full", "{set_body}");
+    assert_eq!(set_body["ok"], false, "{set_body}");
+    assert_eq!(set_body["application"], "refused", "{set_body}");
+    assert!(set_body["operation_id"].is_string(), "the refusal names the operation: {set_body}");
+    assert!(set_body.get("local_durability").is_none(), "nothing was handed to the WAL, so no rung 2 is claimed: {set_body}");
+    for (min_acks, status, body) in &quorum {
+        assert_eq!(*status, 507, "POST /gateway/kv/quorum min_acks {min_acks} at the cap: {body}");
+        assert_eq!(body["error"], "store_full", "min_acks {min_acks}: {body}");
+        assert_eq!(body["application"], "refused", "min_acks {min_acks}: {body}");
+    }
+    for (door, status, body) in &others {
+        assert_eq!(*status, 507, "{door} at the cap: {body}");
+        assert_eq!(body["error"], "store_full", "{door}: {body}");
+        // The nit: these doors mint no operation, so their refusal names none.
+        assert!(body.get("operation_id").is_none(), "{door}: an operation_id that names no write: {body}");
+    }
+    assert!(quorum[0].2.get("operation_id").is_none(), "quorum min_acks 0: an operation_id that names no write: {}", quorum[0].2);
+    for (door, status, body) in &answered {
+        assert_eq!(*status, 200, "{door}: {body}");
+        assert_eq!(body["application"], "applied", "{door} names rung 1 on its 200: {body}");
+    }
+    assert!(held.is_empty(), "the store refused them: {held:?}");
+    assert_eq!(ok_status, 200, "{ok_body}");
+    assert_eq!(ok_body["application"], "applied", "the success receipt names rung 1: {ok_body}");
+}
+
 #[tokio::test]
 async fn regression_gateway_rejects_hostile_inputs_without_crashing() {
     // Two untrusted-input fixes on the (default loopback-open) gateway (audit 2026-07-15 pass 2):

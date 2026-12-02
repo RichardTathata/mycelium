@@ -1,7 +1,7 @@
 use crate::error::GossipError;
 use crate::signal::reconcile_boundary_from_store;
 #[cfg(feature = "tls")] use crate::signal::kv_ns;
-use crate::store::{apply_and_notify, intern_key};
+use crate::store::intern_key;
 use crate::framing::GossipUpdate;
 #[cfg_attr(not(feature = "tls"), allow(unused_imports))] // since the caller-context marker moved to `gateway_caller`, used only under `tls`
 use bytes::Bytes;
@@ -543,7 +543,9 @@ impl GossipAgent {
                             key,
                             value:        entry.value,
                         };
-                        apply_and_notify(&kv_state, &upd);
+                        // Replay applies no cap (ER43's review round 2, N1): it restores what the store applied before the
+                        // crash, whatever the WAL's order; refused records were never appended.
+                        let _ = crate::store::apply_and_notify_uncapped(&kv_state, &upd);
                     }
                 };
 

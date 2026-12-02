@@ -190,6 +190,10 @@ pub struct WalHandle {
     /// [`WalHandle::hold_appends_under`]). Test builds only; set once.
     #[cfg(any(test, feature = "test-support"))]
     append_hold: std::sync::OnceLock<Arc<AppendHold>>,
+    /// A test's hold on a required-sync write of a key under a prefix **after its sync and before its apply** (see
+    /// [`WalHandle::hold_after_sync_under`]). Test builds only; set once.
+    #[cfg(any(test, feature = "test-support"))]
+    sync_hold: std::sync::OnceLock<Arc<AppendHold>>,
     /// The syncs the writer has run ([`WalHandle::syncs_run`]). Test builds only.
     #[cfg(any(test, feature = "test-support"))]
     syncs_run: Arc<std::sync::atomic::AtomicU64>,
@@ -230,6 +234,12 @@ impl InboundApply<'_> {
     /// writer). It has left the apply-to-append window: a later write failure is the writer's to count
     /// (it poisons, and a poisoned writer answers every `sync` with `Err`).
     pub fn appended(mut self) {
+        self.appended = true;
+    }
+
+    /// The store refused the record (its live-entry cap), so there is nothing to append and no hole to count: the
+    /// window closes as if appended (ER43's review, S1(b)).
+    pub fn not_applied(mut self) {
         self.appended = true;
     }
 }
@@ -349,6 +359,32 @@ impl WalHandle {
         });
         assert!(self.append_hold.set(Arc::clone(&h)).is_ok(), "one append hold per WAL handle");
         h
+    }
+
+    /// Every later required-sync write (`ops::kv_set_requiring_sync`) of a key under `prefix` waits **after its WAL sync
+    /// returned and before its apply** until [`AppendHold::release`] — the window in which another write can reach the
+    /// store first (engineering review ER43 S1). Once per handle; a second call panics. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn hold_after_sync_under(&self, prefix: &str) -> Arc<AppendHold> {
+        let h = Arc::new(AppendHold {
+            prefix:   prefix.to_string(),
+            released: tokio::sync::watch::channel(false).0,
+            reached:  std::sync::atomic::AtomicU64::new(0),
+        });
+        assert!(self.sync_hold.set(Arc::clone(&h)).is_ok(), "one sync hold per WAL handle");
+        h
+    }
+
+    /// The point [`hold_after_sync_under`](Self::hold_after_sync_under) holds. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn after_sync_point(&self, key: &str) {
+        if let Some(h) = self.sync_hold.get()
+            && key.starts_with(h.prefix.as_str())
+        {
+            h.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut rx = h.released.subscribe();
+            let _ = rx.wait_for(|v| *v).await;
+        }
     }
 
     /// A replica-sync answer will wait once, between its two count loads, until
@@ -565,6 +601,7 @@ impl WalHandle {
             inbound_pause: std::sync::OnceLock::new(),
             answer_pause: std::sync::OnceLock::new(),
             append_hold: std::sync::OnceLock::new(),
+            sync_hold: std::sync::OnceLock::new(),
             syncs_run: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
@@ -1077,6 +1114,8 @@ fn spawn_wal_writer_inner(
         answer_pause: std::sync::OnceLock::new(),
         #[cfg(any(test, feature = "test-support"))]
         append_hold: std::sync::OnceLock::new(),
+        #[cfg(any(test, feature = "test-support"))]
+        sync_hold: std::sync::OnceLock::new(),
         #[cfg(any(test, feature = "test-support"))]
         syncs_run: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };

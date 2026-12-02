@@ -220,6 +220,9 @@ impl HeldKey {
     /// **Through the soft-state gate** (ER10-F1): once shutdown has closed it to sweep, nothing is written and nothing
     /// is registered, as for a refused value — a tool registered after the sweep was written live under a newer stamp
     /// than the sweep's tombstone, and the flush delivered it.
+    ///
+    /// **A value the store refuses at its live-entry cap** registers nothing either (ER43's review, M1): nothing is
+    /// appended or gossiped, `store_full` is logged, and [`holds`](Self::holds) answers `false`.
     pub fn register_written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes) -> Self {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
@@ -232,8 +235,15 @@ impl HeldKey {
                 let v = v.clone().unwrap_or_default();
                 crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
             });
+            // ER43's review, M1: a value the store refused at its live-entry cap is no registration — withdrawn at once
+            // (an older registration keeps the key and its value), nothing appended or gossiped, and `holds()` false.
+            if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
+                ctx.soft_state_holders.withdraw(&key, registered, |_| ());
+                tracing::warn!(key = %key, cap = ctx.kv_state.max_store_entries,
+                    "store_full: the store refused this registration at its live-entry cap; nothing is registered for this name");
+                return;
+            }
             id = registered;
-            apply_and_notify(&ctx.kv_state, &update);
             if let Some(wal) = ctx.wal.get() {
                 wal.append_try(crate::framing::sync_entry_from(&update));
             }

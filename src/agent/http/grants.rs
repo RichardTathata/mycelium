@@ -535,7 +535,7 @@ pub(crate) async fn decide_grant(
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
                 }
-                Err(e) => Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the refusal was not recorded durably, so no answer stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
+                Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal was not recorded durably, so no answer stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
             }
         }
         GrantDecision::Issue { ttl_secs } => {
@@ -601,7 +601,7 @@ pub(crate) async fn decide_grant(
                 Ok(cp) => {
                     if let Err(e) = write_record_durable(ctx, format!("{key}/checkpoint"), cp).await {
                         ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::Failed).await;
-                        return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the grant's checkpoint was not recorded durably, so no grant is issued: {e}")));
+                        return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant's checkpoint was not recorded durably, so no grant is issued: {e}")));
                     }
                 }
                 Err(e) => {
@@ -632,7 +632,7 @@ pub(crate) async fn decide_grant(
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
                 }
-                Err(e) => Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the grant was not recorded durably, so no grant stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
+                Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant was not recorded durably, so no grant stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
             }
         }
     }
@@ -829,7 +829,7 @@ pub(super) async fn gw_grant_request(
             audit_request(tc, &principal, &key, &record);
             Json(json!({ "ok": true, "reused": false, "request": request, "key": key, "resource": record["resource"], "arguments_digest": digest, "expires_at_ms": now_ms + window_ms })).into_response()
         }
-        Err(e) => refused(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the request was not recorded durably: {e}")),
+        Err(e) => refused(not_written(&e).0, not_written(&e).1, format!("the request was not recorded durably: {e}")),
     }
 }
 
@@ -1065,7 +1065,7 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
             metrics::counter!("mycelium_grants_revoked_total").increment(1);
             Ok(GrantOutcome { receipt })
         }
-        Err(e) => Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}"))),
+        Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}"))),
     }
 }
 
@@ -1089,10 +1089,11 @@ fn own_keys(ctx: &TaskCtx, tls: &mycelium_core::tls::NodeTls) -> Vec<[u8; 32]> {
 }
 
 /// [`write_record`]'s durable form: the receipt path's required-sync write — on the WAL and fsynced before it is
-/// applied or gossiped — or `Err` naming why the record is not on disk. A node with no `[persistence]` writes in
+/// applied or gossiped — or `Err` naming why the record is not on disk, or that the store refused it (`StoreFull`,
+/// ER43: then it is neither on the WAL nor gossiped). A node with no `[persistence]` writes in
 /// memory and answers `Ok` with `local_durability: not_configured` — the rung `kv_set_with_receipt` reports with no
 /// WAL — as [`write_record`] does; that node has never claimed a disk.
-async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<serde_json::Value, String> {
+async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<serde_json::Value, ReceiptError> {
     if tc.wal.get().is_none() {
         return write_record(tc, key, value).await;
     }
@@ -1100,12 +1101,12 @@ async fn write_record_durable(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) ->
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
     match mycelium_core::ops::kv_set_requiring_sync(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await {
         Ok(r) => Ok(json!({ "ok": true, "key": key, "operation_id": r.operation_id.to_string(), "local_durability": r.local_durability.tag() })),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
     }
 }
 
 /// One owned-namespace write with its receipt — the shape `POST /gateway/kv` answers with — or why it was not made.
-async fn write_record(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<serde_json::Value, String> {
+async fn write_record(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<serde_json::Value, ReceiptError> {
     let op = mycelium_core::receipt::OperationId::generate(&tc.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
     match mycelium_core::ops::kv_set_with_receipt(tc, op, attempt, Arc::from(key.as_str()), Bytes::from(value), None).await {
@@ -1116,7 +1117,19 @@ async fn write_record(tc: &Arc<TaskCtx>, key: String, value: Vec<u8>) -> Result<
             }
             Ok(body)
         }
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(e),
+    }
+}
+
+use mycelium_core::receipt::ReceiptError;
+
+/// How a grant record's failed write is answered: `507 store_full` when this node's store refused it at its
+/// live-entry cap (engineering review ER43 — the write was answered as recorded with nothing at the key), else
+/// `503 not_durable` — the node's state, which a retry answers.
+fn not_written(e: &ReceiptError) -> (StatusCode, &'static str) {
+    match e {
+        ReceiptError::StoreFull { .. } => (StatusCode::INSUFFICIENT_STORAGE, "store_full"),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, "not_durable"),
     }
 }
 
@@ -1164,5 +1177,129 @@ mod consent_authority_tests {
         assert!(decider_holds_grant_issue(&none.task_ctx, "token:fleet/anyone"), "a service decider, in a build with no scope model");
         #[cfg(feature = "compliance")]
         assert!(!decider_holds_grant_issue(&listed.task_ctx, "token:fleet/richard"), "the consent table gives the service principal nothing");
+    }
+}
+
+/// **A grant record the store refuses is not answered as written** (engineering review ER43's siblings, R23). The
+/// grant door's two writers (`write_record`, and `write_record_durable` on a node that persists) and the call issuer's
+/// (`call_issuer::write_durable`) read the receipt's `Ok` as *written*; at the live-entry cap that `Ok` carried
+/// `application: Refused` — a grant, a refusal, a revoke or a call's checkpoint answered as recorded while no record
+/// stood at its key, and (on the persisted path) the record on the WAL and gossiped all the same.
+///
+/// Seen failing first on the unfixed code: all three writers answered `Ok` at the cap.
+#[cfg(test)]
+mod store_full_tests {
+    use crate::config::{GossipConfig, PersistenceConfig, SyncMode};
+    use crate::test_util::alloc_port;
+    use crate::{GossipAgent, NodeId};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_grant_or_call_record_the_store_refuses_is_not_answered_as_written() {
+        const CAP: usize = 1_000_000;
+        let base = std::env::temp_dir().join(format!("myc-er43-grants-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut outcomes = Vec::new();
+        for persisted in [false, true] {
+            let port = alloc_port();
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = port;
+            cfg.max_store_entries = CAP;
+            if persisted {
+                cfg.persistence = Some(PersistenceConfig {
+                    base_path: base.clone(),
+                    sync_mode: SyncMode::Flush,
+                    snapshot_wal_threshold: 1_000_000,
+                    snapshot_interval_secs: 3_600,
+                    on_unreadable: Default::default(),
+                });
+            }
+            let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+            a.start().await.unwrap();
+            let ctx = Arc::clone(&a.task_ctx);
+            let live = ctx.kv_state.live_count.swap(CAP, Ordering::SeqCst);
+            let record = super::write_record(&ctx, "grant/a/r1/issued".into(), b"{}".to_vec()).await;
+            let durable = super::write_record_durable(&ctx, "grant/a/r2/issued".into(), b"{}".to_vec()).await;
+            #[cfg(feature = "gateway")]
+            let call = crate::agent::call_issuer::write_durable(&ctx, "call/g/t/checkpoint".into(), b"{}".to_vec()).await.map_err(|e| e.to_string());
+            #[cfg(not(feature = "gateway"))]
+            let call: Result<(), String> = Err("no call issuer in this build".into());
+            ctx.kv_state.live_count.store(live, Ordering::SeqCst);
+            a.shutdown().await;
+            outcomes.push((persisted, record.map(|_| ()).map_err(|e| e.to_string()), durable.map(|_| ()).map_err(|e| e.to_string()), call));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        for (persisted, record, durable, call) in outcomes {
+            for (writer, got) in [("write_record", record), ("write_record_durable", durable), ("call_issuer::write_durable", call)] {
+                let e = got.expect_err(&format!("persisted {persisted}: {writer} answered a refused record as written"));
+                assert!(e.contains("store_full") || e.contains("live-entry cap"), "persisted {persisted}: {writer} names the refusal: {e}");
+            }
+        }
+    }
+
+    /// **A grant record answered `store_full` does not stand after a crash, and one answered written does** (ER43's
+    /// review, S1). The grant's `issued` record goes through the required-sync write: here it passes the cap and is held
+    /// after its WAL sync, a new key is written meanwhile, and then it goes on; the node then crashes (its files as they
+    /// stood) and restarts. The grant record (written by nothing else here) stands after the restart exactly when its
+    /// write was answered `Ok`.
+    ///
+    /// Seen failing first on #863's head with the hold added: the grant was answered `store_full` (the other key took
+    /// the last slot after its sync) and the restart replayed it from the WAL — a grant that stands though the route
+    /// answered `507`.
+    #[tokio::test]
+    async fn a_grant_answered_store_full_does_not_stand_after_a_crash() {
+        const CAP: usize = 1_000_000;
+        let base = std::env::temp_dir().join(format!("myc-er43-grant-race-{}", alloc_port()));
+        let _ = std::fs::remove_dir_all(&base);
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let dir = base.join(id.to_string()).join("kv");
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.max_store_entries = CAP;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: base.clone(),
+            sync_mode: SyncMode::Flush,
+            snapshot_wal_threshold: 1_000_000,
+            snapshot_interval_secs: 3_600,
+            on_unreadable: Default::default(),
+        });
+        let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
+        a.start().await.unwrap();
+        let ctx = Arc::clone(&a.task_ctx);
+        let hold = ctx.wal.get().expect("persists").hold_after_sync_under("grant/race/");
+        ctx.kv_state.live_count.swap(CAP - 1, Ordering::SeqCst);
+        let c2 = Arc::clone(&ctx);
+        let grant = tokio::spawn(async move { super::write_record_durable(&c2, "grant/race/r1/issued".into(), b"{}".to_vec()).await.map(|_| ()) });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hold.reached.load(Ordering::SeqCst) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "the grant record reached the point after its sync");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
+        let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
+        let other = mycelium_core::ops::kv_set_with_receipt(&ctx, op, attempt, Arc::from("app/race"), bytes::Bytes::from_static(b"2"), None).await;
+        hold.release();
+        let grant = grant.await.unwrap();
+        let crash = base.join("crash");
+        std::fs::create_dir_all(&crash).unwrap();
+        for f in ["snapshot.bin", "wal.bin"] {
+            if dir.join(f).exists() { std::fs::copy(dir.join(f), crash.join(f)).unwrap(); }
+        }
+        a.shutdown().await;
+        for f in ["snapshot.bin", "wal.bin"] {
+            let _ = std::fs::remove_file(dir.join(f));
+            if crash.join(f).exists() { std::fs::copy(crash.join(f), dir.join(f)).unwrap(); }
+        }
+        let b = Arc::new(GossipAgent::new(id, cfg));
+        b.start().await.unwrap();
+        let stands = b.kv().get("grant/race/r1/issued").is_some();
+        let other_held = b.kv().get("app/race").is_some();
+        b.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(grant.is_ok(), stands, "the grant was answered {grant:?} and after the crash it stands: {stands}");
+        assert_eq!(other.as_ref().is_ok_and(|r| r.application.is_current()), other_held, "the other write was answered {other:?} and is held: {other_held}");
+        assert!(grant.is_ok(), "the grant record synced first keeps its slot: {grant:?}");
     }
 }

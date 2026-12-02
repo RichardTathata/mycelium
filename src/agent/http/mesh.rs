@@ -797,6 +797,9 @@ fn respond(ctx: &Arc<HttpCtx>, principal: &str, body: serde_json::Value) -> axum
 /// ```
 /// Returns `{"ok": true, "replies": [{"sender": "…", "result_b64": "…"}, …]}` once
 /// `min_ok` replies arrive, or `{"ok": false, "error": "…", "replies": […]}` on timeout.
+/// A `targets` entry that is not a node address, or an empty list, is `400 invalid_targets` with `invalid` naming
+/// each bad entry (`index`, `value`) — the whole list refused before the door decides or anything is sent (ER44); a
+/// `min_ok` above the number of targets is `400 min_ok_unreachable`, as early.
 pub(super) async fn gw_scatter(
     State(ctx): State<Arc<HttpCtx>>,
     caller: Option<Extension<ResolvedPrincipal>>,
@@ -805,12 +808,40 @@ pub(super) async fn gw_scatter(
     use base64::Engine as _;
     let caller = caller.map(|Extension(c)| c);
 
+    // ER44 (R25): every entry must be a node address, and there must be one. A `filter_map` dropped what did not
+    // parse, so a list of only bad addresses dispatched nothing yet the door recorded the act `unknown` and the caller
+    // got a `504` no wait could fix — and a list with one good address ran against a list the caller did not send.
+    // The whole list is refused, naming each bad entry, before the door decides.
     let targets: Vec<crate::node_id::NodeId> = match body["targets"].as_array() {
-        Some(arr) => arr.iter()
-            .filter_map(|v| v.as_str()?.parse().ok())
-            .collect(),
+        Some(arr) => {
+            let mut targets = Vec::with_capacity(arr.len());
+            let mut invalid = Vec::new();
+            for (i, v) in arr.iter().enumerate() {
+                match v.as_str().and_then(|s| s.parse::<crate::node_id::NodeId>().ok()) {
+                    Some(n) => targets.push(n),
+                    None => invalid.push(json!({ "index": i, "value": v })),
+                }
+            }
+            if !invalid.is_empty() || targets.is_empty() {
+                return (StatusCode::BAD_REQUEST, Json(json!({
+                    "error": "invalid_targets",
+                    "detail": if targets.is_empty() && invalid.is_empty() { "targets is empty" } else { "every target must be a node address (\"host:port\")" },
+                    "invalid": invalid,
+                }))).into_response();
+            }
+            targets
+        }
         None => return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing targets"}))).into_response(),
     };
+    let min_ok = body["min_ok"].as_u64().unwrap_or(1) as usize;
+    // ER44 (ER43's review, M5): more replies asked for than there are targets is the same unfixable 504 — refused
+    // with the list, before the door decides or anything is sent.
+    if min_ok > targets.len() {
+        return (StatusCode::BAD_REQUEST, Json(json!({
+            "error": "min_ok_unreachable",
+            "detail": format!("min_ok {min_ok} is more replies than the {} target(s) can give", targets.len()),
+        }))).into_response();
+    }
     let method: Arc<str> = match body["method"].as_str() {
         Some(m) => Arc::from(m),
         None    => return (StatusCode::BAD_REQUEST, Json(json!({"error":"missing method"}))).into_response(),
@@ -831,7 +862,6 @@ pub(super) async fn gw_scatter(
     };
     let timeout_secs = body["timeout_secs"].as_u64().unwrap_or(10).clamp(1, 300);
     let timeout      = Duration::from_secs(timeout_secs);
-    let min_ok       = body["min_ok"].as_u64().unwrap_or(1) as usize;
 
     // Adopter-surface Y11 (#708's review, finding 1): a scatter of a companion's door kind runs that door's decision
     // once, before any target is called — when this node hosts the companion that registered the kind.

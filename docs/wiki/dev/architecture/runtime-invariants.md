@@ -661,6 +661,23 @@ ack first, and the writer runs its threshold snapshot **in the same poll as the 
 — so the store scan lacked the acknowledged write and step 4 (WAL truncation) erased its only
 copy. Do not "restore" WAL-first ordering for a durability-before-visibility feel: the sync path
 never had it, and the snapshot is taken from the store.
+**A refused apply stops the climb** (engineering review ER43, 2026-11-30). The live-entry cap can refuse a new
+live key (`LocalApplication::Refused`); an own-write verb that applies first reads that answer and then neither
+appends nor gossips (`ops.rs` `kv_set_reporting`/`kv_set_async`/`kv_set_with_receipt`/`kv_write_local`, gateway
+`kv_write`, the state machine's `write_own`/`write_owned_kv`, `HeldKey::register_written`), the inbound path
+(`connection::apply_inbound_then_append`) appends nothing the store refused, and the persist-first
+`kv_set_requiring_sync` **holds a live-entry slot** (`store::reserve_slot`, `KvStore::reserved_slots`) from before its
+WAL sync to its apply — every new-key apply takes its slot by the same atomic read-modify-write, so the record synced is
+the one applied and a racing new key is the one refused (ER43's review, S1: a check-then-sync let a racing write take
+the slot, and replay under the cap then kept the refused record and lost the acknowledged one). The receipt verbs answer
+`ReceiptError::StoreFull`, the gateway `507 store_full`. **Replay applies no cap** (`store::apply_and_notify_uncapped`,
+review round 2): an apply and its WAL append are not atomic across tasks, so a tombstone's record can land after the
+record of the new key that took its slot, and replay under the cap in WAL order lost that acknowledged key. The cap is
+a runtime admission rule; replay restores what the store applied (LWW per key commutes). Trade-offs, by design: a value
+a substrate writer below appended though refused loads at restart (its peers hold it anyway), and a cap lowered between
+runs is loaded over, new keys refused until the store falls below it. The cap can be exceeded by the overwrites in
+flight whose key is deleted before their apply (`reserve_slot`'s doc). The fire-and-forget substrate writers that answer nothing
+(mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) are not yet held to it.
 **The apply-then-append window** (stated in #602's round 5, not changed): both the anti-entropy and the
 inbound `Data` paths apply a record to the store and then await its WAL append, so between the two the
 store holds a record its WAL does not yet — the window invariant 1 accepts; a crash inside it loses the

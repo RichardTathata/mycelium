@@ -45,6 +45,20 @@ what it proves, run in CI.
 
 ## What it guarantees, and what it does not
 
+- **A write this node's own store refuses climbs no rung** (engineering review ER43): at the live-entry cap
+  ([`max_store_entries`](../reference/configuration.md#max_store_entries)) `set_with_receipt`, `commit_prepared` and
+  the required-sync verbs answer `ReceiptError::StoreFull` — nothing applied, appended to the WAL or gossiped. The
+  required-sync path holds a live-entry slot from before its WAL sync to its apply, so the record it synced is the one
+  applied and a concurrent new key is the one refused; a peer's record the store refuses is not appended either. So a
+  value answered `StoreFull` is on no WAL of this node. **Replay applies no cap** (ER43's review round 2): it restores
+  what the store applied, whatever the WAL's order, so a write acknowledged `on_disk` is held after a crash unless a
+  later write replaced it (`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged`,
+  `replay_restores_an_acknowledged_write_whatever_the_wal_order_of_the_slot_it_took`). Two consequences, by design: a
+  value one of the substrate's own writers appended though the store refused it (the *not built* list below) loads at
+  restart — its peers hold it anyway; and a cap lowered between runs is loaded over, not enforced by dropping entries
+  at random — new keys are then refused until the store falls below it. Over HTTP the KV doors answer
+  `507 store_full` with `application: refused`, and a 200 from `POST /gateway/kv`, `/gateway/kv/quorum`,
+  `govern/topology-override` and the prompt `PUT` names rung 1 as `application`.
 - No guarantee or rule id of its own: rung 2's meaning under each sync mode is
   [`persist.sync_mode`](../reference/guarantee-catalogue.md#persist.sync_mode), on the [persistence](persistence.md) page, and the regression floor pins today's `bool`s and `persisted`.
 - **Not built:** a receipt never proves that a lower rung implies a higher one, that an operation did not happen,

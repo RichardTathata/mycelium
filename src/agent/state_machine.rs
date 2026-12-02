@@ -21,7 +21,6 @@ use crate::CapFilter;
 use crate::NodeId;
 use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
 use crate::signal::{SignalScope, signal_kind};
-use crate::store::apply_and_notify;
 use super::capability_ops::{resolve_filter_against_kv, subscribe_prefix_on_kv};
 use super::helpers::emit_signal;
 use super::TaskCtx;
@@ -640,7 +639,13 @@ impl AgentStateMachine {
                     now_ms,
                     expires_at_ms,
                 });
-                self.write_kv(&self.grant_key(&request), record.to_string().into_bytes());
+                // ER43's review, M2: a request the store refused stands nowhere for a supervisor to answer; waiting out
+                // the window for it would only end in "no grant presented". Refused at once, by name.
+                if self.write_kv(&self.grant_key(&request), record.to_string().into_bytes()) == mycelium_core::receipt::LocalApplication::Refused {
+                    return Err(PolicyViolation::GrantNotPresented(format!(
+                        "{tool}: the grant request was not written: store_full — this node's store is at its live-entry cap (max_store_entries)"
+                    )));
+                }
                 count_grant_requested(&self.ctx, now_ms);
                 (request, expires_at_ms)
             }
@@ -734,9 +739,10 @@ impl AgentStateMachine {
 
     /// One KV write from the state machine: applied, **appended to the WAL** when the node persists (the request must
     /// survive this node's restart — #673's review, finding 4), then gossiped.
+    /// Answers the local-application rung: `Refused` at the store's live-entry cap (ER43's review, M2).
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    fn write_kv(&self, key: &str, value: Vec<u8>) {
-        write_owned_kv(&self.ctx, key, value);
+    fn write_kv(&self, key: &str, value: Vec<u8>) -> mycelium_core::receipt::LocalApplication {
+        write_owned_kv(&self.ctx, key, value)
     }
 
     /// Emits `AGENT_APPROVE` and waits up to 30 s for a matching `AGENT_VETO`.
@@ -771,7 +777,10 @@ impl AgentStateMachine {
     /// rung is the buffered one at most (`append_try`: a full queue drops and counts), as `write_owned_kv` says.
     fn write_own(&self, key: Arc<str>, value: Bytes) {
         let update = make_gossip_update(&self.ctx.node_id, self.ctx.default_ttl, key, value, false, &self.ctx.hlc);
-        apply_and_notify(&self.ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+        // apply, then persist (persistence.rs invariant 1); a write the store refused goes no further (ER43)
+        if crate::store::apply_and_notify_reporting(&self.ctx.kv_state, &update) == mycelium_core::receipt::LocalApplication::Refused {
+            return;
+        }
         if let Some(wal) = self.ctx.wal.get() {
             wal.append_try(crate::framing::sync_entry_from(&update));
         }
@@ -961,10 +970,17 @@ pub(crate) fn render_arguments_under(arguments: &serde_json::Value, class: Optio
 /// The `consumed` marker and the doors' `used/{door}` markers go through [`write_owned_kv_durable`] instead
 /// (external review 2026-10-31, R3): a lost `consumed` would re-honour the grant, and a record that must survive
 /// this node's restart (#673's review, finding 4) is not one a counter may stand in for.
+///
+/// Answers the local-application rung. A write the store refused at its live-entry cap is neither handed to the WAL
+/// nor gossiped (engineering review ER43).
 #[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) {
+pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> mycelium_core::receipt::LocalApplication {
     let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::from(key), Bytes::from(value), false, &ctx.hlc);
-    apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    // apply, then persist (persistence.rs invariant 1)
+    let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+    if application == mycelium_core::receipt::LocalApplication::Refused {
+        return application;
+    }
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }
@@ -975,6 +991,7 @@ pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8
         ForwardHint::All,
         &ctx.kv_state.dropped_frames,
     );
+    application
 }
 
 /// The durable form of [`write_owned_kv`], for a record the caller must not proceed without — a door's single-use
@@ -983,10 +1000,13 @@ pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8
 /// its queue closed, the append or the sync failed — so the caller can refuse. Under `Async`/`Os` this is a per-call
 /// `fdatasync` the node's `sync_mode` would not otherwise make. A node with no `[persistence]` has no disk to
 /// reach: the write is in memory, as every write there is, and `Ok` says only that (`grants.md` § A restart re-waits).
+/// A write the store refuses at its live-entry cap is `Err` on either path (`store_full`, engineering review ER43).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) async fn write_owned_kv_durable(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<(), String> {
     if ctx.wal.get().is_none() {
-        write_owned_kv(ctx, key, value);
+        if write_owned_kv(ctx, key, value) == mycelium_core::receipt::LocalApplication::Refused {
+            return Err(mycelium_core::receipt::ReceiptError::StoreFull { key: Arc::from(key), cap: ctx.kv_state.max_store_entries }.to_string());
+        }
         return Ok(());
     }
     let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
@@ -1000,12 +1020,17 @@ pub(crate) async fn write_owned_kv_durable(ctx: &Arc<super::TaskCtx>, key: &str,
 /// [`write_owned_kv_durable`] **reporting what the write did at the key** — for a record whose writer must know
 /// whether its value is the one the store now holds (critique plan row CR2: a door's use marker). `Superseded` means
 /// a newer value held the key and LWW kept it: the write is on the WAL and is not what a reader sees. On a node with
-/// no `[persistence]` the write is in memory and the application is still reported.
+/// no `[persistence]` the write is in memory and the application is still reported. `Refused` (the live-entry cap):
+/// nothing was applied, appended or gossiped (engineering review ER43).
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) async fn write_owned_kv_reporting(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8>) -> Result<mycelium_core::receipt::LocalApplication, String> {
     if ctx.wal.get().is_none() {
         let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::from(key), Bytes::from(value), false, &ctx.hlc);
         let application = crate::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+        // ER43: a refused write is not gossiped.
+        if application == mycelium_core::receipt::LocalApplication::Refused {
+            return Ok(application);
+        }
         dispatch_gossip_try_send(
             &ctx.gossip_txs,
             crate::framing::local_kv_wire_msg(ctx, update),
@@ -1017,10 +1042,13 @@ pub(crate) async fn write_owned_kv_reporting(ctx: &Arc<super::TaskCtx>, key: &st
     }
     let op = mycelium_core::receipt::OperationId::generate(&ctx.node_id);
     let attempt = mycelium_core::receipt::AttemptId::fresh(&op);
-    mycelium_core::ops::kv_set_requiring_sync(ctx, op, attempt, Arc::from(key), Bytes::from(value), None)
-        .await
-        .map(|receipt| receipt.application)
-        .map_err(|e| e.to_string())
+    match mycelium_core::ops::kv_set_requiring_sync(ctx, op, attempt, Arc::from(key), Bytes::from(value), None).await {
+        Ok(receipt) => Ok(receipt.application),
+        // ER43: the store's refusal comes back by name now, before the WAL is touched; it is still this function's
+        // `Refused` for its callers (a door's use marker reads it `not_stored`).
+        Err(mycelium_core::receipt::ReceiptError::StoreFull { .. }) => Ok(mycelium_core::receipt::LocalApplication::Refused),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Snapshot all `agent/{node}/state` entries from the local KV store.

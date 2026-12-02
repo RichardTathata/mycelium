@@ -735,7 +735,8 @@ async fn replay_timer(op: &'static str, stream: &str, nominal_ms: u64) {
 // nominal schedule is the decision: the first tick is immediate (tokio's contract, and every loop
 // here relies on it), every later one is one period. A delayed real tick under `Skip` is still one
 // tick, so the recording says one period — the kernel's world reads the schedule the loop was
-// written against, not the wall's jitter. The stream is owned, not `&'static`: a loop that runs per
+// written against, not the wall's jitter. *When* a replayed tick returns under a paused clock is
+// tokio's deadline rule, missed-tick behaviour included ([`next_deadline`], ER45). The stream is owned, not `&'static`: a loop that runs per
 // kind needs a name per kind (stream identity per destination), built once at construction.
 
 /// A periodic tick, without the kernel — `tokio::time::interval` with the requested missed-tick
@@ -783,10 +784,42 @@ pub struct Ticker {
     first: bool,
     /// A deferral requested by `reset_after_ms`: the next tick's nominal wait, once.
     deferred_ms: Option<u64>,
-    /// Replay under a paused clock keeps the recording's **absolute grid** (zero-gaps Z5): the next
-    /// deadline, advanced by one period per tick, rather than a relative wait from whenever `tick`
-    /// was called — which drifted by every yield between ticks.
-    next_due: Option<tokio::time::Instant>,
+    /// What a late tick does to the next deadline — the behaviour the caller asked of `inner`, which a
+    /// replay under a paused clock does not poll and so must apply itself.
+    missed: tokio::time::MissedTickBehavior,
+    /// Replay under a paused clock keeps **tokio's deadlines** (zero-gaps Z5; engineering review ER45): the
+    /// next deadline, anchored at the ticker's **creation** as `tokio::time::interval` anchors it, and moved
+    /// after each tick by [`next_deadline`] — the grid under `Burst`, one period from a late tick under
+    /// `Delay`, the next grid point after it under `Skip`. Until ER45 it was anchored at the first poll and
+    /// always advanced one period, so 22 of the 23 production tickers (`Skip` or `Delay`) replayed their
+    /// ticks at times the recording never had.
+    next_due: tokio::time::Instant,
+}
+
+/// The deadline after a tick that fell due at `due` and was taken at `now` — `tokio::time::Interval`'s rule,
+/// copied so a replay that does not poll the interval moves its deadline as the recording's interval did. A
+/// tick taken within 5 ms of its deadline is on time (tokio's own tolerance) and the next is one period on;
+/// a later one follows the missed-tick behaviour.
+#[cfg(feature = "sim")]
+fn next_deadline(
+    missed: tokio::time::MissedTickBehavior,
+    due: tokio::time::Instant,
+    now: tokio::time::Instant,
+    period: std::time::Duration,
+) -> tokio::time::Instant {
+    use tokio::time::MissedTickBehavior;
+    if now <= due + std::time::Duration::from_millis(5) {
+        return due + period;
+    }
+    match missed {
+        MissedTickBehavior::Delay => now + period,
+        MissedTickBehavior::Skip => {
+            let late = (now - due).as_nanos() % period.as_nanos().max(1);
+            now + period - std::time::Duration::from_nanos(late as u64)
+        }
+        // `Burst`, and anything tokio adds later: the grid.
+        _ => due + period,
+    }
 }
 
 /// A periodic tick, through the kernel. `stream` must be distinct per loop — two loops on one
@@ -797,9 +830,11 @@ pub fn interval_ms(
     period_ms: u64,
     missed: tokio::time::MissedTickBehavior,
 ) -> Ticker {
+    // The anchor `tokio::time::interval` takes: its first deadline is the instant it is made.
+    let next_due = tokio::time::Instant::now();
     let mut inner = tokio::time::interval(std::time::Duration::from_millis(period_ms.max(1)));
     inner.set_missed_tick_behavior(missed);
-    Ticker { inner, stream: stream.into(), period_ms, first: true, deferred_ms: None, next_due: None }
+    Ticker { inner, stream: stream.into(), period_ms, first: true, deferred_ms: None, missed, next_due }
 }
 
 #[cfg(feature = "sim")]
@@ -811,7 +846,7 @@ impl Ticker {
         self.inner.reset_after(std::time::Duration::from_millis(ms));
         self.deferred_ms = Some(ms);
         self.first = false;
-        self.next_due = Some(tokio::time::Instant::now() + std::time::Duration::from_millis(ms));
+        self.next_due = tokio::time::Instant::now() + std::time::Duration::from_millis(ms);
     }
 
     /// Wait for the next tick.
@@ -840,10 +875,16 @@ impl Ticker {
             }
             Some(mycelium_sim::Mode::Replay) => {
                 if installed::clock_paused() {
-                    let due = self.next_due.unwrap_or_else(|| tokio::time::Instant::now() + std::time::Duration::from_millis(nominal));
-                    tokio::time::sleep_until(due).await;
+                    // As `Interval::poll_tick`: a deadline already passed is taken at once (a sleep to it
+                    // would round up a millisecond), and the next deadline is decided from the instant the
+                    // tick was taken, before the arbiter's turn-taking.
+                    let due = self.next_due;
+                    if due > tokio::time::Instant::now() {
+                        tokio::time::sleep_until(due).await;
+                    }
+                    let now = tokio::time::Instant::now();
                     wait_turn("tick", &self.stream, nominal).await;
-                    self.next_due = Some(due + std::time::Duration::from_millis(self.period_ms.max(1)));
+                    self.next_due = next_deadline(self.missed, due, now, std::time::Duration::from_millis(self.period_ms.max(1)));
                 } else {
                     replay_timer("tick", &self.stream, nominal).await;
                 }
@@ -1803,6 +1844,54 @@ mod tests {
 
         assert_eq!(r2 - r1, 151, "the replay's clocks elapsed what the recording's did");
         assert!(took < std::time::Duration::from_millis(100), "no wall wait: {took:?}");
+    }
+
+    /// One ticker of period 30 ms, polled first 20 ms after it was created, whose loop body takes 65 ms after its
+    /// first tick and 5 ms after each later one: the offsets from the ticker's creation at which each tick returned.
+    async fn ticker_completion_offsets(missed: tokio::time::MissedTickBehavior) -> Vec<u64> {
+        let start = tokio::time::Instant::now();
+        let mut t = interval_ms("t/missed", 30, missed);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let mut out = Vec::new();
+        for body_ms in [65, 5, 5, 5, 5] {
+            t.tick().await;
+            out.push(start.elapsed().as_millis() as u64);
+            tokio::time::sleep(std::time::Duration::from_millis(body_ms)).await;
+        }
+        out
+    }
+
+    /// **A replayed ticker keeps tokio's next-deadline rules** (engineering review ER45, R26; extends ER33). Recorded
+    /// on a paused clock, a ticker's ticks return when tokio's `Interval` says — anchored at the ticker's creation, and
+    /// after a late tick the next deadline follows the missed-tick behaviour: `Burst` the grid, `Delay` one period from
+    /// the late tick, `Skip` the next grid point after it. The replay kept one rule for all three, anchored at the first
+    /// poll: one period after the previous deadline, whatever the behaviour, so 22 of the 23 production tickers (`Skip`
+    /// or `Delay`) replayed their ticks at times the recording never had (the decision order held; the times did not).
+    ///
+    /// Seen failing first on the unfixed code: every behaviour moved, the 20 ms before the first poll shifting the
+    /// whole grid, and `Skip` and `Delay` also differing after the late tick.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_replayed_ticker_keeps_tokios_next_deadline_rules() {
+        use tokio::time::MissedTickBehavior::{Burst, Delay, Skip};
+        let mut moved = Vec::new();
+        for missed in [Burst, Delay, Skip] {
+            install_recording();
+            tokio::time::pause();
+            let recorded = ticker_completion_offsets(missed).await;
+            tokio::time::resume();
+            let trace = installed::take().expect("installed").kernel.trace().clone();
+
+            install_replaying_trace(trace);
+            pause_clock_for_replay();
+            let replayed = ticker_completion_offsets(missed).await;
+            resume_clock_after_replay();
+            let ctx = installed::take().expect("installed");
+            assert!(ctx.kernel.is_exhausted(), "{missed:?}: every recorded tick was consumed");
+            if replayed != recorded {
+                moved.push(format!("{missed:?}: recorded {recorded:?}, replayed {replayed:?}"));
+            }
+        }
+        assert!(moved.is_empty(), "replayed tick times differ from the recording:\n{}", moved.join("\n"));
     }
 
     /// **A sleep and a tick of the same length are different decisions.** A recorded sleep replayed
