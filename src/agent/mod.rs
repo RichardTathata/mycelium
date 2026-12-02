@@ -134,7 +134,7 @@ mod http;
 #[cfg(all(feature = "gateway", feature = "tls", feature = "compliance"))]
 pub(crate) use http::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
-pub(crate) use http::refused_before_any_send;
+pub(crate) use federation_http::{call_refusal, federated_execution, refused_before_any_send};
 mod mcp;
 pub(crate) mod opacity;
 #[cfg(feature = "consensus")]

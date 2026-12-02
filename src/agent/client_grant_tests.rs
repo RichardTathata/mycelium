@@ -776,7 +776,7 @@ async fn a_grant_is_given_back_when_the_gateway_refused_before_sending() {
     assert!(matches!(after_timeout, Preflight::Refuse(_)), "spent after the timeout");
 }
 
-/// **A companion's door gives a grant's use back when the gateway refused before sending** (deprecations §179). A route a
+/// **A companion's door gives a grant's use back when the gateway refused before sending** (deprecations §181). A route a
 /// companion mounts runs the gateway's preflight through `GossipAgent::gateway_preflight` — which claims a single-use
 /// grant's use as `/mcp` does — and reports the dispatch through `gateway_record_execution`. The gateway's own refusal
 /// before sending (`provider_without_caller_context`, `not_sent`) ran nothing, so the use is given back there and the
@@ -811,6 +811,73 @@ async fn a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sen
     assert_eq!(admitted, vec![None, None], "RELEASED: the retry after the gateway's refusal before sending was admitted");
     assert_eq!(replied_refusal, None, "and the one after it too");
     assert!(after_reply.is_some(), "a reply leaves the grant spent");
+}
+
+/// **A second give-back for one permit does not clear a newer presentation's claim** (deprecations §181, the review's
+/// M2). A permit's use is given back once (a refusal before sending); a new presentation of the same grant then claims
+/// the use afresh. A second give-back for the first permit — a door recording its one dispatch twice — finds the marker
+/// no longer its own and gives nothing back, **and leaves the in-memory claim, now the newer presentation's, alone**:
+/// the authority still holds it. Seen failing first: the in-memory claim was dropped whatever the release did, so the
+/// authority would admit a concurrent presentation the newer claim should have refused.
+#[tokio::test]
+async fn a_second_give_back_for_one_permit_does_not_clear_a_newer_claim() {
+    use crate::agent::gateway_caller::GatewayDispatchError;
+    use crate::agent::http::{ae_preflight, release_grant_claim_after, release_unspent_grant_claim, Preflight};
+    let dir = scratch("release-twice");
+    let http_port = alloc_port();
+    let (a, _ran) = started(&dir, http_port).await;
+    let key = forecaster_key(&a, &dir);
+    let args = serde_json::json!({"city": "Nantes"});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = std::sync::Arc::clone(&a.task_ctx);
+    let permit = || ae_preflight(&ctx, Some(&caller), "tools/call", &resource, &args, &params, "gateway:mcp/tools/call");
+    let first = permit().await;
+    let given_back = release_grant_claim_after(&ctx, &first, &Err(GatewayDispatchError::NotSent)).await;
+    let second = permit().await;
+    let again = release_unspent_grant_claim(&ctx, &first).await;
+    let authority = std::sync::Arc::clone(ctx.execution_authority.get().expect("an authority"));
+    let (scope, term) = (grant.mandate.scope.clone(), grant.mandate.term.as_str().to_string());
+    let still_held = !authority.claim_grant_use(FORECASTER, &scope, &term, "gateway", u64::MAX);
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(given_back.as_deref(), Some("not_sent"));
+    assert!(matches!(second, Preflight::Proceed { grant_claim: Some(_), .. }), "the newer presentation claimed: {}", describe(&second));
+    assert!(!again, "the second give-back found the marker no longer its own");
+    assert!(still_held, "CLEARED: the second give-back dropped the newer presentation's in-memory claim");
+}
+
+/// **Two decisions of one call claim a grant once** (deprecations §181, the review's M1). The overlay's reliable emit
+/// decides its own door and then the kind's (`door::decide_raw` with the first pass); a grant both decisions establish is claimed by
+/// the first and reused by the second — admitted on the first's claim, neither read as used nor claimed again, its
+/// release the first's alone. Driven at `ae_preflight_door`: the second decision, holding the first's claim, proceeds
+/// claiming nothing; the same decision without it is refused as used. Seen failing first: with the held claim ignored,
+/// the second decision was refused `GrantUsed`.
+#[tokio::test]
+async fn a_second_decision_of_one_call_reuses_the_first_ones_grant_claim() {
+    use crate::agent::http::{ae_preflight_door, Preflight};
+    let dir = scratch("reuse");
+    let http_port = alloc_port();
+    let (a, _ran) = started(&dir, http_port).await;
+    let key = forecaster_key(&a, &dir);
+    // The take, claim and emit doors decide on no arguments.
+    let args = serde_json::json!({});
+    let (asked, grant) = ask_and_issue(http_port, &args).await;
+    let resource = asked["resource"].as_str().unwrap().to_string();
+    let params = serde_json::json!({"_meta": presented(&grant, &resource, &args, &key)});
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal { principal: FORECASTER.into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
+    let ctx = std::sync::Arc::clone(&a.task_ctx);
+    let decide = |held| ae_preflight_door(&ctx, Some(&caller), "tools/call", &resource, &params, "gateway:overlay/emit_reliable", false, held);
+    let first = decide(None).await;
+    let second = decide(first.grant_claim()).await;
+    let third = decide(None).await;
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(first, Preflight::Proceed { grant_claim: Some(_), .. }), "the first decision claimed: {}", describe(&first));
+    assert!(matches!(second, Preflight::Proceed { grant_claim: None, .. }), "REUSED: the second decision on the first's claim: {}", describe(&second));
+    assert!(matches!(third, Preflight::Refuse(_)), "a decision not holding the claim is refused as used: {}", describe(&third));
 }
 
 /// **Only the node authors a refusal that gives a grant back** (#745's confirm round). A bridged MCP server's tool runs

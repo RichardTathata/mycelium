@@ -10,8 +10,13 @@ rule: **a door that claims a use releases it exactly where it knows nothing was 
 (`GatewayDispatchError::refused_before_sending`, one exhaustive match), a scatter whose every target was so refused, a
 shard emit with no provider, a federated call refused before any request could reach the partner — and never on a
 reply, a timeout, or a refusal that may follow a failover** (a federated repeatable call's egress or pin refusal).
-Not changed: the take/claim doors of the tuple space and blackboard (their work ran), the grant decision routes (no
-dispatch).
+Not changed: the grant decision routes (no dispatch).
 
-Pages: none in the wiki changed. Outside the wiki: feature pages `grants.md`, `service-calls.md`; `deprecations.md`
-§179; `CHANGELOG.md`.
+Review round 1 added: one call's two decisions (the overlay's door, then the kind's) claim a grant once
+(`Settling::reuse_claim`), and the overlay's pass gives its claim back when the kind's door refuses; the in-memory
+claim is dropped only when the signed release took; a federated repeatable call's egress or pin refusal is evidence
+`unknown` and `sent: true`. Not built: the tuple-space and blackboard take/claim doors can refuse before the work
+(`TupleError::NoProvider`, backpressure) and cannot give a use back — the `DoorPass` helpers are `pub(crate)`.
+
+Pages: `dev/owner-signed-records.md` (the grant use marker's row: who releases). Outside the wiki: feature pages `grants.md`, `service-calls.md`; `deprecations.md`
+§181; `CHANGELOG.md`.

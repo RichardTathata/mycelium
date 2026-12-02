@@ -194,6 +194,50 @@ pub(crate) fn partners_json(ctx: &TaskCtx) -> Response {
     Json(json!({ "partners": rows })).into_response()
 }
 
+/// **Did this gateway refuse a federated call before any request could reach the partner?** The reason, when it did —
+/// the answer that gives back a grant's use the door claimed (deprecations §181). `call_as` refuses a bad principal,
+/// a plaintext endpoint under pins, a link that is not ready, an export not in a fresh catalogue and a full pool
+/// before it sends anything. An egress refusal and a pin mismatch end the call before *that* gateway is sent to, but
+/// a repeatable call reaches them after failing over from a gateway that went silent — and may have run the call — so
+/// they count only for an at-most-once call, which never fails over. Everything else, `None`: the partner answered,
+/// or nobody can say.
+pub(crate) fn refused_before_any_send(
+    e: &crate::federation::client::ClientError,
+    repeatability: crate::federation::gateway::Repeatability,
+) -> Option<&'static str> {
+    use crate::federation::client::{ClientError, TlsRefusal};
+    use crate::federation::gateway::{CallOutcome, Repeatability};
+    let first_attempt_only = repeatability == Repeatability::AtMostOnce;
+    match e {
+        ClientError::Principal(_) => Some("principal"),
+        ClientError::Link(_) => Some("link"),
+        ClientError::Resolve(_) => Some("resolve"),
+        ClientError::Outcome(CallOutcome::NoCapacity { .. }) => Some("capacity"),
+        ClientError::Tls(TlsRefusal::PlaintextEndpoint { .. }) => Some("tls"),
+        ClientError::Tls(TlsRefusal::PinMismatch { .. }) if first_attempt_only => Some("tls"),
+        ClientError::Egress { .. } if first_attempt_only => Some("egress"),
+        _ => None,
+    }
+}
+
+/// What a federated call did, in the evidence vocabulary — the refusal vocabulary's `delivery` once more: a reply is
+/// `Completed`, the partner's refusal `Failed`, `None` exactly where nothing can have crossed
+/// ([`refused_before_any_send`]), and everything else `Unknown`, never a negative this gateway did not establish. A
+/// repeatable call's egress refusal or pin mismatch may follow a failover from a silent gateway, so it is `Unknown`
+/// (deprecations §181).
+pub(crate) fn federated_execution(
+    outcome: &Result<String, ClientError>,
+    repeatability: crate::federation::gateway::Repeatability,
+) -> super::action_evaluator::Execution {
+    use super::action_evaluator::Execution;
+    match outcome {
+        Ok(_) => Execution::Completed,
+        Err(e) if refused_before_any_send(e, repeatability).is_some() => Execution::None,
+        Err(ClientError::Refused { .. }) => Execution::Failed,
+        Err(_) => Execution::Unknown,
+    }
+}
+
 /// The refusal vocabulary, and the two fields that make it usable: see the module docs.
 ///
 /// **No `_` arm, deliberately.** [`ClientError`] is `#[non_exhaustive]` to *other* crates, but in
@@ -203,8 +247,18 @@ pub(crate) fn partners_json(ctx: &TaskCtx) -> Response {
 /// value: where this gateway cannot establish that nothing ran, it says `unknown`, because the one
 /// thing worse than a caller that cannot retry is a caller that retries an effect which already
 /// happened.
-pub(crate) fn call_refusal(e: &ClientError) -> Response {
+///
+/// `after_call`: the call's repeatability when this refusal ends a **call** (`None` for a connect). An egress refusal or
+/// a pin mismatch is `sent: false` / `none` only when nothing can have crossed — a connect, or an at-most-once call,
+/// which never fails over; a repeatable call can meet either after failing over from a gateway that went silent and
+/// may have run it, so it is `sent: true` / `unknown` there, never a negative (deprecations §181).
+pub(crate) fn call_refusal(e: &ClientError, after_call: Option<crate::federation::gateway::Repeatability>) -> Response {
+    let after_failover = after_call.is_some_and(|r| {
+        matches!(e, ClientError::Tls(_) | ClientError::Egress { .. }) && refused_before_any_send(e, r).is_none()
+    });
     let (status, kind, sent, delivery) = match e {
+        ClientError::Tls(_) if after_failover => (StatusCode::BAD_GATEWAY, "tls", true, "unknown"),
+        ClientError::Egress { .. } if after_failover => (StatusCode::FORBIDDEN, "egress", true, "unknown"),
         // Refused here, before any byte left this process.
         ClientError::Link(_) => (StatusCode::CONFLICT, "link", false, "none"),
         ClientError::Resolve(_) => (StatusCode::CONFLICT, "resolve", false, "none"),

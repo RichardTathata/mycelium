@@ -691,7 +691,7 @@ mod with_member_keys {
     }
 
     /// **A grant's use is given back at the LLM doors when the gateway refused before sending** (the doors' release,
-    /// deprecations §179). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's use in their
+    /// deprecations §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's use in their
     /// preflight, as `/mcp` and `/a2a` do. A refusal the gateway authors before it sends — here
     /// `provider_without_caller_context`: the prompt skill's only advertisement names a node whose caller-context
     /// marker the gateway held when the door chose it and reads as withdrawn at the send (the #802 test hook, as in

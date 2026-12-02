@@ -132,6 +132,7 @@ the notice.
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 | 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
 | 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
+| 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | unreleased (#872; numbered after #871's §179 and #869's §180, compacted at merge) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7385,7 +7386,7 @@ relays, a first contact, a writer in its reconnect backoff) it goes through a sh
 - **A call behind a full writer is slower, not lost**: it waits behind the frames already queued — when the gateway has
   a connected writer to the provider. Without one (relays, a first contact, a writer in its backoff) the request goes
   through a shard, whose hand-off can still drop it; `bulk_call`'s ticket is still sent that way. The LLM doors give
-  back a grant's use on this refusal too since §179.
+  back a grant's use on this refusal too since §181.
 - **`GET /stats` `rpc_requests`**: `direct`, `room_waits`, `via_shard`, `via_shard_unconnected`, `not_sent`.
 
 **Will the compiler tell me?** No — `RpcError` is `#[non_exhaustive]`, so a `_` arm takes `NotSent`; `emit_reliable`
@@ -7470,9 +7471,9 @@ which a new provider verifies as before.
   `src/agent/rpc.rs` (`RpcRequestRx::answers_exact_repeats`, `frame_own`, `rpc_call_framed_control`). Tests: the §9 O14
   section of `src/agent/call_cancel_tests.rs`; `the_resend_schedule_fits_bound_1_and_ends_past_the_default_window`.
 
-## 179. A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the gateway refused before sending (unreleased)
+## 181. A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the gateway refused before sending (unreleased)
 
-*Numbered after §178; renumbered to follow any entry merged before it.*
+*Numbered after §179 (#871) and §180 (#869); compacted at merge if another entry lands first.*
 
 **What changes.** A grant admits one call at each door, claimed in the door's preflight before the work runs. `/mcp`
 and both A2A doors gave the use back when the gateway itself refused the call before sending — a failed exchange, an
@@ -7491,18 +7492,30 @@ refused as used although nothing had run (pre-existing; §178 listed the LLM doo
   egress refusal or a pin mismatch **only for an at-most-once call** — a repeatable call meets them after failing over
   from a gateway that went silent and may have run it (`refused_before_any_send`).
 - **The raw doors** (a registered door kind's decision, `door::decide_raw`): `/gateway/rpc/call` and
-  `/gateway/overlay/emit_reliable` release it on the gateway's own refusal before sending; `/gateway/scatter` only when
+  `/gateway/overlay/emit_reliable` release it on the gateway's own refusal before sending — the reliable emit too when
+  it answers `not_sent` as `{"ack": "timeout"}` (unacknowledged, as before), since nothing was handed on; `/gateway/scatter` only when
   **every** target was refused before sending and none answered or timed out; `/gateway/shard/emit` when no provider
   was found to send to. The pre-send set is one exhaustive match, `GatewayDispatchError::refused_before_sending`.
+  The reliable emit decides two doors when rules select both (its own, then the kind's): a grant is claimed once, the
+  kind's decision reusing the overlay's claim, and when the kind's door refuses the overlay's claim is given back and
+  its record says nothing ran (before, the use was burnt on every attempt).
+- **The federated call's evidence and answer** follow the same rule: a repeatable call's egress refusal or pin mismatch
+  is recorded `unknown` and answered `sent: true`, `delivery: "unknown"` (it was `none` / `sent: false`), because it may
+  follow a failover from a gateway that went silent; at an at-most-once call, and at a connect, unchanged.
+- **The in-memory claim** is dropped only when the signed release took: a second give-back for one permit no longer
+  clears a later presentation's claim. `gateway_record_execution` is documented as once per preflight.
 - **A companion's door** releases it in `GossipAgent::gateway_record_execution` when the dispatch is the gateway's own
   refusal before sending.
 - **Unchanged:** a timeout (`delivery unknown`), any reply, and the partner's refusal leave the use spent. The give-back
   is honoured at the door that claimed it only, as before: the retry must come back to the same gateway node. A
   scatter that reached any target leaves the use spent. A raw call of a kind no door registered runs no preflight and
-  claims nothing.
+  claims nothing. **Not built:** a companion's take or claim door that refuses before the work (`TupleError::NoProvider`,
+  backpressure) gives nothing back — the `DoorPass` give-back helpers are `pub(crate)`.
 
-**Will the compiler tell me?** No — no signature changes. A client that treated a refusal before sending at these doors
-as having spent its grant can now retry under it, once, at the same gateway.
+**Will the compiler tell me?** No — no public signature changes. A client that treated a refusal before sending at these
+doors as having spent its grant can now retry under it, once, at the same gateway. A federation client reading `sent`
+after a repeatable call's egress or pin refusal now reads `true` and `delivery: "unknown"` — both SDKs raise their
+delivery-unknown type for it.
 
 - ***Check:*** present a single-use grant at `/gateway/llm/call` while the prompt skill's only provider has no
   caller-context marker at this gateway: the answer names `provider_without_caller_context`; once the provider is
@@ -7513,7 +7526,11 @@ as having spent its grant can now retry under it, once, at the same gateway.
   `src/agent/http/overlay.rs` (`gw_overlay_emit_reliable`), `src/agent/door.rs` (`DoorPass::give_back_*`),
   `src/agent/gateway_caller.rs` (`GatewayDispatchError::refused_before_sending`). Tests:
   `llm_doors_give_a_grant_back_when_the_gateway_refused_before_sending` (`src/agent/llm_door_tests.rs`),
-  `raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending` (`src/lib_tests.rs`),
+  `raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending`,
+  `a_timeout_leaves_the_grant_spent_at_the_raw_doors`,
+  `the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after` (`src/lib_tests.rs`),
+  `a_second_give_back_for_one_permit_does_not_clear_a_newer_claim`,
+  `a_second_decision_of_one_call_reuses_the_first_ones_grant_claim` (`src/agent/client_grant_tests.rs`),
   `federation_a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/lib_tests.rs`),
   `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending` and
   `a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/agent/client_grant_tests.rs`).

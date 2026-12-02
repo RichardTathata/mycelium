@@ -72,34 +72,7 @@ pub(super) async fn gw_federation_connect(
             "exports": exports,
         }))
         .into_response(),
-        Err(e) => super::federation_http::call_refusal(&e),
-    }
-}
-
-/// **Did this gateway refuse a federated call before any request could reach the partner?** The reason, when it did —
-/// the answer that gives back a grant's use the door claimed (deprecations §179). `call_as` refuses a bad principal,
-/// a plaintext endpoint under pins, a link that is not ready, an export not in a fresh catalogue and a full pool
-/// before it sends anything. An egress refusal and a pin mismatch end the call before *that* gateway is sent to, but
-/// a repeatable call reaches them after failing over from a gateway that went silent — and may have run the call — so
-/// they count only for an at-most-once call, which never fails over. Everything else, `None`: the partner answered,
-/// or nobody can say.
-#[cfg(all(feature = "gateway", feature = "tls"))]
-pub(crate) fn refused_before_any_send(
-    e: &crate::federation::client::ClientError,
-    repeatability: crate::federation::gateway::Repeatability,
-) -> Option<&'static str> {
-    use crate::federation::client::{ClientError, TlsRefusal};
-    use crate::federation::gateway::{CallOutcome, Repeatability};
-    let first_attempt_only = repeatability == Repeatability::AtMostOnce;
-    match e {
-        ClientError::Principal(_) => Some("principal"),
-        ClientError::Link(_) => Some("link"),
-        ClientError::Resolve(_) => Some("resolve"),
-        ClientError::Outcome(CallOutcome::NoCapacity { .. }) => Some("capacity"),
-        ClientError::Tls(TlsRefusal::PlaintextEndpoint { .. }) => Some("tls"),
-        ClientError::Tls(TlsRefusal::PinMismatch { .. }) if first_attempt_only => Some("tls"),
-        ClientError::Egress { .. } if first_attempt_only => Some("egress"),
-        _ => None,
+        Err(e) => super::federation_http::call_refusal(&e, None),
     }
 }
 
@@ -173,11 +146,11 @@ pub(super) async fn gw_federation_call(
     let outcome = client.call_as(&principal, export, text, repeatability).await;
 
     // A grant's use claimed above is given back when this gateway refused the call before any request could reach the
-    // partner (deprecations §179): nothing ran. Every other outcome — the partner's answer or refusal, an unknown
+    // partner (deprecations §181): nothing ran. Every other outcome — the partner's answer or refusal, an unknown
     // delivery, a refusal that may follow a failover — leaves it spent.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     if let Err(e) = &outcome
-        && let Some(reason) = refused_before_any_send(e, repeatability)
+        && let Some(reason) = super::federation_http::refused_before_any_send(e, repeatability)
         && release_unspent_grant_claim(&ctx.agent_ctx, &preflight).await
     {
         tracing::debug!(domain, export, reason, "refused before sending: the grant's use at this door is released");
@@ -189,21 +162,12 @@ pub(super) async fn gw_federation_call(
     // negative we did not establish.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     {
-        use super::action_evaluator::Execution;
-        use crate::federation::client::ClientError;
-        let observed = match &outcome {
-            Ok(_) => Execution::Completed,
-            Err(ClientError::Link(_)) | Err(ClientError::Resolve(_)) | Err(ClientError::Principal(_))
-            | Err(ClientError::Tls(_)) | Err(ClientError::Egress { .. }) => Execution::None,
-            Err(ClientError::Outcome(crate::federation::gateway::CallOutcome::NoCapacity { .. })) => Execution::None,
-            Err(ClientError::Refused { .. }) => Execution::Failed,
-            Err(_) => Execution::Unknown,
-        };
+        let observed = super::federation_http::federated_execution(&outcome, repeatability);
         ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
     }
 
     match outcome {
         Ok(reply) => Json(json!({ "reply": reply, "sent": true, "delivery": "completed" })).into_response(),
-        Err(e) => super::federation_http::call_refusal(&e),
+        Err(e) => super::federation_http::call_refusal(&e, Some(repeatability)),
     }
 }

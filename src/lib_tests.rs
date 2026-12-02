@@ -15486,7 +15486,7 @@ async fn a2a_a_grant_is_given_back_when_the_gateway_refused_before_sending() {
 }
 
 /// **A grant's use is given back at `/gateway/federation/call` when the gateway refused before sending** (the doors'
-/// release, deprecations §179). The federated-call door claims a single-use grant's use in its preflight; a refusal
+/// release, deprecations §181). The federated-call door claims a single-use grant's use in its preflight; a refusal
 /// `call_as` makes before any request leaves — here `link`: the partner's link is down, the client never connected —
 /// ran nothing, so the use is released and the same grant presented again reaches the same refusal, not `policy`
 /// (the grant used at this door). Which refusals count is `refused_before_any_send`'s table, checked below: an egress
@@ -15528,6 +15528,31 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
         ClientError::Transport("not a task".into()),
     ] {
         assert_eq!((refused(&spent, once), refused(&spent, again)), (None, None), "{spent}: the use stays spent");
+    }
+    // The evidence and the answer say the same (the review's M3): a repeatable call's egress refusal or pin mismatch
+    // may follow a failover from a silent gateway, so it is `unknown` and `sent: true` — never a negative; at an
+    // at-most-once call, and at a connect, `none` and `sent: false`.
+    {
+        use crate::agent::action_evaluator::Execution;
+        let executed = |e: ClientError, r| crate::agent::federated_execution(&Err(e), r);
+        assert_eq!((executed(pin(), once), executed(pin(), again)), (Execution::None, Execution::Unknown), "a pin mismatch's evidence");
+        assert_eq!((executed(egress(), once), executed(egress(), again)), (Execution::None, Execution::Unknown), "an egress refusal's evidence");
+        assert_eq!(executed(ClientError::Principal("empty".into()), again), Execution::None);
+        assert_eq!(executed(ClientError::Refused { status: 502, code: None, message: "no".into() }, again), Execution::Failed);
+        assert_eq!(crate::agent::federated_execution(&Ok("r".into()), again), Execution::Completed);
+        let answered = |e: ClientError, r: Option<Repeatability>| async move {
+            let resp = crate::agent::call_refusal(&e, r);
+            let body: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+            (body["sent"].as_bool(), body["delivery"].as_str().map(str::to_string))
+        };
+        let negative = (Some(false), Some("none".to_string()));
+        let unknown = (Some(true), Some("unknown".to_string()));
+        assert_eq!(answered(egress(), Some(again)).await, unknown, "AFTER A FAILOVER: a repeatable call's egress refusal is not a negative");
+        assert_eq!(answered(pin(), Some(again)).await, unknown, "AFTER A FAILOVER: a repeatable call's pin mismatch is not a negative");
+        assert_eq!(answered(egress(), Some(once)).await, negative);
+        assert_eq!(answered(pin(), Some(once)).await, negative);
+        assert_eq!(answered(egress(), None).await, negative, "a connect sends no call");
+        assert_eq!(answered(ClientError::Principal("empty".into()), Some(again)).await, negative);
     }
 
     // The door.
@@ -15624,7 +15649,7 @@ async fn federation_a_grant_is_given_back_when_the_gateway_refused_before_sendin
 }
 
 /// **A grant's use is given back at the raw doors when the gateway refused before sending** (the doors' release,
-/// deprecations §179). `/gateway/rpc/call`, `/gateway/scatter` and `/gateway/overlay/emit_reliable` run a registered
+/// deprecations §181). `/gateway/rpc/call`, `/gateway/scatter` and `/gateway/overlay/emit_reliable` run a registered
 /// door kind's decision (`door::decide_raw`), and `/gateway/shard/emit` its own; each claims a single-use grant's use
 /// in that preflight. A refusal the gateway authors before sending ran nothing, so the use is given back and the same
 /// grant presented again reaches the same refusal rather than `policy`: the raw call, the scatter and the reliable emit
@@ -15804,6 +15829,214 @@ async fn raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending() {
         assert_eq!(*status, 403, "{name}: the grant is spent after a call that ran: {text}");
         assert!(text.contains("grant was already used"), "{name}: {text}");
     }
+}
+
+/// A gateway node for the grant give-back tests at the take, claim and emit doors (deprecations §181): TLS, a gateway
+/// token for [`GrantNode::CALLER`], an execution authority that honours `operator:acme`'s grants, an evaluator that
+/// requires a grant for each `(operation, resource)` in `rules`, an exposure policy selecting each operation, the door
+/// kinds `kinds` (`kind → (operation, resource)`), and the `enforce-local` profile.
+#[cfg(feature = "compliance")]
+struct GrantNode {
+    agent: Arc<GossipAgent>,
+    http_port: u16,
+    authority_key: ed25519_dalek::SigningKey,
+    holder_key: ed25519_dalek::SigningKey,
+    cert_dir: std::path::PathBuf,
+}
+
+#[cfg(feature = "compliance")]
+impl GrantNode {
+    const CALLER: &'static str = "token:gw/agent-1";
+
+    async fn start(tag: &str, rules: &[(&str, &str)], kinds: &[(&'static str, &'static str, &'static str)]) -> Self {
+        use crate::agent::exposure::{ExposureLimit, ExposurePolicy, ExposureRule};
+        use crate::agent::gateway_authority::ExecutionAuthority;
+        use crate::config::{GatewayNamedToken, TlsConfig};
+        use crate::knowledge::issuer::TrustedExternalIssuers;
+        use crate::knowledge::IssuerId;
+        use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
+        use crate::mandate::grant::{EntitlementTable, GrantVerifier};
+        use crate::mandate::{PrincipalId, ResourceAuthority};
+        use crate::{ReferenceEvaluator, Rule};
+        let authority_key = ed25519_dalek::SigningKey::from_bytes(&[71u8; 32]);
+        let holder_key = ed25519_dalek::SigningKey::from_bytes(&[72u8; 32]);
+        let (gossip_port, http_port) = (alloc_port(), alloc_port());
+        let cert_dir = std::env::temp_dir().join(format!("grant-node-{tag}-{http_port}"));
+        let _ = std::fs::remove_dir_all(&cert_dir);
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = gossip_port;
+        cfg.http_port = Some(http_port);
+        cfg.tls = Some({
+            let mut tls = TlsConfig::default();
+            tls.auto_cert_dir = cert_dir.clone();
+            tls
+        });
+        cfg.gateway_identity_issuer = Some("gw".into());
+        cfg.gateway_named_tokens = vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
+        let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+        let mut evaluator = ReferenceEvaluator::new("rev-grant-node").with_catalogue("cat-grant-node", "1");
+        for (op, resource) in rules {
+            evaluator = evaluator.map_action(*op, *resource).allow(Rule::new("*", *op, *resource).requiring_grant());
+        }
+        agent.with_action_evaluator(Arc::new(evaluator));
+        agent.with_exposure_policy(Arc::new(ExposurePolicy::new(
+            rules
+                .iter()
+                .map(|(op, _)| ExposureRule { actor: "*".into(), operation: (*op).into(), resource: "*".into(), limit: ExposureLimit::new(Some(1), None, "enforcement_point").unwrap() })
+                .collect(),
+        )));
+        for (kind, op, resource) in kinds {
+            let resource = *resource;
+            agent.register_door_kind(*kind, op, Arc::new(move |_: &[u8]| resource.to_string()));
+        }
+        let mut entitlements = EntitlementTable::new();
+        entitlements.entitle_grants(PrincipalId::new("operator:acme").unwrap());
+        let mut external = TrustedExternalIssuers::new();
+        external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
+        external.trust(IssuerId::new(Self::CALLER).unwrap(), holder_key.verifying_key().to_bytes()).unwrap();
+        let gate = ExecutionGate::strict(
+            ResourceAuthority::new("depot", 1),
+            ResourceTier::Serialised,
+            ClockModel { skew_ms: 500 },
+            FreshnessPolicy { freshness_ms: 120_000, interval_ms: 30_000, delivery_ms: 10_000 },
+        )
+        .unwrap();
+        agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
+        agent.start().await.unwrap();
+        agent.set_control_profile(crate::control::Profile::EnforceLocal);
+        GrantNode { agent, http_port, authority_key, holder_key, cert_dir }
+    }
+
+    /// A single-use grant for one call of `op` on `resource` with no arguments (the take, claim and emit doors decide
+    /// on none), its revocation standing offered: the `_meta` that presents it.
+    fn grant(&self, term: &str, op: &str, resource: &str) -> serde_json::Value {
+        use crate::agent::gateway_authority::{arguments_digest, possession_request, PresentedMandate};
+        use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
+        use crate::mandate::grant::{possession_message, SignedMandateGrant, GRANT_SCOPE_PREFIX};
+        use crate::mandate::{Mandate, PrincipalId, TermId};
+        use base64::Engine;
+        let wall_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let digest = arguments_digest(&serde_json::json!({}));
+        let digest_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let scope = format!("{GRANT_SCOPE_PREFIX}{term}");
+        let c = RevocationCheckpoint { authority: PrincipalId::new("operator:acme").unwrap(), scope: scope.clone(), seq: 1, issued_at_ms: wall_ms, revoked: Default::default() };
+        self.agent
+            .offer_revocation_checkpoint(&SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c })
+            .expect("an authority is attached");
+        let mandate = Mandate {
+            holder: PrincipalId::new(Self::CALLER).unwrap(),
+            established_by: PrincipalId::new("operator:acme").unwrap(),
+            purpose: "once".into(),
+            scope,
+            operations: Mandate::grant_operations_on(format!("{op}:{resource}"), &digest_hex, None, resource),
+            epoch: 1,
+            term: TermId::new(term).unwrap(),
+            valid_from_ms: 0,
+            valid_until_ms: wall_ms + 600_000,
+        };
+        let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.authority_key, &mandate.canonical_bytes()).to_vec(), mandate };
+        let proof = mycelium_core::tls::sign_bytes(&self.holder_key, &possession_message(&grant.mandate, &possession_request(op, resource, &digest)));
+        serde_json::json!({ "mandate": PresentedMandate { grant, possession: base64::engine::general_purpose::STANDARD.encode(proof) } })
+    }
+
+    async fn post(&self, path: &str, mut body: serde_json::Value, meta: &serde_json::Value) -> (u16, String) {
+        body["_meta"] = meta.clone();
+        let r = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}{path}", self.http_port))
+            .bearer_auth("s3cret")
+            .json(&body)
+            .send()
+            .await
+            .expect(path);
+        (r.status().as_u16(), r.text().await.unwrap())
+    }
+
+    async fn stop(self) {
+        self.agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&self.cert_dir);
+    }
+}
+
+/// **A timeout leaves the grant spent at the raw doors** (deprecations §181; the rung an ack names). A raw call of a
+/// door kind whose server takes the request and never answers is handed on and times out — it may have run — so the
+/// use is not given back: the same grant is refused as used. A scatter with one target refused before sending and one
+/// timed out is the same: something was handed on, nothing is given back. Seen failing first two ways: with
+/// `refused_before_sending` answering `true` for `Rpc` (the raw call's grant given back after its timeout), and with
+/// the scatter's `unknown == 0` condition taken out (the scatter's grant given back beside a timeout).
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_timeout_leaves_the_grant_spent_at_the_raw_doors() {
+    let slow: &'static str = "demo.slowtake";
+    let n = GrantNode::start("timeout", &[("tuple.take", "tuple:slow")], &[(slow, "tuple.take", "tuple:slow")]).await;
+    // A server that takes every request and answers none.
+    let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+    {
+        let (agent, held) = (Arc::clone(&n.agent), Arc::clone(&held));
+        let mut rx = agent.service().rpc_rx(slow);
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                held.lock().unwrap().push(req);
+            }
+        });
+    }
+    let me = n.agent.node_id().to_string();
+    let elsewhere = NodeId::new("127.0.0.1", 9).unwrap().to_string();
+    let (rpc_grant, scatter_grant) = (n.grant("to-rpc", "tuple.take", "tuple:slow"), n.grant("to-scatter", "tuple.take", "tuple:slow"));
+    let rpc = serde_json::json!({ "target": me, "method": slow, "timeout_secs": 1 });
+    let scatter = serde_json::json!({ "targets": [elsewhere, me], "method": slow, "timeout_secs": 1 });
+    let rpc_first = n.post("/gateway/rpc/call", rpc.clone(), &rpc_grant).await;
+    let rpc_again = n.post("/gateway/rpc/call", rpc, &rpc_grant).await;
+    let scatter_first = n.post("/gateway/scatter", scatter.clone(), &scatter_grant).await;
+    let scatter_again = n.post("/gateway/scatter", scatter, &scatter_grant).await;
+    let reached = held.lock().unwrap().len();
+    n.stop().await;
+    assert_eq!(rpc_first.0, 504, "the raw call was handed on and timed out: {rpc_first:?}");
+    assert!(scatter_first.1.contains("provider_without_caller_context") && scatter_first.0 == 504, "one target refused before sending, one timed out: {scatter_first:?}");
+    assert!(rpc_again.1.contains("grant was already used"), "SPENT: a timed-out raw call's grant was given back: {rpc_again:?}");
+    assert!(scatter_again.1.contains("grant was already used"), "SPENT: a scatter with a timed-out target gave its grant back: {scatter_again:?}");
+    assert_eq!(reached, 2, "the raw call and the scatter each reached the server once");
+}
+
+/// **The overlay's reliable emit decides two doors and claims a grant once** (deprecations §181, the review's M1). A
+/// reliable emit of a door kind is decided by the overlay's door (`overlay.emit_reliable` on `signal:{kind}`) and then
+/// by the kind's door (`tuple.take`). With exposure rules selecting both, and each requiring a grant, a grant for the
+/// overlay's door is claimed there and the kind's door then refuses — the grant's possession is for the other
+/// operation. Nothing was sent, so the overlay's claim is given back, and the same grant presented again meets the same
+/// refusal rather than `already used`. Seen failing first: with the kind's
+/// door refusal answered before the overlay's pass gave anything back, the second attempt was refused as used.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after() {
+    let kind: &'static str = "demo.both";
+    let n = GrantNode::start(
+        "overlay-both",
+        &[("overlay.emit_reliable", "signal:demo.both"), ("tuple.take", "tuple:both")],
+        &[(kind, "tuple.take", "tuple:both")],
+    )
+    .await;
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let (agent, reached) = (Arc::clone(&n.agent), Arc::clone(&reached));
+        let mut rx = agent.service().rpc_rx(kind);
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                agent.service().rpc_respond(&req, b"taken".to_vec());
+            }
+        });
+    }
+    let me = n.agent.node_id().to_string();
+    let overlay_grant = n.grant("both-overlay", "overlay.emit_reliable", "signal:demo.both");
+    let body = serde_json::json!({ "target": me, "kind": kind, "timeout_secs": 2 });
+    let first = n.post("/gateway/overlay/emit_reliable", body.clone(), &overlay_grant).await;
+    let second = n.post("/gateway/overlay/emit_reliable", body, &overlay_grant).await;
+    let ran = reached.load(std::sync::atomic::Ordering::SeqCst);
+    n.stop().await;
+    assert_eq!(first.0, 403, "the kind's door refused: {first:?}");
+    assert!(!first.1.contains("grant was already used"), "{first:?}");
+    assert_eq!(ran, 0, "nothing was sent");
+    assert!(!second.1.contains("grant was already used"), "GIVEN BACK: the overlay's claim was burnt by the kind door's refusal: {second:?}");
+    assert_eq!(second.0, 403, "the same refusal: {second:?}");
 }
 
 /// **Closure plan C3: authority where the work happens.** One node with provider enforcement on,

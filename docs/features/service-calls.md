@@ -122,11 +122,11 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
   routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable-emit route answers `{"ack": "timeout"}` (unacknowledged,
   never a false negative). At `/mcp`, `/a2a` and the LLM doors (`/gateway/llm/call` and its stream) a grant's use
-  the door claimed is given back (`deprecations.md` §179 for the LLM doors); a minted call's `call:` term is revoked on
+  the door claimed is given back (`deprecations.md` §181 for the LLM doors); a minted call's `call:` term is revoked on
   disk, as for a call cancelled before it was sent. The raw routes (`/gateway/rpc/call`, scatter, the overlay's
   reliable emit) run a preflight only for a registered door kind (`door::decide_raw`); where that decision claimed a
   grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
-  (§179).
+  (§181).
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without

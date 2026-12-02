@@ -849,7 +849,7 @@ impl GatewayDispatchError {
     /// **Did this gateway refuse before it sent anything?** `true` for every refusal the gateway makes before the
     /// request is handed on — a failed exchange, an envelope too large, a provider without the caller context, no
     /// context, a minted term not durable, a full store, a cancel before the send, `not_sent` — so nothing ran at the
-    /// provider and a grant's use a door claimed is given back (`release_grant_claim_after`, deprecations §179).
+    /// provider and a grant's use a door claimed is given back (`release_grant_claim_after`, deprecations §181).
     /// `false` for `Rpc`: the request was handed on, and a timeout may have run. Exhaustive on purpose: a new variant
     /// must say which it is.
     #[cfg(feature = "gateway")]

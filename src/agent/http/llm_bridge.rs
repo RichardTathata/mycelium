@@ -224,7 +224,7 @@ pub(super) async fn gw_llm_call(
         None,
     ).await;
     // The gateway's own refusal before it sent anything (a provider without the caller context, `not_sent`, a failed
-    // exchange, …) ran nothing: a grant's use claimed above is given back (deprecations §179). A reply is the provider's,
+    // exchange, …) ran nothing: a grant's use claimed above is given back (deprecations §181). A reply is the provider's,
     // which this door does not read as a refusal, so only an `Err` releases — as at `/a2a`. A timeout leaves it spent.
     #[cfg(feature = "tls")]
     if dispatched.is_err()

@@ -709,6 +709,18 @@ pub(crate) enum Preflight {
     Refuse(super::action_evaluator::PreflightRefusal),
 }
 
+#[cfg(all(feature = "gateway", feature = "tls"))]
+impl Preflight {
+    /// The grant use this permit claimed, if any — what a second decision of the same call reuses
+    /// ([`Settling::reuse_claim`]).
+    pub(crate) fn grant_claim(&self) -> Option<&GrantClaim> {
+        match self {
+            Preflight::Proceed { grant_claim, .. } => grant_claim.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// A grant use a door claimed (adopter-surface X3): the authority's in-memory claim and the durable marker.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 #[derive(Clone, Debug)]
@@ -776,7 +788,8 @@ pub(crate) async fn release_grant_claim_after(ctx: &Arc<TaskCtx>, preflight: &Pr
 /// marker** (critique plan row CR2 — a tombstone before it, which now reads used), then the release in this node's
 /// journal, then the in-memory claim. `false` when the permit claimed none, or when the release did not take — the
 /// key no longer held this door's marker, the release lost to a newer value, or the journal refused it — and the
-/// grant stays spent, the journal still showing the use (`grant_use::release_use`). The caller
+/// grant stays spent, the journal still showing the use (`grant_use::release_use`), the in-memory claim left as it is:
+/// it may be a later presentation's. **Once per permit**, for its one dispatch. The caller
 /// decides that nothing ran: [`release_grant_claim_after`] from the provider's answer or its own refusal to dispatch,
 /// the provider's registration from its own refusal before any handler (`call_mandate_not_established`), which
 /// trusts no reply. **Honoured at this node's door only**: every other door of the class reads the release as used
@@ -786,7 +799,12 @@ pub(crate) async fn release_unspent_grant_claim(ctx: &Arc<TaskCtx>, preflight: &
     let Preflight::Proceed { grant_claim: Some(c), .. } = preflight else { return false };
     let Some(authority) = ctx.execution_authority.get() else { return false };
     let released = super::super::grant_use::release_use(ctx, &c.marker, &c.use_id).await;
-    authority.release_grant_use(&c.holder, &c.scope, &c.term, &c.point);
+    // The in-memory claim goes only with this permit's own use (deprecations §181): when the release did not take — the
+    // marker is no longer this use's, a newer presentation having claimed after an earlier release, or the write or
+    // journal refused — the claim may be another presentation's now, and the grant stays spent at this door.
+    if released {
+        authority.release_grant_use(&c.holder, &c.scope, &c.term, &c.point);
+    }
     released
 }
 
@@ -958,6 +976,11 @@ impl crate::GossipAgent {
     /// given back when the dispatch is the gateway's own refusal before sending (an exchange that yielded
     /// no token, a provider without the caller context, `not_sent`, …), as at `/mcp` and `/a2a`; a reply,
     /// a timeout or any other error leaves it spent.
+    ///
+    /// **Call it once per preflight, for that preflight's single dispatch.** A router that tries several
+    /// providers runs a preflight per attempt and records each against its own. A second record of one
+    /// preflight writes a second execution record; its give-back finds the use no longer this preflight's
+    /// once another presentation has claimed it, and leaves that claim alone.
     pub async fn gateway_record_execution(
         &self,
         preflight: &GatewayPreflight,
@@ -967,7 +990,7 @@ impl crate::GossipAgent {
         {
             use super::action_evaluator::Execution;
             // The gateway's own refusal before it sent anything gives back a grant's use the preflight claimed, as at
-            // `/a2a` (deprecations §179): a reply is the companion's provider's bytes, which the node did not author,
+            // `/a2a` (deprecations §181): a reply is the companion's provider's bytes, which the node did not author,
             // so only an `Err` releases.
             if dispatched.is_err()
                 && let Some(reason) = release_grant_claim_after(&self.task_ctx, &preflight.inner, dispatched).await
@@ -1083,6 +1106,11 @@ pub(crate) struct Settling {
     /// The presented mandate's own window end, when one was assessed: a grant's use is kept at this door at least
     /// that long (identity-and-lifecycle I4's collector; #794's round-2 review, C2).
     mandate_until_ms: Option<u64>,
+    /// A grant's use **this same call** already claimed at an earlier decision of the same door class (the overlay's
+    /// reliable emit decides its own door and then the kind's door, deprecations §181): a grant this decision would
+    /// claim under the same holder, scope, term and point is not claimed again — one call, one marker, one release,
+    /// owned by the earlier decision ([`Settling::reuse_claim`]).
+    held_claim: Option<GrantClaim>,
 }
 
 /// Test hook: the per-actor history admission refused at these nodes, as if the history changed on every try — the
@@ -1118,6 +1146,7 @@ fn apply_exposure(
 /// admits what the evaluator refuses, recorded ([`Settling::admit_in_shadow`]). A refusal decided before settling (a
 /// malformed `_meta`, a panicking evaluator) is still a refusal: the request was not one the door could act on.
 #[cfg(all(feature = "gateway", feature = "tls"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn ae_preflight_door(
     ctx: &Arc<TaskCtx>,
     caller: Option<&ResolvedPrincipal>,
@@ -1126,6 +1155,7 @@ pub(crate) async fn ae_preflight_door(
     params: &serde_json::Value,
     enforcement_point: &str,
     shadow: bool,
+    held: Option<&GrantClaim>,
 ) -> Preflight {
     match ae_decide(ctx, caller, operation, resource, &serde_json::json!({}), params, enforcement_point, None).await {
         Decided::Done(p) => p,
@@ -1133,6 +1163,7 @@ pub(crate) async fn ae_preflight_door(
             if shadow {
                 s.admit_in_shadow();
             }
+            s.reuse_claim(held);
             s.finish().await
         }
     }
@@ -1459,6 +1490,7 @@ async fn ae_decide_verified(
         shadow_admit: false,
         signed_decision: verified_evidence,
         mandate_until_ms,
+        held_claim: None,
     }))
 }
 
@@ -1495,6 +1527,13 @@ impl Settling {
         self.shadow_admit = true;
     }
 
+    /// **A second decision for the same call** (deprecations §181): `held` is the grant use an earlier decision of this
+    /// call claimed. A grant this decision establishes under the same holder, scope, term and point is admitted on that
+    /// claim — neither read as used nor claimed again — and this decision owns no release of it.
+    pub(crate) fn reuse_claim(&mut self, held: Option<&GrantClaim>) {
+        self.held_claim = held.cloned();
+    }
+
     /// Whether settling may wait on a consensus round: a permit relying on a fleet-consensus counter.
     pub(crate) fn will_claim(&self) -> bool {
         matches!(self.outcome, Ok(Some(_)))
@@ -1504,7 +1543,7 @@ impl Settling {
     /// Claim the permit's seats and record the decision: the rest of [`ae_preflight`].
     pub(crate) async fn finish(self) -> Preflight {
         use super::action_evaluator as ae;
-        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, mandate_until_ms } = self;
+        let Settling { ctx, envelope, counters, mut outcome, history, admitted, point, enforcement_point, route, exposure_shadow, shadow_admit, signed_decision, mandate_until_ms, held_claim } = self;
         let ctx = &ctx;
         let enforcement_point = enforcement_point.as_str();
         let (operation, resource) = (envelope.operation.clone(), envelope.resource.clone());
@@ -1580,7 +1619,10 @@ impl Settling {
         // completes, as a nonce is — a refusal earlier in this settling (a full fleet counter) spends nothing.
         let grant_use = match (&outcome, &envelope.mandate, ctx.execution_authority.get()) {
             (Ok(Some(permit)), Some(b), Some(authority))
-                if b.scope.starts_with(crate::mandate::grant::GRANT_SCOPE_PREFIX) && b.state == ae::MandateState::Established =>
+                if b.scope.starts_with(crate::mandate::grant::GRANT_SCOPE_PREFIX)
+                    && b.state == ae::MandateState::Established
+                    // Already claimed for this call by an earlier decision (`reuse_claim`): admitted on that claim.
+                    && !held_claim.as_ref().is_some_and(|c| c.holder == b.holder.as_str() && c.scope == b.scope && c.term == b.term.as_str() && c.point == point) =>
             {
                 let marker = format!("grant/{}/{}/used/{point}", super::gateway_authority::grant_holder_segment(b.holder.as_str()), b.term.as_str());
                 let used = super::super::grant_use::reads_used(ctx, &marker)
