@@ -1468,8 +1468,9 @@ mod tests {
 
     /// ER5 PR 2 (R14-01, item 5): **a stem dropped without [`Stem::stop`] ends its re-probe, `[[serve]]` and peer-serve
     /// tasks**, as `stop` does. A mesh-sourced stem (so it re-serves its stage) with an `[[activation]]` (so it
-    /// re-probes) and, under `llm`, a `[[serve]]`; each task's abort handle is taken before the drop and the test
-    /// waits for each to finish. Seen failing first: the drop aborted only the ticker, and the three ran on.
+    /// re-probes) and, under `llm`, a `[[serve]]` whose `while_live` is live, so its skill is registered; each task's
+    /// abort handle is taken before the drop and the test waits for each to finish, and for the skill's advertisement to
+    /// go. Seen failing first: the drop aborted only the ticker, and the three ran on.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks() {
         let lib_dir = scratch("dropped-tasks");
@@ -1493,7 +1494,15 @@ mod tests {
             stage_dir: Some(lib_dir.join("stage")),
             ..stem_opts(&lib_dir)
         };
+        // Under `llm`, the `[[serve]]` section's `while_live` is made live here, so its skill is registered and the drop
+        // must retract it (review M2).
+        let skill = CapFilter::new("llm", "pack-model");
+        let served_here = |a: &Arc<GossipAgent>| a.capabilities().resolve(&skill).iter().any(|(n, _)| n == a.node_id());
+        let _pack = cfg!(feature = "llm").then(|| node.capabilities().advertise_capability(Capability::new("data", "pack"), Duration::from_secs(30)));
         let stem = Stem::start(Arc::clone(&node), &units, opts).unwrap();
+        if cfg!(feature = "llm") {
+            assert!(wait_until(30, || served_here(&node)).await, "the `[[serve]]` skill is registered while its install is live");
+        }
         let tasks = stem.background_tasks();
         let names: Vec<_> = tasks.iter().map(|(n, _)| *n).collect();
         let expected: &[&str] = if cfg!(feature = "llm") { &["peer_serve", "reprobe", "serve"] } else { &["peer_serve", "reprobe"] };
@@ -1502,7 +1511,10 @@ mod tests {
         drop(stem);
         let ended = wait_until(10, || tasks.iter().all(|(_, t)| t.is_finished())).await;
         let running: Vec<_> = tasks.iter().filter(|(_, t)| !t.is_finished()).map(|(n, _)| *n).collect();
+        // The skill's advertisement is tombstoned with the task, while `data/pack` is still advertised.
+        let retracted = !cfg!(feature = "llm") || wait_until(30, || !served_here(&node)).await;
         node.shutdown().await;
+        assert!(retracted, "a dropped stem's `[[serve]]` skill is still advertised");
         assert!(ended, "a dropped stem's tasks still run: {running:?}");
     }
 

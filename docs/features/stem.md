@@ -91,9 +91,11 @@ signed echo component, invoked by discovery, and recover when one goes. CI runs 
   - **A drop ends the stem's own tasks as `stop()` does** (ER5 PR 2): the `[[activation]]` re-probe task, the
     `[[serve]]` task (which retracts the skills it registered) and the mesh path's peer-serve task are each held by a
     guard that aborts the task when the stem goes, so an implicit drop leaves none of them running
-    (`a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks`). An aborted re-probe round starts none of the
-    probes still waiting for a slot; a probe already running is not killed, and ends within its own timeout (see
-    [declared activation](declared-activation.md)).
+    (`a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks`, which also sees a registered `[[serve]]` skill's
+    advertisement go after the drop). An aborted re-probe round starts no probe still waiting for a slot after the
+    drop; a probe already running is not killed, and ends within its own timeout (see
+    [declared activation](declared-activation.md)). A peer-serve request in flight when the stem goes is not
+    answered, so its caller's receipt reads `DeliveryUnknown` — the same as at `stop()`.
 - **One capability name, one running build** (ER4, R12-01): a stem's provisioner holds each name it serves from the
   reservation on, so a second catalogue line for the name — a new build staged beside the old — waits, deferred
   `capability_already_held`, until the first build goes; one call runs on one build. The stem ticks every 500 ms, so

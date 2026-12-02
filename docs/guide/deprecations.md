@@ -7413,7 +7413,9 @@ the round closes its slots and aborts every task, and a queued probe never start
 says *abort the handle to stop serving; dropping it detaches*.
 
 **What did not change.** A probe already running when its round is aborted is not killed — it is on the blocking pool
-and ends at its own timeout (30 s, twice when its confinement profile changes under it). No API, KV key, wire,
+and ends at its own timeout (30 s, twice when its confinement profile changes under it); until then it can write its
+`prov.probe` record and keeps its activation's egress proxy listening. A peer-serve request in flight at the drop is
+not answered (`DeliveryUnknown` at the caller), as at `stop()`. No API, KV key, wire,
 unit-file or trace-reason change.
 
 - ***Check:*** an embedder that dropped a `Stem` and kept using its `[[serve]]` skills or its stage as a peer source

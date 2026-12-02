@@ -30,11 +30,13 @@ reads, declares one for an Ollama model.
   any other is refused.
 - The stem re-runs each probe every 10 s by default (`reprobe_every` in
   [`StemOptions`](../../mycelium-wasm-host/src/stem.rs)), at most eight at once.
-- **A stopped or dropped stem ends its re-probe task** (ER5 PR 2): a round in progress starts none of the probes still
-  waiting for a slot (`queued_reprobes_do_not_start_after_the_round_is_aborted`, in
+- **A stopped or dropped stem ends its re-probe task** (ER5 PR 2): a round in progress starts no probe still waiting
+  for a slot after the drop (`queued_reprobes_do_not_start_after_the_round_is_aborted`, and the ordering it rests on,
+  `a_dropped_round_fails_a_waiting_acquire_before_a_freed_slot_can_reach_it`, in
   [`activation.rs`](../../mycelium-wasm-host/src/activation.rs)). **Not built:** a probe already running is not
   killed — it runs on the blocking pool and ends at its own timeout, at most two probe timeouts (60 s) when its
-  confinement profile changes under it.
+  confinement profile changes under it. Until it ends it can still write its `prov.probe` decision record, and it keeps
+  that activation's egress proxy listening — up to 60 s after the stem is dropped.
 - `a_failing_initial_probe_is_an_activation_error`, in
   [`mycelium-wasm-host/src/activation.rs`](../../mycelium-wasm-host/src/activation.rs).
 

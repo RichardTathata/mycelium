@@ -469,8 +469,9 @@ pub fn spawn_reprobe(watch: WatchList, every: Duration) -> tokio::task::JoinHand
 /// D). The next round starts when the slowest finishes.
 ///
 /// The entries' tasks are a [`JoinSet`](tokio::task::JoinSet) the round owns (ER5 PR 2): when the round is aborted —
-/// its stem dropped or stopped — [`Round`]'s drop closes the slots and then aborts every task, so a probe still waiting
-/// for a slot never starts. A probe already on its blocking thread cannot be cancelled; it ends at its own timeout.
+/// its stem dropped or stopped — [`Round`]'s drop closes the slots and then aborts every task, so no probe still waiting
+/// for a slot starts after the drop. A probe already on its blocking thread cannot be cancelled; it ends at its own
+/// timeout.
 async fn reprobe_round(live: Vec<Watched>) {
     let mut round = Round { slots: Arc::new(tokio::sync::Semaphore::new(REPROBE_CONCURRENCY)), probes: tokio::task::JoinSet::new() };
     for w in live {
@@ -492,8 +493,9 @@ async fn reprobe_round(live: Vec<Watched>) {
 
 /// One re-probe round's slots and tasks. Dropped — the round ended or was aborted — it **closes the slots before it
 /// aborts the tasks**: an abort is not immediate, so a slot a just-aborted holder frees could otherwise wake a queued
-/// task whose own abort has not landed yet, and that task would start its probe (seen once in nine under load). With
-/// the slots closed first, every waiter's `acquire` fails and none starts.
+/// task whose own abort has not landed yet, and that task would start its probe (the aborted-round test once saw nine
+/// start under load). With the slots closed first, every acquire still waiting fails, so no probe starts **after** the
+/// drop; one whose task was granted a slot just before the close may start at the same instant as the drop.
 struct Round {
     slots:  Arc<tokio::sync::Semaphore>,
     probes: tokio::task::JoinSet<Option<Result<bool, tokio::task::JoinError>>>,
@@ -501,6 +503,8 @@ struct Round {
 
 impl Drop for Round {
     fn drop(&mut self) {
+        // The order is the point: close, then abort. Guarded deterministically by
+        // `a_dropped_round_fails_a_waiting_acquire_before_a_freed_slot_can_reach_it`.
         self.slots.close();
         self.probes.abort_all();
     }
@@ -1182,6 +1186,28 @@ except OSError as e:
         drop(healths);
         assert!(ran <= REPROBE_CONCURRENCY, "at most {REPROBE_CONCURRENCY} probes started, saw {ran}: a queued probe ran after the abort");
         assert!(released, "no task of the aborted round still holds an entry");
+    }
+
+    /// ER5 PR 2, review M1: **a dropped `Round` fails an acquire still waiting before a slot freed after the drop can
+    /// reach it** — the ordering in `Round::drop` (close, then abort), checked without a runtime's scheduling. The
+    /// waiter is an `acquire` polled once, so it is queued, standing for a task whose abort has not landed yet. Seen
+    /// failing with the close commented out: the freed slot went to the waiter.
+    #[test]
+    fn a_dropped_round_fails_a_waiting_acquire_before_a_freed_slot_can_reach_it() {
+        use std::future::Future as _;
+        use std::task::{Context, Poll, Waker};
+        let round = Round { slots: Arc::new(tokio::sync::Semaphore::new(1)), probes: tokio::task::JoinSet::new() };
+        let held = Arc::clone(&round.slots).try_acquire_owned().expect("the one slot");
+        let mut waiter = Box::pin(Arc::clone(&round.slots).acquire_owned());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending(), "the waiter queues behind the held slot");
+        drop(round);
+        drop(held);
+        match waiter.as_mut().poll(&mut cx) {
+            Poll::Ready(Err(_)) => {}
+            Poll::Ready(Ok(_)) => panic!("a slot freed after the round was dropped reached a waiting acquire"),
+            Poll::Pending => panic!("the waiter is still queued: it neither failed nor started"),
+        }
     }
 
     /// Review follow-up 1 (#636): the resolved profiles are bounded and forget a placed file that is gone
