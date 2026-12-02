@@ -1044,6 +1044,10 @@ pub async fn handle_connection(
                             );
                         }
                         } // end for sig in signals_to_deliver
+                    } else {
+                        // Shed: no subscriber here sees it, and its nonce is already in the seen-set, so a
+                        // relayed copy is a duplicate. Counted by door, and by kind for a watched kind.
+                        signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::ShedInbound);
                     }
                 }
                 // Always forward — epidemic propagation regardless of scope.
@@ -1057,27 +1061,13 @@ pub async fn handle_connection(
                         SignalScope::Groups(_)          => ForwardHint::All,
                     };
                     let shard = shard_for_key(&kind, n_shards);
+                    let fwd_kind = Arc::clone(&kind);
                     let mut fwd_buf = BytesMut::with_capacity(recv_buf.len());
                     crate::codec::encode_wire(&mut fwd_buf, &WireMessage::Signal {
                         ttl: ttl - 1, nonce,
                         sender: sender.clone(), scope, kind, payload, hlc_seq,
                     });
-                    let fwd_data = fwd_buf.freeze();
-                    // Channel-readiness seam (item 6 PR 3): the drop is a kernel decision, so a recorded
-                    // run replays it instead of needing the timing that caused it.
-                    match gossip_txs.try_send_counted(
-                        shard,
-                        &crate::framing::gossip_stream(shard),
-                        (fwd_data, sender.id_hash(), hint),
-                    ) {
-                        crate::sim_seam::ChanVerdict::Sent => {}
-                        crate::sim_seam::ChanVerdict::Full => {
-                            warn!("Gossip shard {} full, dropping signal forward from {}", shard, peer_addr);
-                        }
-                        crate::sim_seam::ChanVerdict::Closed => {
-                            error!("Gossip shard {} dead, signal will not propagate", shard);
-                        }
-                    }
+                    relay_signal(&gossip_txs, &signal_handlers, shard, &fwd_kind, (fwd_buf.freeze(), sender.id_hash(), hint), &peer_addr);
                 }
             }
 
@@ -1389,8 +1379,52 @@ pub async fn handle_connection(
     Ok(())
 }
 
+
+/// Hands a received signal's relay copy to its gossip shard. Forwarding is unconditional, so a full shard is the one
+/// place a relayed signal is lost on its way through this node: counted by door (`forward_full`), and by kind for a
+/// watched kind.
+fn relay_signal(
+    gossip_txs: &crate::outbound::GossipTxs, signal_handlers: &crate::signal::SignalHandlers,
+    shard: usize, kind: &str, item: crate::outbound::GossipItem, peer_addr: &impl std::fmt::Display,
+) {
+    // Channel-readiness seam (item 6 PR 3): the drop is a kernel decision, so a recorded
+    // run replays it instead of needing the timing that caused it.
+    match gossip_txs.try_send_counted(shard, &crate::framing::gossip_stream(shard), item) {
+        crate::sim_seam::ChanVerdict::Sent => {}
+        crate::sim_seam::ChanVerdict::Full => {
+            signal_handlers.count_drop(kind, crate::signal::SignalDropDoor::ForwardFull);
+            warn!("Gossip shard {} full, dropping signal forward from {}", shard, peer_addr);
+        }
+        crate::sim_seam::ChanVerdict::Closed => {
+            error!("Gossip shard {} dead, signal will not propagate", shard);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// **A relayed signal lost to a full gossip shard is counted, by door and by watched kind** (consensus drop
+    /// counters). The shard holds one frame and nothing drains it, so the second relay is refused: `forward_full`
+    /// reads 1 in the total and in the watched kind's tally, and an unwatched kind is in the total only. Seen failing
+    /// first with the count removed from `relay_signal`: the total read 0.
+    #[test]
+    fn a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind() {
+        use crate::signal::{SignalDropDoor, SignalHandlers};
+        let (gtx, _grx) = tokio::sync::mpsc::channel::<crate::outbound::GossipItem>(1);
+        let txs = crate::outbound::GossipTxs::new(vec![gtx], crate::outbound::Unsent::default());
+        let h = SignalHandlers::new(std::time::Duration::from_secs(60));
+        h.watch_drops(std::sync::Arc::from("consensus.vote"));
+        let item = || (bytes::Bytes::from_static(b"frame"), 0, crate::framing::ForwardHint::All);
+        super::relay_signal(&txs, &h, 0, "consensus.vote", item(), &"peer");
+        assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 0, "the first relay fits");
+        super::relay_signal(&txs, &h, 0, "consensus.vote", item(), &"peer");
+        super::relay_signal(&txs, &h, 0, "app.other", item(), &"peer");
+        assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 2, "both refused relays are in the total");
+        let watched = h.watched_drops();
+        assert_eq!(watched.len(), 1, "only the watched kind has a tally: {watched:?}");
+        assert_eq!((watched[0].kind.as_str(), watched[0].at(SignalDropDoor::ForwardFull)), ("consensus.vote", 1));
+    }
+
     /// **The apply-to-append window closes when the record is on the WAL channel, not at its fsync**
     /// (external review 2026-10-31, F3; R8's review round 1). Under `flush` an inbound append waits for
     /// the writer's `fdatasync`; a replica-sync `sync()` sent after the record is queued is ordered

@@ -856,6 +856,9 @@ mod lib_tests;
 mod resource_bounds_tests;
 
 #[cfg(test)]
+mod consensus_drop_tests;
+
+#[cfg(test)]
 mod control_lane_tests;
 
 /// #864: a node's own RPC request waits for room toward its target, or is answered `NotSent`.

@@ -193,6 +193,8 @@ fn spawn_handler_with(
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
+        consensus_refused: Default::default(),
+        #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
         core: core_ctx,
         schedules_running: Arc::new(papaya::HashMap::new()),
@@ -4957,6 +4959,8 @@ async fn test_subscribe_notified_via_gossip() {
         let task_ctx = Arc::new(TaskCtx {
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
+        #[cfg(feature = "consensus")]
+        consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
             core: core_ctx,
@@ -20237,7 +20241,15 @@ async fn recording_mesh(records: impl Fn(usize) -> bool) -> (Vec<GossipAgent>, V
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 fn mesh_losses(agents: &[GossipAgent]) -> String {
     let of: Vec<(u64, u64)> = agents.iter().map(|n| (n.system_stats().dropped_frames, n.task_ctx.signal_handlers.handler_drops())).collect();
-    format!("dropped (frames, signals) by N0..N3: {of:?}")
+    // What each node lost of each consensus kind, by door (only the non-zero ones), and the engine's refusals.
+    let consensus: Vec<String> = agents.iter().map(|n| {
+        let lost: Vec<String> = n.system_stats().consensus_signal_drops.iter().flat_map(|w| {
+            mycelium_core::signal::SignalDropDoor::ALL.iter().filter(|d| w.at(**d) > 0)
+                .map(|d| format!("{}:{}={}", w.kind.trim_start_matches("consensus."), d.name(), w.at(*d))).collect::<Vec<_>>()
+        }).collect();
+        format!("[{}] {:?}", lost.join(" "), n.task_ctx.consensus_refused)
+    }).collect();
+    format!("dropped (frames, signals) by N0..N3: {of:?}; consensus losses by N0..N3: {consensus:?}")
 }
 
 /// What [`carry_over_an_outvoted_acceptance`] ends with.

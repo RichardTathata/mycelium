@@ -577,6 +577,11 @@ impl AgentState {
     }
 }
 
+/// The consensus signal kinds (`consensus_kind`), spelled out here because a node built without the `consensus`
+/// feature still relays them and counts what it loses of them. Pinned equal to `consensus_kind` by
+/// `the_watched_consensus_kinds_are_the_engines`.
+pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = ["consensus.propose", "consensus.vote", "consensus.commit", "consensus.nack"];
+
 /// Snapshot of live protocol state.
 #[derive(Debug)]
 pub struct SystemStats {
@@ -870,6 +875,25 @@ pub struct SystemStats {
     /// other subscriber; it drops its own copies, counted here.
     pub signal_handler_drops: u64,
 
+    /// Cumulative Cluster-, Group- and Groups-scope signals received from a peer and **shed** by the load-adaptive
+    /// boundary before any subscriber here saw them (admitted with probability `1 − max(kind fill, shard fill)`).
+    /// The nonce is already in the seen-set, so a relayed copy of a shed signal is dropped too; nothing re-sends it.
+    pub signals_shed_inbound: u64,
+
+    /// Cumulative signals this node emitted and shed by the same rule before its own subscribers saw them.
+    pub signals_shed_local: u64,
+
+    /// Cumulative received signals whose relay onward was refused by a full gossip shard.
+    pub signal_forwards_dropped: u64,
+
+    /// Cumulative signals this node emitted that were not queued to a gossip shard (the shard full, or the node
+    /// shutting down). A full shard is also in `dropped_frames`.
+    pub signal_emits_unqueued: u64,
+
+    /// What this node lost of each consensus signal kind, by door (`SignalDropDoor`): shed on receipt, shed on
+    /// emit, relay refused, a full subscriber channel, emit not queued. Sorted by kind.
+    pub consensus_signal_drops: Vec<mycelium_core::signal::WatchedSignalDrops>,
+
     /// Cumulative client serve streams (`GET /gateway/rpc/serve/{kind}`) closed because a receiver this node
     /// serves the kind with itself registered for their kind (post-360 row R; `rbac.md`). Rising means an
     /// SDK worker and an in-process handler are contending for one kind on this node — serve it one way.
@@ -948,6 +972,10 @@ pub(crate) struct TaskCtx {
     /// [lock-free-and-atomics](../../docs/wiki/dev/concurrency/lock-free-and-atomics.md).
     #[cfg(feature = "consensus")]
     pub(crate) consensus_accepted: Arc<crate::consensus::AcceptorMemory>,
+    /// Consensus messages this node's engine received and did not act on, by why — a payload that did not decode
+    /// or verify, and proposals its acceptor abstained from while opaque (`/stats` `consensus_messages_refused`).
+    #[cfg(feature = "consensus")]
+    pub(crate) consensus_refused: crate::consensus::ConsensusRefused,
     /// Serialises writing this node's durable acceptor records (`persist_acceptor`) with collecting
     /// them (`ConsensusEngine::forget_acceptor`, row A C2), so a collection's tombstone can never land
     /// after — and erase — the record of a promise made while it ran. Lock-order row 56: held across
@@ -1810,9 +1838,16 @@ impl GossipAgent {
             shutdown_tx:         Arc::clone(&shutdown_tx_arc),
             task_handles:        Arc::clone(&task_handles_arc),
         });
+        // Layer III's kinds get a per-door tally of what this node loses of them (`/stats` `consensus_signal_drops`) —
+        // with or without the `consensus` feature, since a node without it still relays them.
+        for kind in CONSENSUS_SIGNAL_KINDS {
+            core_ctx.signal_handlers.watch_drops(Arc::from(kind));
+        }
         let task_ctx = Arc::new(TaskCtx {
             #[cfg(feature = "consensus")]
             consensus_accepted: Arc::new(papaya::HashMap::new()),
+            #[cfg(feature = "consensus")]
+            consensus_refused: Default::default(),
             #[cfg(feature = "consensus")]
             acceptor_records: std::sync::Mutex::new(()),
             core: Arc::clone(&core_ctx),

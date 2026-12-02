@@ -226,6 +226,25 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     }
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
     body["signal_client_evictions"] = json!(ctx.agent_ctx.signal_handlers.client_evictions());
+    // Signals this node lost, by door, for every kind; and what it lost of each consensus kind, by door — a consensus
+    // message lost at any door is not re-sent inside its ballot.
+    {
+        use mycelium_core::signal::SignalDropDoor;
+        let h = &ctx.agent_ctx.signal_handlers;
+        body["signal_handler_drops"] = json!(h.handler_drops());
+        body["signals_shed_inbound"] = json!(h.drops_at(SignalDropDoor::ShedInbound));
+        body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
+        body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
+        body["signal_emits_unqueued"] = json!(h.drops_at(SignalDropDoor::OutboundUnqueued));
+        body["consensus_signal_drops"] = h.watched_drops().into_iter()
+            .map(|w| (w.kind.clone(), SignalDropDoor::ALL.iter().map(|d| (d.name().to_string(), json!(w.at(*d))))
+                .collect::<serde_json::Map<String, serde_json::Value>>().into()))
+            .collect::<serde_json::Map<String, serde_json::Value>>().into();
+    }
+    #[cfg(feature = "consensus")]
+    {
+        body["consensus_messages_refused"] = ctx.agent_ctx.consensus_refused.to_json();
+    }
     // Post-360 row E: signed caller envelopes accepted without an id (a pre-row-E gateway's — the
     // one-release window; `deprecations.md` §45), and envelopes dropped as replays.
     {

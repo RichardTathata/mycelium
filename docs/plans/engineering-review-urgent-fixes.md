@@ -1255,4 +1255,8 @@ loaded runner is the bug to root-cause (the known-flake entry in BRIEF-MEDIUM).
   asked at the provider +2421 ms. So not A2a-specific: the forwarding leg from the revoking checkpoint to the
   provider's stop request is ~2.1–3.2 s under CI load in 4 of ~9 runs today (#852 ×2, #854, #858). Main's own runs
   passed. Also failing once on #852: `lib_tests::a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_record`
-  (ballot 2 timed out, `votes_last_ballot: 0`).
+  (ballot 2 timed out, `votes_last_ballot: 0`). **Root-caused 2026-12-02 (the consensus drop counters): a consensus
+  message shed by its receiver's load-shed** — reproduced once in 720 local runs with the new counters in the failure
+  message: ballot 2's proposal shed at N2 (`consensus.propose` `shed_inbound = 1`, the only loss on any node). Nothing
+  re-sends it inside the ballot and the tests allow one; whether consensus messages may be shed is the maintainer's
+  decision (the PR's options).

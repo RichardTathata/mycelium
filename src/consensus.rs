@@ -1780,6 +1780,15 @@ impl ConsensusEngine {
     /// Only the domain-tagged signature verifies (the 2.32.0 bare-form allowance is closed —
     /// `docs/guide/deprecations.md` §23/§35).
     fn decode_verify(&self, payload: &Bytes) -> Option<ConsensusMsg> {
+        let msg = self.decode_verify_uncounted(payload);
+        if msg.is_none() {
+            self.task_ctx.consensus_refused.unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        msg
+    }
+
+    /// [`decode_verify`](Self::decode_verify) without the count.
+    fn decode_verify_uncounted(&self, payload: &Bytes) -> Option<ConsensusMsg> {
         #[cfg(feature = "tls")]
         if self.task_ctx.tls.get().is_some() {
             let signed: SignedConsensusMsg =
@@ -2995,7 +3004,7 @@ impl ConsensusEngine {
         let want = value_digest(&envelope);
         let mut by_ballot: AHashMap<u64, AHashSet<NodeId>> = AHashMap::new();
         for v in &votes {
-            if let Some(ConsensusMsg::VoteForValue { slot: s, ballot, voter, value_digest: d, .. }) = self.decode_verify(v)
+            if let Some(ConsensusMsg::VoteForValue { slot: s, ballot, voter, value_digest: d, .. }) = self.decode_verify_uncounted(v)
                 && &*s == slot && d == want && electors.contains(&voter) {
                     by_ballot.entry(ballot).or_default().insert(voter);
                 }
@@ -5251,6 +5260,26 @@ pub(crate) fn acceptor_answers_unrecorded() -> u64 {
     ACCEPTOR_ANSWERS_UNRECORDED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// **Consensus messages this node's engine received and did not act on** (`TaskCtx::consensus_refused`; `/stats`
+/// `consensus_messages_refused`). Detection only: each was dropped before and still is.
+#[derive(Default, Debug)]
+pub(crate) struct ConsensusRefused {
+    /// Payloads that did not decode, or — under `[tls]` — whose signature did not verify against the signer's
+    /// trusted keys, or whose signer is not the voter or proposer it names (`decode_verify`).
+    pub(crate) unverified: std::sync::atomic::AtomicU64,
+    /// Prepares and proposals the acceptor skipped while this node read itself opaque (`abstain_when_opaque`).
+    pub(crate) abstained: std::sync::atomic::AtomicU64,
+}
+
+impl ConsensusRefused {
+    /// The `/stats` object: `{"unverified": n, "abstained": n}`.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // read by the gateway's stats route
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        use std::sync::atomic::Ordering::Relaxed;
+        serde_json::json!({ "unverified": self.unverified.load(Relaxed), "abstained": self.abstained.load(Relaxed) })
+    }
+}
+
 // ── Voter task ───────────────────────────────────────────────────────────────
 
 /// Test hook, per acceptor node: a slot prefix and how many of its prepares still go unanswered — a promise lost, so
@@ -5532,6 +5561,7 @@ pub(crate) async fn run_consensus_listener(
                         && consecutive_abstains >= ctx.max_abstain_ballots;
                     if !at_cap && ctx.is_overloaded() {
                         consecutive_abstains += 1;
+                        ctx.task_ctx.consensus_refused.abstained.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
                 }
