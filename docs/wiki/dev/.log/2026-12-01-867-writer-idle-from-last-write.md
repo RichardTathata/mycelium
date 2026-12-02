@@ -8,7 +8,8 @@
 - Probe (local, not committed: the provider sleeping 8 ms per inbound `call/` record, writer idle 3 s, the mints
   test at #865's head): unfixed, 3 of 3 runs showed the gateway's data writer exiting idle 0 ms after its last write
   just before round 1; fixed, 0 of 3, every idle exit at least the timeout after the last write.
-- Fix: the deadline is refreshed after every batch's write. Gate:
+- Fix: the deadline is refreshed after every batch's write and every failed connect (review: a connect slower
+  than the idle timeout ended the writer at once and lost its backoff). Gate:
   `a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends`, seen failing first.
 - Enumerated beside it, not changed (counting, decisions): frames in hand at a failed connect or a failed write, and
   frames left in the queue at eviction or shutdown, are released from the outbound count but not counted in
