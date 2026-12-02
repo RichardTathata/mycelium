@@ -81,9 +81,24 @@ work.
   negative). Tests: [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of
   2026-11-22): the forward is a best-effort signal on the gateway's outbound queues, which drop a frame when full, so
-  the gateway re-sends the same signed checkpoint every 500 ms (`CANCEL_FORWARD_RETRY_MS`; four attempts inside
-  *F* = 2 s) until the provider answers, then on a back-off from 1 s to 30 s, at most 24 attempts
-  (`MAX_CANCEL_FORWARD_ATTEMPTS`). **No attempt after the first** is sent once the call's window has ended — the
+  the gateway re-sends until the provider answers, on a back-off it paces itself: 500 ms, each gap twice the last, to
+  30 s (`CANCEL_FORWARD_RETRY_MS`, `CANCEL_FORWARD_RETRY_CAP_MS`; attempts at 0, 0.5, 1.5 and 3.5 s — **three inside
+  *F* = 2 s**, four while the receipt waits), at most 16 attempts (`MAX_CANCEL_FORWARD_ATTEMPTS`; §9 O14, the decision
+  of 2026-11-30, [deprecations §180](../guide/deprecations.md#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)).
+  **A re-send is the same signed bytes:** the envelope is signed once per forward and signed again only at 270 s
+  (`CANCEL_FORWARD_RESIGN_AFTER_MS`, one cap gap inside the provider's 300 s freshness bound). **The provider answers an
+  exact repeat of a frame it verified from its own answer** — given, or still in progress — before its receive
+  boundary: no signature check, no new work, the answer by the shared path to the envelope's own `via` only. The match
+  is the SHA-256 of the whole frame, and only a frame that verified enters the set, so a forged copy sent first enters
+  nothing and never suppresses the genuine cancel; a captured frame replayed is answered only what was already answered;
+  only a frame the cancel's own check accepted is remembered, no correlation nonce is answered twice, and a lead whose
+  answer never comes abandons its entry so the next copy is processed afresh; a repeat is answered the first answer
+  even if state has since moved on (it matters only where that answer was lost); the set is bounded (16 384) and its
+  entries expire with the replay window — at the cap the provider behaves as an older one, a lost answer then
+  `DeliveryUnknown` and the KV carrying the revocation. Measured structurally: 64 cancels at a
+  provider that drains nothing send at most four attempts each by their receipts (ten before), and the provider serves
+  exactly one frame per forward once it drains. The lookup runs after the provider's 256-deep subscriber channel, so it
+  frees that channel faster but does not widen it; the back-off is what sends fewer. **No attempt after the first** is sent once the call's window has ended — the
   first always goes, and the provider answers it from what it holds — and none once the node is shutting down. One
   forward runs per term: a cancel asked while the term's forward still waits for its receipt joins it; one asked after
   replaces it. The provider holds a repeat idempotently and joins it to the answer already in progress for the term,
@@ -95,7 +110,9 @@ work.
   refused `revoked` — better than the crash bound below, which is unchanged for a gateway crash. Before B1's second PR a
   forward delayed in order behind the gateway's own gossip was not made faster (behind a flood of mints the stop was
   inside *F* in 5 runs of 10, the test passing 4 of 10); the forward now also rides the control lane (below). `GET /stats` `call_cancel_forwards` (`attempts`, `retries`, `answered_first`,
-  `answered_on_retry`, `answered_after_receipt`, `unanswered`, `superseded`, `joined`, `provider_joined`) and two
+  `answered_on_retry`, `answered_after_receipt`, `unanswered`, `superseded`, `joined`, `provider_joined`, `resigned`,
+  `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`,
+  `provider_exact_repeats_promoted`) and three
   counters ([metrics](../operations/metrics.md#contracts-axis--receipts-control-envelope-authorisation)) are the
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
