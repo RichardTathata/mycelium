@@ -38,16 +38,21 @@ pub struct RpcRequest(
 #[derive(Clone, Default)]
 pub(crate) struct Held(
     #[allow(dead_code)] Option<Arc<dyn std::any::Any + Send + Sync>>,
-    /// §9 O14: the exact-repeat entry of a frame its receiver verified and remembered; the first reply to the request
-    /// is recorded there, and a repeat of the frame is answered with it.
+    /// §9 O14: the lead's hold on the exact-repeat entry of a frame its receiver verified; the first reply to the
+    /// request is recorded there, a repeat of the frame is answered with it, and the last copy dropped unanswered
+    /// abandons it.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    Option<Arc<super::exact_repeats::Entry>>,
+    Option<Arc<super::exact_repeats::Lead>>,
 );
-
 
 /// Closure plan C10: cooperative cancellation for work served through `rpc_rx`.
 #[cfg(all(feature = "gateway", feature = "tls"))]
 impl RpcRequest {
+    /// §9 O14: the lead's hold on its exact-repeat entry, if its receiver prepared one.
+    pub(crate) fn repeat_lead(&self) -> Option<&Arc<super::exact_repeats::Lead>> {
+        self.1.1.as_ref()
+    }
+
     /// The admission this request holds, if the provider check admitted it.
     pub(crate) fn admission(&self) -> Option<&super::provider_enforcement::Admission> {
         self.1.0.as_ref().and_then(|a| a.downcast_ref::<super::provider_enforcement::Admission>())
@@ -230,17 +235,23 @@ impl RpcRequestRx {
             #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_mut))]
             let mut req = RpcRequest::from(next);
             #[cfg(all(feature = "gateway", feature = "tls"))]
-            if let Some(repeats) = &self.repeats
-                && repeats.take_repeat(&self.ctx, &req)
-            {
-                continue;
+            if let Some(repeats) = &self.repeats {
+                match repeats.take_repeat(&self.ctx, &req) {
+                    super::exact_repeats::Repeat::Miss => {}
+                    super::exact_repeats::Repeat::Handled => continue,
+                    // An abandoned lead's repeat: those bytes verified already, and the replay window would drop them.
+                    super::exact_repeats::Repeat::Promoted(lead) => {
+                        req.1.1 = Some(lead);
+                        return Some(req);
+                    }
+                }
             }
             match super::gateway_caller::verify_received(&self.ctx, &req) {
                 #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_variables))]
                 Ok(verified) => {
                     #[cfg(all(feature = "gateway", feature = "tls"))]
                     if let (Some(repeats), Some(caller)) = (&self.repeats, &verified) {
-                        req.1.1 = repeats.remember(&self.ctx, &req, caller);
+                        req.1.1 = repeats.prepare(&self.ctx, &req, caller);
                     }
                     // Closure plan C3: protected work is decided at this boundary, so every serve
                     // loop built on `rpc_rx`, in this crate or a companion, gets it without calling
@@ -527,8 +538,8 @@ fn respond(ctx: &TaskCtx, request: &RpcRequest, result_bytes: Bytes, lane: bool)
     super::provider_enforcement::assess_answer(ctx, request);
     // §9 O14: the first reply to a remembered frame is what its exact repeats are answered.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let Some(entry) = &request.1.1 {
-        entry.answered(&result_bytes);
+    if let Some(lead) = &request.1.1 {
+        lead.answered(&result_bytes);
     }
     let nonce_bytes = request.0.payload.slice(..8);
     let mut buf = BytesMut::with_capacity(8 + result_bytes.len());

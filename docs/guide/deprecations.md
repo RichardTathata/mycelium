@@ -7427,7 +7427,7 @@ unit-file or trace-reason change.
   `queued_reprobes_do_not_start_after_the_round_is_aborted` (`activation.rs`).
 ## 179. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (unreleased, identity-and-lifecycle §9 O14)
 
-*Provisional number: §178 is on main and #863 holds §175–§177; this entry is renumbered (compacted) when it merges.*
+*Provisional number: §171–§178 are on main; another open PR (the LLM route) also holds §179 provisionally — whichever merges second compacts.*
 
 **What changes.** Under a storm of cancels at a slow provider, a gateway's re-sends (every 500 ms while the receipt
 waited) were about 4× the requests and overflowed the provider's 256-deep `sys.call-cancel.v1` subscriber channel
@@ -7441,12 +7441,16 @@ waited) were about 4× the requests and overflowed the provider's 256-deep `sys.
 - **The provider answers an exact repeat from its own answer.** Before its receive boundary, the cancel kind's receiver
   looks the frame's SHA-256 up among frames it has verified (signed) and still holds; a match is answered what it
   already answered — or joins the answer in progress — by the shared path, to the envelope's own `via` only, with no
-  signature check and no new work. A frame from another sender, or a removed member, is dropped unanswered. The set
-  holds at most 16 384 frames, each forgotten when the replay window would refuse it as stale.
+  signature check and no new work. A frame from another sender, or a removed member, is dropped unanswered, and no
+  correlation nonce is answered twice (at most 32 per frame). Only a frame the cancel's own check accepted is
+  remembered; a lead whose answer never comes abandons its entry, and the next copy is processed afresh. A repeat is
+  answered the first answer even if the provider's state has since moved on. The set holds at most 16 384 frames, each
+  forgotten when the replay window would refuse it as stale; **at the cap** the provider behaves as an older provider
+  does (below): a lost answer becomes `DeliveryUnknown`, which stays safe because the KV carries the revocation.
 
 **What you see.**
 - `GET /stats` `call_cancel_forwards` gains `resigned` (gateway) and `provider_exact_repeats`,
-  `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held` (provider); the metric
+  `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`, `provider_exact_repeats_promoted` (provider); the metric
   `mycelium_provider_call_cancel_exact_repeats_total{outcome}`.
 - Fewer `retries` per forward, and a provider's `handler_drops` lower under a cancel storm. The lookup runs **after**
   the 256-deep channel — it drains it faster, it does not widen it.

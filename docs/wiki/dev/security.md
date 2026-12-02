@@ -82,8 +82,9 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    `gateway_named_tokens`); `rpc_rx` verifies at the receive boundary for every loop in every crate
    (**one carve-out, the cancel kind's receiver, §9 O14:** a frame byte-identical — SHA-256 of the whole frame — to
    one it already verified *signed* is answered that frame's own answer before the boundary, to the envelope's `via`
-   only, with no verify and no new work; only a verified frame enters the set, never keyed on an id, so a forged
-   copy sent first cannot suppress the genuine one — `src/agent/exact_repeats.rs`),
+   only, never twice under one nonce, with no verify and no new work; only a frame that verified and that `admit`
+   accepted enters the set, never keyed on an id, so a forged copy sent first cannot suppress the genuine one, and a
+   lead dropped unanswered abandons its entry so the next copy is processed afresh — `src/agent/exact_repeats.rs`),
    and the LLM / MCP / explain receivers verify directly (**verifying the caller is not deciding the call**: the LLM
    receiver verified and ran until 2026-11-13, when #781's review found it never called
    `provider_enforcement::check` — the five receivers the node serves protected work through call both: `rpc_rx`,

@@ -444,6 +444,7 @@ impl ForwardStats {
             "provider_exact_repeats": n(&self.repeats.answered),
             "provider_exact_repeats_unanswered": n(&self.repeats.unanswered),
             "provider_exact_repeats_not_held": n(&self.repeats.full),
+            "provider_exact_repeats_promoted": n(&self.repeats.promoted),
         })
     }
 }
@@ -1055,6 +1056,11 @@ pub(crate) fn serve(agent: &crate::GossipAgent) {
                 // `admit`'s refusal goes by the shared path only (#832's round-3 review): its request's `sender` is unproven.
                 Err(reply) => super::rpc::rpc_respond_ctx(&ctx, &req, reply),
                 Ok((by, signed, lane)) => {
+                    // §9 O14, #869's review M1: only a request this check accepted puts its frame in the exact-repeat
+                    // set, so signed junk `admit` refuses occupies nothing.
+                    if let Some(lead) = req.repeat_lead() {
+                        ctx.call_issuer.cancel_forwards.repeats.remember(&ctx, lead);
+                    }
                     // B1: the answer rides the control lane back only for a request signed as its own sender.
                     let respond = move |ctx: &TaskCtx, req: &super::rpc::RpcRequest, reply: Vec<u8>| {
                         if lane { super::rpc::rpc_respond_control(ctx, req, reply) } else { super::rpc::rpc_respond_ctx(ctx, req, reply) }

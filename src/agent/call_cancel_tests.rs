@@ -1510,8 +1510,17 @@ async fn repeated_cancels_of_one_term_run_one_forward() {
     let took = began.elapsed();
     let f = forwards(&g);
     assert_eq!(f["joined"].as_u64(), Some(2), "two cancels joined the first's forward: {f}");
-    // One schedule: an attempt at once and one every 500 ms while the receipt waits.
-    let most = 1 + took.as_millis() as u64 / call_cancel::CANCEL_FORWARD_RETRY_MS + 1;
+    // One schedule: an attempt at once and the back-off's after it (§9 O14: 500 ms, doubling), and one in flight.
+    let took_ms = took.as_millis() as u64;
+    let (mut most, mut at) = (1u64, 0u64);
+    loop {
+        at += call_cancel::retry_delay_ms(most as u32);
+        if at > took_ms {
+            break;
+        }
+        most += 1;
+    }
+    let most = most + 1;
     assert!(f["attempts"].as_u64() <= Some(most), "{f}: one forward's attempts in {took:?} ({most} at most)");
     let r = tokio::time::timeout(Duration::from_secs(20), g.a.cancel_call(&term)).await.expect("answered").expect("recorded");
     assert_eq!(r.class, CancelClass::DeliveryUnknown);
@@ -1522,27 +1531,36 @@ async fn repeated_cancels_of_one_term_run_one_forward() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **#826's confirm round: a panic in the provider's answer leaves no entry for a repeat to wait on.** The provider's
-/// next answer panics (`PANIC_IN_ANSWER`): that forward is answered nothing. The same checkpoint sent again is answered
-/// at once, on its own — it does not join the dead answer (`provider_joined` unchanged) or wait out its 2 s. Seen
-/// failing first with the entry's guard planted out (the removal back after the answer, as before): the repeat joined
-/// the dead entry and was answered only after 2 s.
+/// **#826's confirm round: a panic in the provider's answer leaves no entry for a repeat to wait on** — on the gateway's
+/// real path since §9 O14, where a re-send is the same signed bytes (#869's review, S1). The provider's next answer
+/// panics (`PANIC_IN_ANSWER`): that forward is answered nothing, and its lead request, dropped unanswered, abandons its
+/// exact-repeat entry. The same bytes sent again are answered at once — the copy is promoted and processed afresh
+/// (`provider_exact_repeats_promoted` 1), not joined to the dead answer (`provider_joined` unchanged) nor dropped by
+/// the replay window — and a third copy is answered that answer from the set. Seen failing first as the reviewer's
+/// probe did on #869's first head, and again with that head's behaviour planted back (the lead's drop abandoning
+/// nothing): the copy answered nothing, `provider_exact_repeats_unanswered` 1 — it joined the dead entry, waited 2 s
+/// and was dropped, as every copy would until a re-sign at about 271.5 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on() {
     let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
-    let (_, term) = g.framed(p.a.node_id(), "quick").await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
-    call_cancel::test_hooks::PANIC_IN_ANSWER.pin().insert(p.a.node_id().to_string(), ());
-    let payload = serde_json::to_vec(&serde_json::json!({ "v": 1, "checkpoint": &revoking })).unwrap();
-    let lost = super::rpc::rpc_call_ctx(g.ctx(), p.a.node_id().clone(), Arc::from(CANCEL_RPC_KIND), Bytes::from(payload), Duration::from_millis(1_500)).await;
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    call_cancel::test_hooks::PANIC_IN_ANSWER.pin().insert(to.to_string(), ());
+    let lost = super::rpc::rpc_call_framed(g.ctx(), to.clone(), Arc::from(CANCEL_RPC_KIND), framed.clone(), Duration::from_millis(1_500)).await;
     assert!(lost.is_err(), "the panicking answer answered nothing");
     let joined_before = forwards(&p)["provider_joined"].as_u64();
     let began = std::time::Instant::now();
-    let v = forward_from(g.ctx(), p.a.node_id(), &revoking).await;
+    let v = send_framed(g.ctx(), &to, &framed).await;
     let took = began.elapsed();
-    assert_eq!(v["class"], "not_registered", "answered from what the provider holds: {v}");
-    assert_eq!(forwards(&p)["provider_joined"].as_u64(), joined_before, "the repeat did not join the dead answer");
+    assert_eq!(v.as_ref().map(|v| v["class"].clone()), Some(serde_json::json!("not_registered")), "the same bytes answered afresh: {}", forwards(&p));
     assert!(took < Duration::from_millis(1_500), "answered at once, not after the dead answer's wait: {took:?}");
+    assert_eq!(forwards(&p)["provider_exact_repeats_promoted"].as_u64(), Some(1), "{}", forwards(&p));
+    assert_eq!(forwards(&p)["provider_joined"].as_u64(), joined_before, "the repeat did not join the dead answer");
+    let again = send_framed(g.ctx(), &to, &framed).await;
+    assert_eq!(again, v, "a third copy is answered that answer");
+    assert_eq!(repeats(&p), (1, 0), "{}", forwards(&p));
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -1807,6 +1825,96 @@ async fn a_storm_at_a_slow_provider_sends_fewer_attempts_and_drops_fewer() {
     assert_eq!(call_cancel::test_hooks::served(&to) - served, TERMS, "one frame served per forward; its re-sends answered from it: {}", forwards(&p));
     assert!(repeats(&p).0 >= 1, "the queued re-sends were answered as repeats: {}", forwards(&p));
     call_cancel::test_hooks::HOLD_SERVE.pin().remove(&to.to_string());
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// Emit `framed` from `from` to `to` under the correlation nonce `nonce`, by the shared path, answered to nobody: a
+/// test reads what the provider did from its counters.
+fn emit_raw(from: &super::TaskCtx, to: &NodeId, nonce: u64, framed: &Bytes) {
+    let mut buf = Vec::with_capacity(8 + framed.len());
+    buf.extend_from_slice(&nonce.to_le_bytes());
+    buf.extend_from_slice(framed);
+    super::emit_signal(from, Arc::from(CANCEL_RPC_KIND), crate::signal::SignalScope::Individual(to.clone()), Bytes::from(buf));
+}
+
+/// **#869's review, M1: a frame the cancel's own check refuses does not occupy the exact-repeat set.** A member's own
+/// signed envelope carrying the gateway's checkpoint verifies at the receive boundary and is refused by `admit`
+/// (`cancel_not_from_issuer`): the set holds nothing more, and the same bytes again are not answered from it. The
+/// gateway's own frame, accepted, is held. Seen failing first with #869's first head's order planted back (the frame
+/// remembered at the receive boundary, before `admit`): the set held one more after the refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frame_the_cancel_check_refuses_does_not_occupy_the_set() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let set = &p.ctx().call_issuer.cancel_forwards.repeats;
+    let held = set.held();
+    let junk = signed_once(p.ctx(), &to, &revoking);
+    let refused = send_framed(p.ctx(), &to, &junk).await.expect("refused, by name");
+    assert_eq!(refused["reason"], "cancel_not_from_issuer", "{refused}");
+    assert_eq!(set.held(), held, "the refused frame occupies nothing");
+    let genuine = signed_once(g.ctx(), &to, &revoking);
+    send_framed(g.ctx(), &to, &genuine).await.expect("answered");
+    assert_eq!(set.held(), held + 1, "the accepted frame is held");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#869's review, M2: no nonce is answered twice, and an entry answers no more than its nonce cap.** The gateway's
+/// frame is answered under nonce 1; the same bytes under 31 new nonces are answered from the set (32 in all, the cap);
+/// a 33rd new nonce is dropped unanswered, and so is the same again; a nonce already answered is a late duplicate,
+/// never answered twice. Seen failing first with #869's first head's rule planted back (past the cap, a nonce not
+/// recorded and answered): 33 answered, none dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_entry_answers_no_nonce_twice_and_no_more_than_its_cap() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let served = call_cancel::test_hooks::served(&to);
+    emit_raw(g.ctx(), &to, 1, &framed);
+    assert!(until(|| call_cancel::test_hooks::served(&to) == served + 1, Duration::from_secs(10)).await, "the lead was served");
+    let cap = super::exact_repeats::MAX_NONCES_PER_ENTRY as u64;
+    for n in 2..=cap {
+        emit_raw(g.ctx(), &to, n, &framed);
+    }
+    assert!(until(|| repeats(&p).0 == cap - 1, Duration::from_secs(10)).await, "the cap's nonces answered: {}", forwards(&p));
+    let late = p.a.system_stats().control_late_duplicates;
+    emit_raw(g.ctx(), &to, 1_000, &framed);
+    emit_raw(g.ctx(), &to, 1_000, &framed);
+    assert!(until(|| repeats(&p).1 == 2, Duration::from_secs(10)).await, "past the cap, dropped unanswered: {}", forwards(&p));
+    emit_raw(g.ctx(), &to, 5, &framed);
+    assert!(until(|| p.a.system_stats().control_late_duplicates == late + 1, Duration::from_secs(10)).await, "a nonce answered already is a late duplicate");
+    assert_eq!(repeats(&p), (cap - 1, 2), "nothing more answered: {}", forwards(&p));
+    assert_eq!(call_cancel::test_hooks::served(&to), served + 1, "and nothing served");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#869's review, M3: a foreign sender's replay is counted as dropped, before it is read as a twin.** The gateway's
+/// frame is answered under nonce 7; the same bytes and nonce sent from the provider's own address (not the envelope's
+/// `via`) are `provider_exact_repeats_unanswered`, not `control_late_duplicates`. Seen failing first with #869's first
+/// head's order planted back (the twin check first): nothing counted dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_senders_replay_is_dropped_before_it_is_read_as_a_twin() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let to = p.a.node_id().clone();
+    let (_, term) = g.framed(&to, "quick").await;
+    let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
+    let framed = signed_once(g.ctx(), &to, &revoking);
+    let served = call_cancel::test_hooks::served(&to);
+    emit_raw(g.ctx(), &to, 7, &framed);
+    assert!(until(|| call_cancel::test_hooks::served(&to) == served + 1, Duration::from_secs(10)).await, "the lead was served");
+    let late = p.a.system_stats().control_late_duplicates;
+    emit_raw(p.ctx(), &to, 7, &framed);
+    assert!(until(|| repeats(&p).1 == 1, Duration::from_secs(10)).await, "dropped as from another sender: {}", forwards(&p));
+    assert_eq!(p.a.system_stats().control_late_duplicates, late, "not read as a twin");
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);

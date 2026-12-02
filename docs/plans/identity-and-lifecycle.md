@@ -4190,3 +4190,23 @@ Items found while building a row that the row does not own. Each names its home,
     of the same bytes at its replay window, so against it a re-send covers a lost send but not a lost answer (the
     receipt `DeliveryUnknown`, never a negative; the KV carries the revocation) — upgrade providers with or before
     their gateways. Not changed: the provider's double verify of a *first* frame (`rpc_rx`, then `admit`).
+  - **#869's review, round 1 (2026-12-02), fixed fail-first:**
+    - **S1** — a lead whose answer never came (its task panicked) left an entry every same-bytes re-send joined, waited
+      2 s on and was dropped from, for about 270 s, until a re-sign. The lead now carries a guard (`exact_repeats::Lead`
+      in `rpc::Held`): its last copy dropped unanswered abandons the entry and wakes its waiters, and the next copy is
+      **promoted** — yielded to the serve loop past the receive boundary, since the replay window has already admitted
+      those bytes and the full path would drop them — so it is processed and answered at once (counted
+      `provider_exact_repeats_promoted`). `a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on` now
+      takes the gateway's real path (the same bytes).
+    - **M1** — the frame was remembered before `admit`, so a member's signed junk filled the set and could force the
+      cap. Now only a frame `admit` accepted is remembered (`call_cancel::serve` → `ExactRepeats::remember`). At the
+      cap the provider behaves as an older one: a lost answer becomes `DeliveryUnknown`, safe since the KV carries the
+      revocation (stated in the module doc, the CHANGELOG and §179). `a_frame_the_cancel_check_refuses_does_not_occupy_the_set`.
+    - **M2** — past 32 nonces a new nonce was not recorded and so was answered, and answered again: unbounded replies
+      without a verify. Now an unseen nonce past the cap is dropped unanswered and counted, and no nonce is answered
+      twice. `an_entry_answers_no_nonce_twice_and_no_more_than_its_cap`.
+    - **M3** — the sender check now precedes the twin check, so a foreign or removed sender's replay counts as
+      `provider_exact_repeats_unanswered`, not `control_late_duplicates`.
+      `a_foreign_senders_replay_is_dropped_before_it_is_read_as_a_twin`.
+    - **N1** — the repeated-cancels test's bound follows the back-off; **N2** a blank line; **N3** the docs say a repeat
+      is answered the first answer even if state has since moved on — it matters only where that answer was lost.

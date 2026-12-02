@@ -18,20 +18,34 @@
 //!   it signs. Never a term id or an envelope id: a forger who sent a copy first would then have the genuine cancel
 //!   discarded as its repeat. A frame enters the set only **after** it verified, signed (`CallerAttestation::Signed`),
 //!   so a forged copy arriving first enters nothing and the genuine frame takes the full path.
+//! - **Only a frame the cancel's own check accepted is remembered** (#869's review, M1): the receive boundary
+//!   prepares the entry, and `call_cancel::serve` puts it in the set only once `admit` accepted the request, so a
+//!   member's signed junk that `admit` refuses occupies nothing.
 //! - A match is answered only to the envelope's own `via` — the sender it was verified as — and never to a removed
-//!   member (closure plan C5); otherwise it is dropped unanswered and counted. The answer goes by the shared path
-//!   only, as a receive-boundary refusal does: the lane carries a reply only for a request verified at its boundary.
-//! - The second copy of one send (the control lane's twin, same RPC nonce) is a late duplicate, as before: dropped,
-//!   counted `control_late_duplicates`, never answered twice.
+//!   member (closure plan C5); otherwise it is dropped unanswered and counted, before anything else is read (M3). The
+//!   answer goes by the shared path only, as a receive-boundary refusal does: the lane carries a reply only for a
+//!   request verified at its boundary.
+//! - **A repeat is answered the first answer**, even if the provider's state has since moved on (a stop recorded after
+//!   it): it is a copy of the same question, and the answer matters only where the first one was lost.
+//! - **No correlation nonce is answered twice** (M2): the second copy of one send (the lane's twin, same nonce) is a
+//!   late duplicate, as before — dropped, counted `control_late_duplicates`. An entry keeps at most
+//!   [`MAX_NONCES_PER_ENTRY`] nonces; past that an unseen nonce is dropped unanswered and counted, so a replayer cannot
+//!   draw unbounded replies.
+//! - **An answer that never comes leaves nothing to wait on** (S1): the lead request carries a guard; dropped with no
+//!   answer given (its task panicked, the loop shut down), the entry is marked abandoned and its waiters are woken and
+//!   dropped. The next exact repeat is then **promoted** — yielded to the serve loop as a fresh request without the
+//!   receive boundary, whose replay window has already admitted those bytes and would drop them — so it is processed
+//!   and answered, as a re-signed re-send would be.
 //! - An entry expires with the replay window — when its envelope's issue time falls past
 //!   [`CALLER_CONTEXT_MAX_AGE_MS`](super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS) + the drift bound, the point at
-//!   which `verify` would refuse the frame as stale — and the set holds at most [`MAX_EXACT_REPEATS`]. Full, a verified
-//!   frame is not remembered (counted `full`), and a repeat of it takes the full path, where the replay window drops
-//!   it unanswered: the provider's intake is protected less, never its answers made up.
+//!   which `verify` would refuse the frame as stale — and the set holds at most [`MAX_EXACT_REPEATS`]. **At the cap**
+//!   a frame is not remembered (counted `full`), and a repeat of it takes the full path, where the replay window drops
+//!   it unanswered: the provider behaves as an older provider does — a re-send covers a lost send but not a lost
+//!   answer, the receipt then `DeliveryUnknown`, never a negative, and the KV carries the revocation.
 //!
 //! **No lock:** a `papaya` map, atomics, and a `OnceLock` per entry.
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -48,8 +62,8 @@ pub(crate) const MAX_EXACT_REPEATS: usize = 16_384;
 /// The most repeats that wait at once on one answer still in progress; past it a repeat is dropped unanswered.
 const MAX_WAITERS_PER_ENTRY: usize = 8;
 
-/// The most correlation nonces an entry keeps to tell a send's late twin from a re-send.
-const MAX_NONCES_PER_ENTRY: usize = 32;
+/// The most correlation nonces an entry keeps; past it an unseen nonce is dropped unanswered (#869's review, M2).
+pub(crate) const MAX_NONCES_PER_ENTRY: usize = 32;
 
 /// How long a repeat waits on an answer still in progress: the provider's confirm wait and a second's room, as a
 /// joined repeat of the same term does (`call_cancel::serve`).
@@ -69,18 +83,45 @@ pub(crate) struct Entry {
     via: NodeId,
     expires_ms: u64,
     reply: OnceLock<Bytes>,
+    /// Its lead request was dropped with no answer given (S1).
+    abandoned: AtomicBool,
     note: tokio::sync::Notify,
     waiters: AtomicUsize,
     nonces: papaya::HashSet<u64>,
+    /// Places taken in `nonces`, reserved before each insert: the cap's atomic half.
+    nonce_count: AtomicUsize,
 }
 
 impl Entry {
+    fn new(via: NodeId, expires_ms: u64, nonce: u64) -> Arc<Self> {
+        let e = Arc::new(Self {
+            via,
+            expires_ms,
+            reply: OnceLock::new(),
+            abandoned: AtomicBool::new(false),
+            note: tokio::sync::Notify::new(),
+            waiters: AtomicUsize::new(0),
+            nonces: papaya::HashSet::new(),
+            nonce_count: AtomicUsize::new(1),
+        });
+        e.nonces.pin().insert(nonce);
+        e
+    }
+
     /// The provider answered the frame: what every later repeat of it is answered. The first answer stands.
-    pub(crate) fn answered(&self, reply: &Bytes) {
+    fn answered(&self, reply: &Bytes) {
         let _ = self.reply.set(reply.clone());
         self.note.notify_waiters();
     }
 
+    fn abandon(&self) {
+        if self.reply.get().is_none() {
+            self.abandoned.store(true, Ordering::SeqCst);
+            self.note.notify_waiters();
+        }
+    }
+
+    /// The answer, waiting up to `within_ms`; `None` past it, or at once if the lead was abandoned.
     async fn wait(&self, within_ms: u64) -> Option<Bytes> {
         let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
         loop {
@@ -89,6 +130,9 @@ impl Entry {
             noted.as_mut().enable();
             if let Some(reply) = self.reply.get() {
                 return Some(reply.clone());
+            }
+            if self.abandoned.load(Ordering::SeqCst) {
+                return None;
             }
             let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
             if left.is_zero() {
@@ -102,6 +146,38 @@ impl Entry {
     }
 }
 
+/// **The lead request's hold on its entry** (S1), carried in the request (`rpc::Held`): the first reply to the request
+/// is recorded as the frame's answer, and when its last copy drops with no answer given the entry is abandoned.
+pub(crate) struct Lead {
+    entry: Arc<Entry>,
+    key: [u8; 32],
+    /// In the set: put there once `admit` accepted the request (M1), or when a repeat was promoted.
+    inserted: AtomicBool,
+}
+
+impl Lead {
+    /// A reply to the lead request: the frame's answer.
+    pub(crate) fn answered(&self, reply: &Bytes) {
+        self.entry.answered(reply);
+    }
+}
+
+impl Drop for Lead {
+    fn drop(&mut self) {
+        self.entry.abandon();
+    }
+}
+
+/// What the lookup did with a request.
+pub(crate) enum Repeat {
+    /// Not an exact repeat of a remembered frame: take the full path.
+    Miss,
+    /// An exact repeat, answered, joined or dropped here (each counted): neither verify nor yield it.
+    Handled,
+    /// An exact repeat of a frame whose lead was abandoned: yield it as the new lead, without the receive boundary.
+    Promoted(Arc<Lead>),
+}
+
 /// The verified frames one receiver remembers, and what it did with their repeats.
 #[derive(Default)]
 pub(crate) struct ExactRepeats {
@@ -113,49 +189,75 @@ pub(crate) struct ExactRepeats {
     /// Exact repeats answered from the provider's own answer, given or joined, with no verify and no new work.
     pub(crate) answered: AtomicU64,
     /// Exact repeats matched and dropped unanswered: from a sender other than the envelope's `via`, from a removed
-    /// member, past the waiters' cap, or with no answer to give within [`JOIN_WAIT_MS`].
+    /// member, with an unseen nonce past [`MAX_NONCES_PER_ENTRY`], past the waiters' cap, with no answer to give
+    /// within [`JOIN_WAIT_MS`], or waiting on a lead that was abandoned.
     pub(crate) unanswered: AtomicU64,
-    /// Verified frames not remembered because the set was full.
+    /// Exact repeats of an abandoned lead, promoted to be processed afresh (S1).
+    pub(crate) promoted: AtomicU64,
+    /// Accepted frames not remembered because the set was full.
     pub(crate) full: AtomicU64,
 }
 
 impl ExactRepeats {
-    /// **Before the receive boundary:** is `req` an exact repeat of a frame this receiver verified? `true` — it was
-    /// handled here (answered, joined, or dropped, each counted) and must not be verified or yielded. `false` — take
-    /// the full path.
-    pub(crate) fn take_repeat(self: &Arc<Self>, ctx: &Arc<TaskCtx>, req: &RpcRequest) -> bool {
-        let Some(k) = key(req) else { return false };
-        let Some(entry) = self.entries.pin().get(&k).cloned() else { return false };
+    /// **Before the receive boundary:** is `req` an exact repeat of a frame this receiver remembers?
+    pub(crate) fn take_repeat(self: &Arc<Self>, ctx: &Arc<TaskCtx>, req: &RpcRequest) -> Repeat {
+        let Some(k) = key(req) else { return Repeat::Miss };
+        let Some(entry) = self.entries.pin().get(&k).cloned() else { return Repeat::Miss };
         let now = ctx.hlc.decision_now_ms();
         if now > entry.expires_ms {
             // Past the replay window: forget it; the full path refuses the frame as stale.
             if matches!(self.entries.pin().remove_if(&k, |_, v| Arc::ptr_eq(v, &entry)), Ok(Some(_))) {
                 self.count.fetch_sub(1, Ordering::AcqRel);
             }
-            return false;
+            return Repeat::Miss;
+        }
+        // M3: whom it is from, before anything else is read.
+        if req.sender() != &entry.via || ctx.removed.is_node_removed(req.sender()) {
+            self.drop_unanswered();
+            return Repeat::Handled;
         }
         let nonce = req.nonce();
+        if entry.abandoned.load(Ordering::SeqCst) {
+            // S1: the lead was dropped unanswered; this copy is processed afresh, as the new lead. The replacement is
+            // decided on the closure's arguments alone (retry-safe); lost to another promotion, this copy waits on it.
+            let fresh = Entry::new(entry.via.clone(), entry.expires_ms, nonce);
+            let replaced = matches!(
+                self.entries.pin().compute(k, |cur| match cur {
+                    Some((_, v)) if Arc::ptr_eq(v, &entry) => papaya::Operation::Insert(Arc::clone(&fresh)),
+                    _ => papaya::Operation::Abort(()),
+                }),
+                papaya::Compute::Updated { .. }
+            );
+            if replaced {
+                self.promoted.fetch_add(1, Ordering::Relaxed);
+                return Repeat::Promoted(Arc::new(Lead { entry: fresh, key: k, inserted: AtomicBool::new(true) }));
+            }
+            self.drop_unanswered();
+            return Repeat::Handled;
+        }
+        // M2: no nonce answered twice, and no more than the cap answered at all.
         if entry.nonces.pin().contains(&nonce) {
             // The second copy of one send — the lane's twin — as the replay window would have counted it.
             ctx.control_lane.stats.late_duplicates.fetch_add(1, Ordering::Relaxed);
-            return true;
+            return Repeat::Handled;
         }
-        if req.sender() != &entry.via || ctx.removed.is_node_removed(req.sender()) {
+        if entry.nonce_count.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_NONCES_PER_ENTRY).then_some(n + 1)).is_err() {
             self.drop_unanswered();
-            return true;
+            return Repeat::Handled;
         }
-        if entry.nonces.len() < MAX_NONCES_PER_ENTRY {
-            entry.nonces.pin().insert(nonce);
+        if !entry.nonces.pin().insert(nonce) {
+            ctx.control_lane.stats.late_duplicates.fetch_add(1, Ordering::Relaxed);
+            return Repeat::Handled;
         }
         if let Some(reply) = entry.reply.get() {
             self.note_answered();
             super::rpc::rpc_respond_ctx(ctx, req, reply.clone());
-            return true;
+            return Repeat::Handled;
         }
         if entry.waiters.fetch_add(1, Ordering::AcqRel) >= MAX_WAITERS_PER_ENTRY {
             entry.waiters.fetch_sub(1, Ordering::AcqRel);
             self.drop_unanswered();
-            return true;
+            return Repeat::Handled;
         }
         let (ctx, req, repeats) = (Arc::clone(ctx), req.clone(), Arc::clone(self));
         tokio::spawn(async move {
@@ -169,37 +271,33 @@ impl ExactRepeats {
                 None => repeats.drop_unanswered(),
             }
         });
-        true
+        Repeat::Handled
     }
 
-    /// **After the receive boundary verified `req` as `caller`:** remember its frame, so a repeat of it is answered
-    /// from this answer. `None` for a frame not signed, or not remembered (the set full).
-    pub(crate) fn remember(&self, ctx: &TaskCtx, req: &RpcRequest, caller: &GatewayCaller) -> Option<Arc<Entry>> {
+    /// **After the receive boundary verified `req` as `caller`:** the lead's hold on a new entry, not yet in the set.
+    /// `None` for a frame not signed.
+    pub(crate) fn prepare(&self, ctx: &TaskCtx, req: &RpcRequest, caller: &GatewayCaller) -> Option<Arc<Lead>> {
         if !matches!(caller.attestation, CallerAttestation::Signed { .. }) {
             return None;
         }
         let k = key(req)?;
-        let now = ctx.hlc.decision_now_ms();
-        if !self.reserve(now) {
-            self.full.fetch_add(1, Ordering::Relaxed);
-            return None;
+        let expires_ms = caller.issued_at_ms.saturating_add(super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS).saturating_add(ctx.config.max_clock_drift_ms);
+        Some(Arc::new(Lead { entry: Entry::new(caller.via.clone(), expires_ms, req.nonce()), key: k, inserted: AtomicBool::new(false) }))
+    }
+
+    /// **Once the cancel's own check accepted `lead`'s request** (M1): remember its frame, so a repeat of it is
+    /// answered from its answer. Not remembered — counted — when the set is full.
+    pub(crate) fn remember(&self, ctx: &TaskCtx, lead: &Lead) {
+        if lead.inserted.swap(true, Ordering::AcqRel) {
+            return;
         }
-        let entry = Arc::new(Entry {
-            via: caller.via.clone(),
-            expires_ms: caller.issued_at_ms.saturating_add(super::gateway_caller::CALLER_CONTEXT_MAX_AGE_MS).saturating_add(ctx.config.max_clock_drift_ms),
-            reply: OnceLock::new(),
-            note: tokio::sync::Notify::new(),
-            waiters: AtomicUsize::new(0),
-            nonces: papaya::HashSet::new(),
-        });
-        entry.nonces.pin().insert(req.nonce());
-        match self.entries.pin().try_insert(k, Arc::clone(&entry)) {
-            Ok(_) => Some(entry),
-            Err(_) => {
-                // Verified twice: a frame the window forgot and admitted again. The entry already there keeps it.
-                self.count.fetch_sub(1, Ordering::AcqRel);
-                None
-            }
+        if !self.reserve(ctx.hlc.decision_now_ms()) {
+            self.full.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if self.entries.pin().try_insert(lead.key, Arc::clone(&lead.entry)).is_err() {
+            // Remembered already: a frame the window forgot and admitted again. The entry there keeps it.
+            self.count.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
@@ -232,5 +330,12 @@ impl ExactRepeats {
         self.unanswered.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("mycelium_provider_call_cancel_exact_repeats_total", "outcome" => "unanswered").increment(1);
+    }
+
+    /// How many frames the set holds.
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))] // read by `call_cancel_tests`
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> usize {
+        self.count.load(Ordering::Acquire)
     }
 }

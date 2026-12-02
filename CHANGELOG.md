@@ -1505,10 +1505,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   those bytes and signing again at 270 s (one 30 s gap inside the provider's 300 s freshness bound). The provider's
   cancel receiver answers a frame byte-identical to one it verified (SHA-256 of the whole frame) from its own answer,
   given or in progress, before its receive boundary — no signature check, no new work — to the envelope's own `via`
-  only. Only a verified frame enters the set (bounded at 16 384, expiring with the replay window), so a forged copy
-  sent first never suppresses the genuine cancel, and a lost answer is still recovered by a re-send. The lookup runs
+  only, and never twice under one correlation nonce. Only a frame that verified and that the cancel's own check
+  accepted enters the set (bounded at 16 384, expiring with the replay window), so a forged copy sent first never
+  suppresses the genuine cancel, and a lost answer is still recovered by a re-send; an answer that never comes (its
+  task panicked) abandons the entry, and the next copy is processed afresh. **At the 16 384 cap** the provider behaves
+  as an older provider does: a lost answer becomes `DeliveryUnknown`, never a negative, and the KV carries the
+  revocation. The lookup runs
   after the 256-deep channel: it drains it faster, it does not widen it. Counted: `GET /stats` `call_cancel_forwards`
-  `resigned`, `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`;
+  `resigned`, `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`,
+  `provider_exact_repeats_promoted`;
   `mycelium_provider_call_cancel_exact_repeats_total{outcome}`. **Upgrade note:** upgrade providers with or before
   their gateways — an older provider drops a re-send of the same bytes at its replay window, so against it a re-send
   covers a lost send but not a lost answer (the receipt `DeliveryUnknown`, never a negative; the KV carries the

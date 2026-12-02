@@ -91,7 +91,11 @@ work.
   boundary: no signature check, no new work, the answer by the shared path to the envelope's own `via` only. The match
   is the SHA-256 of the whole frame, and only a frame that verified enters the set, so a forged copy sent first enters
   nothing and never suppresses the genuine cancel; a captured frame replayed is answered only what was already answered;
-  the set is bounded (16 384) and its entries expire with the replay window. Measured structurally: 64 cancels at a
+  only a frame the cancel's own check accepted is remembered, no correlation nonce is answered twice, and a lead whose
+  answer never comes abandons its entry so the next copy is processed afresh; a repeat is answered the first answer
+  even if state has since moved on (it matters only where that answer was lost); the set is bounded (16 384) and its
+  entries expire with the replay window — at the cap the provider behaves as an older one, a lost answer then
+  `DeliveryUnknown` and the KV carrying the revocation. Measured structurally: 64 cancels at a
   provider that drains nothing send at most four attempts each by their receipts (ten before), and the provider serves
   exactly one frame per forward once it drains. The lookup runs after the provider's 256-deep subscriber channel, so it
   frees that channel faster but does not widen it; the back-off is what sends fewer. **No attempt after the first** is sent once the call's window has ended — the
@@ -107,7 +111,8 @@ work.
   forward delayed in order behind the gateway's own gossip was not made faster (behind a flood of mints the stop was
   inside *F* in 5 runs of 10, the test passing 4 of 10); the forward now also rides the control lane (below). `GET /stats` `call_cancel_forwards` (`attempts`, `retries`, `answered_first`,
   `answered_on_retry`, `answered_after_receipt`, `unanswered`, `superseded`, `joined`, `provider_joined`, `resigned`,
-  `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`) and three
+  `provider_exact_repeats`, `provider_exact_repeats_unanswered`, `provider_exact_repeats_not_held`,
+  `provider_exact_repeats_promoted`) and three
   counters ([metrics](../operations/metrics.md#contracts-axis--receipts-control-envelope-authorisation)) are the
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).

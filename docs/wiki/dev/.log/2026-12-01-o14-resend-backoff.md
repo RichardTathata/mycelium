@@ -22,3 +22,10 @@ Durable knowledge from the build:
 Pages: the plan's §9 O14 (closure) and O13 (schedule changed in the open), `docs/features/mandates.md`,
 `docs/operations/metrics.md`, `docs/operations/what-is-proven.md` (`call-cancel-forward-resent`),
 `docs/guide/deprecations.md` §179 (provisional), `CHANGELOG.md`, [security](../security.md).
+
+**#869's review, round 1 (2026-12-02):** an abandoned lead (its answer task panicked) left an entry every same-bytes
+re-send joined and was dropped from, for about 270 s — the lead now carries a guard (`exact_repeats::Lead`, in
+`rpc::Held`) that abandons the entry when its last copy drops unanswered, waking its waiters; the next copy is
+**promoted**, yielded past the receive boundary, because the replay window has already admitted those bytes and the
+"full path" would drop them. Also: only a frame `admit` accepted is remembered (signed junk no longer fills the set),
+no correlation nonce is answered twice (32 per frame, then dropped), and the sender check comes before the twin check.
