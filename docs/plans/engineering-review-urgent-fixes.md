@@ -1260,4 +1260,5 @@ loaded runner is the bug to root-cause (the known-flake entry in BRIEF-MEDIUM).
   the failure message: N2 promised ballot 2 and accepted nothing, and its `consensus.propose` `shed_inbound = 1` was the
   only loss on any node (counted over the whole test then; the helper now prints each step's own). Nothing
   re-sends it inside the ballot and the tests allow one; whether consensus messages may be shed is the maintainer's
-  decision (the PR's options).
+  decision (the PR's options). **Decided (option C), 2026-12-02:** the four consensus kinds are never shed
+  (`signal::never_shed`, stacked on #873, `deprecations.md` §183 provisional).

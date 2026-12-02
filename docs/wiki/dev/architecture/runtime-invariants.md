@@ -505,6 +505,12 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   signals (`signal_handler_drops`) instead of holding its kind at 1.0 for every subscriber. SSE streams
   register as **taps** (`register_tap`) and never count, so a fast observer cannot hide a saturated
   worker. Do not put the MAX back — load-shed is for a kind whose *every* worker is full.
+- **Consensus messages are never shed** (2026-12-02, stacked on #873) — `signal::never_shed`, the four
+  `signal_kind::CONSENSUS_KINDS` exactly, checked at **both** shed sites: the receiver's admission in `connection.rs`
+  and `ops::deliver_locally` (which every `emit_signal*` variant goes through). An electorate is fixed, so a shed moves
+  no work and costs the proposer a ballot; `abstain_when_opaque` is the acceptor's explicit way out. Full queues still
+  drop them (counted). The shed sites are found by `grep -rn "fill_ratio(\|SHED_STREAM\|fastrand::f32\|rng_f32("`; a
+  new one must consult `never_shed`.
 - **Every signal loss is counted, by door** (consensus drop counters, 2026-12-02) — `SignalDrops` in
   `mycelium-core/src/signal.rs`: `shed_inbound` (the receiver's shed in `connection.rs`, which runs **after**
   the seen-set mark, so a relayed copy of a shed signal is a duplicate and nothing re-delivers it),

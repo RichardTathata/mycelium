@@ -1470,6 +1470,16 @@ pub struct OpacityState {
     pub is_opaque:           bool,
 }
 
+/// **Whether `kind` is exempt from the load-adaptive shed** — the probabilistic admission of Cluster-, Group- and
+/// Groups-scope signals, at the receiver (`connection.rs`) and in an emitter's own delivery (`ops::deliver_locally`).
+/// The four [`signal_kind::CONSENSUS_KINDS`], exactly (a kind merely starting `consensus.` is shed as any other):
+/// an electorate is fixed, so shedding its message moves no work to another node — it costs the proposer a whole
+/// ballot, after its phase timeout, which is more load, not less; an acceptor that is overloaded steps out explicitly
+/// and countably (`abstain_when_opaque`). A full channel still drops them, counted by door (`SignalDropDoor`).
+pub fn never_shed(kind: &str) -> bool {
+    signal_kind::CONSENSUS_KINDS.contains(&kind)
+}
+
 /// Well-known signal kind string constants.
 ///
 /// These are conventions, not protocol requirements. Applications are free to
@@ -1509,6 +1519,10 @@ pub mod signal_kind {
     /// Node has cleared its load and resumed normal signal admission.
     /// The pheromone trail (`sys/load/{node_id}/{kind}`) is tombstoned immediately.
     pub const BOUNDARY_TRANSPARENT: &str = "boundary.transparent";
+    /// **Layer III's four kinds** — the consensus engine's prepare/proposal, vote, commit and refusal (the engine's
+    /// `consensus_kind` names them again; a test holds the two equal). Spelled out here because Layer II exempts them
+    /// from the load-shed ([`never_shed`](super::never_shed)) and a node without the engine still relays them.
+    pub const CONSENSUS_KINDS: [&str; 4] = ["consensus.propose", "consensus.vote", "consensus.commit", "consensus.nack"];
     /// Generic RPC reply. The correlation nonce in the first 8 bytes of the
     /// originating request payload is echoed at the start of this payload.
     /// Use `GossipAgent::rpc_call` /

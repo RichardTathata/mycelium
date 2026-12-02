@@ -580,7 +580,7 @@ impl AgentState {
 /// The consensus signal kinds (`consensus_kind`), spelled out here because a node built without the `consensus`
 /// feature still relays them and counts what it loses of them. Pinned equal to `consensus_kind` by
 /// `the_watched_consensus_kinds_are_the_engines`.
-pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = ["consensus.propose", "consensus.vote", "consensus.commit", "consensus.nack"];
+pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = mycelium_core::signal::signal_kind::CONSENSUS_KINDS;
 
 /// Snapshot of live protocol state.
 #[derive(Debug)]

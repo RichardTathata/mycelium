@@ -134,6 +134,7 @@ the notice.
 | 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
 | 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | unreleased (#872; numbered after #871's §179 and #869's §180, compacted at merge) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-unreleased)) |
 | 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | unreleased (#873; provisional, compacted at merge) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
+| 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | unreleased (stacked on #873; provisional, compacted at merge) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7567,6 +7568,39 @@ change. `SignalHandlers::{watch_drops, count_drop, drops_at, watched_drops}` are
 - **Code:** `mycelium-core/src/signal.rs` (`SignalDrops`), `mycelium-core/src/connection.rs` (`relay_signal`, the
   receiver's shed), `mycelium-core/src/ops.rs` (every emitter), `src/consensus.rs` (`ConsensusRefused`),
   `src/agent/http/node.rs`. Tests: `src/consensus_drop_tests.rs`.
+
+## 183. Consensus messages are never shed under load (unreleased, stacked on #873)
+
+*A provisional number: §179–§181 are merged, §182 is #873's, §184 is main's (#875). It compacts to the next free number at merge.*
+
+**What changes.** Under load a node admits a Cluster-, Group- or Groups-scope signal with probability
+`1 − max(kind fill, shard fill)` — at its receiver, and in its own delivery of what it emits — and sheds the rest
+before any subscriber sees them. The four consensus kinds (`consensus.propose`, `consensus.vote`, `consensus.commit`,
+`consensus.nack`; `signal_kind::CONSENSUS_KINDS`) are now **exempt from that shed**, as the boundary transitions already
+were from the emitter's. Exactly those four: a kind that merely starts `consensus.` is shed as before.
+
+**Why.** An electorate is fixed: shedding its prepare, proposal or vote moves no work to another node, it costs the
+proposer the ballot — nothing re-sends the message inside it, and the next ballot follows the phase timeout — which is
+more load, not less. With #873's counters the carrier tests' flake was inferred to be a ballot-2 proposal shed by its
+acceptor (N2 promised and accepted nothing; its `consensus.propose` `shed_inbound = 1`). An acceptor that is overloaded steps out explicitly and countably with
+`abstain_when_opaque` (`/stats` `consensus_messages_refused.abstained`).
+
+**What you see.**
+- `GET /stats` `consensus_signal_drops.*.shed_inbound` and `shed_local` stay 0; `signals_shed_inbound` and
+  `signals_shed_local` count other kinds only.
+- **A full channel still drops a consensus message**, counted by #873's doors (`handler_full`, `forward_full`,
+  `outbound_unqueued`). The listener's queues are 512 (proposals) and 256 (commits).
+- Under a flood of consensus-kind signals a node no longer sheds part of it; the listener's channel fills and the rest
+  is dropped there, counted. An admitted member could already send consensus kinds Individual-scoped, which were never
+  shed, so this opens nothing new.
+
+**Will the compiler tell me?** No — nothing in the API changes. `mycelium_core::signal::never_shed` and
+`signal_kind::CONSENSUS_KINDS` are new and additive.
+
+- ***Check:*** under load, `GET /stats` `consensus_signal_drops` shows no `shed_inbound` or `shed_local` for any consensus
+  kind.
+- **Code:** `mycelium-core/src/signal.rs` (`never_shed`), `mycelium-core/src/connection.rs` (the receiver's admission),
+  `mycelium-core/src/ops.rs` (`deliver_locally`). Tests: `src/consensus_drop_tests.rs`.
 
 ## 184. A peer writer counts every frame it accepted and did not write, by what is known of it (unreleased, #867's enumeration)
 

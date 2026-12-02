@@ -68,13 +68,15 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   `consensus_record_acceptance_group` on and every acceptance its carry hears of names its group — detected (the
   completion reports the conflict), not prevented
   ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)).
-- **A consensus message can be lost under load, and every loss is counted** (unreleased): a receiver's load-shed takes
-  prepares, proposals, commits and phase-2 votes (they ride the group's scope; a phase-1 promise is Individual and is
-  never shed), and a full queue takes any of them. Nothing re-sends one inside its ballot; the proposer's next ballot,
-  after its phase timeout, is the recovery, so `max_ballots = 1` turns one loss into a `Timeout`. Counted on `/stats`:
-  `consensus_signal_drops` by kind and door, and `consensus_messages_refused` (`unverified`, `abstained`)
-  ([signal mesh](signal-mesh.md), [metrics](../operations/metrics.md)). **Not built:** a consensus message that is never
-  shed — the maintainer's decision.
+- **Consensus messages are never shed under load; a full queue can still drop one, counted** (unreleased;
+  [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
+  `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node
+  — it costs the proposer the ballot. An acceptor that is overloaded steps out explicitly, and counted, with
+  `abstain_when_opaque`. A full listener or proposer channel, a full gossip shard, or a writer in backoff still drops a
+  message; nothing re-sends it inside its ballot, the proposer's next ballot after its phase timeout is the recovery, so
+  `max_ballots = 1` turns such a loss into a `Timeout`. Counted on `/stats`: `consensus_signal_drops` by kind and door,
+  and `consensus_messages_refused` (`unverified`, `abstained`) ([signal mesh](signal-mesh.md),
+  [metrics](../operations/metrics.md)).
 - **Not built:** leadership is not an exclusive grant that stays true — exclusivity is enforced at the resource, by
   refusing a stale fencing token; single-decree safety is not a proof of the whole protocol; an electorate's
   members cannot change except by migration, and a group that lost its majority stays stopped.
