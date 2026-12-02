@@ -1865,7 +1865,9 @@ async fn a_frame_the_cancel_check_refuses_does_not_occupy_the_set() {
 }
 
 /// **#869's review, M2: no nonce is answered twice, and an entry answers no more than its nonce cap.** The gateway's
-/// frame is answered under nonce 1; the same bytes under 31 new nonces are answered from the set (32 in all, the cap);
+/// frame is answered (awaited, so its answer is recorded before any repeat: a repeat arriving earlier would join it, and
+/// past eight waiters be dropped — PR CI's first run); the same bytes under 31 new nonces are answered from the set (32
+/// in all, the cap);
 /// a 33rd new nonce is dropped unanswered, and so is the same again; a nonce already answered is a late duplicate,
 /// never answered twice. Seen failing first with #869's first head's rule planted back (past the cap, a nonce not
 /// recorded and answered): 33 answered, none dropped.
@@ -1877,8 +1879,7 @@ async fn an_entry_answers_no_nonce_twice_and_no_more_than_its_cap() {
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
     let framed = signed_once(g.ctx(), &to, &revoking);
     let served = call_cancel::test_hooks::served(&to);
-    emit_raw(g.ctx(), &to, 1, &framed);
-    assert!(until(|| call_cancel::test_hooks::served(&to) == served + 1, Duration::from_secs(10)).await, "the lead was served");
+    send_framed(g.ctx(), &to, &framed).await.expect("the lead is answered");
     let cap = super::exact_repeats::MAX_NONCES_PER_ENTRY as u64;
     for n in 2..=cap {
         emit_raw(g.ctx(), &to, n, &framed);
