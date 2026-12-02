@@ -587,7 +587,7 @@ impl EgressProxy {
         let own_uid = crate::peer_uid::own_uid();
         let namer = rt.spawn(Arc::clone(&inner.peer_gate).run(peer_uid, opts.limits.peer_read_timeout_ms));
         let task = rt.spawn(async move {
-            let _namer = AbortOnDrop(namer);
+            let _namer = crate::task::AbortOnDrop::new(namer);
             loop {
                 // #644's round-5 review: while `max_unchecked` wait to be named, accept nothing — the next
                 // connections wait, in order, in the kernel's listen backlog.
@@ -1095,15 +1095,6 @@ async fn admit_peer(inner: &Inner, sock: &tokio::net::TcpStream, peer: SocketAdd
             tracing::info!(activation = %inner.label, %peer, reason = %why, "activation egress: a connection whose owner cannot be read, closed at accept");
             Err("peer_uid_unknown")
         }
-    }
-}
-
-/// Aborts a task when dropped (the proxy's naming task ends with its listener).
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

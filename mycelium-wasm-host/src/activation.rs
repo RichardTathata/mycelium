@@ -446,7 +446,8 @@ fn reprobe_one(w: &Watched) -> bool {
 }
 
 /// Re-run every live activation's probe each `every`, flipping its flag; drop the ones whose
-/// install is gone (no holder but this list).
+/// install is gone (no holder but this list). Abort the task to stop it: a round in progress then
+/// starts no further probe (ER5 PR 2); the stem holds it so that its drop does this.
 pub fn spawn_reprobe(watch: WatchList, every: Duration) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -466,24 +467,46 @@ pub fn spawn_reprobe(watch: WatchList, every: Duration) -> tokio::task::JoinHand
 /// `PROBE_TIMEOUT`) holds one slot and delays no other entry's verdict beyond the queue for a slot, and a
 /// stem with hundreds of installs does not fork every probe at one instant (review of #641, findings 7 and
 /// D). The next round starts when the slowest finishes.
+///
+/// The entries' tasks are a [`JoinSet`](tokio::task::JoinSet) the round owns (ER5 PR 2): when the round is aborted —
+/// its stem dropped or stopped — [`Round`]'s drop closes the slots and then aborts every task, so no probe still waiting
+/// for a slot starts after the drop. A probe already on its blocking thread cannot be cancelled; it ends at its own
+/// timeout.
 async fn reprobe_round(live: Vec<Watched>) {
-    let slots = Arc::new(tokio::sync::Semaphore::new(REPROBE_CONCURRENCY));
-    let probes: Vec<_> = live
-        .into_iter()
-        .map(|w| {
-            let slots = Arc::clone(&slots);
-            tokio::spawn(async move {
-                let _slot = slots.acquire_owned().await;
-                tokio::task::spawn_blocking(move || reprobe_one(&w)).await
-            })
-        })
-        .collect();
-    for p in probes {
+    let mut round = Round { slots: Arc::new(tokio::sync::Semaphore::new(REPROBE_CONCURRENCY)), probes: tokio::task::JoinSet::new() };
+    for w in live {
+        let slots = Arc::clone(&round.slots);
+        round.probes.spawn(async move {
+            // Closed: the round was aborted; this probe does not start.
+            let Ok(_slot) = slots.acquire_owned().await else { return None };
+            Some(tokio::task::spawn_blocking(move || reprobe_one(&w)).await)
+        });
+    }
+    while let Some(p) = round.probes.join_next().await {
         // `reprobe_one` warns on a failed probe, naming the activation and why.
-        match p.await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) | Err(e) => tracing::warn!("activation re-probe task failed: {e}"),
+        match p {
+            Ok(Some(Ok(_)) | None) => {}
+            Ok(Some(Err(e))) | Err(e) => tracing::warn!("activation re-probe task failed: {e}"),
         }
+    }
+}
+
+/// One re-probe round's slots and tasks. Dropped — the round ended or was aborted — it **closes the slots before it
+/// aborts the tasks**: an abort is not immediate, so a slot a just-aborted holder frees could otherwise wake a queued
+/// task whose own abort has not landed yet, and that task would start its probe (the aborted-round test once saw nine
+/// start under load). With the slots closed first, every acquire still waiting fails, so no probe starts **after** the
+/// drop; one whose task was granted a slot just before the close may start at the same instant as the drop.
+struct Round {
+    slots:  Arc<tokio::sync::Semaphore>,
+    probes: tokio::task::JoinSet<Option<Result<bool, tokio::task::JoinError>>>,
+}
+
+impl Drop for Round {
+    fn drop(&mut self) {
+        // The order is the point: close, then abort. Guarded deterministically by
+        // `a_dropped_round_fails_a_waiting_acquire_before_a_freed_slot_can_reach_it`.
+        self.slots.close();
+        self.probes.abort_all();
     }
 }
 
@@ -1089,6 +1112,102 @@ except OSError as e:
             .unwrap();
         drop(healths);
         assert!(peak <= REPROBE_CONCURRENCY, "at most {REPROBE_CONCURRENCY} probes at once, saw {peak}");
+    }
+
+    /// ER5 PR 2 (R14-01, item 6): **a re-probe round that is aborted starts none of the probes still queued for a
+    /// slot.** Twelve entries, each probe gated on a FIFO; the round fills its `REPROBE_CONCURRENCY`
+    /// slots, is aborted, and the gate is opened. The test then waits until no task of the round holds any entry
+    /// (each `Watched` clone is dropped) and counts the probes that started. Seen failing first: the round's tasks
+    /// were detached `JoinHandle`s, so the four queued probes took the freed slots after the abort — twelve started,
+    /// and four held their entries, blocked at the closed gate. With a `JoinSet` alone it failed again under the full
+    /// suite's load, nine started: an aborted holder's freed slot woke a queued task before its own abort landed, the
+    /// race `Round`'s drop closes by closing the slots first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queued_reprobes_do_not_start_after_the_round_is_aborted() {
+        let s = Scene::new("aborted-round");
+        let (started, armed, gate) = (s.root.join("out/started"), s.root.join("out/armed"), s.root.join("out/gate"));
+        std::fs::create_dir_all(&started).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&gate).status().unwrap().success(), "mkfifo");
+        let n = 12;
+        assert!(n > REPROBE_CONCURRENCY, "some entries queue for a slot");
+        // At activation (`armed` absent) the probe passes at once; armed, it records its start and blocks reading a
+        // line from the gate.
+        let decls: Vec<ActivationDecl> = (0..n)
+            .map(|i| ActivationDecl {
+                ns: "data".into(), name: format!("e{i}"), command: vec!["true".into()], timeout_secs: Some(10),
+                probe: sh(&format!(
+                    "[ -e {a} ] || exit 0; touch {st}/e{i}; read x < {g}; exit 0",
+                    a = armed.display(), st = started.display(), g = gate.display()
+                )),
+                resolve_artifact_refs: false, confine: None,
+            })
+            .collect();
+        let watch: WatchList = Default::default();
+        let actx = ActivationCtx { install_token: 1, trace: None };
+        let h = hook(decls, Arc::clone(&watch));
+        let healths: Vec<_> = (0..n)
+            .map(|i| {
+                let e = crate::InstallableEntry::new(mycelium::Capability::new("data", format!("e{i}").as_str()), crate::ArtifactId::from_bytes([i as u8; 32]));
+                h(&e, &s.placed, &actx).unwrap()
+            })
+            .collect();
+        let live = watch.lock().unwrap().clone();
+        let entries: Vec<Arc<AtomicBool>> = live.iter().map(|w| Arc::clone(&w.health)).collect();
+        // What holds each entry when no task of the round does: the hook's handle, the list and `entries` — every
+        // count now less `live`'s clone, which the round takes.
+        let at_rest: Vec<usize> = entries.iter().map(|e| Arc::strong_count(e) - 1).collect();
+        std::fs::write(&armed, b"").unwrap();
+        let count_started = || std::fs::read_dir(&started).map(|d| d.count()).unwrap_or(0);
+        // Waits on a condition, polled; the deadline only bounds a failure.
+        async fn poll(mut cond: impl FnMut() -> bool) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !cond() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cond()
+        }
+
+        let round = tokio::spawn(reprobe_round(live));
+        assert!(poll(|| count_started() == REPROBE_CONCURRENCY).await, "the round fills its slots");
+        round.abort();
+        assert!(round.await.unwrap_err().is_cancelled(), "the round ended by the abort");
+        // Open the gate and hold it open, one line per entry: every probe that reaches it — blocked in its `open`, or
+        // arriving after — reads a line and exits, freeing its slot. (A single open-and-close lost a probe that had
+        // touched its marker but not yet opened the FIFO: it then blocked until its timeout.)
+        let held_open = {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().read(true).write(true).open(&gate).unwrap();
+            f.write_all("\n".repeat(n).as_bytes()).unwrap();
+            f
+        };
+        let released = poll(|| entries.iter().zip(&at_rest).all(|(e, rest)| Arc::strong_count(e) == *rest)).await;
+        let ran = count_started();
+        drop(held_open);
+        drop(healths);
+        assert!(ran <= REPROBE_CONCURRENCY, "at most {REPROBE_CONCURRENCY} probes started, saw {ran}: a queued probe ran after the abort");
+        assert!(released, "no task of the aborted round still holds an entry");
+    }
+
+    /// ER5 PR 2, review M1: **a dropped `Round` fails an acquire still waiting before a slot freed after the drop can
+    /// reach it** — the ordering in `Round::drop` (close, then abort), checked without a runtime's scheduling. The
+    /// waiter is an `acquire` polled once, so it is queued, standing for a task whose abort has not landed yet. Seen
+    /// failing with the close commented out: the freed slot went to the waiter.
+    #[test]
+    fn a_dropped_round_fails_a_waiting_acquire_before_a_freed_slot_can_reach_it() {
+        use std::future::Future as _;
+        use std::task::{Context, Poll, Waker};
+        let round = Round { slots: Arc::new(tokio::sync::Semaphore::new(1)), probes: tokio::task::JoinSet::new() };
+        let held = Arc::clone(&round.slots).try_acquire_owned().expect("the one slot");
+        let mut waiter = Box::pin(Arc::clone(&round.slots).acquire_owned());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(waiter.as_mut().poll(&mut cx).is_pending(), "the waiter queues behind the held slot");
+        drop(round);
+        drop(held);
+        match waiter.as_mut().poll(&mut cx) {
+            Poll::Ready(Err(_)) => {}
+            Poll::Ready(Ok(_)) => panic!("a slot freed after the round was dropped reached a waiting acquire"),
+            Poll::Pending => panic!("the waiter is still queued: it neither failed nor started"),
+        }
     }
 
     /// Review follow-up 1 (#636): the resolved profiles are bounded and forget a placed file that is gone

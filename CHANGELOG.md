@@ -577,8 +577,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   loop stops by a retire channel ahead of its next request instead of an abort, so a call running when its install is
   withdrawn or retired is answered; of the calls still queued, one awaiting a deferred provider check is refused
   `authority_not_established`, a bridged MCP call gets an immediate error, and a queued mesh request is not answered
-  (a timeout, never a negative). `Installed` gains a defaulted `retire`. Not yet: a dropped
-  stem's re-probe, `[[serve]]` and peer-serve tasks (ER5 PR 2). Upgrade note: deprecations §132.
+  (a timeout, never a negative). `Installed` gains a defaulted `retire`. Upgrade note: deprecations §132.
+
+- **A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks** (ER5 PR 2, R14-01;
+  `docs/plans/engineering-review-urgent-fixes.md` §7, items 5–7). Only `Stem::stop()` aborted them: a dropped stem
+  detached all three, so its activations kept being re-probed, its `[[serve]]` skills stayed registered and its stage
+  kept answering `artifact.fetch`. Each is now held by an abort-on-drop guard (`mycelium-wasm-host/src/task.rs`, moved
+  from the egress proxy), so a drop and a stop end them alike. A re-probe round owns its entries' tasks as a `JoinSet`
+  and closes its slots before aborting them, so an aborted round starts none of the probes still waiting for a slot; a probe already running is not killed and
+  ends at its own timeout. `serve_artifacts`' doc now says dropping its handle detaches the task. Tests, each seen
+  failing first: `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks`,
+  `queued_reprobes_do_not_start_after_the_round_is_aborted`. Upgrade note: deprecations §179 (provisional number).
 
 - **A schedule whose declaration changes runs each slot once** (the engineering review of 2026-11-26, R6-02 with
   R6-05; `docs/plans/engineering-review-urgent-fixes.md` §4, ER2). The writer of `sched/{id}/last/{node}` kept its own

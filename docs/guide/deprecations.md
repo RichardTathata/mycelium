@@ -130,6 +130,7 @@ the notice.
 | 176 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§176](#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
 | 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
+| 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7395,3 +7396,31 @@ reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes
   `src/agent/rpc.rs` (`call_framed`, `RequestSends`), `src/agent/gateway_caller.rs` (`GatewayDispatchError::NotSent`),
   `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
   [`gateway-own-flood.md`](../design/gateway-own-flood.md).
+
+## 179. A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks; an aborted re-probe round starts no queued probe (unreleased, engineering review ER5, PR 2)
+
+*Provisional number: rows land in parallel; it compacts at merge.*
+
+**Before.** `Stem::stop()` aborted the stem's `[[activation]]` re-probe task, its `[[serve]]` task and the mesh path's
+peer-serve task, but a dropped `Stem` aborted only the ticker: the three `JoinHandle`s were dropped, which detaches a
+tokio task, so the re-probes kept running, the `[[serve]]` skills stayed registered, and the stem's stage kept answering
+`artifact.fetch` until the agent shut down. And a re-probe round spawned each entry's task as a detached `JoinHandle`,
+so aborting the round left the probes still waiting for one of its eight slots to start once a slot freed.
+
+**Now.** The three tasks are held by a guard that aborts its task when dropped, so a drop and `stop()` end them alike
+(the `[[serve]]` task's abort retracts its skills). A re-probe round owns its entries' tasks as a `JoinSet`: aborting
+the round closes its slots and aborts every task, and a queued probe never starts. `serve_artifacts`'s return type is unchanged; its doc now
+says *abort the handle to stop serving; dropping it detaches*.
+
+**What did not change.** A probe already running when its round is aborted is not killed — it is on the blocking pool
+and ends at its own timeout (30 s, twice when its confinement profile changes under it); until then it can write its
+`prov.probe` record and keeps its activation's egress proxy listening. A peer-serve request in flight at the drop is
+not answered (`DeliveryUnknown` at the caller), as at `stop()`. No API, KV key, wire,
+unit-file or trace-reason change.
+
+- ***Check:*** an embedder that dropped a `Stem` and kept using its `[[serve]]` skills or its stage as a peer source
+  should keep the `Stem` alive instead.
+- **Code:** `mycelium-wasm-host/src/task.rs` (`AbortOnDrop`, moved from `activation_egress.rs`), `stem.rs` (the three
+  fields, `stop`), `activation.rs` (`reprobe_round`), `mesh_source.rs` (`serve_artifacts`' doc). Tests:
+  `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks` (`stem.rs`),
+  `queued_reprobes_do_not_start_after_the_round_is_aborted` (`activation.rs`).
