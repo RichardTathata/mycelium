@@ -606,7 +606,21 @@ pub struct SystemStats {
     /// Incremented by `set`, `delete`, `emit`, and internal forwarding whenever
     /// `try_send` returns `Err(Full)`. A non-zero value means the agent lost
     /// writes — raise `writer_channel_depth` or `gossip_channel_capacity`.
+    ///
+    /// A peer data writer counts here, too, every frame it accepted that **never left** (#867): taken during its
+    /// reconnect backoff, held through a failed connect, oversize, or queued (or in hand before any write) when it
+    /// stopped — the last also in [`frames_dropped_on_evict`](Self::frames_dropped_on_evict). A batch whose write
+    /// failed is not here: [`frames_fate_unknown`](Self::frames_fate_unknown).
     pub dropped_frames: u64,
+    /// Cumulative frames of a peer data writer's batch whose write failed (an I/O error, the write stall) or was
+    /// interrupted by an eviction or shutdown (#867). Some of a batch may have reached the peer, so these are
+    /// **neither delivered nor dropped** — not in [`dropped_frames`](Self::dropped_frames). Rising beside
+    /// `outbound_stalls` = a peer that stops reading; per writer, `WriterEntry::fate_unknown`.
+    pub frames_fate_unknown: u64,
+    /// Cumulative frames that never left a peer data writer because it stopped — evicted (SWIM, de-pin, shuffle,
+    /// removal), shut down, or idled out in the instant a frame was accepted (#867). A subset of
+    /// [`dropped_frames`](Self::dropped_frames): its eviction door.
+    pub frames_dropped_on_evict: u64,
     /// Times an Individual-scoped frame (RPC request/response, consensus vote)
     /// had no direct route and fell back to flooding — or, with zero peers,
     /// was dropped outright. Correct behaviour, but non-zero under steady

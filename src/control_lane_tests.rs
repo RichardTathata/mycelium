@@ -696,42 +696,47 @@ async fn a_lane_to_a_peer_that_is_down_waits_only_the_reconnect_backoff() {
     a.shutdown().await;
 }
 
-/// **F4: a lane copy that finds its channel closed is retried once on a respawned lane.** A's lane entry to B
-/// is replaced by one whose receiver has gone (a lane writer that idled out as the copy was enqueued); a test
-/// hook stands in for the GC reaping it before the respawn. The copy is `Sent` on the new lane and B gets it.
-/// Seen failing first with the retry removed: the copy was `Unavailable` and never reached B.
+/// **F4: a lane copy that finds its channel closed is retried once on a respawned lane.** The lane A claims to B is
+/// handed to the send already closed — a test hook stands in for the lane writer idling out between the claim and
+/// the send (#875's review, N1: since #867 the claim itself replaces a lane whose queue is closed, so a closed entry
+/// left in the map no longer reaches the retry). The copy finds the channel closed, is retried on the lane the claim
+/// spawned, is `Sent` and B gets it. Seen failing first with the retry removed: the copy was `Unavailable` and never
+/// reached B (F4, and again after #875's review).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_closed_lane_is_respawned_and_the_copy_retried() {
     let (a, b, _na, nb) = pair(|c| c.health_check_interval_secs = 60, |_| {}).await;
     let mut rx = b.mesh().signal_rx_with_capacity(TEST_CONTROL_KIND, 64);
     let lane = &a.task_ctx.control_lane;
-    let (tx, dead_rx) = tokio::sync::mpsc::channel(4);
-    drop(dead_rx);
-    lane.writers().pin().insert(nb.clone(), mycelium_core::writer::WriterEntry {
-        tx: mycelium_core::outbound::WriterTx::new(tx, a.task_ctx.gossip_txs.unsent().clone()),
-        peer_shutdown: Arc::new(tokio::sync::watch::channel(false).0),
-        abort_handle: None,
-        dropped: Arc::default(),
-        connected: Arc::default(),
-    });
+    let unsent = a.task_ctx.gossip_txs.unsent().clone();
     let key = nb.to_string();
-    let reaped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let r = Arc::clone(&reaped);
-    let peer = nb.clone();
-    /// Removes the hook on every exit, a panic included (#832's review, F4).
+    let closed_found = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let r = Arc::clone(&closed_found);
+    /// Removes the hooks on every exit, a panic included (#832's review, F4).
     struct Unhook(String);
     impl Drop for Unhook {
-        fn drop(&mut self) { mycelium_core::control_lane::TEST_ON_CLOSED.pin().remove(&self.0); }
+        fn drop(&mut self) {
+            mycelium_core::control_lane::TEST_ON_CLOSED.pin().remove(&self.0);
+            mycelium_core::control_lane::TEST_AFTER_SPAWN.pin().remove(&self.0);
+        }
     }
-    mycelium_core::control_lane::TEST_ON_CLOSED.pin().insert(key.clone(), Arc::new(move |l: &mycelium_core::control_lane::ControlLane| {
+    // Once only: the claimed lane is swapped for one whose receiver has gone; the retry's claim is left alone.
+    let swapped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    mycelium_core::control_lane::TEST_AFTER_SPAWN.pin().insert(key.clone(), Arc::new(move |_: &mycelium_core::control_lane::ControlLane| {
+        if swapped.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let (tx, dead_rx) = tokio::sync::mpsc::channel(4);
+        drop(dead_rx);
+        Some(mycelium_core::outbound::WriterTx::new(tx, unsent.clone()))
+    }));
+    mycelium_core::control_lane::TEST_ON_CLOSED.pin().insert(key.clone(), Arc::new(move |_: &mycelium_core::control_lane::ControlLane| {
         r.fetch_add(1, Ordering::SeqCst);
-        l.writers().pin().remove(&peer);
     }));
     let unhook = Unhook(key);
     let sent = emit(&a, &nb, 5);
     drop(unhook);
+    assert_eq!(closed_found.load(Ordering::SeqCst), 1, "the copy found the closed channel");
     assert_eq!(sent.lane, LaneVerdict::Sent, "RETRY: the copy was not retried on a respawned lane");
-    assert_eq!(reaped.load(Ordering::SeqCst), 1, "the copy found the closed channel");
     assert_eq!(collect(&mut rx, 1, Duration::from_secs(10)).await, [5].into());
     assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the respawned lane connected");
     assert_eq!(lane.stats.sent.load(Ordering::Relaxed), 1, "counted sent once");

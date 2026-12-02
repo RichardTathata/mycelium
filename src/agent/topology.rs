@@ -56,7 +56,7 @@ impl GossipAgent {
             self.task_ctx.hot.writer_depth(),
             std::time::Duration::from_secs(self.task_ctx.hot.reconnect_backoff_secs(self.config.reconnect_backoff_secs)),
             &mycelium_core::writer::WriterTiming::from_config(&self.config)
-                .counting(Arc::clone(&self.task_ctx.transport_bounds.outbound_stalls)),
+                .counting_bounds(&self.task_ctx.transport_bounds),
             &self.shutdown_tx,
             &self.kv_state.dropped_frames,
             self.task_ctx.tls.get().cloned(),

@@ -341,6 +341,9 @@ impl ControlLane {
                 min_rate: 0,
             },
             stalls:  Some(Arc::clone(&ctx.transport_bounds.outbound_stalls)),
+            // A lane counts what it does not write in its own `dropped` (#867).
+            fate_unknown: None,
+            dropped_on_evict: None,
         };
         let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
         let tls = ctx.tls.get().cloned();
@@ -349,6 +352,12 @@ impl ControlLane {
         );
         let stream = format!("writer/control/{target}");
         let Some(tx) = spawn() else { return LaneVerdict::Unavailable };
+        // A test stands in for the lane closing between the claim and the send (#875's review, N1).
+        #[cfg(any(test, feature = "test-support"))]
+        let tx = match TEST_AFTER_SPAWN.pin().get(&target.to_string()) {
+            Some(hook) => hook(self).unwrap_or(tx),
+            None => tx,
+        };
         let mut verdict = tx.try_send_counted(&stream, frame.clone());
         // A copy enqueued as an idle lane shuts down lands in a closed channel: respawn and retry once, as
         // the shard's `send_to_peer!` does, so it is not counted as sent and lost.
@@ -418,6 +427,15 @@ impl ControlLane {
 #[allow(clippy::type_complexity)]
 pub static TEST_ON_CLOSED: std::sync::LazyLock<papaya::HashMap<String, Arc<dyn Fn(&ControlLane) + Send + Sync>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only:** run after a lane copy's claim and before its send; a sender it returns replaces the claimed one — so
+/// a test can hand the send a lane that closed in that window, the race the copy's one retry is for (#875's review).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub static TEST_AFTER_SPAWN: std::sync::LazyLock<
+    papaya::HashMap<String, Arc<dyn Fn(&ControlLane) -> Option<crate::outbound::WriterTx> + Send + Sync>>,
+> = std::sync::LazyLock::new(papaya::HashMap::new);
 
 /// `gossip_control_lanes_connected`: the live lane writers — published where the lane map changes,
 /// apart from `gossip_peers_connected`, which counts data writers only (M3).

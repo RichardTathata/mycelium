@@ -65,9 +65,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it outlasted the idle timeout the writer closed its connection although it had written a moment before. On CI the
   gateway's data writer to its provider did this after about a minute of flood (run 46659544068): the next request found
   no live writer and went through the shard, and the control lane, which opens only beside a connected data writer, had
-  to reconnect. Idle now counts from the writer's last activity: the end of its last write, or the last frame it took. **Found in review:** a connect that failed after longer than the idle timeout (`handshake_timeout_ms` may be up to 600 s against a 30 s idle) came back with the deadline past, so the writer exited at once and lost its reconnect backoff; idle now also counts from a failed connect (`a_connect_that_fails_past_the_idle_timeout_keeps_the_writer_for_its_backoff`, seen failing first). Applies to the control lane, which runs the same writer.
-  Test: `a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends`, seen failing first. No upgrade note: the
-  documented meaning ("seconds of inactivity") is unchanged.
+  to reconnect. Idle now counts from the writer's last activity: the end of its last write, or the last frame it took.
+  **Found in review:** a connect that failed after longer than the idle timeout (`handshake_timeout_ms` may be up to
+  600 s against a 30 s idle) came back with the deadline past, so the writer exited at once and lost its reconnect
+  backoff; idle now also counts from a failed connect. Applies to the control lane, which runs the same writer. Tests,
+  each seen failing first: `a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends`;
+  `a_connect_that_fails_past_the_idle_timeout_keeps_the_writer_for_its_backoff` (a connect that times out); and,
+  added after #870's review, `a_connect_refused_past_the_idle_timeout_keeps_the_writer_for_its_backoff` (one
+  refused). No upgrade note: the documented meaning ("seconds of inactivity") is unchanged.
+- **A peer writer counts every frame it accepted and did not write, by what is known of it** (#867's enumeration;
+  `deprecations.md` §184, provisional). Five ways a data writer (and the control lane, which runs the same loop) lost
+  frames uncounted, each now counted, each with a test seen failing first:
+  - a frame held through a **failed connect or a connect timeout** never left: `dropped_frames` and the writer
+    entry's `dropped`, as a frame taken during the backoff already was
+    (`the_reconnect_backoff_drops_frames_while_it_runs_and_stops_once_it_expires`,
+    `a_connect_that_times_out_counts_its_frame_dropped`);
+  - a batch whose **write failed** (an I/O error or the write stall) may have partly arrived, so its fate is unknown:
+    the new `frames_fate_unknown` (`SystemStats`, `GET /stats`, `WriterEntry::fate_unknown`,
+    `gossip_frames_fate_unknown_total`), never `dropped_frames`; the failed write's warning now names the batch and
+    the queue apart (`a_failed_write_counts_its_batch_as_fate_unknown_not_dropped`);
+  - a writer **evicted or shut down** counts its queue and a frame in hand before any write as dropped, and also in
+    the new `frames_dropped_on_evict` (`gossip_frames_dropped_on_evict_total`), and a batch it was writing as
+    fate-unknown (`an_evicted_writer_counts_the_frame_in_hand_and_its_queue_as_dropped`,
+    `a_shutdown_mid_write_counts_the_batch_fate_unknown_and_the_queue_dropped`); a control lane counts all of it once,
+    in its own `dropped` (`an_evicted_lane_counts_its_frames_once_in_its_own_dropped`); a writer told to stop takes
+    no more frames into a write or the backoff (#875's review:
+    `an_evicted_connected_writer_counts_its_queue_on_the_eviction_door_not_as_fate_unknown`,
+    `an_evicted_writer_in_its_backoff_counts_its_queue_on_the_eviction_door`);
+  - a writer that **loses its spawn race** is told to stop instead of aborted, so the frames callers queued on its
+    pending channel are counted (`a_writer_that_loses_its_spawn_race_counts_the_frames_queued_on_its_channel`);
+  - a frame **accepted as the writer idles out** is counted: the writer closes its queue before it counts it, and a
+    claim no longer hands out a stopping writer's closed queue, so a sender's retry after `Closed` reaches a new writer
+    (`a_frame_accepted_as_the_writer_idles_out_is_counted_dropped`,
+    `a_stopping_writer_whose_queue_is_closed_is_replaced_not_handed_out`). Counted, not drained: a drain would either
+    leave the retry the same closed queue or reorder the drained frames behind later ones on a second connection.
+  Oversize frames now raise `gossip_frames_dropped_total` too (they were in `/stats` `dropped_frames` only).
 - **`mycelium doctor` names the layer that set a field, not the layer whose value differs** (engineering review ER46,
   R25). The effective configuration's `source` compared values, so a field the file writes at its default value read
   `default` and a `GOSSIP_*` override equal to the file's value (or the default) read `file` (or `default`) —
