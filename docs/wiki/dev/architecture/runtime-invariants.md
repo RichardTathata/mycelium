@@ -479,6 +479,22 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
 - **Outbound writer** — connect + TLS under `handshake_timeout_ms`, each batch of writes and its flush
   under the progress bound, and shutdown/eviction interrupt both (`mycelium-core/src/writer.rs`). They
   were polled only between frames, so a peer that accepts and never reads parked the task.
+- **A writer counts every frame it accepted and did not write, by what is known of it** (#867's enumeration,
+  2026-12-02). An ack names its rung, and a timeout is unknown, never a negative: a frame that **never left** — taken
+  during the reconnect backoff, held through a failed connect or a connect timeout, oversize, or queued (or in hand
+  before any write) when the writer stops — is in `dropped_frames` and the entry's `dropped`, and the ones lost as
+  it stops (eviction: SWIM, de-pin, shuffle, reconcile, staleness, C5; node shutdown; idle; a lost spawn race) also
+  in `frames_dropped_on_evict`. A batch whose write failed (an I/O error, the write stall) or was interrupted may
+  have partly arrived: it is **`frames_fate_unknown`** (node and entry), never `dropped_frames`. A control lane
+  counts all of these once, in its own `dropped`. Three rules keep the counts whole: **the queue is closed before
+  it is counted** (a frame sent in the instant of the stop is refused, not accepted and lost; `recv` after the
+  close also takes a frame a sender held a permit for); **a stopping writer is never handed out** (the claim
+  replaces an entry whose queue is closed, so a sender's one retry after `Closed` reaches a new writer); and **a
+  writer that loses its spawn race is told to stop, not aborted** (an abort drops what callers queued on its pending
+  channel uncounted). The idle exit counts what raced in rather than draining it: a drain would either keep the
+  stopping writer in the map (a retry finds the same closed queue) or open a second connection beside it (the
+  drained frames could arrive after later ones). Gates: the `#867's enumeration` tests in
+  `mycelium-core/src/writer.rs`, one per row.
 - **Anti-entropy replies** — at most one per peer in flight: a `ReplySlot` (`mycelium-core/src/bounds.rs`)
   is held by every frame of a reply via `Bytes::from_owner` and released when the last is written or
   dropped. The per-connection cooldown alone was reset by a reconnect. The reply is the whole divergent

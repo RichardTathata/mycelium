@@ -187,6 +187,12 @@ impl<T> CountedRx<T> {
         Some(item)
     }
 
+    /// Close the queue without dropping it: a send from now on is refused (`Closed`), and what is queued stays
+    /// for [`recv`](Self::recv), which returns `None` once it is empty and no sender holds a permit (#867).
+    pub fn close(&mut self) {
+        self.rx.close();
+    }
+
     /// Frames queued now.
     pub fn len(&self) -> usize {
         self.rx.len()

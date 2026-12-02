@@ -196,6 +196,10 @@ impl GossipAgent {
             health_monitor_alive: !running || self.health_monitor_alive.load(Ordering::Relaxed),
             intern_pool_size:     intern_pool_len(),
             dropped_frames:       self.kv_state.dropped_frames.load(Ordering::Relaxed),
+            frames_fate_unknown:
+                self.task_ctx.transport_bounds.frames_fate_unknown.load(Ordering::Relaxed),
+            frames_dropped_on_evict:
+                self.task_ctx.transport_bounds.frames_dropped_on_evict.load(Ordering::Relaxed),
             individual_flood_fallbacks:
                 self.kv_state.individual_flood_fallbacks.load(Ordering::Relaxed),
             task_count:           self.task_handles_lock().len(),

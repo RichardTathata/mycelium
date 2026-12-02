@@ -43,6 +43,15 @@ pub struct TransportBounds {
     /// Outbound writer connections failed because the peer accepted no byte for
     /// `peer_write_stall_timeout_ms` (#602's re-review, finding 9). See `SystemStats::outbound_stalls`.
     pub outbound_stalls: Arc<AtomicU64>,
+    /// Frames a peer data writer had taken into a batch whose write failed (an I/O error, the write stall) or was
+    /// interrupted by an eviction or shutdown (#867's enumeration, rows 4 and 7). Some of the batch may have reached
+    /// the peer, so its fate is **unknown**: neither delivered nor dropped, and not in `dropped_frames`.
+    /// `GET /stats` `frames_fate_unknown`, `SystemStats::frames_fate_unknown`.
+    pub frames_fate_unknown: Arc<AtomicU64>,
+    /// Frames that never left a peer data writer because it stopped — evicted, shut down, or idled out as a frame
+    /// was accepted (#867's enumeration, rows 7, 8 and 9): its queue, and a frame it held before any write. Also in
+    /// `dropped_frames`, of which this is the eviction door. `GET /stats` `frames_dropped_on_evict`.
+    pub frames_dropped_on_evict: Arc<AtomicU64>,
     /// `StateRequest`s this node did not answer because a reply to the same peer was still in
     /// flight. See `SystemStats::anti_entropy_replies_skipped`.
     pub anti_entropy_replies_skipped: AtomicU64,

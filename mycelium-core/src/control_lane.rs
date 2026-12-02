@@ -341,6 +341,9 @@ impl ControlLane {
                 min_rate: 0,
             },
             stalls:  Some(Arc::clone(&ctx.transport_bounds.outbound_stalls)),
+            // A lane counts what it does not write in its own `dropped` (#867).
+            fate_unknown: None,
+            dropped_on_evict: None,
         };
         let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
         let tls = ctx.tls.get().cloned();

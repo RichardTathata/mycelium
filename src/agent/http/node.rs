@@ -163,6 +163,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // for connection-fan-out / scale behaviour (small here ⇒ de-pin precondition unmet).
         "peers":         ctx.agent_ctx.peers.pin().len(),
         "dropped_frames": kv.dropped_frames.load(std::sync::atomic::Ordering::Relaxed),
+        // #867: a peer writer's batch whose write failed or was interrupted (may have arrived: not a drop), and the
+        // frames dropped as a writer stopped (a subset of `dropped_frames`).
+        "frames_fate_unknown": ctx.agent_ctx.transport_bounds.frames_fate_unknown.load(std::sync::atomic::Ordering::Relaxed),
+        "frames_dropped_on_evict": ctx.agent_ctx.transport_bounds.frames_dropped_on_evict.load(std::sync::atomic::Ordering::Relaxed),
         "individual_flood_fallbacks": kv.individual_flood_fallbacks.load(std::sync::atomic::Ordering::Relaxed),
         "task_count":    task_count,
         "commit_conflicts": ctx.agent_ctx.commit_conflicts

@@ -32,6 +32,11 @@ curl -s http://node:8080/stats | jq
   looping.
 - `dropped_frames` — backpressure. Non-zero after a burst is informative, not
   fatal; sustained growth means raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)).
+  It also holds every frame a peer writer accepted that never left — a failed connect, a peer down, a
+  writer evicted or shut down with frames queued (#867); `frames_dropped_on_evict` is that last door.
+- `frames_fate_unknown` — frames of a writer batch whose write failed or was interrupted: some may
+  have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
+  peer that stops reading.
 - `task_count` — Tokio tasks in the JoinSet (~17–20 on a 3-node cluster).
   Unbounded growth = a task leak (usually a per-peer writer not exiting).
 - `individual_flood_fallbacks` — Individual-scoped frames (RPC, votes) that had **no direct

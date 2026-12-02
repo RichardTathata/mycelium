@@ -696,10 +696,12 @@ async fn a_lane_to_a_peer_that_is_down_waits_only_the_reconnect_backoff() {
     a.shutdown().await;
 }
 
-/// **F4: a lane copy that finds its channel closed is retried once on a respawned lane.** A's lane entry to B
-/// is replaced by one whose receiver has gone (a lane writer that idled out as the copy was enqueued); a test
-/// hook stands in for the GC reaping it before the respawn. The copy is `Sent` on the new lane and B gets it.
-/// Seen failing first with the retry removed: the copy was `Unavailable` and never reached B.
+/// **F4: a lane copy never lands in a closed channel's lane.** A's lane entry to B is replaced by one whose
+/// receiver has gone (a lane writer that idled out as the copy was enqueued). F4 retried the copy once on a
+/// respawned lane, with a test hook standing in for the GC reaping the closed entry before the respawn; since
+/// #867 the claim itself replaces an entry whose queue is closed, so the copy is `Sent` on a new lane at the first
+/// try and the hook never runs. The retry stays for a lane that closes between the claim and the send. Seen failing
+/// first (F4) with the retry removed: the copy was `Unavailable` and never reached B.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_closed_lane_is_respawned_and_the_copy_retried() {
     let (a, b, _na, nb) = pair(|c| c.health_check_interval_secs = 60, |_| {}).await;
@@ -712,6 +714,7 @@ async fn a_closed_lane_is_respawned_and_the_copy_retried() {
         peer_shutdown: Arc::new(tokio::sync::watch::channel(false).0),
         abort_handle: None,
         dropped: Arc::default(),
+        fate_unknown: Arc::default(),
         connected: Arc::default(),
     });
     let key = nb.to_string();
@@ -730,8 +733,8 @@ async fn a_closed_lane_is_respawned_and_the_copy_retried() {
     let unhook = Unhook(key);
     let sent = emit(&a, &nb, 5);
     drop(unhook);
-    assert_eq!(sent.lane, LaneVerdict::Sent, "RETRY: the copy was not retried on a respawned lane");
-    assert_eq!(reaped.load(Ordering::SeqCst), 1, "the copy found the closed channel");
+    assert_eq!(sent.lane, LaneVerdict::Sent, "the copy was not sent on a new lane");
+    assert_eq!(reaped.load(Ordering::SeqCst), 0, "the claim handed out the closed lane: the copy found its channel closed");
     assert_eq!(collect(&mut rx, 1, Duration::from_secs(10)).await, [5].into());
     assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the respawned lane connected");
     assert_eq!(lane.stats.sent.load(Ordering::Relaxed), 1, "counted sent once");

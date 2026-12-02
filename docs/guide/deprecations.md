@@ -133,6 +133,7 @@ the notice.
 | 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
 | 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
 | 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | unreleased (#872; numbered after #871's §179 and #869's §180, compacted at merge) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-unreleased)) |
+| 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after #869's 180 and the open PRs that hold 181–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7537,3 +7538,44 @@ delivery-unknown type for it.
   `federation_a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/lib_tests.rs`),
   `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending` and
   `a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/agent/client_grant_tests.rs`).
+
+## 184. A peer writer counts every frame it accepted and did not write, by what is known of it (unreleased, #867's enumeration)
+
+*Provisional number: open PRs hold §181–§183 (§180 is #869's, merged); renumbered to follow them, and compacted, at merge.*
+
+**What changes.** A peer data writer (`run_peer_writer`, and the control lane, which runs it) used to release some
+frames it had accepted without counting them anywhere. Each is now counted, by what is known of its fate — an ack
+names its rung, and a timeout is unknown, never a negative:
+- **Never left → `dropped_frames`** (and the writer entry's `dropped`, and `gossip_frames_dropped_total`): a frame
+  held through a failed connect or a connect timeout; the queue, and a frame in hand before any write, when the
+  writer is evicted (SWIM, de-pin, shuffle, reconcile, staleness, C5 removal), shut down, idles out in the instant a
+  frame was accepted, or loses its spawn race. Those lost as it stops are also in the new **`frames_dropped_on_evict`**.
+- **May have arrived → the new `frames_fate_unknown`** (`SystemStats`, `GET /stats`, `WriterEntry::fate_unknown`,
+  `gossip_frames_fate_unknown_total`): a batch whose write failed (an I/O error, `peer_write_stall_timeout_ms`) or
+  was interrupted by an eviction or shutdown. **Not** in `dropped_frames`.
+- A control lane counts all of these once, in its own `control_lane_dropped`, as its contract always said; its
+  shutdown and eviction exits were uncounted before.
+- **Behaviour:** a writer that is stopping closes its queue before it counts it, so a frame offered in that instant
+  is refused (`Closed`) rather than accepted and lost, and a claim (`get_or_spawn_writer`) no longer hands out an
+  entry whose queue is closed — a sender's retry after `Closed` reaches a new writer. A claimer that loses its spawn
+  race tells its task to stop instead of aborting it. Oversize frames now raise `gossip_frames_dropped_total` too.
+
+**What you see.** `dropped_frames` rises where it did not: a first contact to a peer that is down (one frame per
+refused connect, beside the backoff's), and a writer evicted with frames queued. `frames_fate_unknown` is new and
+rises with `outbound_stalls` or a reset connection.
+
+**Will the compiler tell me?** For the shapes, yes: `WriterTiming` gains `fate_unknown` and `dropped_on_evict`
+(`from_config` sets both `None`; `counting_bounds(&TransportBounds)` sets them with `stalls`), `WriterEntry` gains
+`fate_unknown`, `SystemStats` gains `frames_fate_unknown` and `frames_dropped_on_evict`, `TransportBounds` gains the
+two counters, and `run_peer_writer` takes `peer_fate_unknown` after `peer_dropped` — an exhaustive struct literal or a
+direct call breaks. For the counters' meaning, no: an alert on `dropped_frames` keeps compiling.
+
+**Migration.** Read `frames_fate_unknown` beside `dropped_frames`: a frame of unknown fate may have been applied, so
+do not retry on it as if it were dropped. Re-tune an alert on `dropped_frames` that was quiet only because a peer's
+failed connects and evictions were uncounted.
+
+- ***Check:*** `GET /stats` has `frames_fate_unknown` and `frames_dropped_on_evict`; stopping a peer under load raises
+  `dropped_frames` (and `frames_dropped_on_evict` for the writer's queue), not silence.
+- **Code:** `mycelium-core/src/writer.rs` (`run_peer_writer`, `claim_or_spawn`, `WriterEntry::takes_frames`),
+  `mycelium-core/src/outbound.rs` (`CountedRx::close`), `mycelium-core/src/bounds.rs`. Tests: the `#867's
+  enumeration` tests in `mycelium-core/src/writer.rs`, one per row.
