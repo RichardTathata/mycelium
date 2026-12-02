@@ -1779,10 +1779,11 @@ impl ConsensusEngine {
     /// first when TLS is enabled. Returns `None` on bad signature or decode failure.
     /// Only the domain-tagged signature verifies (the 2.32.0 bare-form allowance is closed —
     /// `docs/guide/deprecations.md` §23/§35).
-    fn decode_verify(&self, payload: &Bytes) -> Option<ConsensusMsg> {
-        let msg = self.decode_verify_uncounted(payload);
+    fn decode_verify(&self, sig: &Signal) -> Option<ConsensusMsg> {
+        let msg = self.decode_verify_uncounted(&sig.payload);
         if msg.is_none() {
-            self.task_ctx.consensus_refused.unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Once per received message, not per decode: every proposal in flight here decodes the same vote.
+            self.task_ctx.consensus_refused.note_unverified(sig.nonce);
         }
         msg
     }
@@ -2976,7 +2977,7 @@ impl ConsensusEngine {
                 tokio::select! { biased;
                     _ = &mut sleep => return Err(format!("no manifest page from {member} for {group} within {timeout_ms} ms")),
                     Some(sig) = page_rx.recv() => {
-                        match self.decode_verify(&sig.payload) {
+                        match self.decode_verify(&sig) {
                             Some(ConsensusMsg::CarryManifestPage { group: g, successor: s, voter, after: a, nonce: n, entries, done })
                                 if &*g == group && &*s == successor && voter == *member && a == after && n == nonce => {
                                     all.extend(entries);
@@ -3661,7 +3662,7 @@ impl ConsensusEngine {
                         // ballot — which two concurrent proposers reach by construction, because
                         // ballots come from a shared key. See `ConsensusMsg::VoteForValue`.
                         let want = value_digest(&value);
-                        let (s, b, voter) = match self.decode_verify(&sig.payload) {
+                        let (s, b, voter) = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::VoteForValue {
                                 slot: s, ballot: b, voter, value_digest: d, ..
                             }) if d == want => (s, b, voter),
@@ -3697,7 +3698,7 @@ impl ConsensusEngine {
                         }
                     }
                     Some(sig) = nack_rx.recv() => {
-                        match self.decode_verify(&sig.payload) {
+                        match self.decode_verify(&sig) {
                             Some(ConsensusMsg::PromiseTerm {
                                 slot: s, seen_ballot, accepted_ballot, accepted, accepted_is_envelope,
                             }) if s == slot && seen_ballot >= ballot => {
@@ -3840,7 +3841,7 @@ impl ConsensusEngine {
                     Some(sig) = vote_rx.recv() => {
                         // A carry that asked for the group counts only the tagged answer; any other, only the
                         // untagged one — the two are never mixed in one quorum.
-                        let ack = match self.decode_verify(&sig.payload) {
+                        let ack = match self.decode_verify(&sig) {
                             Some(ConsensusMsg::PrepareAckTerm {
                                 slot: s, ballot: b, voter, accepted_ballot, accepted_digest,
                                 accepted, accepted_is_envelope, committed_digest,
@@ -3890,7 +3891,7 @@ impl ConsensusEngine {
                         // On an electorate group a refusal moves this proposal only from a member (P2 round 2,
                         // finding 5): the sender is bound to the electorate, as votes are.
                         if tag.is_some_and(|t| !t.sent_by_member(&sig.sender)) { continue; }
-                        match self.decode_verify(&sig.payload) {
+                        match self.decode_verify(&sig) {
                             Some(ConsensusMsg::Promise { slot: s, seen_ballot, .. })
                             | Some(ConsensusMsg::PromiseTerm { slot: s, seen_ballot, .. })
                                 if s == *slot && seen_ballot >= ballot =>
@@ -4177,7 +4178,7 @@ impl ConsensusEngine {
                     // cannot stop the counting, because an unbound vote does not say what was
                     // accepted. See `ConsensusMsg::VoteForValue`.
                     let want = value_digest(value);
-                    let (s, b, voter, locality) = match self.decode_verify(&sig.payload) {
+                    let (s, b, voter, locality) = match self.decode_verify(&sig) {
                         Some(ConsensusMsg::VoteForValue {
                             slot: s, ballot: b, voter, value_digest: d, locality,
                         }) if d == want => (s, b, voter, locality),
@@ -4205,7 +4206,7 @@ impl ConsensusEngine {
                 Some(sig) = nack_rx.recv() => {
                     // On an electorate group only a member's refusal moves this ballot (P2 round 2, finding 5).
                     if tag.is_some_and(|t| !t.sent_by_member(&sig.sender)) { continue; }
-                    match self.decode_verify(&sig.payload) {
+                    match self.decode_verify(&sig) {
                         // A `Promise` refuses **and reports**: the proposer must adopt the accepted
                         // value at the next ballot instead of retrying with its own.
                         Some(ConsensusMsg::PromiseTerm {
@@ -5261,17 +5262,45 @@ pub(crate) fn acceptor_answers_unrecorded() -> u64 {
 }
 
 /// **Consensus messages this node's engine received and did not act on** (`TaskCtx::consensus_refused`; `/stats`
-/// `consensus_messages_refused`). Detection only: each was dropped before and still is.
-#[derive(Default, Debug)]
+/// `consensus_messages_refused`). Detection only: each was dropped before and still is. Beside it, a consensus kind's
+/// `handler_full` (`consensus_signal_drops`) is not always a loss to a ballot: the full channel can be a subscriber
+/// the message was not for — another proposal's `vote_rx`, a carry's `page_rx`, or an SSE tap.
+#[derive(Default)]
 pub(crate) struct ConsensusRefused {
     /// Payloads that did not decode, or — under `[tls]` — whose signature did not verify against the signer's
     /// trusted keys, or whose signer is not the voter or proposer it names (`decode_verify`).
     pub(crate) unverified: std::sync::atomic::AtomicU64,
     /// Prepares and proposals the acceptor skipped while this node read itself opaque (`abstain_when_opaque`).
     pub(crate) abstained: std::sync::atomic::AtomicU64,
+    /// Nonces of the messages counted in `unverified`, so a message decoded by several receivers here — the listener,
+    /// and each proposal in flight (its `vote_rx`, `nack_rx`, a carry's `page_rx`) — counts once. Bounded: past
+    /// [`REFUSED_NONCES_MAX`] it is cleared, after which a message still being decoded could count again.
+    counted: papaya::HashSet<u64>,
 }
 
+impl std::fmt::Debug for ConsensusRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::sync::atomic::Ordering::Relaxed;
+        f.debug_struct("ConsensusRefused")
+            .field("unverified", &self.unverified.load(Relaxed)).field("abstained", &self.abstained.load(Relaxed)).finish()
+    }
+}
+
+/// The bound on [`ConsensusRefused`]'s remembered nonces.
+const REFUSED_NONCES_MAX: usize = 4096;
+
 impl ConsensusRefused {
+    /// Counts the received message `nonce` as unverified, once.
+    pub(crate) fn note_unverified(&self, nonce: u64) {
+        let seen = self.counted.pin();
+        if seen.len() >= REFUSED_NONCES_MAX {
+            seen.clear();
+        }
+        if seen.insert(nonce) {
+            self.unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// The `/stats` object: `{"unverified": n, "abstained": n}`.
     #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // read by the gateway's stats route
     pub(crate) fn to_json(&self) -> serde_json::Value {
@@ -5571,7 +5600,7 @@ pub(crate) async fn run_consensus_listener(
                 // envelope, and every answer is the flagged form.
                 // P2: a proposal is answered only for this node's own electorate (`electorate_admits`) — a message
                 // without one on an electorate group, or one naming another, is refused by name.
-                let (slot, ballot, value, proposer, term, gate) = match ctx.decode_verify(&sig.payload) {
+                let (slot, ballot, value, proposer, term, gate) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::Prepare { slot, ballot, proposer }) => {
                         match ctx.electorate_admits(&sig.scope, &slot, None, &proposer, None, None) {
                             Ok(gate) => answer_prepare(&ctx, slot, ballot, proposer, false, gate, false).await,
@@ -5739,7 +5768,7 @@ pub(crate) async fn run_consensus_listener(
                 }
             }
             Some(sig) = rx_commit.recv() => {
-                let (slot, ballot, envelope) = match ctx.decode_verify(&sig.payload) {
+                let (slot, ballot, envelope) = match ctx.decode_verify(&sig) {
                     Some(ConsensusMsg::CommitTerm { slot, ballot, envelope }) => (slot, ballot, envelope),
                     // An upgraded learner **ignores the legacy COMMIT** except as tripwire evidence
                     // (design §3, review finding 2): it never writes `committed` or `decided` from it,

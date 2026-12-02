@@ -257,6 +257,7 @@ pub struct ClientServe {
 /// them is not re-sent by the transport: whoever needed it learns of the loss only by what does not follow
 /// (a vote not counted, a ballot timing out). Detection, not prevention: counting changes no decision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignalDropDoor {
     /// Received from a peer, and shed by the load-adaptive boundary before any subscriber saw it — a
     /// Cluster-, Group- or Groups-scope signal admitted with probability `1 − max(kind fill, shard fill)`
@@ -268,7 +269,9 @@ pub enum SignalDropDoor {
     /// so this is the one place a relayed signal is lost on its way through this node).
     ForwardFull = 2,
     /// Delivered, and refused by a subscriber's full channel — that subscriber's own loss (also summed in
-    /// [`SignalHandlers::handler_drops`]).
+    /// [`SignalHandlers::handler_drops`]). Not always a loss to anyone who needed it: on a consensus kind the full
+    /// subscriber can be one the message was not for — another proposal's vote channel, a carry's page channel, or an
+    /// SSE tap.
     HandlerFull = 3,
     /// Emitted by this node, and not queued to a gossip shard: the shard was full (also counted in
     /// `dropped_frames`), or the node is shutting down.
@@ -276,8 +279,8 @@ pub enum SignalDropDoor {
 }
 
 impl SignalDropDoor {
-    /// Every door, in the order [`SignalDrops::watched`] reports them.
-    pub const ALL: [SignalDropDoor; 5] = [
+    /// Every door. A slice, so a door added later changes no public type's shape.
+    pub const ALL: &'static [SignalDropDoor] = &[
         SignalDropDoor::ShedInbound, SignalDropDoor::ShedLocal, SignalDropDoor::ForwardFull,
         SignalDropDoor::HandlerFull, SignalDropDoor::OutboundUnqueued,
     ];
@@ -294,8 +297,11 @@ impl SignalDropDoor {
     }
 }
 
+/// How many doors there are; private, so adding one is not a breaking change.
+const DOORS: usize = 5;
+
 /// One watched kind's losses, by door (indexed by `SignalDropDoor as usize`).
-type DoorTally = [std::sync::atomic::AtomicU64; 5];
+type DoorTally = [std::sync::atomic::AtomicU64; DOORS];
 
 /// **Signals this node lost, by door, and by kind for the kinds an upper layer asked to watch.** Every
 /// door's total covers every kind; the per-kind tally exists only for a kind registered with
@@ -341,13 +347,13 @@ impl SignalDrops {
     }
 }
 
-/// A watched kind's losses on this node ([`SignalHandlers::watched_drops`]).
+/// A watched kind's losses on this node ([`SignalHandlers::watched_drops`]); read each door with [`at`](Self::at).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WatchedSignalDrops {
     /// The signal kind.
     pub kind: String,
-    /// Its losses, indexed by `SignalDropDoor as usize` (the order of [`SignalDropDoor::ALL`]).
-    pub by_door: [u64; 5],
+    by_door: [u64; DOORS],
 }
 
 impl WatchedSignalDrops {

@@ -13,10 +13,12 @@ consensus message lost at any door is not re-sent inside its ballot; the only re
 after its phase timeout.
 
 **The carrier flake** (`a_carrier_with_the_switch_off_carries_as_before…` and its five siblings; CI 2026-11-29):
-reproduced once in 720 runs, three processes beside `make check`, with the counters in its failure message — ballot 2
-`Timeout { votes_last_ballot: 1 }` after 30.2 s, N2 promised ballot 2 and accepted nothing, and the only loss on any
-node was N2's `consensus.propose` `shed_inbound = 1`: ballot 2's proposal, shed by its receiver. In 450 passing runs, 79 shed at least one consensus message (votes 61, commits 19,
-proposals 9), each harmless where it fell: a vote at a non-proposer (every Group member receives every vote), the
+reproduced once in 720 test runs, three processes beside `make check`, with the counters in its failure message —
+ballot 2 `Timeout { votes_last_ballot: 1 }` after 30.2 s, N2 promised ballot 2 and accepted nothing, and the only loss
+on any node was N2's `consensus.propose` `shed_inbound = 1`: ballot 2's proposal, shed by its receiver — **inferred**
+from N2's state and that counter (which counted over the whole test; the helper now prints each step's losses since
+the step began). In 450 further test runs (75 process runs × 6 tests), all passing, 79 shed at least one consensus
+message (60 vote entries, 19 commit, 9 proposal), each harmless where it fell: a vote at a non-proposer (every Group member receives every vote), the
 unbound legacy vote beside the counted one, a commit whose record gossip carries, a proposal in a step that retries.
 The CI failure
 (`votes_last_ballot: 0`, N2 holding the acceptance) fits the vote shed at the proposer. The tests allow one ballot by

@@ -133,6 +133,7 @@ the notice.
 | 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
 | 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
 | 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | unreleased (#872; numbered after #871's §179 and #869's §180, compacted at merge) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-unreleased)) |
+| 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | unreleased (#873; provisional, compacted at merge) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7538,6 +7539,34 @@ delivery-unknown type for it.
   `federation_a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/lib_tests.rs`),
   `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending` and
   `a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/agent/client_grant_tests.rs`).
+
+## 182. Every consensus message a node loses is counted; `SystemStats` gains five fields and `gossip_signals_rejected_total` counts load-shed signals (unreleased, #873)
+
+*A provisional number: §179–§181 are merged, §184 is main's (#875). It compacts to the next free number at merge.*
+
+**What changes.** Nothing a node decides: no shed, relay or queue decision reads the new counts. What is counted:
+- **`SystemStats`** gains `signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`,
+  `signal_emits_unqueued` and `consensus_signal_drops` (each consensus kind's losses by door, as
+  `mycelium_core::signal::WatchedSignalDrops`, read with `at(door)`).
+- **`GET /stats`** gains the same, plus `signal_handler_drops` (until now on `SystemStats` only) and
+  `consensus_messages_refused` (`{unverified, abstained}`).
+- **`gossip_signals_rejected_total` now rises on every load-shed** of a Cluster-, Group- or Groups-scope signal, at
+  the receiver and in an emitter's own delivery. Its description always said "admission scope / load shedding", but
+  until now only a suppressed kind reached it, so it read near 0. The Grafana panel `dashboards/mycelium-grafana.json`
+  (`rate(gossip_signals_rejected_total[1m])`) and any rate alert on it will read higher under load, with no change in
+  what the node does (as with §22's timeout reasons).
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats` built by struct expression (it is not
+`#[non_exhaustive]`; as in §25, §28, §32 and §126) — add the five fields. The new Layer II types are
+`#[non_exhaustive]`: `SignalDropDoor` (match it with a `_` arm; `SignalDropDoor::ALL` is a slice) and
+`WatchedSignalDrops` (its per-door figures are private; read them with `at`), so a door added later is not a breaking
+change. `SignalHandlers::{watch_drops, count_drop, drops_at, watched_drops}` are additive.
+
+- ***Check:*** `GET /stats` has `consensus_signal_drops` with the four `consensus.*` kinds; re-baseline any alert on
+  `gossip_signals_rejected_total` against a loaded node.
+- **Code:** `mycelium-core/src/signal.rs` (`SignalDrops`), `mycelium-core/src/connection.rs` (`relay_signal`, the
+  receiver's shed), `mycelium-core/src/ops.rs` (every emitter), `src/consensus.rs` (`ConsensusRefused`),
+  `src/agent/http/node.rs`. Tests: `src/consensus_drop_tests.rs`.
 
 ## 184. A peer writer counts every frame it accepted and did not write, by what is known of it (unreleased, #867's enumeration)
 

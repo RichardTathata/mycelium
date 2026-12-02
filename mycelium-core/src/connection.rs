@@ -1382,7 +1382,8 @@ pub async fn handle_connection(
 
 /// Hands a received signal's relay copy to its gossip shard. Forwarding is unconditional, so a full shard is the one
 /// place a relayed signal is lost on its way through this node: counted by door (`forward_full`), and by kind for a
-/// watched kind.
+/// watched kind. A dead shard (`ChanVerdict::Closed`) is not counted here: it loses every frame for its keys, and is
+/// visible as such through the shard liveness reading (`dead_shards`).
 fn relay_signal(
     gossip_txs: &crate::outbound::GossipTxs, signal_handlers: &crate::signal::SignalHandlers,
     shard: usize, kind: &str, item: crate::outbound::GossipItem, peer_addr: &impl std::fmt::Display,

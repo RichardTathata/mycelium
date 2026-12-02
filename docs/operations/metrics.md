@@ -73,7 +73,7 @@ The hot-path layer-I/II counters and gauges from `mycelium-core`. The
 | `gossip_frames_dropped_on_evict_total` | counter | — | frames that never left a peer data writer because it stopped — evicted (SWIM, de-pin, shuffle, reconcile, C5 removal), shut down, idled out as a frame was accepted, or lost its spawn race; also in `gossip_frames_dropped_total` (#867; mirrors `/stats` `frames_dropped_on_evict`) | rising with membership churn is expected; rising on a quiet fleet = writers evicted while busy |
 | `gossip_signals_emitted_total` | counter | `scope` | signals emitted, by admission scope | — |
 | `gossip_signals_delivered_total` | counter | `kind` | signals delivered to a local subscriber, by kind | — |
-| `gossip_signals_rejected_total` | counter | — | signals rejected at delivery: a suppressed kind, and (unreleased) a Cluster, Group or Groups signal **shed under load** — received from a peer, or emitted by this node — before any subscriber saw it (mirrors `/stats` `signals_shed_inbound` + `signals_shed_local` plus suppressions). Before the consensus drop counters only a suppression reached it | a rising rate = admission or opacity is suppressing signals; a shed consensus message is not re-sent inside its ballot — read `/stats` `consensus_signal_drops` for which kind |
+| `gossip_signals_rejected_total` | counter | — | signals rejected at delivery: a suppressed kind, and (unreleased; `deprecations.md` §182) a Cluster, Group or Groups signal **shed under load** — received from a peer, or emitted by this node — before any subscriber saw it (mirrors `/stats` `signals_shed_inbound` + `signals_shed_local` plus suppressions). Before the consensus drop counters only a suppression reached it | a rising rate = admission or opacity is suppressing signals; a shed consensus message is not re-sent inside its ballot — read `/stats` `consensus_signal_drops` for which kind |
 | `gossip_signal_client_evictions_total` | counter | — | client serve streams (`GET /gateway/rpc/serve/{kind}`) closed because a receiver this node serves the kind with itself registered for it — each told with a terminal `evicted` event (post-360 row R; mirrors `SystemStats::signal_client_evictions` and `/stats`). A transient listener (`signal_once`, a request's reply) never evicts | rising = an SDK worker and an in-process handler contend for one kind on this node; serve it one way ([rbac](rbac.md)) |
 | `gossip_signal_handler_drops_total` | counter | — | signals dropped because a local subscriber's channel was full — that subscriber's own loss (2.32, row B; mirrors `SystemStats::signal_handler_drops`). Since 2.32 the kind's fill is its least-full **work-bearing** subscriber: a full one no longer holds the kind at 1.0 for the others, and an SSE tap is never counted | rising = an SSE client, serve stream or `signal_rx` loop is not reading; the others of its kind are unaffected |
 | `gossip_signal_log_kinds_evicted_total` | counter | — | signal kinds the sender log evicted, least recently seen first, to make room at `SIGNAL_LOG_MAX_KINDS` (4096); subscribed or queried kinds are never evicted (2.32; mirrors `SystemStats::signal_log_kinds_evicted`) | any value = some sender is inventing kinds, or the fleet uses more than 4096 |
@@ -139,10 +139,13 @@ shed doors' share of `gossip_signals_rejected_total`). `consensus_signal_drops` 
 shed by the load-adaptive boundary — a phase-2 vote rides its proposal's Group scope, so it can be shed at the
 proposer, while a phase-1 promise is Individual and cannot), `shed_local` (emitted and shed before this node's own
 listener), `forward_full` (a relay refused by a full gossip shard), `handler_full` (a full listener or proposer
-channel), `outbound_unqueued` (an emit not queued — a full shard, or shutdown). The totals over every kind are
+channel — not always a loss to a ballot: the full channel can be a subscriber the message was not for, such as another
+proposal's `vote_rx`, a carry's `page_rx`, or an SSE tap), `outbound_unqueued` (an emit not queued — a full shard, or
+shutdown; every emitter, the ordered and control emits and a request answered `not_sent` included). The totals over every kind are
 `signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued` and
-`signal_handler_drops` (also on `SystemStats`). `consensus_messages_refused` is `{unverified, abstained}`: payloads the
-engine could not decode or verify, and proposals skipped under `abstain_when_opaque`. A consensus message lost at any
+`signal_handler_drops` (also on `SystemStats`). `consensus_messages_refused` is `{unverified, abstained}`: messages the
+engine could not decode or verify (once per message, however many proposals here decoded it), and proposals skipped
+under `abstain_when_opaque`. A consensus message lost at any
 of these doors is not re-sent inside its ballot; the protocol's recovery is the proposer's next ballot, so a loss
 shows as a ballot that timed out (`mycelium_consensus_timeouts_total`) — or, with `max_ballots = 1`, as the
 proposal's timeout.

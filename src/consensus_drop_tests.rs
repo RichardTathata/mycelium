@@ -127,3 +127,99 @@ async fn the_engine_counts_what_it_refuses_and_what_it_abstains_from() {
     assert_eq!(refused(), (1, 1), "abstained from, not decoded");
     a.shutdown().await;
 }
+
+/// **Every emitter counts a frame it could not queue** (#873's review, finding 3): `emit_signal_ordered` and
+/// `emit_signal_control`'s shared copy, beside `emit_signal`. An agent that is not started drains nothing, and its
+/// shards hold one frame: the first emit fills every later emit's view of its shard only if they share it, so each
+/// emitter is driven on one kind until its own emit is refused. Seen failing first without the two counts: the
+/// totals read 0 for the ordered and the control emits.
+#[test]
+fn every_emitter_counts_a_frame_it_could_not_queue() {
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", 0).unwrap(), config(|c| {
+        c.gossip_channel_capacity = 1;
+        c.gossip_shards = 1;
+    }));
+    let unqueued = || a.task_ctx.signal_handlers.drops_at(SignalDropDoor::OutboundUnqueued);
+    assert!(a.mesh().emit("app.fill", SignalScope::Cluster, Bytes::from_static(b"fills")), "the one shard takes one frame");
+    assert_eq!(unqueued(), 0);
+    assert!(!a.mesh().emit_ordered("consensus.vote", SignalScope::Cluster, Bytes::from_static(b"ordered")), "the shard is full");
+    assert_eq!(unqueued(), 1, "the ordered emit is counted");
+    assert_eq!(drops_of(&a, "consensus.vote").at(SignalDropDoor::OutboundUnqueued), 1, "by kind, too");
+    let sent = mycelium_core::ops::emit_signal_control(&a.task_ctx, Arc::from("consensus.nack"), a.node_id().clone(),
+        Bytes::from_static(b"control"), mycelium_core::control_lane::ControlFrame::Request);
+    assert!(!sent.shared, "the shared copy was not queued");
+    assert_eq!(unqueued(), 2, "the control emit's shared copy is counted");
+}
+
+/// **A message that does not decode counts once, however many receivers here decode it** (#873's review, finding 4).
+/// Two proposals are in flight on this node, each listening for votes; one undecodable `consensus.vote` reaches both.
+/// Each proposal then reads a refusal of its own slot — after the bad vote, since each listens to votes first — and
+/// ends, so by the time both have returned each has decoded the bad vote. Seen failing first counting per decode:
+/// `unverified` read 2.
+#[cfg(feature = "consensus")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bad_vote_decoded_by_two_proposals_counts_once() {
+    use crate::consensus::{encode_consensus_msg, ConsensusMsg};
+    use std::sync::atomic::Ordering::Relaxed;
+    let p = alloc_port();
+    let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), config(|c| c.bind_port = p)));
+    a.start().await.unwrap();
+    let mut prepares = a.task_ctx.signal_handlers.register_tap(Arc::from("consensus.propose"), 16);
+    let cfg = crate::ConsensusConfig {
+        quorum_size: 3, max_ballots: 1, phase1_timeout: Duration::from_secs(60), ballot_retry_jitter_ms: 0,
+        ..crate::ConsensusConfig::default()
+    };
+    let run = |slot: &'static str| {
+        let (a, cfg) = (Arc::clone(&a), cfg.clone());
+        tokio::spawn(async move { a.consensus().cluster_propose(slot, Bytes::from_static(b"v"), cfg).await })
+    };
+    let (p1, p2) = (run("drops/one"), run("drops/two"));
+    // Each proposal listens for votes before it sends its prepare: two prepares seen means both listen.
+    let mut seen = 0;
+    while seen < 2 {
+        tokio::time::timeout(Duration::from_secs(30), prepares.recv()).await.expect("a prepare").expect("open");
+        seen += 1;
+    }
+    let me = || SignalScope::Individual(a.node_id().clone());
+    assert!(a.mesh().emit("consensus.vote", me(), Bytes::from_static(b"not a consensus message")));
+    for slot in ["drops/one", "drops/two"] {
+        let refusal = ConsensusMsg::Nack { slot: Arc::from(slot), seen_ballot: 1 << 40 };
+        assert!(a.mesh().emit("consensus.nack", me(), encode_consensus_msg(&refusal)));
+    }
+    for p in [p1, p2] {
+        let r = tokio::time::timeout(Duration::from_secs(30), p).await.expect("the refusal ends the proposal").unwrap();
+        assert!(!matches!(r, crate::ConsensusResult::Committed { .. }), "{r:?}");
+    }
+    assert_eq!(a.task_ctx.consensus_refused.unverified.load(Relaxed), 1, "one bad message, counted once");
+    a.shutdown().await;
+}
+
+/// **The drop counters are on `GET /stats`** (#873's review, finding 8): every door's total, the consensus kinds by
+/// door, and the engine's refusals — read from the route after one undecodable proposal. Seen failing first with the
+/// fields removed from the route.
+#[cfg(all(feature = "consensus", feature = "gateway"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_drop_counters_are_on_stats() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (p, http) = (alloc_port(), alloc_port());
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), config(|c| { c.bind_port = p; c.http_port = Some(http); }));
+    a.start().await.unwrap();
+    let _l = a.consensus().start_consensus_listener(crate::ConsensusConfig::default());
+    assert!(a.mesh().emit("consensus.propose", SignalScope::Individual(a.node_id().clone()), Bytes::from_static(b"junk")));
+    assert!(until(Duration::from_secs(10), || a.task_ctx.consensus_refused.unverified.load(Relaxed) == 1).await);
+    let stats: serde_json::Value = reqwest::Client::new().get(format!("http://127.0.0.1:{http}/stats"))
+        .send().await.unwrap().json().await.unwrap();
+    for k in ["signals_shed_inbound", "signals_shed_local", "signal_forwards_dropped", "signal_emits_unqueued", "signal_handler_drops"] {
+        assert!(stats[k].is_u64(), "{k}: {stats}");
+    }
+    assert_eq!(stats["consensus_messages_refused"], serde_json::json!({ "unverified": 1, "abstained": 0 }), "{stats}");
+    let by_kind = stats["consensus_signal_drops"].as_object().unwrap_or_else(|| panic!("{stats}"));
+    let mut kinds: Vec<&str> = by_kind.keys().map(String::as_str).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["consensus.commit", "consensus.nack", "consensus.propose", "consensus.vote"]);
+    for (kind, doors) in by_kind {
+        assert_eq!(doors, &serde_json::json!({ "shed_inbound": 0, "shed_local": 0, "forward_full": 0, "handler_full": 0,
+            "outbound_unqueued": 0 }), "{kind}");
+    }
+    a.shutdown().await;
+}
