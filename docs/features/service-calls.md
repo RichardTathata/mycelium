@@ -121,8 +121,12 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   nothing ran at the target: a negative, and the only one a caller is given. At the gateway's doors it is
   **`not_sent`**: JSON-RPC **`-32028`** at `/mcp` and `/a2a`, HTTP **`503`** with `"error": "not_sent"` at the raw
   routes (`/gateway/rpc`, `/gateway/llm/call`); the reliable-emit route answers `{"ack": "timeout"}` (unacknowledged,
-  never a false negative). At `/mcp` and `/a2a` a grant's use the door claimed is given back; a minted call's `call:`
-  term is revoked on disk, as for a call cancelled before it was sent.
+  never a false negative). At `/mcp`, `/a2a` and the LLM doors (`/gateway/llm/call` and its stream) a grant's use
+  the door claimed is given back (`deprecations.md` §181 for the LLM doors); a minted call's `call:` term is revoked on
+  disk, as for a call cancelled before it was sent. The raw routes (`/gateway/rpc/call`, scatter, the overlay's
+  reliable emit) run a preflight only for a registered door kind (`door::decide_raw`); where that decision claimed a
+  grant's use, it is given back on this refusal too — at a scatter only when every target was refused before sending
+  (§181).
 - **`Timeout`** is unchanged: the request was handed on, so it may have run — **unknown**, never a negative.
 - **Counted** on `GET /stats` as `rpc_requests`: `direct` (handed to the target's writer), `room_waits` (of those,
   after waiting for room), `via_shard` and `via_shard_unconnected` (no connected writer; the second, a writer without
@@ -132,8 +136,7 @@ reconnect backoff, which drops what it takes) the request goes through a shard a
   **`bulk_call`'s ticket**, which is still sent by `emit_signal`. A request handed on and then lost — by the writer (a
   failed write, its backoff), by a relay, or by the target's intake — is still a `Timeout`; no re-send ([gateway's own
   flood](../design/gateway-own-flood.md), Q2). A provider's **reply** still goes through the shard and can be dropped
-  on a full queue of the provider's own (PR 2). The **LLM doors** (`/gateway/llm/call` and its stream) give back no
-  grant use on any refusal before sending, `not_sent` among them (pre-existing for all their refusals). The room
+  on a full queue of the provider's own (PR 2). The room
   wait does not watch a door's cancel: a call cancelled while its request waits for room is sent once room comes, and
   stopped by the cancel's forward.
 - **Evidence:** `a_request_behind_a_full_writer_waits_for_room_and_is_served_once`,

@@ -116,7 +116,7 @@ pub(super) async fn gw_signal_emit(
     let caller = caller.map(|axum::Extension(c)| c);
     let door = crate::agent::door::decide(
         &ctx.agent_ctx, crate::agent::door::DoorActor::Caller(caller.as_ref()), crate::agent::door::OP_SIGNAL_EMIT,
-        &crate::agent::door::signal_resource(&kind), &body, "gateway:signal/emit",
+        &crate::agent::door::signal_resource(&kind), &body, "gateway:signal/emit", None,
     ).await;
     let pass = match door {
         Ok(p) => p,

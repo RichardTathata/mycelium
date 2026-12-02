@@ -924,7 +924,7 @@ pub(super) async fn gw_overlay_emit_reliable(
     };
     let door = crate::agent::door::decide(
         &ctx.agent_ctx, crate::agent::door::DoorActor::Caller(caller.as_ref()), crate::agent::door::OP_OVERLAY_EMIT_RELIABLE,
-        &crate::agent::door::signal_resource(&kind), &params, "gateway:overlay/emit_reliable",
+        &crate::agent::door::signal_resource(&kind), &params, "gateway:overlay/emit_reliable", None,
     ).await;
     let pass = match door {
         Ok(p) => p,
@@ -933,14 +933,25 @@ pub(super) async fn gw_overlay_emit_reliable(
     // #708's review, finding 1: a reliable emit of a companion's door kind runs that door's decision as well, always —
     // a take rule stricter than the overlay's, or an evaluator denying the take, still applies (round 3: one act, two
     // records and two counts when both doors are selected).
-    let kind_door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &kind, &payload, &params, "gateway:overlay/emit_reliable").await {
+    // The kind's door refusing ends the call before anything was sent: the overlay's pass gives its use back and records
+    // that nothing happened (deprecations §181). The kind's decision is handed the overlay's pass, so a grant both would
+    // claim is claimed once — which fires only if both decide the same operation and resource; here they decide
+    // different ones, and possession binds both, so a grant establishes at one of them only.
+    let kind_door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &kind, &payload, &params, "gateway:overlay/emit_reliable", Some(&pass)).await {
         Ok(p) => p,
-        Err(r) => return crate::agent::door::refusal_response(&r),
+        Err(r) => {
+            pass.give_back_unsent("kind_door_refused").await;
+            pass.finish(crate::agent::door::DoorOutcome::Nothing).await;
+            return crate::agent::door::refusal_response(&r);
+        }
     };
     let dispatched = gateway_caller::gateway_rpc_call(&ctx.agent_ctx, caller.as_ref(), target, kind, payload, timeout).await;
     let outcome = super::mesh::door_outcome(&dispatched);
+    // The gateway's own refusal before sending ran nothing: a grant's use either door claimed is given back (§181).
+    pass.give_back_if_refused_before_sending(&dispatched).await;
     pass.finish(outcome).await;
     if let Some(p) = kind_door {
+        p.give_back_if_refused_before_sending(&dispatched).await;
         p.finish(outcome).await;
     }
     match dispatched {

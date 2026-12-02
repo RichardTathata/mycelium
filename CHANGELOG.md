@@ -11,6 +11,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the
+  gateway refused before sending** (`deprecations.md` §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's
+  use in their preflight, as `/mcp` and `/a2a` do, but gave nothing back when the gateway itself then refused the call
+  before sending (`provider_without_caller_context`, `not_sent`, a failed exchange, …): the retry was refused `policy`,
+  the grant used, although nothing ran. They now release it on the gateway's own refusal (an `Err`, never a reply, as
+  at `/a2a`). So does `/gateway/federation/call`, for a refusal `call_as` makes before any request can reach the partner
+  — a bad principal, a link not ready, an export not in a fresh catalogue, a full pool, a plaintext endpoint under pins,
+  and an egress refusal or pin mismatch only for an at-most-once call (a repeatable one may meet them after failing
+  over from a silent gateway); `GossipAgent::gateway_record_execution`, for a companion's door; and the raw doors that
+  decide a registered door kind — `/gateway/rpc/call` and `/gateway/overlay/emit_reliable` on the gateway's own refusal,
+  `/gateway/scatter` only when every target was refused before sending — and `/gateway/shard/emit` with no provider. A
+  timeout, a reply or the partner's refusal leaves the use spent. The pre-send set is now one exhaustive match,
+  `GatewayDispatchError::refused_before_sending`. The overlay's reliable emit, deciding its own door and a kind's,
+  gives the overlay's claim back when the kind's door refuses (it burnt the use on every attempt); a held-claim reuse
+  applies only when two decisions of a call decide the same operation and resource, which the overlay's do not (one
+  grant covering both doors is not built); the in-memory claim is dropped only when the signed release took; a federated repeatable call's egress or
+  pin refusal is recorded `unknown` and answered `sent: true`, `delivery: "unknown"` (it read as a negative). Not
+  built: a companion's take or claim door gives nothing back. Tests, each seen failing first:
+  `llm_doors_give_a_grant_back_when_the_gateway_refused_before_sending`,
+  `raw_doors_give_a_grant_back_when_the_gateway_refused_before_sending`,
+  `a_timeout_leaves_the_grant_spent_at_the_raw_doors`,
+  `the_overlays_two_doors_give_back_a_claim_the_kind_door_refused_after`,
+  `a_second_give_back_for_one_permit_does_not_clear_a_newer_claim`,
+  `a_second_decision_of_one_call_reuses_the_first_ones_grant_claim`,
+  `federation_a_grant_is_given_back_when_the_gateway_refused_before_sending`,
+  `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending`; and
+  `a_grant_is_given_back_when_the_gateway_refused_before_sending` now names `StoreFull`, `CallNotDurable` and
+  `CancelledBeforeSent`, which the release already handled.
 - **A node's own RPC request with a connected writer to its target is never dropped on that writer's full queue** (#864; design
   `docs/design/gateway-own-flood.md`, PR 1; `deprecations.md` §178). An `rpc_call`, and every gateway door's dispatch,
   was an Individual signal whose shard hand-off dropped it when the target's writer queue was full — behind the node's

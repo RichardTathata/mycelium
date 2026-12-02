@@ -130,6 +130,39 @@ impl DoorPass {
         false
     }
 
+    /// **Give back a grant's use this door claimed, for a dispatch the gateway refused before sending** (deprecations
+    /// §181): a raw door's `gateway_rpc_call` answered one of the gateway's own refusals before sending
+    /// (`release_grant_claim_after`'s set — `provider_without_caller_context`, `not_sent`, …), so nothing ran. Only an
+    /// `Err` releases: a reply is the provider's bytes, which the node did not author. A timeout leaves the use spent.
+    /// Call it before [`finish`](Self::finish). Nothing for an untouched door or a permit that claimed no grant.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn give_back_if_refused_before_sending(&self, dispatched: &Result<bytes::Bytes, super::gateway_caller::GatewayDispatchError>) {
+        #[cfg(feature = "tls")]
+        if dispatched.is_err()
+            && let Some((ctx, preflight)) = &self.decided
+            && let Some(reason) = super::http::release_grant_claim_after(ctx, preflight, dispatched).await
+        {
+            tracing::debug!(reason, "refused before sending: the grant's use at this door is released");
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = dispatched;
+    }
+
+    /// **Give back a grant's use this door claimed, for work the door itself knows it never sent** (deprecations §181):
+    /// a scatter whose every target the gateway refused before sending, a shard emit with no provider to send to. The
+    /// caller decides that nothing was sent; a door that handed anything on must not call this.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn give_back_unsent(&self, reason: &'static str) {
+        #[cfg(feature = "tls")]
+        if let Some((ctx, preflight)) = &self.decided
+            && super::http::release_unspent_grant_claim(ctx, preflight).await
+        {
+            tracing::debug!(reason, "nothing sent: the grant's use at this door is released");
+        }
+        #[cfg(not(feature = "tls"))]
+        let _ = reason;
+    }
+
     /// Record what the door did, on the decision record's execution (nothing for an untouched door).
     pub async fn finish(self, outcome: DoorOutcome) {
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -169,7 +202,10 @@ fn live(ctx: &super::TaskCtx) -> Option<(&super::exposure::ExposurePolicy, bool)
     (profile != crate::control::Profile::Legacy).then(|| (policy.as_ref(), !profile.enforces()))
 }
 
-/// Decide one door. `params` is the request's payload as the gateway reads it (`_meta` under it).
+/// Decide one door. `params` is the request's payload as the gateway reads it (`_meta` under it). `first`: `None`, or —
+/// for the **second** decision of one call (the overlay's reliable emit, after its own door) — the call's earlier door
+/// pass: a grant use it claimed is not claimed again here, so the call holds one marker and `first` owns its release —
+/// when both decide the same operation and resource, the only case a grant can establish at both (deprecations §181).
 pub(crate) async fn decide(
     ctx: &Arc<super::TaskCtx>,
     actor: DoorActor<'_>,
@@ -177,6 +213,7 @@ pub(crate) async fn decide(
     resource: &str,
     params: &serde_json::Value,
     enforcement_point: &str,
+    first: Option<&DoorPass>,
 ) -> Result<DoorPass, DoorRefusal> {
     if EXEMPT_OPERATIONS.contains(&operation) {
         return Err(DoorRefusal {
@@ -205,7 +242,8 @@ pub(crate) async fn decide(
         }
         // Selected: the evaluator and the exposure gate decide. On the shadow rung the door admits what the evaluator
         // refuses, the refusal recorded (#708's review, finding 3) — `observe` holds nothing.
-        match ae_preflight_door(ctx, caller, operation, resource, params, enforcement_point, shadow).await {
+        let held = first.and_then(|f| f.decided.as_ref()).and_then(|(_, p)| p.grant_claim());
+        match ae_preflight_door(ctx, caller, operation, resource, params, enforcement_point, shadow, held).await {
             Preflight::Inert => Ok(DoorPass::untouched()),
             p @ Preflight::Proceed { .. } => Ok(DoorPass { decided: Some((Arc::clone(ctx), p)) }),
             Preflight::Refuse(r) => Err(DoorRefusal { reason: r.reason().to_string(), message: r.to_string() }),
@@ -213,7 +251,7 @@ pub(crate) async fn decide(
     }
     #[cfg(not(all(feature = "gateway", feature = "tls")))]
     {
-        let _ = (ctx, actor, resource, params, enforcement_point);
+        let _ = (ctx, actor, resource, params, enforcement_point, first);
         Ok(DoorPass::untouched())
     }
 }
@@ -257,10 +295,10 @@ pub(crate) fn door_kind(ctx: &super::TaskCtx, kind: &str, payload: &[u8]) -> Opt
 #[cfg(feature = "gateway")]
 pub(crate) async fn decide_raw(
     ctx: &Arc<super::TaskCtx>, caller: Option<&super::ResolvedPrincipal>, kind: &str, payload: &[u8], params: &serde_json::Value,
-    enforcement_point: &str,
+    enforcement_point: &str, first: Option<&DoorPass>,
 ) -> Result<Option<DoorPass>, DoorRefusal> {
     let Some((operation, resource)) = door_kind(ctx, kind, payload) else { return Ok(None) };
-    decide(ctx, DoorActor::Caller(caller), operation, &resource, params, enforcement_point).await.map(Some)
+    decide(ctx, DoorActor::Caller(caller), operation, &resource, params, enforcement_point, first).await.map(Some)
 }
 
 impl crate::GossipAgent {
@@ -284,7 +322,7 @@ impl crate::GossipAgent {
     /// outcome with [`DoorPass::finish`]. Without `gateway` and `tls` no policy can be attached and every door is
     /// untouched.
     pub async fn exposure_door_as_node(&self, operation: &str, resource: &str, causal: &CausalFields, door: &str) -> Result<DoorPass, DoorRefusal> {
-        decide(&self.task_ctx, DoorActor::Node, operation, resource, &params_of(causal), &point(false, door)).await
+        decide(&self.task_ctx, DoorActor::Node, operation, resource, &params_of(causal), &point(false, door), None).await
     }
 
     /// [`exposure_door_as_node`](Self::exposure_door_as_node) for a door a **gateway route** opens, its actor the
@@ -295,7 +333,7 @@ impl crate::GossipAgent {
     pub async fn exposure_door(
         &self, caller: Option<&super::ResolvedPrincipal>, operation: &str, resource: &str, params: &serde_json::Value, door: &str,
     ) -> Result<DoorPass, DoorRefusal> {
-        decide(&self.task_ctx, DoorActor::Caller(caller), operation, resource, params, &point(true, door)).await
+        decide(&self.task_ctx, DoorActor::Caller(caller), operation, resource, params, &point(true, door), None).await
     }
 
     /// [`MeshHandle::emit`](crate::MeshHandle::emit) through the emit door (Y11): decided under `signal.emit` on
@@ -343,7 +381,7 @@ impl super::ServiceHandle {
         &self, target: &crate::NodeId, kind: impl Into<Arc<str>>, payload: impl Into<bytes::Bytes>, causal: &CausalFields,
     ) -> Result<bool, DoorRefusal> {
         let kind: Arc<str> = kind.into();
-        let pass = decide(&self.ctx, DoorActor::Node, OP_MAILBOX_DELIVER, &signal_resource(&kind), &params_of(causal), &point(false, "mailbox/deliver")).await?;
+        let pass = decide(&self.ctx, DoorActor::Node, OP_MAILBOX_DELIVER, &signal_resource(&kind), &params_of(causal), &point(false, "mailbox/deliver"), None).await?;
         let ok = self.deliver_event(target, kind, payload);
         // Written locally either way; `false` is a full gossip queue, so whether it reached the target is unknown.
         pass.finish(if ok { DoorOutcome::Completed } else { DoorOutcome::Unknown }).await;
@@ -360,7 +398,7 @@ impl super::ServiceHandle {
         use super::overlay_reliable::AckResult;
         let kind: Arc<str> = kind.into();
         let pass =
-            decide(&self.ctx, DoorActor::Node, OP_OVERLAY_EMIT_RELIABLE, &signal_resource(&kind), &params_of(causal), &point(false, "overlay/emit_reliable"))
+            decide(&self.ctx, DoorActor::Node, OP_OVERLAY_EMIT_RELIABLE, &signal_resource(&kind), &params_of(causal), &point(false, "overlay/emit_reliable"), None)
                 .await?;
         let ack = self.emit_reliable(target, kind, payload, timeout).await;
         pass.finish(match ack {
@@ -377,7 +415,7 @@ impl super::ServiceHandle {
         &self, kind: impl Into<Arc<str>>, shard_key: &str, filter: &crate::CapFilter, payload: impl Into<bytes::Bytes>, causal: &CausalFields,
     ) -> Result<crate::NodeId, super::ShardError> {
         let kind: Arc<str> = kind.into();
-        let pass = decide(&self.ctx, DoorActor::Node, OP_SHARD_EMIT, &signal_resource(&kind), &params_of(causal), &point(false, "shard/emit"))
+        let pass = decide(&self.ctx, DoorActor::Node, OP_SHARD_EMIT, &signal_resource(&kind), &params_of(causal), &point(false, "shard/emit"), None)
             .await
             .map_err(super::ShardError::Refused)?;
         let owner = self.emit_sharded(kind, shard_key, filter, payload).await;

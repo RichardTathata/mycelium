@@ -331,7 +331,24 @@ has no row for this feature. The tests: in [`src/mandate/grant.rs`](../../src/ma
   node's door then admits the grant once more. **Every other door of the class reads the release as used**, so
   **a retry must return to the same gateway node**, and after a provider's give-back to the same provider node;
   elsewhere it
-  is refused *already used*. A door that did not record the use cannot tell a genuine release of the newest use
+  is refused *already used*. **The doors that give a use back on their own refusal before sending:** `/mcp`, both
+  A2A doors, both LLM doors (`/gateway/llm/call` and its stream) and the federation call (`/gateway/federation/call`,
+  for a refusal made before any request can reach the partner: a bad principal, a link not ready, an export not in a
+  fresh catalogue, a full pool, a plaintext endpoint under pins — and an egress refusal or a pin mismatch only for an
+  at-most-once call, since a repeatable one may meet them after failing over from a gateway that went silent;
+  `deprecations.md` §181), the raw doors that decide a registered door kind (`/gateway/rpc/call`, `/gateway/overlay/emit_reliable`,
+  and `/gateway/scatter` when every target was refused before sending) and `/gateway/shard/emit` with no provider, and a
+  companion's door through `gateway_record_execution` when its dispatch is the gateway's own refusal before sending.
+  The overlay's reliable emit of a door kind decides two doors, its own and the kind's: when the kind's door refuses,
+  the use the overlay's door claimed is given back (it was burnt on every attempt). A held-claim reuse
+  (`Settling::reuse_claim`) admits a second decision on the first's claim, but only when both decide the **same**
+  operation and resource — possession binds both, and the overlay and the kind decide different ones, so on the
+  production overlay path it never fires. The in-memory claim goes only
+  with a release that took, so a second give-back for one call cannot clear a later presentation's claim. **Not
+  built:** a companion's take or claim door (the tuple space's, the blackboard's) that refuses before the work —
+  `TupleError::NoProvider`, backpressure — cannot give a use back: the `DoorPass` give-back helpers are `pub(crate)`.
+  **Not built:** one grant covering both doors' operations — when rules require a grant at both the overlay's door and
+  the kind's, the reliable emit still cannot run. A timeout, a reply, or the partner's refusal leaves the use spent. A door that did not record the use cannot tell a genuine release of the newest use
   from an older one written back, from a member's own pair, or from a release that overlapped another door's
   admission. The release in the KV is never why a grant reads unused — the releasing door's journal is; it tells
   the other doors, an auditor and a later collector who released which use.

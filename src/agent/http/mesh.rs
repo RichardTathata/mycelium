@@ -160,12 +160,14 @@ pub(super) async fn gw_rpc_call(
     // Adopter-surface Y11 (#708's review, finding 1): a raw call of a companion's door kind — a tuple take, a board
     // claim — runs that door's decision, selected or untouched exactly as the door is, when this node hosts the
     // companion that registered the kind; otherwise the call passes undecided (pinned in tests/exposure_doors.rs).
-    let door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &method, &payload, &body, "gateway:rpc/call").await {
+    let door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &method, &payload, &body, "gateway:rpc/call", None).await {
         Ok(p) => p,
         Err(r) => return crate::agent::door::refusal_response(&r),
     };
     let dispatched = gateway_caller::gateway_rpc_call(&ctx.agent_ctx, caller.as_ref(), target, method, payload, timeout).await;
     if let Some(pass) = door {
+        // The gateway's own refusal before sending ran nothing: a grant's use the door claimed is given back (§181).
+        pass.give_back_if_refused_before_sending(&dispatched).await;
         pass.finish(door_outcome(&dispatched)).await;
     }
     match dispatched {
@@ -865,7 +867,7 @@ pub(super) async fn gw_scatter(
 
     // Adopter-surface Y11 (#708's review, finding 1): a scatter of a companion's door kind runs that door's decision
     // once, before any target is called — when this node hosts the companion that registered the kind.
-    let door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &method, &payload, &body, "gateway:scatter").await {
+    let door = match crate::agent::door::decide_raw(&ctx.agent_ctx, caller.as_ref(), &method, &payload, &body, "gateway:scatter", None).await {
         Ok(p) => p,
         Err(r) => return crate::agent::door::refusal_response(&r),
     };
@@ -890,6 +892,8 @@ pub(super) async fn gw_scatter(
     let mut refused: Vec<serde_json::Value> = Vec::new();
     // Targets whose call may have run unanswered: a dispatch timeout (handed on, no reply) or a task that did not finish.
     let mut unknown = 0usize;
+    // Every refusal was the gateway's own before sending (§181): with no reply and nothing unknown, nothing was sent.
+    let mut all_refused_before_sending = true;
     while let Some(res) = js.join_next().await {
         match res {
             Ok((nid, Ok(bytes))) => {
@@ -901,12 +905,18 @@ pub(super) async fn gw_scatter(
                 }
             }
             Ok((nid, Err(e))) if !matches!(e, GatewayDispatchError::Rpc(_)) => {
+                all_refused_before_sending &= e.refused_before_sending();
                 refused.push(json!({ "target": nid.to_string(), "error": e.reason(), "detail": e.to_string() }));
             }
             _ => unknown += 1,
         }
     }
     if let Some(pass) = door {
+        // A grant's use the door claimed is given back only when no target was sent anything: every one refused by this
+        // gateway before sending, none answered, none unknown (§181). A reply anywhere, or a timeout, leaves it spent.
+        if replies.is_empty() && unknown == 0 && !refused.is_empty() && all_refused_before_sending {
+            pass.give_back_unsent("every_target_refused_before_sending").await;
+        }
         pass.finish(scatter_outcome(replies.len(), unknown, refused.len())).await;
     }
 
@@ -1021,7 +1031,7 @@ pub(super) async fn gw_mailbox_deliver(
     let caller = caller.map(|axum::Extension(c)| c);
     let door = crate::agent::door::decide(
         &ctx.agent_ctx, crate::agent::door::DoorActor::Caller(caller.as_ref()), crate::agent::door::OP_MAILBOX_DELIVER,
-        &crate::agent::door::signal_resource(&kind), &body, "gateway:mailbox/deliver",
+        &crate::agent::door::signal_resource(&kind), &body, "gateway:mailbox/deliver", None,
     ).await;
     let pass = match door {
         Ok(p) => p,
@@ -1133,7 +1143,7 @@ pub(super) async fn gw_shard_emit(
     let caller = caller.map(|axum::Extension(c)| c);
     let door = crate::agent::door::decide(
         &ctx.agent_ctx, crate::agent::door::DoorActor::Caller(caller.as_ref()), crate::agent::door::OP_SHARD_EMIT,
-        &crate::agent::door::signal_resource(&kind), &body, "gateway:shard/emit",
+        &crate::agent::door::signal_resource(&kind), &body, "gateway:shard/emit", None,
     ).await;
     let pass = match door {
         Ok(p) => p,
@@ -1149,6 +1159,8 @@ pub(super) async fn gw_shard_emit(
             Json(json!({ "ok": true, "owner": owner.to_string() })).into_response()
         }
         None => {
+            // No provider to send to: nothing was emitted, so a grant's use the door claimed is given back (§181).
+            pass.give_back_unsent("no_providers").await;
             pass.finish(crate::agent::door::DoorOutcome::Nothing).await;
             (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "no providers" }))).into_response()
         }

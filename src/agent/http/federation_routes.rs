@@ -72,7 +72,7 @@ pub(super) async fn gw_federation_connect(
             "exports": exports,
         }))
         .into_response(),
-        Err(e) => super::federation_http::call_refusal(&e),
+        Err(e) => super::federation_http::call_refusal(&e, None),
     }
 }
 
@@ -145,27 +145,29 @@ pub(super) async fn gw_federation_call(
 
     let outcome = client.call_as(&principal, export, text, repeatability).await;
 
+    // A grant's use claimed above is given back when this gateway refused the call before any request could reach the
+    // partner (deprecations §181): nothing ran. Every other outcome — the partner's answer or refusal, an unknown
+    // delivery, a refusal that may follow a failover — leaves it spent.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    if let Err(e) = &outcome
+        && let Some(reason) = super::federation_http::refused_before_any_send(e, repeatability)
+        && release_unspent_grant_claim(&ctx.agent_ctx, &preflight).await
+    {
+        tracing::debug!(domain, export, reason, "refused before sending: the grant's use at this door is released");
+    }
+
     // What this gateway observed, in the evidence vocabulary. The mapping is the refusal
     // vocabulary's `delivery` field one more time, and it is the same rule: a refusal this side
     // made is `None`, an answer is `Completed`, and everything else is `Unknown` — never a
     // negative we did not establish.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     {
-        use super::action_evaluator::Execution;
-        use crate::federation::client::ClientError;
-        let observed = match &outcome {
-            Ok(_) => Execution::Completed,
-            Err(ClientError::Link(_)) | Err(ClientError::Resolve(_)) | Err(ClientError::Principal(_))
-            | Err(ClientError::Tls(_)) | Err(ClientError::Egress { .. }) => Execution::None,
-            Err(ClientError::Outcome(crate::federation::gateway::CallOutcome::NoCapacity { .. })) => Execution::None,
-            Err(ClientError::Refused { .. }) => Execution::Failed,
-            Err(_) => Execution::Unknown,
-        };
+        let observed = super::federation_http::federated_execution(&outcome, repeatability);
         ae_record_execution(&ctx.agent_ctx, &preflight, observed).await;
     }
 
     match outcome {
         Ok(reply) => Json(json!({ "reply": reply, "sent": true, "delivery": "completed" })).into_response(),
-        Err(e) => super::federation_http::call_refusal(&e),
+        Err(e) => super::federation_http::call_refusal(&e, Some(repeatability)),
     }
 }

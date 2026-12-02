@@ -279,7 +279,8 @@ would be the confused deputy again, one domain wider: the partner's evidence wou
 service account for work it never asked for. On a gateway with no token model the principal is
 `anonymous`, which is honest and rarely what you want in a partner's records.
 
-**A refusal answers two questions, not one.** `sent` says whether any byte crossed; `delivery` is
+**A refusal answers two questions, not one.** `sent` says a byte *may have* crossed — `false` only when none can have
+(a repeatable call's pin mismatch or egress refusal may follow a failover, so it is `true`); `delivery` names the rung:
 `none` · `refused` · `completed` · `unknown`. Both SDKs raise a *distinct type* for `unknown`
 (`DeliveryUnknown` / `DeliveryUnknownError`) so it cannot be swept up with ordinary failures and
 retried — it means the call may already have run. That is the receipt vocabulary of
