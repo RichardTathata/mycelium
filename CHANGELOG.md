@@ -31,6 +31,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_bounded_wait_for_room_counts_only_a_frame_it_queued`; the mints test waits for a marker written after a round's
   flood to reach the provider before the next round, and after the first conclusive round forces one more, which
   asserts that the call registers and that nothing is answered `not_sent`.
+- **A peer writer busy past `writer_idle_timeout_secs` no longer closes as idle the moment its queue empties** (#867).
+  The writer set its idle deadline when a batch's first frame was dequeued and not again until the next batch; a batch
+  drains the queue for as long as it is refilled, so a long flood to a peer that applies slowly was one batch, and once
+  it outlasted the idle timeout the writer closed its connection although it had written a moment before. On CI the
+  gateway's data writer to its provider did this after about a minute of flood (run 46659544068): the next request found
+  no live writer and went through the shard, and the control lane, which opens only beside a connected data writer, had
+  to reconnect. Idle now counts from the writer's last activity: the end of its last write, or the last frame it took. **Found in review:** a connect that failed after longer than the idle timeout (`handshake_timeout_ms` may be up to 600 s against a 30 s idle) came back with the deadline past, so the writer exited at once and lost its reconnect backoff; idle now also counts from a failed connect (`a_connect_that_fails_past_the_idle_timeout_keeps_the_writer_for_its_backoff`, seen failing first). Applies to the control lane, which runs the same writer.
+  Test: `a_writer_busy_past_its_idle_timeout_is_not_idle_when_its_batch_ends`, seen failing first. No upgrade note: the
+  documented meaning ("seconds of inactivity") is unchanged.
 - **`mycelium doctor` names the layer that set a field, not the layer whose value differs** (engineering review ER46,
   R25). The effective configuration's `source` compared values, so a field the file writes at its default value read
   `default` and a `GOSSIP_*` override equal to the file's value (or the default) read `file` (or `default`) —

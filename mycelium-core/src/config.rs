@@ -1397,6 +1397,10 @@ pub struct GossipConfig {
     pub swim_suspicion_timeout_ms: u64,
     /// Seconds of inactivity after which a peer writer closes its TCP connection.
     ///
+    /// Inactivity counts from the writer's last activity (#867): the end of its last write or
+    /// failed connect, or the last frame it took. A writer that has been draining a long
+    /// backlog to a slow peer is not idle the moment its queue empties.
+    ///
     /// The connection is re-established transparently on the next frame destined for that
     /// peer, so this is invisible to callers. Idle writer tasks consume a file descriptor
     /// and a tokio task for every peer ever contacted; setting a timeout bounds that cost
