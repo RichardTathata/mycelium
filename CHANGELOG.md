@@ -1498,7 +1498,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer**
-  (identity-and-lifecycle §9 O14, the maintainer's decision of 2026-11-30; `deprecations.md` §179, provisional). Under
+  (identity-and-lifecycle §9 O14, the maintainer's decision of 2026-11-30; `deprecations.md` §180). Under
   a storm of cancels at a slow provider the gateway's flat 500 ms re-sends overflowed the provider's 256-deep cancel
   channel (#838's CI). The gateway now paces its own re-sends — 500 ms, doubling to 30 s; **three attempts inside
   *F* = 2 s, not four**; `MAX_CANCEL_FORWARD_ATTEMPTS` **16, not 24** — and signs a forward's envelope once, re-sending

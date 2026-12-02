@@ -131,7 +131,7 @@ the notice.
 | 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
 | 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
 | 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
-| 179 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14; **provisional number — compacts at merge**) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§179](#179-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
+| 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7103,7 +7103,7 @@ re-drained into a body the old merge wrote, is appended once more (the stored co
 
 **What changes.** §126 built the control lane and put no frame on it. From this release the cancel-forward
 (`sys.call-cancel.v1`, identity-and-lifecycle I4) rides it: `call_cancel`'s forward is sent by the shared path as
-before **and** as the same encoded frame on the gateway's lane to the provider (`rpc_call_ctx_control`, since §179 `rpc_call_framed_control`). The provider's
+before **and** as the same encoded frame on the gateway's lane to the provider (`rpc_call_ctx_control`, since §180 `rpc_call_framed_control`). The provider's
 answer rides its lane back (`rpc_respond_control`) — **only** for a request that passed the receive boundary signed as
 its own sender (its envelope's `via` is the frame's `sender`); a refusal at the receive boundary goes by the shared path
 only. So a cancel no longer waits behind the gateway's own gossip in its writer, nor behind the provider's reader of
@@ -7425,9 +7425,8 @@ unit-file or trace-reason change.
   fields, `stop`), `activation.rs` (`reprobe_round`), `mesh_source.rs` (`serve_artifacts`' doc). Tests:
   `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks` (`stem.rs`),
   `queued_reprobes_do_not_start_after_the_round_is_aborted` (`activation.rs`).
-## 179. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (unreleased, identity-and-lifecycle §9 O14)
 
-*Provisional number: §171–§178 are on main; another open PR (the LLM route) also holds §179 provisionally — whichever merges second compacts.*
+## 180. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (unreleased, identity-and-lifecycle §9 O14)
 
 **What changes.** Under a storm of cancels at a slow provider, a gateway's re-sends (every 500 ms while the receipt
 waited) were about 4× the requests and overflowed the provider's 256-deep `sys.call-cancel.v1` subscriber channel

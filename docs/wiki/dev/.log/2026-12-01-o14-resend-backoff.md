@@ -21,7 +21,7 @@ Durable knowledge from the build:
 
 Pages: the plan's §9 O14 (closure) and O13 (schedule changed in the open), `docs/features/mandates.md`,
 `docs/operations/metrics.md`, `docs/operations/what-is-proven.md` (`call-cancel-forward-resent`),
-`docs/guide/deprecations.md` §179 (provisional), `CHANGELOG.md`, [security](../security.md).
+`docs/guide/deprecations.md` §180, `CHANGELOG.md`, [security](../security.md).
 
 **#869's review, round 1 (2026-12-02):** an abandoned lead (its answer task panicked) left an entry every same-bytes
 re-send joined and was dropped from, for about 270 s — the lead now carries a guard (`exact_repeats::Lead`, in

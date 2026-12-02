@@ -84,7 +84,7 @@ work.
   the gateway re-sends until the provider answers, on a back-off it paces itself: 500 ms, each gap twice the last, to
   30 s (`CANCEL_FORWARD_RETRY_MS`, `CANCEL_FORWARD_RETRY_CAP_MS`; attempts at 0, 0.5, 1.5 and 3.5 s — **three inside
   *F* = 2 s**, four while the receipt waits), at most 16 attempts (`MAX_CANCEL_FORWARD_ATTEMPTS`; §9 O14, the decision
-  of 2026-11-30, [deprecations §179](../guide/deprecations.md#179-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)).
+  of 2026-11-30, [deprecations §180](../guide/deprecations.md#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)).
   **A re-send is the same signed bytes:** the envelope is signed once per forward and signed again only at 270 s
   (`CANCEL_FORWARD_RESIGN_AFTER_MS`, one cap gap inside the provider's 300 s freshness bound). **The provider answers an
   exact repeat of a frame it verified from its own answer** — given, or still in progress — before its receive

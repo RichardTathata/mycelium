@@ -4185,7 +4185,7 @@ Items found while building a row that the row does not own. Each names its home,
     schedule, each attempt framed afresh) — the schedule test (`(500, 1000, 1500)`), the re-sign test (three distinct
     frames) and the storm test (640 attempts by the receipts).
   - **Consequences, stated:** bound 1 has three attempts inside *F*, not four; 24 → 16 attempts
-    (`deprecations.md` §179, provisional); **the lookup runs after the 256-deep subscriber channel** — it drains it
+    (`deprecations.md` §180); **the lookup runs after the 256-deep subscriber channel** — it drains it
     faster, it does not widen it; the back-off is what sends fewer. **Mixed fleets:** an older provider drops a re-send
     of the same bytes at its replay window, so against it a re-send covers a lost send but not a lost answer (the
     receipt `DeliveryUnknown`, never a negative; the KV carries the revocation) — upgrade providers with or before
@@ -4201,7 +4201,7 @@ Items found while building a row that the row does not own. Each names its home,
     - **M1** — the frame was remembered before `admit`, so a member's signed junk filled the set and could force the
       cap. Now only a frame `admit` accepted is remembered (`call_cancel::serve` → `ExactRepeats::remember`). At the
       cap the provider behaves as an older one: a lost answer becomes `DeliveryUnknown`, safe since the KV carries the
-      revocation (stated in the module doc, the CHANGELOG and §179). `a_frame_the_cancel_check_refuses_does_not_occupy_the_set`.
+      revocation (stated in the module doc, the CHANGELOG and §180). `a_frame_the_cancel_check_refuses_does_not_occupy_the_set`.
     - **M2** — past 32 nonces a new nonce was not recorded and so was answered, and answered again: unbounded replies
       without a verify. Now an unseen nonce past the cap is dropped unanswered and counted, and no nonce is answered
       twice. `an_entry_answers_no_nonce_twice_and_no_more_than_its_cap`.
