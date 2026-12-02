@@ -88,7 +88,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     the new `frames_dropped_on_evict` (`gossip_frames_dropped_on_evict_total`), and a batch it was writing as
     fate-unknown (`an_evicted_writer_counts_the_frame_in_hand_and_its_queue_as_dropped`,
     `a_shutdown_mid_write_counts_the_batch_fate_unknown_and_the_queue_dropped`); a control lane counts all of it once,
-    in its own `dropped` (`an_evicted_lane_counts_its_frames_once_in_its_own_dropped`);
+    in its own `dropped` (`an_evicted_lane_counts_its_frames_once_in_its_own_dropped`); a writer told to stop takes
+    no more frames into a write or the backoff (#875's review:
+    `an_evicted_connected_writer_counts_its_queue_on_the_eviction_door_not_as_fate_unknown`,
+    `an_evicted_writer_in_its_backoff_counts_its_queue_on_the_eviction_door`);
   - a writer that **loses its spawn race** is told to stop instead of aborted, so the frames callers queued on its
     pending channel are counted (`a_writer_that_loses_its_spawn_race_counts_the_frames_queued_on_its_channel`);
   - a frame **accepted as the writer idles out** is counted: the writer closes its queue before it counts it, and a

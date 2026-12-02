@@ -335,6 +335,13 @@ pub async fn run_peer_writer(
                 continue;
             }
         };
+        // Told to stop while frames were queued (#875's review, M1/M2): the biased `select!` takes a frame before it
+        // sees the signal, so without this check a stopping writer wrote a batch the write `select!` then abandoned
+        // (counted fate-unknown though it never left), or, in its backoff, burned its queue through the backoff drop
+        // (counted dropped, not on the eviction door). The frame in hand never left.
+        if *shutdown_rx.borrow() || *peer_shutdown_rx.borrow() {
+            break Stop::never_left(held);
+        }
         // A control lane yields before each batch, too (M1).
         if let Some(l) = lane.as_ref()
             && l.should_yield(&peer)
@@ -1688,5 +1695,52 @@ mod tests {
         assert!(!got.is_closed(), "a sender's retry was handed the stopping writer's closed queue");
         running.abort();
         let _ = sd.send(true);
+    }
+
+    /// **#875's review, M1: a connected writer told to stop with frames queued does not write them, and counts them on
+    /// the eviction door.** The biased `select!` takes a queued frame before it sees `peer_shutdown`; the writer then
+    /// began a batch whose write the write `select!` abandoned at once, so a frame that never left was counted of
+    /// unknown fate and the eviction door was short by one. A current-thread runtime and no await between the sends and
+    /// the eviction, so the writer is parked in its first `select!` with both frames queued. Seen failing first without
+    /// the check after the first `select!`: `(1, 1, 1, 1, 1)`.
+    #[tokio::test]
+    async fn an_evicted_connected_writer_counts_its_queue_on_the_eviction_door_not_as_fate_unknown() {
+        let (peer, received) = reading_peer().await;
+        let (tx, rx, unsent) = queue(8);
+        let c = Counts::default();
+        let (handle, _sd, psd) = c.spawn(peer.clone(), rx, c.timing(Duration::ZERO, Duration::from_secs(5), Duration::from_secs(60)));
+        assert!(tx.send_counted(Bytes::from_static(b"first")).await);
+        assert!(wait_until(|| received.load(Ordering::SeqCst) > 0, Duration::from_secs(10)).await, "the writer connected and wrote");
+        for _ in 0..2 {
+            assert_eq!(tx.try_send_counted("t", Bytes::from_static(b"queued")), crate::sim_seam::ChanVerdict::Sent);
+        }
+        let _ = psd.send(true);
+        tokio::time::timeout(Duration::from_secs(10), handle).await.expect("the evicted writer stops").unwrap();
+        assert_eq!(c.read(), (2, 0, 2, 2, 0), "M1: (dropped, fate-unknown, on evict, entry dropped, entry fate-unknown)");
+        assert_eq!(unsent.get(), 0);
+    }
+
+    /// **#875's review, M2: a writer in its reconnect backoff told to stop with frames queued counts them on the
+    /// eviction door.** It used to take each queued frame through the backoff drop: counted in `dropped_frames`, but
+    /// `frames_dropped_on_evict` read 0. The connect is refused (nothing listens), which arms a 30 s backoff. Seen
+    /// failing first without the check after the first `select!`: on evict 0.
+    #[tokio::test]
+    async fn an_evicted_writer_in_its_backoff_counts_its_queue_on_the_eviction_door() {
+        let port = {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let (tx, rx, unsent) = queue(8);
+        let c = Counts::default();
+        let (handle, _sd, psd) = c.spawn(id(port), rx, c.timing(Duration::ZERO, Duration::from_secs(5), Duration::from_secs(60)));
+        assert!(tx.send_counted(Bytes::from_static(b"first")).await);
+        assert!(wait_until(|| c.read().0 == 1, Duration::from_secs(10)).await, "the refused connect dropped the first frame");
+        for _ in 0..2 {
+            assert_eq!(tx.try_send_counted("t", Bytes::from_static(b"queued")), crate::sim_seam::ChanVerdict::Sent);
+        }
+        let _ = psd.send(true);
+        tokio::time::timeout(Duration::from_secs(10), handle).await.expect("the evicted writer stops").unwrap();
+        assert_eq!(c.read(), (3, 0, 2, 3, 0), "M2: the two queued at the eviction are on the eviction door");
+        assert_eq!(unsent.get(), 0);
     }
 }

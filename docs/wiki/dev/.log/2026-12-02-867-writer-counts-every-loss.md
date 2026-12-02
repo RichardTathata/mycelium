@@ -23,8 +23,19 @@
   connection beside it (the drained frames could arrive after frames sent later).
 - **Lane:** one counter, the lane's `dropped`, for everything it does not write, a batch of unknown fate included —
   never the data path's counters (gate: `an_evicted_lane_counts_its_frames_once_in_its_own_dropped`, 3, not 0 or 6).
-- **Not changed, sender side:** a shard whose claim returns `None` at shutdown `continue`s uncounted; a second
-  `Closed` after the respawn (now only if the fresh writer stops before the send) is debug only.
+- **Not changed, sender side (predates this work):** a shard whose claim returns `None` `continue`s uncounted
+  (`send_to_peer!`, `src/agent/tasks.rs`) — at shutdown, and after a lost spawn race when the map is empty or its
+  entry is closed (`claim_or_spawn`'s last line); a second `Closed` after the respawn (now only if the fresh writer
+  stops before the send) is debug only.
+- **#875's review:** the first `select!` is biased toward `recv`, so a writer told to stop still took queued frames —
+  a connected one began a batch the write `select!` abandoned (counted fate-unknown, never left; M1), one in its
+  backoff burned its queue through the backoff drop (eviction door read 0; M2). The writer now checks the stop
+  signals right after it takes a frame. Gates: `an_evicted_connected_writer_counts_its_queue_on_the_eviction_door_not_as_fate_unknown`,
+  `an_evicted_writer_in_its_backoff_counts_its_queue_on_the_eviction_door`, each seen failing first. N1: the lane's
+  one retry after `Closed` was unreached once the claim replaced closed lanes; `TEST_AFTER_SPAWN` hands the send a
+  lane closed after the claim, and `a_closed_lane_is_respawned_and_the_copy_retried` fails again with the retry
+  removed. N3: a replaced stopping writer may hold its old socket briefly while it counts; it writes nothing more, so
+  nothing is reordered.
 - Gates: one test per row in `mycelium-core/src/writer.rs`, each seen failing first; the #870 review nit's
   `a_connect_refused_past_the_idle_timeout_keeps_the_writer_for_its_backoff` (the `Ok(Err)` arm). `WriteHold::release`
   now stores with no receiver (`send_replace`), so a hold released before any batch reaches it passes them through.
