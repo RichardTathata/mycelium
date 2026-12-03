@@ -1474,8 +1474,11 @@ pub struct OpacityState {
 /// Groups-scope signals, at the receiver (`connection.rs`) and in an emitter's own delivery (`ops::deliver_locally`).
 /// The four [`signal_kind::CONSENSUS_KINDS`], exactly (a kind merely starting `consensus.` is shed as any other):
 /// an electorate is fixed, so shedding its message moves no work to another node — it costs the proposer a whole
-/// ballot, after its phase timeout, which is more load, not less; an acceptor that is overloaded steps out explicitly
-/// and countably (`abstain_when_opaque`). A full channel still drops them, counted by door (`SignalDropDoor`).
+/// ballot, after its phase timeout, which is more load, not less. An acceptor's own way to step out under load,
+/// `abstain_when_opaque`, is opt-in (off by default), reads only this node's own `sys/load` opacity marks (written
+/// while an opacity governor or a requirement watcher runs), and is silent to the proposer — only the local
+/// `abstained` counter rises. On defaults an overloaded acceptor fills its listener queue (512 proposals, 256
+/// commits) and drops there. A full channel still drops them, counted by door (`SignalDropDoor`; `handler_full`).
 pub fn never_shed(kind: &str) -> bool {
     signal_kind::CONSENSUS_KINDS.contains(&kind)
 }

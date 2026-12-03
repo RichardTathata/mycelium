@@ -71,9 +71,11 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **Consensus messages are never shed under load; a full queue can still drop one, counted** (unreleased;
   [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
   `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node
-  — it costs the proposer the ballot. An acceptor that is overloaded steps out explicitly, and counted, with
-  `abstain_when_opaque`. A full listener or proposer channel, a full gossip shard, or a writer in backoff still drops a
-  message; nothing re-sends it inside its ballot, the proposer's next ballot after its phase timeout is the recovery, so
+  — it costs the proposer the ballot. On defaults an overloaded acceptor fills its listener queue (512 proposals, 256
+  commits) and drops there, counted `handler_full`. Its opt-in way to step out, `abstain_when_opaque` (off by default),
+  needs this node's own `sys/load` opacity marks — written only while an opacity governor or a requirement watcher
+  runs — and is silent to the proposer: only the local `abstained` counter rises. A full listener or proposer channel,
+  a full gossip shard, or a writer in backoff still drops a message; nothing re-sends it inside its ballot, the proposer's next ballot after its phase timeout is the recovery, so
   `max_ballots = 1` turns such a loss into a `Timeout`. Counted on `/stats`: `consensus_signal_drops` by kind and door,
   and `consensus_messages_refused` (`unverified`, `abstained`) ([signal mesh](signal-mesh.md),
   [metrics](../operations/metrics.md)).

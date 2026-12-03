@@ -54,8 +54,12 @@ does not depend on membership).
 - **Consensus messages are never shed** (unreleased; [deprecations §183](../guide/deprecations.md), provisional):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is
-  fixed, so shedding its message moves no work to another node and costs the proposer a ballot; an overloaded acceptor
-  steps out explicitly with `abstain_when_opaque`. A full channel still drops one, counted.
+  fixed, so shedding its message moves no work to another node and costs the proposer a ballot. A full channel still
+  drops one, counted: on defaults an overloaded acceptor fills its listener queue (512 proposals, 256 commits) and drops
+  there (`handler_full`). The opt-in way for an acceptor to step out, `abstain_when_opaque` (off by default), needs
+  this node's own `sys/load` opacity marks (an opacity governor or a requirement watcher must be running) and is silent
+  to the proposer: only the local `abstained` counter rises. `consensus_signal_drops.*.shed_inbound` and `.shed_local`
+  are now structurally 0; the totals `signals_shed_inbound` and `signals_shed_local` still count other kinds.
   Tests: `under_a_forced_shed_a_consensus_proposal_and_vote_are_delivered_and_another_kind_is_shed`,
   `a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted_unqueued` (`src/consensus_drop_tests.rs`).
 - **Every loss on a node is counted, by door** (unreleased; the consensus drop counters): shed on receipt

@@ -227,7 +227,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
     body["signal_client_evictions"] = json!(ctx.agent_ctx.signal_handlers.client_evictions());
     // Signals this node lost, by door, for every kind; and what it lost of each consensus kind, by door — a consensus
-    // message lost at any door is not re-sent inside its ballot.
+    // message lost at any door is not re-sent inside its ballot. Its two shed doors are structurally 0 (`never_shed`).
     {
         use mycelium_core::signal::SignalDropDoor;
         let h = &ctx.agent_ctx.signal_handlers;

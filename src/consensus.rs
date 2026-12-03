@@ -5268,7 +5268,10 @@ pub(crate) fn acceptor_answers_unrecorded() -> u64 {
 #[derive(Default)]
 pub(crate) struct ConsensusRefused {
     /// Payloads that did not decode, or — under `[tls]` — whose signature did not verify against the signer's
-    /// trusted keys, or whose signer is not the voter or proposer it names (`decode_verify`).
+    /// trusted keys, or whose signer is not the voter or proposer it names (`decode_verify`). Counts **distinct
+    /// nonces** (`note_unverified`): the nonce is the sender's choice, so a reused nonce — a peer repeating it after the
+    /// transport seen-set's TTL — is counted once until the set clears. Every such message is still dropped; it is
+    /// only undercounted.
     pub(crate) unverified: std::sync::atomic::AtomicU64,
     /// Prepares and proposals the acceptor skipped while this node read itself opaque (`abstain_when_opaque`).
     pub(crate) abstained: std::sync::atomic::AtomicU64,
@@ -5290,7 +5293,9 @@ impl std::fmt::Debug for ConsensusRefused {
 const REFUSED_NONCES_MAX: usize = 4096;
 
 impl ConsensusRefused {
-    /// Counts the received message `nonce` as unverified, once.
+    /// Counts the received message `nonce` as unverified, once. Keyed on the sender-chosen nonce, so `unverified`
+    /// counts distinct nonces: a forgery repeated under a reused nonce (after the transport seen-set has expired it)
+    /// is dropped every time but counted once, until the set clears at [`REFUSED_NONCES_MAX`].
     pub(crate) fn note_unverified(&self, nonce: u64) {
         let seen = self.counted.pin();
         if seen.len() >= REFUSED_NONCES_MAX {

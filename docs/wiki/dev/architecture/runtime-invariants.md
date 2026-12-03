@@ -508,8 +508,11 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
 - **Consensus messages are never shed** (2026-12-02, stacked on #873) — `signal::never_shed`, the four
   `signal_kind::CONSENSUS_KINDS` exactly, checked at **both** shed sites: the receiver's admission in `connection.rs`
   and `ops::deliver_locally` (which every `emit_signal*` variant goes through). An electorate is fixed, so a shed moves
-  no work and costs the proposer a ballot; `abstain_when_opaque` is the acceptor's explicit way out. Full queues still
-  drop them (counted). The shed sites are found by `grep -rn "fill_ratio(\|SHED_STREAM\|fastrand::f32\|rng_f32("`; a
+  no work and costs the proposer a ballot. Full queues still drop them (counted): on defaults an overloaded acceptor
+  fills its 512/256-deep listener queue and drops there (`handler_full`). `abstain_when_opaque` is opt-in (off by
+  default), needs this node's own `sys/load` marks (an opacity governor or requirement watcher running) and is silent
+  to the proposer (only the local `abstained` counter rises) — not a general way out. `consensus_signal_drops.*.shed_*`
+  are structurally 0 from here on. The shed sites are found by `grep -rn "fill_ratio(\|SHED_STREAM\|fastrand::f32\|rng_f32("`; a
   new one must consult `never_shed`.
 - **Every signal loss is counted, by door** (consensus drop counters, 2026-12-02) — `SignalDrops` in
   `mycelium-core/src/signal.rs`: `shed_inbound` (the receiver's shed in `connection.rs`, which runs **after**

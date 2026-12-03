@@ -7582,12 +7582,16 @@ were from the emitter's. Exactly those four: a kind that merely starts `consensu
 **Why.** An electorate is fixed: shedding its prepare, proposal or vote moves no work to another node, it costs the
 proposer the ballot — nothing re-sends the message inside it, and the next ballot follows the phase timeout — which is
 more load, not less. With #873's counters the carrier tests' flake was inferred to be a ballot-2 proposal shed by its
-acceptor (N2 promised and accepted nothing; its `consensus.propose` `shed_inbound = 1`). An acceptor that is overloaded steps out explicitly and countably with
-`abstain_when_opaque` (`/stats` `consensus_messages_refused.abstained`).
+acceptor (N2 promised and accepted nothing; its `consensus.propose` `shed_inbound = 1`). On defaults an overloaded
+acceptor now fills its listener queue (512 proposals, 256 commits) and drops there, counted `handler_full`.
+`abstain_when_opaque` is not a general way out: it is opt-in (`ConsensusConfig::abstain_when_opaque`, off by
+default), it reads only this node's own `sys/load` opacity marks — written while an opacity governor or a requirement
+watcher runs — and it is silent to the proposer, which learns nothing until its phase times out (only the local
+`/stats` `consensus_messages_refused.abstained` rises).
 
 **What you see.**
-- `GET /stats` `consensus_signal_drops.*.shed_inbound` and `shed_local` stay 0; `signals_shed_inbound` and
-  `signals_shed_local` count other kinds only.
+- `GET /stats` `consensus_signal_drops.*.shed_inbound` and `shed_local` are structurally 0 from here on (consensus
+  kinds are never shed); `signals_shed_inbound` and `signals_shed_local` still count every other kind.
 - **A full channel still drops a consensus message**, counted by #873's doors (`handler_full`, `forward_full`,
   `outbound_unqueued`). The listener's queues are 512 (proposals) and 256 (commits).
 - Under a flood of consensus-kind signals a node no longer sheds part of it; the listener's channel fills and the rest

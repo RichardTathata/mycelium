@@ -1621,8 +1621,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   delivery — now exempts the four consensus kinds (`consensus.propose`, `.vote`, `.commit`, `.nack`, exactly;
   `mycelium_core::signal::never_shed`, `signal_kind::CONSENSUS_KINDS`), as the emitter's already exempted boundary
   transitions. An electorate is fixed, so a shed moved no work and cost the proposer a ballot: with #873's counters the
-  carrier tests' flake was inferred to be a ballot-2 proposal shed by its acceptor. An overloaded acceptor steps out with
-  `abstain_when_opaque`. A full channel still drops one, counted. Tests, seen failing first without the exemption:
+  carrier tests' flake was inferred to be a ballot-2 proposal shed by its acceptor. A full channel still drops one,
+  counted: on defaults an overloaded acceptor fills its 512/256-deep listener queue and drops there (`handler_full`);
+  `abstain_when_opaque` is opt-in (off by default), needs this node's own `sys/load` opacity marks (an opacity governor
+  or requirement watcher running) and is silent to the proposer (only the local `abstained` counter rises).
+  `consensus_signal_drops.*.shed_inbound` and `.shed_local` are now structurally 0; the totals still count other kinds.
+  After the change the six carrier tests decided ballot 2 at ballot 2 in 720 of 720 runs under load; with one failure
+  in 1170 runs before, that is no measured change in the flake's rate (p ≈ 0.54) — the case rests on the mechanism.
+  Tests, seen failing first without the exemption:
   `under_a_forced_shed_a_consensus_proposal_and_vote_are_delivered_and_another_kind_is_shed`,
   `a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted_unqueued`.
 

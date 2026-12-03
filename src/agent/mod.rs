@@ -891,7 +891,8 @@ pub struct SystemStats {
     pub signal_emits_unqueued: u64,
 
     /// What this node lost of each consensus signal kind, by door (`SignalDropDoor`): shed on receipt, shed on
-    /// emit, relay refused, a full subscriber channel, emit not queued. Sorted by kind.
+    /// emit, relay refused, a full subscriber channel, emit not queued. Sorted by kind. The two shed doors are
+    /// structurally 0: consensus kinds are never shed (`mycelium_core::signal::never_shed`).
     pub consensus_signal_drops: Vec<mycelium_core::signal::WatchedSignalDrops>,
 
     /// Cumulative client serve streams (`GET /gateway/rpc/serve/{kind}`) closed because a receiver this node
