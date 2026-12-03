@@ -928,8 +928,9 @@ operator accepts that gateway (the maintainer's decision, 2026-11-12).
 4. **A cancel stops admitted work within bound 1.** Revoking at the gateway ends a running cancellable call at the
    provider within gossip + *F* / 20 + the class's `drain_bound`, asserted against the configured *F*. The stop record
    is in `stop_records`. Bound 1 is counted from the moment the gateway's cancel path starts (`cancel_call`'s entry, or
-   a door's cancel), not from when a caller's task was spawned; that wait is the caller's scheduling, measured apart
-   (2026-12-03, the mints test; whether a gateway saturated by its own work answers for it is #868, open).
+   `cancel_at_door`'s), not from when a caller's task was spawned; that wait is the caller's scheduling, measured apart
+   (2026-12-03, the mints test, #883; whether a gateway saturated by its own work answers for it is #868, open). The
+   soak's start point, the revoking checkpoint's `issued_at_ms` (set inside `begin_revoke`), is the equivalent one.
 5. **The race** (bound 1; N1, N2):
    - A call framed before the revocation and admitted before the revocation reaches the provider is stopped when the
      revoking checkpoint arrives.

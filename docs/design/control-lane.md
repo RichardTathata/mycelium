@@ -25,7 +25,7 @@ All of it was measured in **debug builds** (`cargo test --lib`), with gateway, p
 one process. Facts are marked *measured*, *code* or *inferred*.
 
 **The promise at stake.** I4 bound 1: the provider hears a gateway's cancel within *F* = 2 s, counted from the moment
-the gateway's cancel path starts (`cancel_call`'s entry, or a door's cancel), not from when a caller's task was spawned —
+the gateway's cancel path starts (`cancel_call`'s entry, or `cancel_at_door`'s), not from when a caller's task was spawned —
 the wait before that path runs is the caller's scheduling, measured apart (2026-12-03; whether a gateway saturated by
 its own work answers for it is #868, open). The gateway can make
 that promise only if the cancel does not travel on a channel the gateway's own bulk traffic fills. Today it does. #826's

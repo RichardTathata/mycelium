@@ -707,8 +707,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         let tasks = queue_burst(&g, &target, burst, n, "burst").await;
         // Bound 1 is counted from the cancel: `cancel_call`'s entry, read inside the task that calls it. The task is
         // spawned on the runtime the burst's 10⁴ mint tasks fill, and its first poll can come late: probed locally at
-        // 33–659 ms under load while the cancel path itself, to the provider's stop, took 2–300 ms; on CI's slower
-        // runner, inferred late enough to fail bound 1 (main's runs 46795887362, 46951604858, 46968426836). That wait is the caller's scheduling, before the gateway's cancel
+        // 33–659 ms under load while the cancel path itself, to the provider's `WorkGuard` drop, took 4–364 ms; on CI's
+        // runner, about 3× slower a mint, inferred (no probes ran there) late enough to fail bound 1 (main's runs
+        // 46795887362, 46951604858, 46968426836). That wait is the caller's scheduling, before the gateway's cancel
         // path runs; it is printed on its own below, not counted in bound 1. Whether a gateway saturated by its own
         // work must answer for it is #868's question, kept open there.
         let spawned = std::time::Instant::now();
@@ -906,7 +907,8 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_beh
 /// test spawns its cancel on the runtime its own burst of 10⁴ mint tasks fills; on CI that task's first poll came late
 /// enough to fail bound 1 with the product's own path well inside it (#868's family: main's runs 46795887362,
 /// 46951604858, 46968426836). Here the task's first poll is delayed past *F* by a plant; the provider's stop must still
-/// be inside *F* of the cancel. Seen failing first with the clock started before the spawn, as main's test did.
+/// be inside *F* of the cancel. **It pins where the clock starts, not behaviour under load**: by the time the delayed
+/// cancel runs, the burst has drained. Seen failing first with the clock started before the spawn, as main's test did.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_task() {
     the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, false, Duration::from_millis(F_MS + 500)).await;
