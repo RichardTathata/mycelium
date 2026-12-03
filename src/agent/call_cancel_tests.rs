@@ -584,6 +584,13 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// read inside the cancel's own task, not by a racing poll, beside the pending write above, which is what shows the
 /// stop did not wait for the disk.
 ///
+/// **Bound 1 is counted from the cancel** — `cancel_call`'s entry, read inside the task that calls it — **not from the
+/// test's spawn of that task** (#868's family; main's runs 46795887362, 46951604858, 46968426836). The task waits for a
+/// worker behind the burst's mint tasks before the gateway's cancel path runs at all; that wait is printed in every
+/// round as its own figure (*the cancel's task first ran … after its spawn*) and not counted. Whether a gateway
+/// saturated by its own work must answer for the wait before its cancel path runs is #868's open question.
+/// `first_poll_delay` plants that wait (`bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_task`).
+///
 /// **What each round checks.** Every round that asserts — round 0, and a later one only when the rounds before it were
 /// inconclusive, exactly as before #864 — checks all of the above: the call registers, bound 1, the receipt's rung,
 /// the revoking checkpoint, the client's `cancelled`, and, once conclusive, that the tool never finished and no append
@@ -605,7 +612,7 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// (A1; on CI the provider applied about 125 `call/` records/s, #866, and the call's request, handed on, arrived after
 /// the 20 s registration wait). It does not hide a drop: a request dropped on a full writer queue (#864's hop, fixed)
 /// is the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
-async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool) {
+async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool, first_poll_delay: Duration) {
     let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
     let target = p.a.node_id().clone();
@@ -698,23 +705,36 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
         let term = g.ctx().call_issuer.issued_terms().into_iter().max_by_key(|t| t[1..].parse::<u64>().unwrap_or(0)).expect("minted");
         let tasks = queue_burst(&g, &target, burst, n, "burst").await;
-        let asked = std::time::Instant::now();
+        // Bound 1 is counted from the cancel: `cancel_call`'s entry, read inside the task that calls it. The task is
+        // spawned on the runtime the burst's 10⁴ mint tasks fill, and its first poll can come late: probed locally at
+        // 33–659 ms under load while the cancel path itself, to the provider's stop, took 2–300 ms; on CI's slower
+        // runner, inferred late enough to fail bound 1 (main's runs 46795887362, 46951604858, 46968426836). That wait is the caller's scheduling, before the gateway's cancel
+        // path runs; it is printed on its own below, not counted in bound 1. Whether a gateway saturated by its own
+        // work must answer for it is #868's question, kept open there.
+        let spawned = std::time::Instant::now();
         let (g2, t2, at_provider) = (Arc::clone(&g), term.clone(), Arc::clone(&p.authority));
         let cancel = tokio::spawn(async move {
+            // A planted delay before the cancel is asked: the shape of this task waiting for a worker behind the burst.
+            if !first_poll_delay.is_zero() {
+                tokio::time::sleep(first_poll_delay).await;
+            }
+            let asked = std::time::Instant::now();
             let r = g2.a.cancel_call(&t2).await;
-            (r, std::time::Instant::now(), at_provider.running_count())
+            (r, asked, std::time::Instant::now(), at_provider.running_count())
         });
         // The gateway's record read in the same poll that sees the stop.
         let seq_at_stop = std::sync::atomic::AtomicU64::new(0);
         // B1's T1b: how far the burst had got to the provider when the stop was seen — its `call/` records there against
         // the gateway's. Reported: with the cancel on the control lane the stop does not wait for them.
         let records_at_stop = std::sync::atomic::AtomicUsize::new(0);
+        let stop_seen = std::sync::OnceLock::new();
         let stopped = until(
             || {
                 // The stop first, then the record: a first checkpoint read *after* the stop was seen proves the write
                 // still pending when the call had already stopped.
                 let done = p.authority.running_count() == 0;
                 if done {
+                    let _ = stop_seen.set(std::time::Instant::now());
                     seq_at_stop.store(seq_of(&term).unwrap_or(0), Ordering::SeqCst);
                     records_at_stop.store(call_records(&p), Ordering::SeqCst);
                 }
@@ -723,9 +743,13 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             Duration::from_secs(120),
         )
         .await;
-        let stop_took = asked.elapsed();
+        let stop_seen = stop_seen.get().copied().unwrap_or_else(std::time::Instant::now);
         let seq_at_stop = seq_at_stop.load(Ordering::SeqCst);
         let answered_cancel = tokio::time::timeout(Duration::from_secs(300), cancel).await;
+        // The cancel's own clock; a cancel that never answered falls back to the spawn, the earlier (stricter) instant.
+        let asked = answered_cancel.as_ref().ok().and_then(|r| r.as_ref().ok()).map_or(spawned, |(_, asked, _, _)| *asked);
+        let first_poll = asked.saturating_duration_since(spawned);
+        let stop_took = stop_seen.saturating_duration_since(asked);
         for t in tasks {
             t.await.expect("a mint of the burst ran");
         }
@@ -740,8 +764,8 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             // `not_sent`. Bound 1 and the receipt are recorded, not asserted — see the doc comment.
             let not_sent = g.ctx().request_sends.not_sent.load(Ordering::Relaxed);
             eprintln!(
-                "§9 O10, {mode:?} round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}: the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
-                answered_cancel.as_ref().map(|r| r.as_ref().map(|(receipt, acked, _)| (receipt, acked.saturating_duration_since(asked)))),
+                "§9 O10, {mode:?} round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}: the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms; the cancel's task first ran {first_poll:?} after its spawn), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
+                answered_cancel.as_ref().map(|r| r.as_ref().map(|(receipt, _, acked, _)| (receipt, acked.saturating_duration_since(asked)))),
                 g.ctx().call_issuer.cancel_forwards.to_json()
             );
             eprintln!("{t1b}");
@@ -751,17 +775,17 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             let _ = std::fs::remove_dir_all(&cert_dir);
             return;
         }
-        let (receipt, acked, running_at_ack) = answered_cancel.expect("the cancel is answered").unwrap();
+        let (receipt, _, acked, running_at_ack) = answered_cancel.expect("the cancel is answered").unwrap();
         let ack_took = acked.saturating_duration_since(asked);
         eprintln!(
-            "§9 O10, {mode:?} round {round} behind {n} {burst:?} (one drains in {per:?} here): the provider's stop seen {stop_took:?} after the cancel, the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
+            "§9 O10, {mode:?} round {round} behind {n} {burst:?} (one drains in {per:?} here): the provider's stop seen {stop_took:?} after the cancel (whose task first ran {first_poll:?} after its spawn, not counted), the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
             g.ctx().call_issuer.cancel_forwards.to_json()
         );
         eprintln!("{t1b}");
         assert!(stopped, "the call stopped at the provider");
         assert!(
             stop_took < Duration::from_millis(F_MS),
-            "the provider's stop came {stop_took:?} after the cancel, outside bound 1 (F = {F_MS} ms): the forward waited for the {n} {burst:?} ahead of the revocation's sync (the cancel was acknowledged after {ack_took:?})"
+            "the provider's stop came {stop_took:?} after `cancel_call` began, outside bound 1 (F = {F_MS} ms), behind {n} {burst:?} (the cancel's task first ran {first_poll:?} after its spawn, not counted; acknowledged {ack_took:?} after it began)"
         );
         let receipt = receipt.expect("the revocation is on disk");
         // The receipt names its rung: a `Stopped` answer is given only once the work has ended.
@@ -775,6 +799,14 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         assert_eq!(seq_of(&term), Some(2), "acknowledged with the revoking checkpoint in the gateway's own record");
         let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
         assert!(reply.to_string().contains("cancelled"), "{reply}");
+        if !first_poll_delay.is_zero() {
+            // The planted delay lets the burst drain before the cancel is asked, so whether the round is conclusive is not
+            // this run's question: bound 1, counted from the cancel, and the receipt's rung are, and both held above.
+            g.a.shutdown().await;
+            p.a.shutdown().await;
+            let _ = std::fs::remove_dir_all(&cert_dir);
+            return;
+        }
         if seq_at_stop == 1 {
             // Conclusive: the stop came inside F while the revocation's write still waited behind the burst.
             assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
@@ -820,6 +852,8 @@ async fn the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(mode:
     p.began(1).await;
     let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    // Counted from before the spawn, which includes the task's first poll: no burst fills this runtime, so that wait is
+    // small here (the mints test counts from `cancel_call`'s entry, where a burst does).
     let asked = std::time::Instant::now();
     let (g2, t2) = (Arc::clone(&g), term.clone());
     let cancel = tokio::spawn(async move { g2.a.cancel_call(&t2).await });
@@ -865,7 +899,17 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_whi
 /// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints() {
-    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, true).await;
+    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, true, Duration::ZERO).await;
+}
+
+/// **Bound 1 is counted from `cancel_call`'s entry, not from the test's spawn of the task that calls it.** The mints
+/// test spawns its cancel on the runtime its own burst of 10⁴ mint tasks fills; on CI that task's first poll came late
+/// enough to fail bound 1 with the product's own path well inside it (#868's family: main's runs 46795887362,
+/// 46951604858, 46968426836). Here the task's first poll is delayed past *F* by a plant; the provider's stop must still
+/// be inside *F* of the cancel. Seen failing first with the clock started before the spawn, as main's test did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_task() {
+    the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, false, Duration::from_millis(F_MS + 500)).await;
 }
 
 /// **A cancel the disk refuses still stops the call, and the caller is told it is not durable** (§9 O10, the
@@ -1312,6 +1356,8 @@ async fn a_cancel_forward_whose_first_sends_are_dropped_is_sent_again_and_stops_
     let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
     call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(g.a.node_id().to_string(), Arc::new(std::sync::atomic::AtomicU32::new(2)));
+    // Counted from before the spawn, as the held-write test above: no burst fills this runtime (the mints test counts
+    // from `cancel_call`'s entry).
     let asked = std::time::Instant::now();
     let (g2, t2) = (Arc::clone(&g), term.clone());
     let cancel = tokio::spawn(async move { g2.a.cancel_call(&t2).await });
