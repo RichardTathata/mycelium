@@ -1700,6 +1700,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The provisional OID features need `--cfg mycelium_unstable_provisional_oids`, and a provisional OID no longer
+  blocks a release by itself** (the maintainer's decision of 2026-12-04, narrowing decision (e) of 2026-11-15;
+  `deprecations.md` §185). `provisional-consent-grade` and `provisional-ca-generation` (on `mycelium` and
+  `mycelium-core`) now fail to compile without that cfg — a `compile_error!` in mycelium-core names it — so a crate
+  that depends on Mycelium cannot turn on a placeholder OID by accident. `scripts/check-release-blockers.sh` names
+  `CONSENT_GRADE_OID_IS_PROVISIONAL` and `CA_GENERATION_OID_IS_PROVISIONAL` as warnings and fails, with or without
+  `--release`, when a release build (the release workflow's, `docker/Dockerfile.node`, a published crate's default or
+  docs.rs build) enables either feature, the cfg or `--all-features`, followed through the workspace's feature graph.
+  `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (I7-S) still fails `--release` by itself: it is behind neither feature,
+  and the replay it marks reaches a service decider's decision in every release build. CI's Test, Clippy and Test
+  universe jobs set the cfg for the whole job; `make check` and `check-full` append it on the lines that enable the
+  features. Tests, each seen failing first: `scripts/check-release-blockers.sh --self-test` (eleven planted trees: a
+  release feature list, a Dockerfile ARG, RUSTFLAGS, `--all-features`, a feature reached through a dependency, a
+  published default, docs.rs, a missing build line, and the clean and comment-only trees that pass) and
+  `scripts/check-provisional-oid-cfg.sh` (each feature without the cfg refused by name, with it compiled).
 - **A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer**
   (identity-and-lifecycle §9 O14, the maintainer's decision of 2026-11-30; `deprecations.md` §180). Under
   a storm of cancels at a slow provider the gateway's flat 500 ms re-sends overflowed the provider's 256-deep cancel

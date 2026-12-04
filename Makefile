@@ -160,6 +160,11 @@ build:
 	cargo build --lib
 	cargo build --example three_node_demo
 
+## The opt-in the provisional OID features need (RELEASING.md § 2): mycelium-core refuses to compile
+## `provisional-consent-grade` or `provisional-ca-generation` without this cfg. Appended to the caller's flags, never
+## replacing them; only the lines that enable those features carry it (cargo keeps their artifacts apart).
+PROVISIONAL_OIDS = RUSTFLAGS="$$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$$RUSTDOCFLAGS --cfg mycelium_unstable_provisional_oids"
+
 ## check — the pre-push gate. Runs clippy across the feature matrix that CI enforces, in ONE
 ## command, so the feature-gated dead-code trap (an item live only under gateway/metrics is *dead*
 ## under --no-default-features) is caught locally instead of turning a push CI-red. The
@@ -170,7 +175,7 @@ check:
 	cargo clippy --lib --tests -- -D warnings
 	cargo clippy --lib --tests --features test-frame-filter -- -D warnings
 	cargo clippy --lib --tests --features tls,metrics,a2a,llm -- -D warnings
-	cargo clippy --lib --bins --tests --features tls,metrics,a2a,llm,compliance,provisional-consent-grade,provisional-ca-generation -- -D warnings  # the consent tests (I7)
+	$(PROVISIONAL_OIDS) cargo clippy --lib --bins --tests --features tls,metrics,a2a,llm,compliance,provisional-consent-grade,provisional-ca-generation -- -D warnings  # the consent tests (I7)
 	cargo clippy --lib --tests --features compliance -- -D warnings
 	cargo clippy --lib --tests --features compliance,llm -- -D warnings  # the pair CI's llm_door_tests step builds (#785's review)
 	cargo clippy --lib --bins --tests --no-default-features -- -D warnings  # CI's line; NOT gateway-free (dev-deps re-enable gateway/tls) -- it catches test-only items and the skillrunner bin (a test-only re-export slipped past --lib, #642)
@@ -236,8 +241,8 @@ gate-knowledge:
 check-full: check
 	cargo clippy --lib --tests --features otel,tls -- -D warnings      # the one root feature no other line builds (row J); tests: Y4
 	cargo clippy --benches --features gateway,test-util -- -D warnings  # both bench targets (gateway_overhead needs these features)
-	cargo test  --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation   # + the row-A frame-filter tests, the consent tests
-	cargo test  --lib --features compliance,a2a,provisional-consent-grade,provisional-ca-generation   # the audit chain + both gateway enforcement points
+	$(PROVISIONAL_OIDS) cargo test  --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation   # + the row-A frame-filter tests, the consent tests
+	$(PROVISIONAL_OIDS) cargo test  --lib --features compliance,a2a,provisional-consent-grade,provisional-ca-generation   # the audit chain + both gateway enforcement points
 	CI_RETEST_STRICT=1 ./scripts/ci-retest.sh --lib --features compliance,llm llm_door_tests   # as CI runs it, strict: the built-in llm.invoke provider's check, the three tests that need a node's key verified (no other line builds compliance with llm)
 	cargo test  --features tls,a2a --test '*'           # every root integration test, by discovery (rule 3)
 	cargo test  --features tls,a2a --bins                # the skillrunner binary's unit tests
@@ -248,6 +253,7 @@ check-full: check
 
 	cargo test  --lib --no-default-features --features gateway
 	cargo test  -p mycelium-gateway-free-tests   # the one test build of `mycelium` without `gateway` (R8)
+	./scripts/check-provisional-oid-cfg.sh       # either provisional OID feature without the cfg is a compile_error naming it; with it, compiles
 	cargo test  -p mycelium-tls-free-tests       # …and the one with `gateway` and without `tls`
 	cargo test  -p mycelium-sim           # the kernel + the same-length/different-content gate
 	cargo test  -p mycelium-core --features sim   # the seams actually route through the kernel

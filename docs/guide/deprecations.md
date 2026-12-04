@@ -136,6 +136,7 @@ the notice.
 | 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | unreleased (#873; provisional, compacted at merge) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
 | 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | unreleased (stacked on #873; provisional, compacted at merge) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
+| 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | unreleased (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-unreleased)) |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | unreleased (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-unreleased-896)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7647,6 +7648,45 @@ failed connects and evictions were uncounted.
 - **Code:** `mycelium-core/src/writer.rs` (`run_peer_writer`, `claim_or_spawn`, `WriterEntry::takes_frames`),
   `mycelium-core/src/outbound.rs` (`CountedRx::close`), `mycelium-core/src/bounds.rs`. Tests: the `#867's
   enumeration` tests in `mycelium-core/src/writer.rs`, one per row.
+
+## 185. The provisional OID features need `--cfg mycelium_unstable_provisional_oids`; a provisional OID no longer blocks a release by itself (unreleased)
+
+**What changes.** The two test-only Cargo features `provisional-consent-grade` (identity-and-lifecycle I7) and
+`provisional-ca-generation` (I2), on `mycelium` and on `mycelium-core`, let a build issue and read certificates under a
+documentation-PEN placeholder OID. A build that enables either now fails to compile unless it also passes
+`--cfg mycelium_unstable_provisional_oids`: mycelium-core holds a `compile_error!` that names the cfg and the reason.
+Nothing else reads the cfg, and a build without either feature is unchanged.
+
+The release rule moves with it (the maintainer's decision of 2026-12-04, narrowing decision (e) of 2026-11-15).
+`scripts/check-release-blockers.sh --release` no longer fails because `CONSENT_GRADE_OID_IS_PROVISIONAL` or
+`CA_GENERATION_OID_IS_PROVISIONAL` is `true`; it names each as a warning, and fails when a release build — the release
+workflow's, `docker/Dockerfile.node`, a published crate's default features or its docs.rs build — enables either
+feature, the cfg or `--all-features`, followed through the workspace's feature graph. That finding fails the script
+without `--release` too, so CI is red on the pull request that adds one. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`
+(I7-S) still blocks `--release` by itself: it is behind neither feature.
+
+**Who is affected.** Only a build that turns on either feature — in this repository, the CI test and lint lines and
+`make check`/`check-full`, all updated; downstream, a crate or test line that enabled them, which needs the cfg now. A
+shipped binary, an example and a Docker image enable neither and are unchanged: each still refuses a consent
+certificate or a `caGeneration` root by name.
+
+**Will the compiler tell me?** Yes: the error names the feature and the cfg (`mycelium-core's feature
+provisional-consent-grade needs --cfg mycelium_unstable_provisional_oids …`, or `provisional-ca-generation`). The
+release rule is a script, not the compiler.
+
+**Migration.** Where a build enables either feature, append the cfg to the flags it already has, never replacing them:
+`RUSTFLAGS="$RUSTFLAGS --cfg mycelium_unstable_provisional_oids" RUSTDOCFLAGS="$RUSTDOCFLAGS --cfg
+mycelium_unstable_provisional_oids" cargo test --features …,provisional-consent-grade,provisional-ca-generation`. Set
+it for a whole CI job rather than one step if the job's other steps share its build: cargo keys artifacts by RUSTFLAGS,
+so a per-step cfg builds the dependency graph twice. Do not enable either feature in anything you ship.
+
+- ***Check:*** `cargo check -p mycelium-core --features provisional-consent-grade` fails naming the cfg, and passes with
+  `RUSTFLAGS="--cfg mycelium_unstable_provisional_oids"`; `scripts/check-release-blockers.sh --release` on a tree
+  whose release builds enable neither feature warns about the two OID constants and fails only on the I7-S constant.
+- **Code:** `mycelium-core/src/lib.rs` (the two `compile_error!`s), `mycelium-core/Cargo.toml` (`[lints.rust]`
+  check-cfg), `scripts/check-release-blockers.sh` (THE RELEASE BUILDS), `scripts/check-provisional-oid-cfg.sh`;
+  `RELEASING.md` § 2 and § 8. Tests: `scripts/check-release-blockers.sh --self-test` (the planted release builds) and
+  `scripts/check-provisional-oid-cfg.sh` (four builds), both in CI's Clippy job.
 
 ## 187. A hosted component that uses wide arithmetic is refused at compile (unreleased, #896)
 

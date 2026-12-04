@@ -33,6 +33,13 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
+    # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
+    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0
@@ -188,6 +195,13 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
+    # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
+    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0
@@ -260,10 +274,15 @@ jobs:
       # the gate to name each.
       - run: ./scripts/check-kv-namespaces.sh
       - run: ./scripts/check-kv-namespaces.sh --self-test
-      # Release blockers the tree states (RELEASING.md § 2; identity-and-lifecycle I7's provisional consent grade OID):
-      # a warning here, an error on the release workflow's tag push; and the self-test that it refuses a planted one.
+      # Release blockers (RELEASING.md § 2): a provisional OID constant is a warning; a release build that enables a
+      # provisional OID path is an error here and on the tag push; the I7-S constant is a warning here and an error on
+      # the release workflow's tag push. The self-test plants each.
       - run: ./scripts/check-release-blockers.sh
       - run: ./scripts/check-release-blockers.sh --self-test
+      # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
+      # `--cfg mycelium_unstable_provisional_oids` is refused by a compile_error naming the cfg, and with it compiles.
+      # The script strips the cfg from this job's RUSTFLAGS for the first half, in a target directory of its own.
+      - run: ./scripts/check-provisional-oid-cfg.sh
       # Security-operations SO3: release.yml verifies every attestation before it uploads an asset or moves `latest`,
       # uploads only what its verification covers, grants signing only to the jobs that sign, and pins every action
       # by commit SHA; the self-test plants each fault and requires the check to name it.
@@ -1386,6 +1405,13 @@ jobs:
     # what the test-coverage job reads as listed rather than executed.
     name: Test universe (listed, not run)
     runs-on: ubuntu-latest
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
+    # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
+    # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
+    env:
+      RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
+      RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.96.0

@@ -2181,6 +2181,13 @@ The row's promises, to be written into a buildable row:
 
 #### I2 · CA succession by a pre-committed successor — *written from S-succeed ([note](spikes/2026-11-07-s-succeed.md), 2026-11-07; evidence at tag `spike/s-succeed-2026-11-07-r2`) — **buildable: R1–R4 resolved, decided 2026-11-12***
 
+*The release rule (the maintainer's decision of 2026-12-04, narrowing decision (e) of 2026-11-15):* a release is no
+longer blocked while `CA_GENERATION_OID_IS_PROVISIONAL` is `true`; it is blocked when a release build enables
+`provisional-ca-generation`, which compiles only with `--cfg mycelium_unstable_provisional_oids`
+(`scripts/check-release-blockers.sh`, `scripts/check-provisional-oid-cfg.sh`, `RELEASING.md` § 2, `deprecations.md`
+§185). The constant is reported as a warning naming it. A shipped node still makes and reads no `caGeneration` root
+until the registered arc replaces the OID.
+
 *Build (2026-11-15):* **PR 1 of 3** — one root in `ca_cert_pem`, the distinct subject, the reload path and the roots
 generation over the two certificate caches; the split, each promise's evidence, and a finding on the row's `2.25` OID
 choice (rcgen writes `u64` arcs only) are in §8's row "I2 (PR 1 of 3)". **PR 2 is split in two** (2026-11-16): **PR 2a**,
@@ -2952,7 +2959,9 @@ as a promise: who makes it, and about whose behaviour.
 - **S: the approver signs what it saw — option (b) now, with (a) when I4a is built, so (c) overall.** Row I7-S,
   below. It is its own PR after PR 3a merges, not stacked on it and not in it, and it **blocks the wave 1b release**
   beside the grade OID (`CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, read by
-  `scripts/check-release-blockers.sh --release`).
+  `scripts/check-release-blockers.sh --release`). *Since 2026-12-04 by itself:* the grade OID became a warning, and
+  this constant did not, since it is behind neither provisional feature and the replay it marks reaches a service
+  decider's decision in every release build.
   - *What was found* (#813's review, F1; at the node since #754 and #810, newly load-bearing because a person is now
     shown the record). The signed message names the request's id, its holder and the decision's terms; it names no
     tool, resource or digest. The addressed node issues the grant from its own copy of the request record, which is
@@ -3087,9 +3096,13 @@ standing nor the gateway's consent table, keeps trusting the issuer for the deci
     IANA Private Enterprise Number arc**, which the maintainer will request. Until it arrives the OID is one named
     constant, `CONSENT_GRADE_OID`, marked provisional (`CONSENT_GRADE_OID_IS_PROVISIONAL`), under the documentation
     PEN 32473 (RFC 5612); no shipped binary writes or reads it (outside a test build the issuer refuses and the
-    reader reads none; the release workflow refuses a tag while it holds, `scripts/check-release-blockers.sh`); the
-    tests use it.
-    **A release carrying I7 is blocked on the registered arc.** The `2.25` text below is superseded on this point.
+    reader reads none); the tests use it.
+    **Revised by the maintainer (2026-12-04): a release may carry I7's code with the OID provisional, off.** What
+    blocks a release is a release build, or a published crate's default, that enables `provisional-consent-grade`,
+    which compiles only with `--cfg mycelium_unstable_provisional_oids` (`scripts/check-release-blockers.sh`,
+    `RELEASING.md` § 2, `deprecations.md` §185); `CONSENT_GRADE_OID_IS_PROVISIONAL` is reported as a warning naming it.
+    A shipped build that issues or reads a consent certificate still waits for the registered arc. (Until 2026-12-04
+    a release carrying I7 was blocked on the arc, decision (e).) The `2.25` text below is superseded on this point.
   - **The extension.** The fleet CA writes the grade as a non-critical X.509 extension under a **`2.25` UUID OID**
     (ITU-T X.667: `2.25.` followed by a UUID's decimal value). That needs no IANA PEN.
     - The build PR draws the UUID once and pins the OID in a golden, with the grade's DER encoding: an `UTF8String`
@@ -3336,6 +3349,9 @@ the tool, the resource or the digest the approver was shown, so one approval can
 replayed. No release carries consent decisions until this row is built. The blocker is mechanical:
 `mycelium_core::tls::CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `true`, and
 `scripts/check-release-blockers.sh --release` refuses a tag while it is. The PR that builds this row sets it `false`.
+The narrowing of 2026-12-04 (a provisional OID constant became a warning; a release build enabling a provisional OID
+path became the blocker) left this constant a blocker by itself: it is behind neither provisional feature, and the
+replay reaches a service decider's decision in every release build.
 **That PR also corrects two wordings** (#813's second confirm round, 2026-11-20): the constant's doc and the
 blocker's message say *consent decisions*, while this row covers every decider, service and consent alike. The
 constant keeps its name until then.

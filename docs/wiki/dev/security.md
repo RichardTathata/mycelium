@@ -608,8 +608,13 @@ unchanged. `client_key_standing` is `Unknown` for `consent:` and `feed_client_ke
 check (`cs`, possession) can be answered for a consent key. **The grade is the enrolment's claim, signed by the CA, not
 a property any verifier can check** (S-presence): write it so everywhere. The grade OID is provisional until the
 registered PEN arc arrives: outside a test build (`cfg(test)` or the test-only feature `provisional-consent-grade`, never
-`test-support`) the issuer refuses and the reader reads none, and `scripts/check-release-blockers.sh --release` stops a
-tag. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
+`test-support`) the issuer refuses and the reader reads none. **The release rule (2026-12-04, narrowing decision
+(e)):** the provisional OID is a warning at a release, not a blocker; what blocks is a release build, or a published
+crate's default, that enables `provisional-consent-grade` or `provisional-ca-generation` (`scripts/check-release-blockers.sh`
+follows each release build through the workspace's feature graph), and mycelium-core refuses to compile either feature
+without `--cfg mycelium_unstable_provisional_oids` (a `compile_error!`; `scripts/check-provisional-oid-cfg.sh`), so a
+downstream crate cannot turn one on by accident. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) still blocks a
+release by itself. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
 **A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, unreleased).
 `grant_decision::verify` (`src/agent/grant_decision.rs`) decodes a decision's key by its kind — 32 bytes Ed25519 for a
 `token:` decider, a 65-byte P-256 point for a `consent:` one, the kind bound to the principal — and checks a consent

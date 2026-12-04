@@ -117,9 +117,12 @@ jobs:
               echo "::notice::a $GITHUB_EVENT_NAME on tag $GITHUB_REF_NAME is a dry run: only a push of the tag publishes"
             fi
           fi
-      # Release blockers a constant in the tree states (RELEASING.md § 2): on a tag push a blocker fails the release
-      # here, before anything is built; on a dry run it is a warning. Today: the consent grade extension's OID is
-      # provisional until the registered IANA PEN arc arrives (identity-and-lifecycle I7, #800's review finding 1).
+      # Release blockers (RELEASING.md § 2), checked before anything is built. A build in this workflow or in
+      # docker/Dockerfile.node, or a published crate's default, that enables a provisional OID path (either provisional
+      # OID feature, `--all-features`, or the cfg that opts into them) fails here on a tag push and on a dry run alike;
+      # so does an ungated writer of the CA generation extension. The I7-S constant fails a tag push and warns on a dry
+      # run. The two provisional OID constants (I7, I2) are warnings: no build here can issue or read either OID (the
+      # maintainer's decision of 2026-12-04, narrowing decision (e)).
       - name: Release blockers
         shell: bash
         run: |

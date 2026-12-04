@@ -74,7 +74,10 @@ which needs two processes and lives in the Docker suites.
   beside the first. It pins from that file only: nodes republish what they pinned at `sys/ca-commit/{node}/{predecessor}`
   so that a conflicting commitment — a mistake, or a stolen CA key — is seen and counted, and a copy there is never
   pinned. A node holding a commitment refuses to start without `[persistence]`. The commitment changes nothing a node
-  trusts, and no shipped build makes or reads one while the `caGeneration` OID is provisional.
+  trusts, and no shipped build makes or reads one while the `caGeneration` OID is provisional: only the test-only
+  feature `provisional-ca-generation` opens it, which compiles only with `--cfg mycelium_unstable_provisional_oids`
+  and which no release build may enable (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2; since 2026-12-04 the
+  provisional OID is a warning at a release, not a blocker; `deprecations.md` §185).
 - **The kept anchors' journal is compacted** (the same PR): its budget — 32 certificates per peer — counts the
   anchors a node keeps now, so anchors it has dropped stop counting; the last record of a peer it keeps nothing of
   stays, as its memory that the peer was anchored; a crash before the compaction's rename leaves the journal as it

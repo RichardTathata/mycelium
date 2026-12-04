@@ -2,14 +2,40 @@
 # Release blockers that a constant in the tree states (identity-and-lifecycle I7, #800's review finding 1).
 #
 # WHY IT EXISTS
-#   Two provisional OIDs, one rule (the maintainer's decision (e), 2026-11-15): the consent grade extension's
-#   (`CONSENT_GRADE_OID`, I7) and the CA generation extension's (`CA_GENERATION_OID`, identity-and-lifecycle I2, PR 2a),
-#   each beside its `…_IS_PROVISIONAL` constant in mycelium-core/src/tls.rs. Each is checked alike.
-#   The consent grade extension's OID (`CONSENT_GRADE_OID` in mycelium-core/src/tls.rs) is provisional until the
-#   registered IANA Private Enterprise Number arc arrives (the maintainer, 2026-11-15). A certificate that carries an
-#   OID is permanent, so no release may ship while `CONSENT_GRADE_OID_IS_PROVISIONAL` is `true`. The plan said so in
-#   prose; this makes it mechanical. The release workflow's `version` job runs it on every tag push (`--release`:
-#   a blocker fails the job); on a dry run it only warns, so pull requests stay green.
+#   Two provisional OIDs: the consent grade extension's (`CONSENT_GRADE_OID`, I7) and the CA generation extension's
+#   (`CA_GENERATION_OID`, identity-and-lifecycle I2, PR 2a), each beside its `…_IS_PROVISIONAL` constant in
+#   mycelium-core/src/tls.rs. Each sits under the documentation PEN until the registered IANA Private Enterprise Number
+#   arc arrives, and a certificate that carries an OID is permanent.
+#
+#   THE RULE (the maintainer's decision of 2026-12-04, narrowing decision (e) of 2026-11-15, under which no release
+#   could be cut while either constant was `true`): **a release is blocked when a published artifact enables a
+#   provisional OID path**, not while the constant is `true`. Only a build with `provisional-consent-grade` or
+#   `provisional-ca-generation` issues or reads either OID, and mycelium-core refuses to compile those features
+#   without `--cfg mycelium_unstable_provisional_oids` (`scripts/check-provisional-oid-cfg.sh` shows it). So:
+#     - a `true` OID constant is reported, by name, as a warning in either mode;
+#     - THE RELEASE BUILDS below must enable neither feature nor the cfg — an error in either mode, so a pull request
+#       that adds one is red before a tag is pushed.
+#   The release workflow's `version` job runs this on every tag push (`--release`); CI and `make check` run it without.
+#
+#   THE RELEASE BUILDS, read as text and through Cargo's feature graph (a tripwire, not a parser of YAML or Docker):
+#     - `.github/workflows/release.yml` and `docker/Dockerfile.node` (and `.cargo/config*`, if one appears): no line that
+#       is not a comment names either feature, the cfg, or `--all-features`; each has a `cargo build` line, or the
+#       check cannot see the build and fails closed;
+#     - each `cargo build` there, its `--features` resolved from the workflow's env and the Dockerfile's ARG defaults,
+#       followed through every workspace crate's `[features]` and non-dev dependencies: it must not turn on
+#       `mycelium/…` or `mycelium-core/…` `provisional-*`;
+#     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
+#       `rustc-args`/`rustdoc-args` naming the cfg).
+#   What it does not see: a release build added in another file, a feature list built at run time from anything but
+#   those variables, a dependency outside the workspace.
+#
+#   THE THIRD CONSTANT, NOT NARROWED (2026-12-04). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is behind neither
+#   feature: it gates nothing at run time. A consent decision is refused by a build without `provisional-consent-grade`,
+#   but the replay it marks (a signed grant decision admitted again for the same request once its answer, `…/issued`,
+#   is tombstoned) is reachable through a *service* decider's decision (`token:`, Ed25519) in a build without either
+#   provisional feature — every release build, which enables `tls` — and identity-and-lifecycle row I7-S covers every
+#   decider. So it still blocks `--release` by itself, as before; I7-S's second PR (the node's own
+#   record of answered requests) sets it `false`.
 #
 #   A GATED WRITER (identity-and-lifecycle I2, PR 2b-1). `mycelium tls commit` (`commit_successor`) is a new path
 #   that would write the generation extension: a successor is a generation-1 CA. While
@@ -46,16 +72,12 @@
 #   refuses the extension (`ca_generation`), and CI runs the shipped binary
 #   (`scripts/check-shipped-ca-generation-refusal.sh`). This check only makes removing the early refusal a red build.
 #
-#   A third blocker, not an OID (the maintainer's decision of 2026-11-18; #813's review, F1):
-#   `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, in the same file. Since I7-S's first PR a signed decision names
-#   what its decider saw, so it can no longer be moved to another call; it can still be replayed for the same request
-#   once its answer (`…/issued`) is removed, until I7-S's second PR (the node's own record of answered requests). No
-#   release may carry consent decisions while it is `true`; that second PR sets it `false`.
-#
 # USAGE
-#   scripts/check-release-blockers.sh [--release] [tls.rs path]
-#     --release   a blocker is an error (exit 1); without it, a warning (exit 0)
-#     path        the file to read (default mycelium-core/src/tls.rs) — the self-test passes planted copies
+#   scripts/check-release-blockers.sh [--release] [--root DIR] [tls.rs path]
+#     --release   the I7-S constant is an error (exit 1); without it, a warning. A release build that enables a
+#                 provisional OID path, and an ungated writer, are errors in either mode; a provisional OID, a warning.
+#     --root      the tree whose release builds are read (default the repository) — the self-test passes planted copies
+#     path        the constants' file (default <root>/mycelium-core/src/tls.rs) — the self-test passes planted copies
 #   scripts/check-release-blockers.sh --self-test
 set -euo pipefail
 
@@ -64,14 +86,18 @@ self_test() {
   dir=$(mktemp -d)
   local shown_clear='pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;\n'
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n$shown_clear" >"$dir/blocked.rs"
-  printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\n$shown_clear" >"$dir/blocked-gen.rs"
+  printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\n$shown_clear    pub fn commit_successor() {\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n" >"$dir/blocked-gen.rs"
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n$shown_clear" >"$dir/clear.rs"
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\npub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = true;\n' >"$dir/blocked-shown.rs"
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\n' >"$dir/missing.rs"
   printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n' >"$dir/missing-shown.rs"
   local ok=1
-  if "$0" --release "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional grade OID passed --release"; ok=0; fi
-  if "$0" --release "$dir/blocked-gen.rs" >/dev/null 2>&1; then echo "self-test: a provisional generation OID passed --release"; ok=0; fi
+  # A provisional OID alone is a warning naming its constant, not a blocker (the maintainer's decision of 2026-12-04):
+  # with the real release builds, which enable no provisional path, --release passes.
+  if ! "$0" --release "$dir/blocked.rs" 2>&1 | grep -q 'warning.*CONSENT_GRADE_OID_IS_PROVISIONAL'; then echo "self-test: a provisional grade OID was not named as a warning"; ok=0; fi
+  if ! "$0" --release "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional grade OID with no release build enabling it failed --release"; ok=0; fi
+  if ! "$0" --release "$dir/blocked-gen.rs" 2>&1 | grep -q 'warning.*CA_GENERATION_OID_IS_PROVISIONAL'; then echo "self-test: a provisional generation OID was not named as a warning"; ok=0; fi
+  if ! "$0" --release "$dir/blocked-gen.rs" >/dev/null 2>&1; then echo "self-test: a provisional generation OID with no release build enabling it failed --release"; ok=0; fi
   if "$0" --release "$dir/blocked-shown.rs" >/dev/null 2>&1; then echo "self-test: a consent decision that does not name what was shown passed --release"; ok=0; fi
   if ! "$0" "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional OID failed without --release"; ok=0; fi
   if ! "$0" --release "$dir/clear.rs" >/dev/null 2>&1; then echo "self-test: registered OIDs failed --release"; ok=0; fi
@@ -150,22 +176,86 @@ self_test() {
   if "$0" "$dir/async.rs" >/dev/null 2>&1; then echo "self-test: (L) an ungated async commit_successor passed"; ok=0; fi
   if ! "$0" "$dir/multiline-ok.rs" >/dev/null 2>&1; then echo "self-test: (M) a gated writer with a write named in a two-line string failed"; ok=0; fi
   if "$0" "$dir/char-quote.rs" >/dev/null 2>&1; then echo "self-test: (N) a late gate behind a quote char literal passed"; ok=0; fi
+  # THE RELEASE BUILDS (the maintainer's decision of 2026-12-04). A provisional OID constant is a warning that names
+  # it; what blocks is a release build that enables a provisional OID path. Each tree below is a copy of the real
+  # release workflow, docker/Dockerfile.node and every workspace Cargo.toml, with one line planted, read beside a
+  # tls.rs whose OID constants are `true` and whose I7-S constant is `false`.
+  local repo
+  repo=$(cd "$(dirname "$0")/.." && pwd)
+  printf 'pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\npub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;\n    pub fn commit_successor() {\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n' >"$dir/oids.rs"
+  tree() {
+    local t="$dir/trees/$1" m
+    mkdir -p "$t/.github/workflows" "$t/docker"
+    cp "$repo/.github/workflows/release.yml" "$t/.github/workflows/release.yml"
+    cp "$repo/docker/Dockerfile.node" "$t/docker/Dockerfile.node"
+    cp "$repo/Cargo.toml" "$t/Cargo.toml"
+    for m in $(python3 -c 'import sys,tomllib; print("\n".join(tomllib.load(open(sys.argv[1],"rb"))["workspace"]["members"]))' "$repo/Cargo.toml"); do
+      mkdir -p "$t/$m"; cp "$repo/$m/Cargo.toml" "$t/$m/Cargo.toml"
+    done
+  }
+  # Replace the first occurrence of $3 by $4 in tree $1's file $2; a text that is not there fails the self-test, so a
+  # plant that no longer applies cannot pass vacuously.
+  plant_in() {
+    python3 - "$dir/trees/$1/$2" "$3" "$4" <<'PY' || { echo "self-test: the plant in $1/$2 did not apply"; ok=0; }
+import sys
+p, old, new = sys.argv[1:]
+s = open(p).read()
+if old not in s: sys.exit(1)
+open(p, "w").write(s.replace(old, new, 1))
+PY
+  }
+  # passes TREE: --release exits 0 and its output names both provisional constants as a warning.
+  passes() {
+    local out
+    if ! out=$("$0" --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) failed --release: $out"; ok=0; return; fi
+    for c in CONSENT_GRADE_OID_IS_PROVISIONAL CA_GENERATION_OID_IS_PROVISIONAL; do
+      grep -q "warning.*$c" <<<"$out" || { echo "self-test: ($1) passed without a warning naming $c"; ok=0; }
+    done
+  }
+  # refused TREE WHAT: fails with and without --release, naming a release build.
+  refused() {
+    local out
+    if out=$("$0" --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) $2 passed --release"; ok=0; return; fi
+    grep -q "release build" <<<"$out" || { echo "self-test: ($1) $2 failed, but not naming a release build: $out"; ok=0; }
+    if "$0" --root "$dir/trees/$1" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: ($1) $2 passed without --release"; ok=0; fi
+  }
+  tree clean; passes clean
+  tree comment; plant_in comment .github/workflows/release.yml '  NODE_FEATURES:' '  # provisional-consent-grade and mycelium_unstable_provisional_oids, named in a comment only
+  NODE_FEATURES:'; passes comment
+  tree node-env; plant_in node-env .github/workflows/release.yml 'NODE_FEATURES: cli,' 'NODE_FEATURES: provisional-consent-grade,cli,'; refused node-env "a release.yml feature list enabling provisional-consent-grade"
+  tree docker-arg; plant_in docker-arg docker/Dockerfile.node 'ARG NODE_FEATURES=cli,' 'ARG NODE_FEATURES=provisional-ca-generation,cli,'; refused docker-arg "a Dockerfile.node ARG enabling provisional-ca-generation"
+  tree rustflags; plant_in rustflags .github/workflows/release.yml '          cargo build --release --locked --bin mycelium' '          RUSTFLAGS="--cfg mycelium_unstable_provisional_oids" cargo build --release --locked --bin mycelium'; refused rustflags "a release build setting the cfg"
+  tree all-features; plant_in all-features docker/Dockerfile.node '--bin mycelium --features "$NODE_FEATURES"' '--bin mycelium --all-features'; refused all-features "a release build with --all-features"
+  tree stem-feature; plant_in stem-feature mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/provisional-consent-grade", "dep:tracing-subscriber"'; refused stem-feature "a release feature that enables provisional-consent-grade through a dependency"
+  tree core-default; plant_in core-default mycelium-core/Cargo.toml 'default = []' 'default = ["provisional-ca-generation"]'; refused core-default "a published crate's default enabling provisional-ca-generation"
+  tree docs-rs; printf '\n[package.metadata.docs.rs]\nall-features = true\n' >>"$dir/trees/docs-rs/Cargo.toml"; refused docs-rs "docs.rs building with all features"
+  tree no-build; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked --bin mycelium' 'true --bin mycelium'; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked -p mycelium-wasm-host' 'true -p mycelium-wasm-host'
+  if "$0" --release --root "$dir/trees/no-build" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: (no-build) a Dockerfile.node with no cargo build line passed"; ok=0; fi
+  # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
+  if ! "$0" --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
+  if [[ -n "$dir" && -d "$dir/trees" ]]; then rm -rf -- "$dir/trees"; fi
+  rm -f "$dir/oids.rs"
   rm -f "$dir/blocked.rs" "$dir/blocked-gen.rs" "$dir/blocked-shown.rs" "$dir/clear.rs" "$dir/missing.rs" "$dir/missing-shown.rs" "$dir/ungated.rs" "$dir/gated.rs" "$dir/comment.rs" "$dir/late.rs" "$dir/crate.rs" "$dir/wrapped.rs" "$dir/wrapped-ungated.rs" \
     "$dir/wrap-writes.rs" "$dir/observed-string.rs" "$dir/mutual.rs" "$dir/wrap-string.rs" "$dir/gate-string.rs" "$dir/gate-block.rs" "$dir/two-defs.rs" "$dir/wrap-absent.rs" "$dir/async.rs" "$dir/multiline-ok.rs" "$dir/char-quote.rs" \
     "$dir/renamed.rs" "$dir/attr-line.rs" "$dir/space-paren.rs" "$dir/c-raw.rs" "$dir/c-str-ok.rs"
   rmdir "$dir"
-  if [[ $ok == 1 ]]; then echo "check-release-blockers --self-test: ok (30 cases)"; else exit 1; fi
+  if [[ $ok == 1 ]]; then echo "check-release-blockers --self-test: ok (43 cases)"; else exit 1; fi
 }
 
 release=0
-file=mycelium-core/src/tls.rs
-for a in "$@"; do
-  case "$a" in
+root=""
+file=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --self-test) self_test; exit 0 ;;
     --release) release=1 ;;
-    *) file="$a" ;;
+    --root) root="${2:?--root needs a directory}"; shift ;;
+    *) file="$1" ;;
   esac
+  shift
 done
+[[ -n "$root" ]] || root=$(cd "$(dirname "$0")/.." && pwd)
+[[ -n "$file" ]] || file="$root/mycelium-core/src/tls.rs"
 
 blocked=0
 warned=0
@@ -177,19 +267,207 @@ for constant in CONSENT_GRADE_OID_IS_PROVISIONAL CA_GENERATION_OID_IS_PROVISIONA
   fi
   if [[ "$line" == *"= true;"* ]]; then
     if [[ "$constant" == CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN ]]; then
+      # Not narrowed (2026-12-04): the replay it marks is reachable through a service decider's decision in every
+      # release build, so it still blocks a release by itself (see THE THIRD CONSTANT above).
       msg="release blocked: ${constant} is true in $file — a signed grant decision can be replayed for the same request once its answer (…/issued) is removed, until the node keeps its own record of answered requests (identity-and-lifecycle I7-S, PR 2; RELEASING.md § 2)"
+      if [[ $release == 1 ]]; then
+        echo "::error::$msg"
+        blocked=1
+      else
+        echo "check-release-blockers: warning: $msg"
+        warned=1
+      fi
     else
-      msg="release blocked: ${constant} is true in $file — the OID is the documentation-PEN placeholder until the registered IANA PEN arc replaces it (identity-and-lifecycle I7 and I2; RELEASING.md § 2)"
-    fi
-    if [[ $release == 1 ]]; then
-      echo "::error::$msg"
-      blocked=1
-    else
-      echo "check-release-blockers: warning: $msg"
+      # A provisional OID is reported, never a blocker by itself: what blocks is a release build that enables its path
+      # (THE RELEASE BUILDS above).
+      msg="${constant} is true in $file — the OID is the documentation-PEN placeholder until the registered IANA PEN arc replaces it; only a build with its provisional feature and \`--cfg mycelium_unstable_provisional_oids\` issues or reads it, and no release build may (identity-and-lifecycle I7 and I2; RELEASING.md § 2)"
+      if [[ $release == 1 ]]; then echo "::warning::check-release-blockers: warning: $msg"; else echo "check-release-blockers: warning: $msg"; fi
       warned=1
     fi
   fi
 done
+
+# THE RELEASE BUILDS: no release build enables a provisional OID path. An error in either mode, so a pull request that
+# adds one is red before a tag is ever pushed.
+findings=$(python3 - "$root" <<'PY'
+import pathlib, re, sys, tomllib
+
+root = pathlib.Path(sys.argv[1])
+PROV = {"provisional-consent-grade", "provisional-ca-generation"}
+CFG = "mycelium_unstable_provisional_oids"
+TOKENS = sorted(PROV) + [CFG, "--all-features"]
+OWNERS = {"mycelium", "mycelium-core"}  # the crates that define the provisional features
+out = []
+
+def code(line):
+    """A YAML or Dockerfile line without its comment: a line starting `#`, or anything after ` #`."""
+    if line.lstrip().startswith("#"):
+        return ""
+    i = line.find(" #")
+    return line if i < 0 else line[:i]
+
+# 1. The release build files, as text: no feature, cfg or `--all-features` on a line that is not a comment.
+release_files = [".github/workflows/release.yml", "docker/Dockerfile.node"]
+release_files += [p for p in (".cargo/config.toml", ".cargo/config") if (root / p).exists()]
+env = {}
+builds = []  # (file:line, package or None, features text or None, default features on)
+for rel in release_files:
+    p = root / rel
+    if not p.exists():
+        out.append(f"{rel} is missing — the check cannot see this release build")
+        continue
+    seen_build = False
+    # Each line without its comment; a Dockerfile or shell continuation (`\\` at the end) joined to the next, so one
+    # cargo command is one logical line, reported at its first line.
+    logical, buf, at = [], "", 0
+    for n, raw in enumerate(p.read_text().split("\n"), 1):
+        line = code(raw)
+        if not buf:
+            at = n
+        if line.rstrip().endswith("\\"):
+            buf += line.rstrip()[:-1] + " "
+            continue
+        logical.append((at, buf + line))
+        buf = ""
+    if buf:
+        logical.append((at, buf))
+    for n, line in logical:
+        for t in TOKENS:
+            if t in line:
+                out.append(f"{rel}:{n}: a release build names `{t}`")
+        m = re.match(r"\s*(?:ARG\s+)?([A-Z_]+_FEATURES)\s*[:=]\s*(\S+)\s*$", line)
+        if m:
+            env.setdefault(m.group(1), set()).add(m.group(2).strip("\"'"))
+        for c in re.finditer(r"cargo\s+(?:build|install|publish)\b([^&;|]*)", line):
+            seen_build = True
+            args = c.group(1)
+            pkg = re.search(r"(?:-p|--package)\s+(\S+)", args)
+            feats = re.search(r"--features[ =]\s*\"?([^\s\"]+)\"?", args)
+            builds.append((f"{rel}:{n}", pkg.group(1) if pkg else None, feats.group(1) if feats else None,
+                           "--no-default-features" not in args))
+    if rel in ("docker/Dockerfile.node", ".github/workflows/release.yml") and not seen_build:
+        out.append(f"{rel} has no `cargo build` line — the check cannot see this release build (renamed or moved?)")
+
+# 2. The workspace's packages and their features, to follow a release feature list through every dependency.
+ws = tomllib.loads((root / "Cargo.toml").read_text())
+manifests = {".": ws}
+for m in ws.get("workspace", {}).get("members", []):
+    mp = root / m / "Cargo.toml"
+    if mp.exists():
+        manifests[m] = tomllib.loads(mp.read_text())
+pkgs = {}
+for where, d in manifests.items():
+    if "package" not in d:
+        continue
+    deps = {}
+    tables = [d.get("dependencies", {}), d.get("build-dependencies", {})]
+    for t in d.get("target", {}).values():
+        tables += [t.get("dependencies", {}), t.get("build-dependencies", {})]
+    for t in tables:
+        for key, spec in t.items():
+            spec = spec if isinstance(spec, dict) else {"version": spec}
+            deps[key] = {"pkg": spec.get("package", key), "features": spec.get("features", []),
+                         "default": spec.get("default-features", True), "optional": spec.get("optional", False)}
+    pkgs[d["package"]["name"]] = {"where": where, "features": d.get("features", {}), "deps": deps,
+                                  "publish": d["package"].get("publish", True) is not False,
+                                  "docs": d["package"].get("metadata", {}).get("docs", {}).get("rs", {})}
+root_pkg = ws.get("package", {}).get("name")
+
+def closure(pkg, feats, default=True):
+    """Every (package, feature) a build of `pkg` with `feats` turns on, through workspace dependencies."""
+    on, todo, deps_done = set(), [], set()
+    def dep(p, key):
+        dd = pkgs[p]["deps"].get(key)
+        if dd and dd["pkg"] in pkgs and (p, key) not in deps_done:
+            deps_done.add((p, key))
+            todo.extend((dd["pkg"], f) for f in dd["features"])
+            if dd["default"]:
+                todo.append((dd["pkg"], "default"))
+        return dd
+    def start(p, fs, dflt):
+        todo.extend((p, f) for f in fs)
+        if dflt:
+            todo.append((p, "default"))
+        for key, dd in pkgs[p]["deps"].items():
+            if not dd["optional"]:
+                dep(p, key)
+    start(pkg, feats, default)
+    started = {pkg}
+    while todo:
+        p, f = todo.pop()
+        if p not in pkgs or (p, f) in on:
+            continue
+        on.add((p, f))
+        if p not in started:
+            started.add(p)
+            start(p, [], False)
+        for e in pkgs[p]["features"].get(f, []):
+            if e.startswith("dep:"):
+                dep(p, e[4:])
+            elif "/" in e:
+                key, sub = e.split("/", 1)
+                key = key.rstrip("?")
+                dd = dep(p, key)
+                if dd:
+                    todo.append((dd["pkg"], sub))
+            elif e in pkgs[p]["features"]:
+                todo.append((p, e))
+            else:
+                dep(p, e)
+    return on
+
+def judge(on, what):
+    for p, f in sorted(on):
+        if p in OWNERS and f in PROV:
+            out.append(f"{what} enables `{p}/{f}` — a release build reaches a provisional OID path")
+
+# 3. Each release cargo build, its feature list resolved from the workflow's env and the Dockerfile's ARGs.
+for at, pkg, feats, dflt in builds:
+    pkg = pkg or root_pkg
+    if pkg not in pkgs:
+        out.append(f"{at}: a release build of `{pkg}`, which is not a workspace package — the check cannot follow it")
+        continue
+    # Each `$VAR` / `${VAR}` in the list takes every value the release files give it (the workflow's env, the
+    # Dockerfile's ARG default); a variable with none is a finding, since the check cannot see what it builds.
+    lists = [feats or ""]
+    for var in sorted(set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", feats or ""))):
+        if var not in env:
+            out.append(f"{at}: a release build's `--features` names `${var}`, which has no value in the release files")
+            lists = []
+            break
+        lists = [re.sub(r"\$\{?" + var + r"\}?(?![A-Za-z0-9_])", val, fl) for fl in lists for val in sorted(env[var])]
+    for fl in lists:
+        fs = [f for f in re.split(r"[,\s]+", fl) if f]
+        own = [f for f in fs if "/" not in f]
+        on = closure(pkg, own, dflt)
+        for f in fs:
+            if "/" in f:
+                key, sub = f.split("/", 1)
+                target = pkgs[pkg]["deps"].get(key, {}).get("pkg", key)
+                on |= closure(target, [sub], False) if target in pkgs else set()
+        judge(on, f"{at}: the release build of `{pkg}` with `{fl or '(default)'}`")
+
+# 4. Every published crate's default features and its docs.rs build.
+for name, p in sorted(pkgs.items()):
+    if not p["publish"]:
+        continue
+    judge(closure(name, [], True), f"{p['where']}/Cargo.toml: `{name}`'s default features (a published crate's release build)")
+    docs = p["docs"]
+    if docs.get("all-features"):
+        out.append(f"{p['where']}/Cargo.toml: `{name}`'s docs.rs release build enables all features")
+    if docs.get("features"):
+        judge(closure(name, docs["features"], not docs.get("no-default-features", False)),
+              f"{p['where']}/Cargo.toml: `{name}`'s docs.rs release build")
+    for k in ("rustc-args", "rustdoc-args"):
+        if any(CFG in a for a in docs.get(k, [])):
+            out.append(f"{p['where']}/Cargo.toml: `{name}`'s docs.rs release build passes `{CFG}`")
+print("\n".join(out))
+PY
+)
+if [[ -n "$findings" ]]; then
+  while IFS= read -r f; do echo "::error::check-release-blockers: $f (RELEASING.md § 2)"; done <<<"$findings"
+  exit 1
+fi
 # Writers of the generation extension must be gated while its OID is provisional (see A GATED WRITER above).
 # `commit_successor` hands straight to `commit_successor_observed`, which holds the gate (and reports its steps to a
 # test). That is the one delegation the check accepts (THE WRITER RULE above): every other listed writer holds the gate
