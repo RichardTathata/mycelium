@@ -22,7 +22,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `*/watch-debounce`, `emergent/debounce`, `group/requires-debounce`) and the health monitor's start-up wait is
   `health/jitter`: a recording holds where each ended, and the replay's arbiter takes the same turn. Behaviour without
   the `sim` feature is unchanged (the same tokio sleep). The `y2-schedule-run` replay corpus is re-recorded: its node
-  runs the emergent watcher, whose window is now a recorded choice. *Check:* none — no API, wire or configuration change.
+  runs the emergent watcher, whose window is now a recorded choice; its driver now ends the run once the re-held
+  schedule's advertisements are rewritten, not when a wall-clock poll happens to see the decision, so a re-recording
+  is reproducible. *Check:* none — no API, wire or configuration change.
 
 - **A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the
   gateway refused before sending** (`deprecations.md` §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's

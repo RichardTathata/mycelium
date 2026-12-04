@@ -113,13 +113,29 @@ async fn one_node(kernel: Kernel, replaying: bool) -> (Trace, Vec<serde_json::Va
     // finds a gap and decides it under `run_once`.
     let due = WALL_START_MS / 1_000;
     assert!(a.kv().set(format!("sched/close/last/{node}"), format!("{} 1000 0", due - 3)), "seed this node's last");
+    // The run ends when the gap has been run **and** the tick that ran it has re-asserted the schedule's candidacy and
+    // holding. That tick spawns their advertisement tasks (`kv-persist/…/close`, `…/close.holder`) before it runs the
+    // work; their first tick writes the two keys. Waiting for the decision alone left it to wall time whether this
+    // loop's 25 ms poll (tokio's own timer, unrecorded) fell due before those tasks' first tick — a re-recording now and
+    // then lost its last six choices (#890's review). So the work marks both keys' watches as seen when it runs after
+    // the overrun, and the loop waits for a write to each after that: the run's end is a fact of the run.
+    let watches = Arc::new(std::sync::Mutex::new((
+        a.kv().subscribe(format!("cap/{node}/schedule/close")),
+        a.kv().subscribe(format!("cap/{node}/schedule/close.holder")),
+    )));
     // The first run overruns its one-period deadline (the deadline is a sleep through the seam, so the recording holds
     // it and the replay's paused clock reproduces it winning); every later run finishes at once.
     let ran = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let r = Arc::clone(&ran);
+    let w = Arc::clone(&watches);
     let handle = a
         .run_schedule(&unit.schedules[0], move |_run| {
             let first = r.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            if !first {
+                let mut w = w.lock().unwrap();
+                w.0.borrow_and_update();
+                w.1.borrow_and_update();
+            }
             async move {
                 if first {
                     tokio::time::sleep(Duration::from_millis(OVERRUN_MS)).await;
@@ -129,7 +145,14 @@ async fn one_node(kernel: Kernel, replaying: bool) -> (Trace, Vec<serde_json::Va
         })
         .unwrap();
     for _ in 0..400 {
-        if sink.snapshot().iter().any(|d| d.rule == "sched.run" && d.reason == "ran_for_gap") {
+        let gap_run = sink.snapshot().iter().any(|d| d.rule == "sched.run" && d.reason == "ran_for_gap");
+        let reasserted = {
+            let w = watches.lock().unwrap();
+            ran.load(std::sync::atomic::Ordering::Relaxed) > 1
+                && w.0.has_changed().unwrap_or(false)
+                && w.1.has_changed().unwrap_or(false)
+        };
+        if gap_run && reasserted {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;

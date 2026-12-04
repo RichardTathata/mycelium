@@ -394,15 +394,36 @@ locally before and after. **Routed:** every `WATCHER_DEBOUNCE_WINDOW` site — `
 `watch_requirement`, `watch_wiring`, `watch_demand`, the emergent-group watcher and a group's requirement watcher —
 through `capability_ops::debounce_window` (`sleep_ms`, one pinned future per window, so its end is fixed when it
 begins, as the deadline fixed it), and the health monitor's start-up jitter (`health/jitter`), which a non-SWIM node
-follows with sends. **Still direct, enumerated 2026-12-04** (a grep for `time::(sleep|sleep_until|timeout|timeout_at)` outside test
-modules in `src/agent`, `src/consensus.rs` and `mycelium-core/src`): the writer's backoff (`writer.rs`), the
-connection's reconnect wait (`connection.rs`), `stall.rs`, the SWIM probe acks (`swim.rs`), consensus round deadlines,
-the journal's ack timeout, `state_machine`'s waits, the listener's TLS handshake bound and the task supervisor's
-restart backoff (`tasks.rs`), `replica_sync`'s retry, the start-up wait for a first peer and the shutdown drains
-(`lifecycle.rs`), identity rotation's propagation wait (`agent/mod.rs`), a log cursor's idle poll (`kv_handle.rs`),
-a mesh request's deadline (`mesh_handle.rs`) and A2A's `working` event delay (`a2a.rs`). Each is a site of this kind
-when a seamed read follows it on a recorded node; none was seen ahead of a recorded read in the runs the replay class
-and the corpus take. **A second defect, seen while tracing it and not fixed here:** a named RNG stream's counter
+follows with sends. **Still direct, enumerated 2026-12-04.** The grep: tokio's `sleep`, `sleep_until`, `timeout`, `timeout_at` and
+`interval` (as `tokio::time::…`, `time::…` or `ttime::…`) in `src/` and `mycelium-core/src/`, outside `#[cfg(test)]`
+modules, `*_tests.rs` files and `sim_seam.rs` itself. It does not see a wait behind a re-export or a helper, and the
+companion crates and `mycelium-wasm-host` are outside it (the latter's loops are in the seam baseline). What it finds:
+- **the node's start, run and stop:** `agent/tasks.rs:108,118` (the listener's retry delay and restart backoff),
+  `agent/tasks.rs:1209` (the listener's TLS handshake bound), `agent/lifecycle.rs:937` (the start-up wait for a first
+  peer), `agent/lifecycle.rs:1564,1573` (the shutdown drains), `agent/mod.rs:3009` (identity rotation's propagation wait);
+- **the mesh:** `mycelium-core/src/writer.rs:312,423` (reconnect backoff, connect bound), `connection.rs:502`
+  (reconnect wait), `stall.rs:108`, `swim.rs:398,430` (probe acks), `mesh_handle.rs:139,169` (a request's deadline),
+  `kv_handle.rs:620` (a log cursor's idle poll);
+- **agreement and services:** `consensus.rs:3648,4165` (round deadlines), `agent/state_machine.rs:390,763`,
+  `agent/journal.rs:409` (the ack timeout), `agent/replica_sync.rs:300` (its retry), `agent/kv_quorum_ext.rs:120`,
+  `agent/lock_service.rs:116`, `agent/rpc.rs:464` (a call's deadline), `agent/a2a.rs:1381` (the `working` event delay);
+- **the gateway:** `agent/http/listener.rs:157,178,254` (accept-error backoff, TLS accept bound, the HTTP/2 preface deadline),
+  `agent/http/caps.rs:199` (a lease watchdog), `agent/http/overlay.rs:426,799,806,851` (the consistent-set and lock
+  routes' settle waits — the §4 convergence sleeps);
+- **outside a node's run:** `capability_config.rs:1639` (a unit's health probe loop), `declare.rs:655` (the CLI's
+  heartbeat wait), `bin/skillrunner/main.rs:110` (the skill runner's refresh).
+
+Each is a site of this kind when a seamed read follows it on a recorded node. None was seen ahead of a recorded read
+in the runs the replay class and the corpus take.
+
+**The corpus's own driver had one (#890's review).** `tests/schedule_replay.rs` ended its run when a 25 ms poll on
+tokio's timer saw the gap decision. The tick that made that decision had just spawned the re-held schedule's
+advertisement tasks, and whether their first tick came before `stop()` cancelled them depended on whether the poll
+fell due in the same timer turn: a phase set by wall time at start-up. So a re-recording now and then lost its last
+six choices (reproduced every time with the poll replaced by a yield). The driver now ends when the gap has run **and**
+both advertisements have been rewritten since the work ran: three re-records are byte-identical.
+
+**A second defect, seen while tracing it and not fixed here (#891):** a named RNG stream's counter
 lives on `Seams`, which `installed::with_seams` builds per read, so every draw on a stream under a kernel is the
 stream's first — the governor's jitter and the health monitor's are both 56 ms in every recording, which is what put
 the two waits side by side.
