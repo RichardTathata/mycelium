@@ -33,7 +33,8 @@ Must exit 0. **What blocks a release is a published artifact that enables a prov
 decision of 2026-12-04, which narrowed decision (e) of 2026-11-15, under which a `true` constant alone refused every
 tag): the release workflow's builds (`.github/workflows/release.yml`, `docker/Dockerfile.node`) or a published crate's
 default features or docs.rs build turning on `provisional-consent-grade`, `provisional-ca-generation`, `--all-features`
-or `--cfg mycelium_unstable_provisional_oids`, followed through every workspace crate's features. That is an error in
+or `--cfg mycelium_unstable_provisional_oids`, followed through every workspace crate's features; a release build the
+check cannot read (any cargo or cross command but a plain `cargo build` with one `--features`) counts as one. That is an error in
 either mode, so a pull request that adds one is red in CI before a tag exists. mycelium-core refuses to compile either
 feature without that cfg (`scripts/check-provisional-oid-cfg.sh`), so a downstream crate cannot turn one on by accident
 either.

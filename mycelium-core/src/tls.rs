@@ -5048,8 +5048,9 @@ mod ca_generation_tests {
         p.self_signed(&key).unwrap().der().to_vec()
     }
 
-    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). Provisional: the release is
-    /// blocked until the registered PEN arc replaces it, and this test changes with it.
+    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). Provisional until the
+    /// registered PEN arc replaces it, and this test changes with it; meanwhile no release build may enable
+    /// `provisional-ca-generation` (the maintainer's decision of 2026-12-04).
     #[test]
     fn the_provisional_ca_generation_oid_and_its_encoding_are_pinned() {
         const { assert!(super::CA_GENERATION_OID_IS_PROVISIONAL, "the placeholder until the registered PEN arc replaces this OID") };

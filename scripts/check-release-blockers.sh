@@ -19,15 +19,23 @@
 #
 #   THE RELEASE BUILDS, read as text and through Cargo's feature graph (a tripwire, not a parser of YAML or Docker):
 #     - `.github/workflows/release.yml` and `docker/Dockerfile.node` (and `.cargo/config*`, if one appears): no line that
-#       is not a comment names either feature, the cfg, or `--all-features`; each has a `cargo build` line, or the
-#       check cannot see the build and fails closed;
-#     - each `cargo build` there, its `--features` resolved from the workflow's env and the Dockerfile's ARG defaults,
-#       followed through every workspace crate's `[features]` and non-dev dependencies: it must not turn on
-#       `mycelium/…` or `mycelium-core/…` `provisional-*`;
+#       is not a comment (a `#` that starts a word outside quotes) names either feature, the cfg, or `--all-features`;
+#       each has a `cargo build` line, or the check cannot see the build and fails closed;
+#     - each `cargo build` there, its `--features` resolved from the workflow's env, the Dockerfile's ARG defaults and
+#       every `--build-arg`, followed through every workspace crate's `[features]` and non-dev dependencies (with
+#       `[workspace.dependencies]`): it must not turn on `mycelium/…` or `mycelium-core/…` `provisional-*`;
+#     - FAILING CLOSED (#885's review): a build is read only as `[RUN] [--mount=…] [VAR=…] cargo build` with `-p`,
+#       `--bin`, one `--features`, `--target`, `--target-dir`, `--profile`, `-j` and the plain flags. Any other command
+#       that runs cargo or cross in a release file — `-F`, `--manifest-path`, a second `--features`, an unknown flag,
+#       `cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`, cargo behind another command — is a finding, as is a
+#       `*_FEATURES` value that is not a plain list (`${{ vars.… }}`) or a variable with no value. A script passed in one
+#       argument (`sh -c '…'`) is read as a line of its own;
 #     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
 #       `rustc-args`/`rustdoc-args` naming the cfg).
-#   What it does not see: a release build added in another file, a feature list built at run time from anything but
-#   those variables, a dependency outside the workspace.
+#   What it does not see: a release build added in another file; the cfg or a feature arriving through the environment
+#   from outside these files (a job `env:` fed by `${{ vars.* }}` or a secret under another name than `*_FEATURES`, a
+#   `RUSTFLAGS` set on the runner); a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a
+#   dependency outside the workspace. Environment values are merged across the two files, so it may over-report.
 #
 #   THE THIRD CONSTANT, NOT NARROWED (2026-12-04). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is behind neither
 #   feature: it gates nothing at run time. A consent decision is refused by a build without `provisional-consent-grade`,
@@ -84,6 +92,8 @@ set -euo pipefail
 self_test() {
   local dir
   dir=$(mktemp -d)
+  # Each run of the check is counted, so the count printed is what ran, not a number kept by hand (#885's review).
+  run() { echo x >>"$dir/runs"; "$0" "$@"; }
   local shown_clear='pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;\n'
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;\n$shown_clear" >"$dir/blocked.rs"
   printf "pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\n$shown_clear    pub fn commit_successor() {\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n" >"$dir/blocked-gen.rs"
@@ -94,34 +104,34 @@ self_test() {
   local ok=1
   # A provisional OID alone is a warning naming its constant, not a blocker (the maintainer's decision of 2026-12-04):
   # with the real release builds, which enable no provisional path, --release passes.
-  if ! "$0" --release "$dir/blocked.rs" 2>&1 | grep -q 'warning.*CONSENT_GRADE_OID_IS_PROVISIONAL'; then echo "self-test: a provisional grade OID was not named as a warning"; ok=0; fi
-  if ! "$0" --release "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional grade OID with no release build enabling it failed --release"; ok=0; fi
-  if ! "$0" --release "$dir/blocked-gen.rs" 2>&1 | grep -q 'warning.*CA_GENERATION_OID_IS_PROVISIONAL'; then echo "self-test: a provisional generation OID was not named as a warning"; ok=0; fi
-  if ! "$0" --release "$dir/blocked-gen.rs" >/dev/null 2>&1; then echo "self-test: a provisional generation OID with no release build enabling it failed --release"; ok=0; fi
-  if "$0" --release "$dir/blocked-shown.rs" >/dev/null 2>&1; then echo "self-test: a consent decision that does not name what was shown passed --release"; ok=0; fi
-  if ! "$0" "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional OID failed without --release"; ok=0; fi
-  if ! "$0" --release "$dir/clear.rs" >/dev/null 2>&1; then echo "self-test: registered OIDs failed --release"; ok=0; fi
-  if "$0" --release "$dir/missing.rs" >/dev/null 2>&1; then echo "self-test: a file without a constant passed"; ok=0; fi
-  if "$0" --release "$dir/missing-shown.rs" >/dev/null 2>&1; then echo "self-test: a file without the third constant passed"; ok=0; fi
+  if ! run --release "$dir/blocked.rs" 2>&1 | grep -q 'warning.*CONSENT_GRADE_OID_IS_PROVISIONAL'; then echo "self-test: a provisional grade OID was not named as a warning"; ok=0; fi
+  if ! run --release "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional grade OID with no release build enabling it failed --release"; ok=0; fi
+  if ! run --release "$dir/blocked-gen.rs" 2>&1 | grep -q 'warning.*CA_GENERATION_OID_IS_PROVISIONAL'; then echo "self-test: a provisional generation OID was not named as a warning"; ok=0; fi
+  if ! run --release "$dir/blocked-gen.rs" >/dev/null 2>&1; then echo "self-test: a provisional generation OID with no release build enabling it failed --release"; ok=0; fi
+  if run --release "$dir/blocked-shown.rs" >/dev/null 2>&1; then echo "self-test: a consent decision that does not name what was shown passed --release"; ok=0; fi
+  if ! run "$dir/blocked.rs" >/dev/null 2>&1; then echo "self-test: a provisional OID failed without --release"; ok=0; fi
+  if ! run --release "$dir/clear.rs" >/dev/null 2>&1; then echo "self-test: registered OIDs failed --release"; ok=0; fi
+  if run --release "$dir/missing.rs" >/dev/null 2>&1; then echo "self-test: a file without a constant passed"; ok=0; fi
+  if run --release "$dir/missing-shown.rs" >/dev/null 2>&1; then echo "self-test: a file without the third constant passed"; ok=0; fi
   # The writer cases: every constant present, so that what fails or passes is the writer's gate.
   local head='pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;\npub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;\npub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;\n'
   printf "${head}    pub fn commit_successor() {\n        mint();\n    }\n    pub fn next() { ca_generation_oid_open(); }\n" >"$dir/ungated.rs"
   printf "${head}    pub fn commit_successor() {\n        if !super::ca_generation_oid_open() { return; }\n        mint();\n    }\n" >"$dir/gated.rs"
-  if "$0" "$dir/ungated.rs" >/dev/null 2>&1; then echo "self-test: an ungated commit_successor passed under a provisional OID"; ok=0; fi
-  if ! "$0" "$dir/gated.rs" >/dev/null 2>&1; then echo "self-test: a gated commit_successor failed without --release"; ok=0; fi
+  if run "$dir/ungated.rs" >/dev/null 2>&1; then echo "self-test: an ungated commit_successor passed under a provisional OID"; ok=0; fi
+  if ! run "$dir/gated.rs" >/dev/null 2>&1; then echo "self-test: a gated commit_successor failed without --release"; ok=0; fi
   # #812's review F6: the gate named only in a comment, the gate asked after the publish with its answer discarded,
   # and an ungated writer that is `pub(crate)`.
   printf "${head}    pub fn commit_successor() {\n        // if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n" >"$dir/comment.rs"
   printf "${head}    pub fn commit_successor() {\n        mint_ca_at();\n        hard_link();\n        let _ = super::ca_generation_oid_open();\n        if !super::ca_generation_oid_open() { return; }\n    }\n" >"$dir/late.rs"
   printf "${head}    pub(crate) fn commit_successor() {\n        mint_ca_at();\n    }\n" >"$dir/crate.rs"
-  if "$0" "$dir/comment.rs" >/dev/null 2>&1; then echo "self-test: a gate named only in a comment passed"; ok=0; fi
-  if "$0" "$dir/late.rs" >/dev/null 2>&1; then echo "self-test: a gate asked after the mint and the publish passed"; ok=0; fi
-  if "$0" "$dir/crate.rs" >/dev/null 2>&1; then echo "self-test: an ungated pub(crate) commit_successor passed"; ok=0; fi
+  if run "$dir/comment.rs" >/dev/null 2>&1; then echo "self-test: a gate named only in a comment passed"; ok=0; fi
+  if run "$dir/late.rs" >/dev/null 2>&1; then echo "self-test: a gate asked after the mint and the publish passed"; ok=0; fi
+  if run "$dir/crate.rs" >/dev/null 2>&1; then echo "self-test: an ungated pub(crate) commit_successor passed"; ok=0; fi
   # A wrapper that hands to the writer holding the gate passes; one that hands to an ungated writer does not.
   printf "${head}    pub fn commit_successor() {\n        commit_successor_observed()\n    }\n    pub(super) fn commit_successor_observed() {\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n" >"$dir/wrapped.rs"
   printf "${head}    pub fn commit_successor() {\n        commit_successor_observed()\n    }\n    pub(super) fn commit_successor_observed() {\n        mint_ca_at();\n    }\n" >"$dir/wrapped-ungated.rs"
-  if ! "$0" "$dir/wrapped.rs" >/dev/null 2>&1; then echo "self-test: a wrapper over a gated writer failed"; ok=0; fi
-  if "$0" "$dir/wrapped-ungated.rs" >/dev/null 2>&1; then echo "self-test: a wrapper over an ungated writer passed"; ok=0; fi
+  if ! run "$dir/wrapped.rs" >/dev/null 2>&1; then echo "self-test: a wrapper over a gated writer failed"; ok=0; fi
+  if run "$dir/wrapped-ungated.rs" >/dev/null 2>&1; then echo "self-test: a wrapper over an ungated writer passed"; ok=0; fi
   # The review of the delegation rule (after #812): only `commit_successor` delegates, only to
   # `commit_successor_observed`, only when it writes nothing itself, and the delegate holds the gate on its own; a name
   # inside a string or a comment is neither a call nor a gate. Each case below must fail except M; M and N pin the
@@ -160,22 +170,22 @@ self_test() {
   plant space-paren.rs "$gated_twin"$'    #[cfg(not(test))]\n    pub fn commit_successor () {\n        mint_ca_at();\n    }\n'
   plant c-raw.rs $'    pub fn commit_successor() {\n        let p = cr"C:\\";\n        mint_ca_at();\n        let q = \'"\';\n        if !super::ca_generation_oid_open() { return; }\n    }\n'
   plant c-str-ok.rs $'    pub fn commit_successor() {\n        let p = c"a\\"b";\n        let q = cr#"x"y"#;\n        if !super::ca_generation_oid_open() { return; }\n        mint_ca_at();\n    }\n'
-  if "$0" "$dir/renamed.rs" >/dev/null 2>&1; then echo "self-test: (R1) a file with no commit_successor passed under a provisional OID"; ok=0; fi
-  if "$0" "$dir/attr-line.rs" >/dev/null 2>&1; then echo "self-test: (R2) an ungated definition with its attribute on its line passed"; ok=0; fi
-  if "$0" "$dir/space-paren.rs" >/dev/null 2>&1; then echo "self-test: (R3) an ungated definition with a space before its parenthesis passed"; ok=0; fi
-  if "$0" "$dir/c-raw.rs" >/dev/null 2>&1; then echo "self-test: (R4) a late gate behind a C raw string ending in a backslash passed"; ok=0; fi
-  if ! "$0" "$dir/c-str-ok.rs" >/dev/null 2>&1; then echo "self-test: (R5) a gated writer with C strings ahead of its gate failed"; ok=0; fi
-  if "$0" "$dir/wrap-writes.rs" >/dev/null 2>&1; then echo "self-test: (A) a wrapper that minted after delegating passed"; ok=0; fi
-  if "$0" "$dir/observed-string.rs" >/dev/null 2>&1; then echo "self-test: (C) an ungated delegate naming the wrapper in a string passed"; ok=0; fi
-  if "$0" "$dir/mutual.rs" >/dev/null 2>&1; then echo "self-test: (D) two writers handing to each other passed"; ok=0; fi
-  if "$0" "$dir/wrap-string.rs" >/dev/null 2>&1; then echo "self-test: (F) an ungated wrapper naming the delegate in a string passed"; ok=0; fi
-  if "$0" "$dir/gate-string.rs" >/dev/null 2>&1; then echo "self-test: (G) a gate inside a string literal passed"; ok=0; fi
-  if "$0" "$dir/gate-block.rs" >/dev/null 2>&1; then echo "self-test: (H) a gate inside a block comment passed"; ok=0; fi
-  if "$0" "$dir/two-defs.rs" >/dev/null 2>&1; then echo "self-test: (I) an ungated second definition passed"; ok=0; fi
-  if "$0" "$dir/wrap-absent.rs" >/dev/null 2>&1; then echo "self-test: (K) a wrapper over a delegate not in the file passed"; ok=0; fi
-  if "$0" "$dir/async.rs" >/dev/null 2>&1; then echo "self-test: (L) an ungated async commit_successor passed"; ok=0; fi
-  if ! "$0" "$dir/multiline-ok.rs" >/dev/null 2>&1; then echo "self-test: (M) a gated writer with a write named in a two-line string failed"; ok=0; fi
-  if "$0" "$dir/char-quote.rs" >/dev/null 2>&1; then echo "self-test: (N) a late gate behind a quote char literal passed"; ok=0; fi
+  if run "$dir/renamed.rs" >/dev/null 2>&1; then echo "self-test: (R1) a file with no commit_successor passed under a provisional OID"; ok=0; fi
+  if run "$dir/attr-line.rs" >/dev/null 2>&1; then echo "self-test: (R2) an ungated definition with its attribute on its line passed"; ok=0; fi
+  if run "$dir/space-paren.rs" >/dev/null 2>&1; then echo "self-test: (R3) an ungated definition with a space before its parenthesis passed"; ok=0; fi
+  if run "$dir/c-raw.rs" >/dev/null 2>&1; then echo "self-test: (R4) a late gate behind a C raw string ending in a backslash passed"; ok=0; fi
+  if ! run "$dir/c-str-ok.rs" >/dev/null 2>&1; then echo "self-test: (R5) a gated writer with C strings ahead of its gate failed"; ok=0; fi
+  if run "$dir/wrap-writes.rs" >/dev/null 2>&1; then echo "self-test: (A) a wrapper that minted after delegating passed"; ok=0; fi
+  if run "$dir/observed-string.rs" >/dev/null 2>&1; then echo "self-test: (C) an ungated delegate naming the wrapper in a string passed"; ok=0; fi
+  if run "$dir/mutual.rs" >/dev/null 2>&1; then echo "self-test: (D) two writers handing to each other passed"; ok=0; fi
+  if run "$dir/wrap-string.rs" >/dev/null 2>&1; then echo "self-test: (F) an ungated wrapper naming the delegate in a string passed"; ok=0; fi
+  if run "$dir/gate-string.rs" >/dev/null 2>&1; then echo "self-test: (G) a gate inside a string literal passed"; ok=0; fi
+  if run "$dir/gate-block.rs" >/dev/null 2>&1; then echo "self-test: (H) a gate inside a block comment passed"; ok=0; fi
+  if run "$dir/two-defs.rs" >/dev/null 2>&1; then echo "self-test: (I) an ungated second definition passed"; ok=0; fi
+  if run "$dir/wrap-absent.rs" >/dev/null 2>&1; then echo "self-test: (K) a wrapper over a delegate not in the file passed"; ok=0; fi
+  if run "$dir/async.rs" >/dev/null 2>&1; then echo "self-test: (L) an ungated async commit_successor passed"; ok=0; fi
+  if ! run "$dir/multiline-ok.rs" >/dev/null 2>&1; then echo "self-test: (M) a gated writer with a write named in a two-line string failed"; ok=0; fi
+  if run "$dir/char-quote.rs" >/dev/null 2>&1; then echo "self-test: (N) a late gate behind a quote char literal passed"; ok=0; fi
   # THE RELEASE BUILDS (the maintainer's decision of 2026-12-04). A provisional OID constant is a warning that names
   # it; what blocks is a release build that enables a provisional OID path. Each tree below is a copy of the real
   # release workflow, docker/Dockerfile.node and every workspace Cargo.toml, with one line planted, read beside a
@@ -207,7 +217,7 @@ PY
   # passes TREE: --release exits 0 and its output names both provisional constants as a warning.
   passes() {
     local out
-    if ! out=$("$0" --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) failed --release: $out"; ok=0; return; fi
+    if ! out=$(run --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) failed --release: $out"; ok=0; return; fi
     for c in CONSENT_GRADE_OID_IS_PROVISIONAL CA_GENERATION_OID_IS_PROVISIONAL; do
       grep -q "warning.*$c" <<<"$out" || { echo "self-test: ($1) passed without a warning naming $c"; ok=0; }
     done
@@ -215,9 +225,9 @@ PY
   # refused TREE WHAT: fails with and without --release, naming a release build.
   refused() {
     local out
-    if out=$("$0" --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) $2 passed --release"; ok=0; return; fi
+    if out=$(run --release --root "$dir/trees/$1" "$dir/oids.rs" 2>&1); then echo "self-test: ($1) $2 passed --release"; ok=0; return; fi
     grep -q "release build" <<<"$out" || { echo "self-test: ($1) $2 failed, but not naming a release build: $out"; ok=0; }
-    if "$0" --root "$dir/trees/$1" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: ($1) $2 passed without --release"; ok=0; fi
+    if run --root "$dir/trees/$1" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: ($1) $2 passed without --release"; ok=0; fi
   }
   tree clean; passes clean
   tree comment; plant_in comment .github/workflows/release.yml '  NODE_FEATURES:' '  # provisional-consent-grade and mycelium_unstable_provisional_oids, named in a comment only
@@ -230,16 +240,49 @@ PY
   tree core-default; plant_in core-default mycelium-core/Cargo.toml 'default = []' 'default = ["provisional-ca-generation"]'; refused core-default "a published crate's default enabling provisional-ca-generation"
   tree docs-rs; printf '\n[package.metadata.docs.rs]\nall-features = true\n' >>"$dir/trees/docs-rs/Cargo.toml"; refused docs-rs "docs.rs building with all features"
   tree no-build; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked --bin mycelium' 'true --bin mycelium'; plant_in no-build docker/Dockerfile.node 'cargo build --release --locked -p mycelium-wasm-host' 'true -p mycelium-wasm-host'
-  if "$0" --release --root "$dir/trees/no-build" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: (no-build) a Dockerfile.node with no cargo build line passed"; ok=0; fi
+  if run --release --root "$dir/trees/no-build" "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: (no-build) a Dockerfile.node with no cargo build line passed"; ok=0; fi
+  # #885's review: shapes of a release build the parser did not read, each failing open. Every plant below adds a root
+  # feature `shipped` that enables provisional-consent-grade (so no release file names it) and builds with it in a
+  # shape the check must either follow or refuse as unreadable.
+  local rb='cargo build --release --locked --bin mycelium --features "$NODE_FEATURES"'
+  evade() {
+    tree "$1"
+    plant_in "$1" Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+shipped = ["provisional-consent-grade"]'
+    plant_in "$1" .github/workflows/release.yml "$2" "$3"
+    refused "$1" "$4"
+  }
+  evade plain "$rb" "${rb%\"}"',shipped"' "a release build whose feature list adds a feature that reaches the provisional one"
+  evade build-arg '--build-arg NODE_FEATURES="$NODE_FEATURES"' '--build-arg NODE_FEATURES="$NODE_FEATURES,shipped"' "(1) a --build-arg value"
+  evade short-f "$rb" 'cargo build --release --locked --bin mycelium -F "$NODE_FEATURES,shipped"' "(2a) -F"
+  evade auditable "$rb" 'cargo auditable build --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2b) cargo auditable build"
+  evade cross "$rb" 'cross build --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2c) cross build"
+  evade alias-b "$rb" 'cargo b --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2d) cargo b"
+  evade toolchain "$rb" 'cargo +1.96.0 build --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2e) cargo +toolchain build"
+  evade two-features "$rb" 'cargo build --release --locked --bin mycelium --features cli --features "$NODE_FEATURES,shipped"' "(2g) a second --features"
+  evade quoted-hash "$rb" 'echo "step #1" && cargo build --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2i) a quoted # ahead of the build"
+  evade vars-env 'NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics' 'NODE_FEATURES: ${{ vars.NODE_FEATURES }}' "a feature list the check cannot read (a repository variable)"
+  tree manifest-path
+  plant_in manifest-path mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/provisional-consent-grade", "dep:tracing-subscriber"'
+  plant_in manifest-path .github/workflows/release.yml 'cargo build --release --locked -p mycelium-wasm-host' 'cargo build --release --locked --manifest-path mycelium-wasm-host/Cargo.toml'
+  plant_in manifest-path docker/Dockerfile.node 'cargo build --release --locked -p mycelium-wasm-host' 'cargo build --release --locked --manifest-path mycelium-wasm-host/Cargo.toml'
+  refused manifest-path "(2f) --manifest-path"
+  tree ws-deps
+  printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["provisional-consent-grade"] }\n' >>"$dir/trees/ws-deps/Cargo.toml"
+  plant_in ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'
+  refused ws-deps "(2h) features from [workspace.dependencies]"
   # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
-  if ! "$0" --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
+  if ! run --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
   if [[ -n "$dir" && -d "$dir/trees" ]]; then rm -rf -- "$dir/trees"; fi
   rm -f "$dir/oids.rs"
   rm -f "$dir/blocked.rs" "$dir/blocked-gen.rs" "$dir/blocked-shown.rs" "$dir/clear.rs" "$dir/missing.rs" "$dir/missing-shown.rs" "$dir/ungated.rs" "$dir/gated.rs" "$dir/comment.rs" "$dir/late.rs" "$dir/crate.rs" "$dir/wrapped.rs" "$dir/wrapped-ungated.rs" \
     "$dir/wrap-writes.rs" "$dir/observed-string.rs" "$dir/mutual.rs" "$dir/wrap-string.rs" "$dir/gate-string.rs" "$dir/gate-block.rs" "$dir/two-defs.rs" "$dir/wrap-absent.rs" "$dir/async.rs" "$dir/multiline-ok.rs" "$dir/char-quote.rs" \
     "$dir/renamed.rs" "$dir/attr-line.rs" "$dir/space-paren.rs" "$dir/c-raw.rs" "$dir/c-str-ok.rs"
+  local runs
+  runs=$(wc -l <"$dir/runs" | tr -d ' ')
+  rm -f "$dir/runs"
   rmdir "$dir"
-  if [[ $ok == 1 ]]; then echo "check-release-blockers --self-test: ok (43 cases)"; else exit 1; fi
+  if [[ $ok == 1 ]]; then echo "check-release-blockers --self-test: ok ($runs runs of the check)"; else exit 1; fi
 }
 
 release=0
@@ -300,24 +343,122 @@ OWNERS = {"mycelium", "mycelium-core"}  # the crates that define the provisional
 out = []
 
 def code(line):
-    """A YAML or Dockerfile line without its comment: a line starting `#`, or anything after ` #`."""
-    if line.lstrip().startswith("#"):
-        return ""
-    i = line.find(" #")
-    return line if i < 0 else line[:i]
+    """A YAML, shell or Dockerfile line without its comment: from the first `#` that starts a word outside quotes
+    (#885's review: `echo "step #1" && cargo build …` is not a comment)."""
+    q, esc, prev = None, False, " "
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+        elif q:
+            if ch == "\\" and q == '"':
+                esc = True
+            elif ch == q:
+                q = None
+        elif ch in "\"'":
+            q = ch
+        elif ch == "\\":
+            esc = True
+        elif ch == "#" and prev.isspace():
+            return line[:i]
+        prev = ch
+    return line
+
+import shlex
+# A release build is read only in the shapes below; any other command that runs cargo or cross in a release file is a
+# finding (#885's review: the parser failed open on `-F`, `cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`,
+# `--manifest-path` and a second `--features`).
+NONBUILD = {"--version", "-V", "version", "metadata", "tree", "pkgid", "locate-project", "fetch"}
+BUILD_VALUE = {"-p", "--package", "--bin", "--features", "--target", "--target-dir", "--profile", "-j", "--jobs"}
+BUILD_FLAG = {"--release", "--locked", "--frozen", "--offline", "--no-default-features", "-q", "--quiet", "-v",
+              "--verbose"}
+PREFIX = re.compile(r"^(RUN|-|run:|--mount=\S*|--network=\S*|--security=\S*|[A-Za-z_][A-Za-z0-9_]*=.*)$")
+
+def is_cargo(tok):
+    b = tok.rsplit("/", 1)[-1]
+    return b == "cargo" or b == "cross" or b.startswith("cargo-") or b.startswith("cross-")
+
+def commands(text):
+    """The simple commands of a logical line, as token lists; None for a line shlex cannot split."""
+    out = []
+    for part in re.split(r"&&|\|\||;|\|", text):
+        try:
+            toks = shlex.split(part, posix=True)
+        except ValueError:
+            return None
+        if toks:
+            out.append(toks)
+    return out
+
+def read_builds(rel, n, text, depth=0):
+    """Release builds in `text`, appended to `builds`; any cargo/cross command not read is a finding."""
+    found = False
+    cmds = commands(text)
+    if cmds is None:
+        if re.search(r"\b(cargo|cross)\b", text):
+            out.append(f"{rel}:{n}: a line naming cargo or cross the check cannot split — it cannot see this release build")
+        return False
+    for toks in cmds:
+        for i, t in enumerate(toks):
+            if t == "--build-arg" and i + 1 < len(toks) and "=" in toks[i + 1]:
+                k, v = toks[i + 1].split("=", 1)
+                buildargs.append((k, v))
+            # A script inside one argument (`sh -c '…'`) is read as a line of its own.
+            if " " in t and re.search(r"\b(cargo|cross)\b", t) and depth < 3:
+                found |= read_builds(rel, n, t, depth + 1)
+        idx = next((i for i, t in enumerate(toks) if is_cargo(t)), None)
+        if idx is None:
+            continue
+        where = f"{rel}:{n}"
+        bad = lambda why: out.append(f"{where}: a release build the check cannot read ({why}) — it fails closed")
+        if not all(PREFIX.match(t) for t in toks[:idx]):
+            bad(f"`{' '.join(toks[:idx + 1])}`: cargo is not the command"); continue
+        if toks[idx] != "cargo":
+            bad(f"`{toks[idx]}`, not cargo"); continue
+        sub = toks[idx + 1] if idx + 1 < len(toks) else ""
+        if sub in NONBUILD:
+            continue
+        if sub != "build":
+            bad(f"`cargo {sub}`, not `cargo build`"); continue
+        found = True
+        pkg, feats, nfeat, dflt, rest, j = None, None, 0, True, toks[idx + 2:], 0
+        ok = True
+        while j < len(rest):
+            t = rest[j]
+            name, eq, val = t.partition("=")
+            if name in BUILD_VALUE:
+                if not eq:
+                    if j + 1 >= len(rest):
+                        bad(f"`{t}` without a value"); ok = False; break
+                    val = rest[j + 1]; j += 1
+                if name in ("-p", "--package"):
+                    pkg = val
+                if name == "--features":
+                    feats, nfeat = val, nfeat + 1
+            elif t in BUILD_FLAG:
+                dflt = dflt and t != "--no-default-features"
+            else:
+                bad(f"`{t}`"); ok = False; break
+            j += 1
+        if not ok:
+            continue
+        if nfeat > 1:
+            bad("more than one `--features`"); continue
+        builds.append((where, pkg, feats, dflt))
+    return found
 
 # 1. The release build files, as text: no feature, cfg or `--all-features` on a line that is not a comment.
 release_files = [".github/workflows/release.yml", "docker/Dockerfile.node"]
 release_files += [p for p in (".cargo/config.toml", ".cargo/config") if (root / p).exists()]
-env = {}
-builds = []  # (file:line, package or None, features text or None, default features on)
+env = {}        # NAME -> values from `NAME: value` (the workflow's env) and `ARG NAME=value` (the Dockerfile's)
+buildargs = []  # (NAME, raw value) from `--build-arg NAME=value`, expanded against `env` below
+builds = []     # (file:line, package or None, features text or None, default features on)
 for rel in release_files:
     p = root / rel
     if not p.exists():
         out.append(f"{rel} is missing — the check cannot see this release build")
         continue
     seen_build = False
-    # Each line without its comment; a Dockerfile or shell continuation (`\\` at the end) joined to the next, so one
+    # Each line without its comment; a Dockerfile or shell continuation (`\` at the end) joined to the next, so one
     # cargo command is one logical line, reported at its first line.
     logical, buf, at = [], "", 0
     for n, raw in enumerate(p.read_text().split("\n"), 1):
@@ -335,18 +476,37 @@ for rel in release_files:
         for t in TOKENS:
             if t in line:
                 out.append(f"{rel}:{n}: a release build names `{t}`")
-        m = re.match(r"\s*(?:ARG\s+)?([A-Z_]+_FEATURES)\s*[:=]\s*(\S+)\s*$", line)
+        m = re.match(r"\s*(?:ARG\s+)?([A-Z_]+_FEATURES)\s*[:=]\s*(.*?)\s*$", line)
         if m:
-            env.setdefault(m.group(1), set()).add(m.group(2).strip("\"'"))
-        for c in re.finditer(r"cargo\s+(?:build|install|publish)\b([^&;|]*)", line):
-            seen_build = True
-            args = c.group(1)
-            pkg = re.search(r"(?:-p|--package)\s+(\S+)", args)
-            feats = re.search(r"--features[ =]\s*\"?([^\s\"]+)\"?", args)
-            builds.append((f"{rel}:{n}", pkg.group(1) if pkg else None, feats.group(1) if feats else None,
-                           "--no-default-features" not in args))
+            v = m.group(2).strip("\"'")
+            if not re.fullmatch(r"[A-Za-z0-9_,/-]*", v):
+                out.append(f"{rel}:{n}: a release build's `{m.group(1)}` is `{v}`, which the check cannot read — it fails closed")
+            else:
+                env.setdefault(m.group(1), set()).add(v)
+        if rel.endswith(".yml") and re.match(r"\s*[\w-]+:\s*[|>]?\s*$", line):
+            continue  # a YAML key opening a block
+        seen_build |= read_builds(rel, n, line)
     if rel in ("docker/Dockerfile.node", ".github/workflows/release.yml") and not seen_build:
         out.append(f"{rel} has no `cargo build` line — the check cannot see this release build (renamed or moved?)")
+
+def expand(text, at):
+    """Every value of `text` with each `$VAR` / `${VAR}` replaced by each value the release files give it; a variable
+    with none is a finding, since the check cannot see what it builds."""
+    lists = [text]
+    for var in sorted(set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", text))):
+        if var not in env:
+            out.append(f"{at}: a release build names `${var}`, which has no value in the release files")
+            return []
+        lists = [re.sub(r"\$\{?" + var + r"\}?(?![A-Za-z0-9_])", val, fl) for fl in lists for val in sorted(env[var])]
+    return lists
+
+# A `--build-arg NAME=value` overrides the Dockerfile's ARG default, so each expansion is one more value of NAME.
+used = {v for _, _, f, _ in builds for v in re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", f or "")}
+for k, v in buildargs:
+    if k not in used:
+        continue  # a build argument no release build's feature list reads (VERSION, REVISION)
+    for val in expand(v, f"--build-arg {k}"):
+        env.setdefault(k, set()).add(val)
 
 # 2. The workspace's packages and their features, to follow a release feature list through every dependency.
 ws = tomllib.loads((root / "Cargo.toml").read_text())
@@ -366,6 +526,12 @@ for where, d in manifests.items():
     for t in tables:
         for key, spec in t.items():
             spec = spec if isinstance(spec, dict) else {"version": spec}
+            if spec.get("workspace"):
+                # `key = { workspace = true, … }`: the root's `[workspace.dependencies]` entry, its features added to
+                # the member's (#885's review, 2h).
+                base = ws.get("workspace", {}).get("dependencies", {}).get(key, {})
+                base = base if isinstance(base, dict) else {"version": base}
+                spec = {**base, **spec, "features": list(base.get("features", [])) + list(spec.get("features", []))}
             deps[key] = {"pkg": spec.get("package", key), "features": spec.get("features", []),
                          "default": spec.get("default-features", True), "optional": spec.get("optional", False)}
     pkgs[d["package"]["name"]] = {"where": where, "features": d.get("features", {}), "deps": deps,
@@ -427,15 +593,9 @@ for at, pkg, feats, dflt in builds:
     if pkg not in pkgs:
         out.append(f"{at}: a release build of `{pkg}`, which is not a workspace package — the check cannot follow it")
         continue
-    # Each `$VAR` / `${VAR}` in the list takes every value the release files give it (the workflow's env, the
-    # Dockerfile's ARG default); a variable with none is a finding, since the check cannot see what it builds.
-    lists = [feats or ""]
-    for var in sorted(set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", feats or ""))):
-        if var not in env:
-            out.append(f"{at}: a release build's `--features` names `${var}`, which has no value in the release files")
-            lists = []
-            break
-        lists = [re.sub(r"\$\{?" + var + r"\}?(?![A-Za-z0-9_])", val, fl) for fl in lists for val in sorted(env[var])]
+    # Each `$VAR` / `${VAR}` takes every value the release files give it: the workflow's env, the Dockerfile's ARG
+    # default, and each `--build-arg` (#885's review, 1).
+    lists = expand(feats or "", at)
     for fl in lists:
         fs = [f for f in re.split(r"[,\s]+", fl) if f]
         own = [f for f in fs if "/" not in f]

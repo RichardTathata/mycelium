@@ -1711,10 +1711,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (I7-S) still fails `--release` by itself: it is behind neither feature,
   and the replay it marks reaches a service decider's decision in every release build. CI's Test, Clippy and Test
   universe jobs set the cfg for the whole job; `make check` and `check-full` append it on the lines that enable the
-  features. Tests, each seen failing first: `scripts/check-release-blockers.sh --self-test` (eleven planted trees: a
-  release feature list, a Dockerfile ARG, RUSTFLAGS, `--all-features`, a feature reached through a dependency, a
-  published default, docs.rs, a missing build line, and the clean and comment-only trees that pass) and
-  `scripts/check-provisional-oid-cfg.sh` (each feature without the cfg refused by name, with it compiled).
+  features. A release build the check cannot read — `-F`, `--manifest-path`, a second `--features`, `cargo auditable`,
+  `cross`, `cargo b`, `cargo +toolchain`, a feature list from a repository variable — is a finding: it fails closed
+  (#885's review). Tests, each seen failing first: `scripts/check-release-blockers.sh --self-test`, whose planted
+  trees cover a release feature list, a Dockerfile ARG, a `--build-arg`, RUSTFLAGS, `--all-features`, a feature reached
+  through a dependency or through `[workspace.dependencies]`, a published default, docs.rs, a missing build line, each
+  unreadable shape above and a quoted `#` ahead of a build, beside the clean and comment-only trees that pass (it
+  prints how many runs of the check it made); and `scripts/check-provisional-oid-cfg.sh` (each feature without the cfg
+  refused by name, with it compiled).
 - **A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer**
   (identity-and-lifecycle §9 O14, the maintainer's decision of 2026-11-30; `deprecations.md` §180). Under
   a storm of cancels at a slow provider the gateway's flat 500 ms re-sends overflowed the provider's 256-deep cancel
