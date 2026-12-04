@@ -16,7 +16,7 @@ use crate::signal::{LoadState, OpacityHandle, OpacityHint, OpacityState};
 use ahash::AHashMap;
 use bytes::Bytes;
 use std::{sync::Arc, time::Duration};
-use tokio::{sync::{mpsc, watch}, time};
+use tokio::sync::{mpsc, watch};
 use tracing::warn;
 
 use super::TaskCtx;
@@ -24,7 +24,7 @@ use super::capability_ops::{
     aggregate_fill, await_shutdown, expiry_sleep_ms, is_cap_locality_key, next_freshness_change_ms, now_ms,
     parse_cap_key_or_warn,
     resolve_filter_against_kv, scan_prefix_kv_with_ts, RegEntry,
-    run_consolidated_opacity_watcher, WATCHER_DEBOUNCE_WINDOW,
+    run_consolidated_opacity_watcher, debounce_window,
 };
 use super::demand::demand_snapshot;
 use super::helpers::{
@@ -226,10 +226,11 @@ impl CapabilitiesHandle {
                     _ = await_shutdown(&mut shutdown_rx) => return,
                     changed = prefix_rx.changed() => {
                         if changed.is_err() { return; }
-                        let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                        let window = debounce_window("capabilities/watch-debounce");
+                        tokio::pin!(window);
                         loop {
                             tokio::select! { biased;
-                                _ = time::sleep_until(deadline) => break,
+                                _ = &mut window => break,
                                 r = prefix_rx.changed() => { if r.is_err() { return; } }
                             }
                         }
@@ -357,10 +358,11 @@ impl CapabilitiesHandle {
                     _ = await_shutdown(&mut shutdown_rx) => return,
                     changed = prefix_rx.changed() => {
                         if changed.is_err() { return; }
-                        let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                        let window = debounce_window("requirement/watch-debounce");
+                        tokio::pin!(window);
                         loop {
                             tokio::select! { biased;
-                                _ = time::sleep_until(deadline) => break,
+                                _ = &mut window => break,
                                 r = prefix_rx.changed() => { if r.is_err() { return; } }
                             }
                         }
@@ -534,10 +536,11 @@ impl CapabilitiesHandle {
                     _ = mycelium_core::sim_seam::sleep_ms("wiring/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
                 if woke_on_change {
-                    let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                    let window = debounce_window("wiring/watch-debounce");
+                    tokio::pin!(window);
                     loop {
                         tokio::select! { biased;
-                            _ = time::sleep_until(deadline) => break,
+                            _ = &mut window => break,
                             r = cap_rx.changed()  => { if r.is_err() { return; } }
                             r = gcap_rx.changed() => { if r.is_err() { return; } }
                         }
@@ -630,10 +633,11 @@ impl CapabilitiesHandle {
                     _ = mycelium_core::sim_seam::sleep_ms("demand/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
                 if woke_on_change {
-                    let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+                    let window = debounce_window("demand/watch-debounce");
+                    tokio::pin!(window);
                     loop {
                         tokio::select! { biased;
-                            _ = time::sleep_until(deadline) => break,
+                            _ = &mut window => break,
                             r = req_rx.changed()  => { if r.is_err() { return; } }
                             r = cap_rx.changed()  => { if r.is_err() { return; } }
                             r = gcap_rx.changed() => { if r.is_err() { return; } }

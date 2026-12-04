@@ -12,6 +12,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **The AFN fluid-pipeline smoke no longer hard-codes ports in the OS ephemeral range** (#893). An outbound connection's source port, open or in client-side TIME_WAIT, could block the push-mode seeder's restart. The ports are now 15400–15502; workers and the coordinator are `exec`'d so `cleanup` stops them; every failure prints the mode's node, worker and coordinator logs. *Check:* none.
+- **A node's watchers end their debounce window through the timer seam, and the health monitor its start-up jitter**
+  (#887). The six `wait → reconcile` watchers (`watch_capabilities`, `watch_requirement`, `watch_wiring`,
+  `watch_demand`, the emergent-group watcher and a group's requirement watcher) took their 50 ms window on tokio's
+  timer, unrecorded; a replay on the paused clock ended it 50 ms after it began — always ahead of the membership
+  governor's jitter begun just before — while a recording ended it on the wall, behind the jitter whenever a slow runner
+  let more than a few milliseconds pass between the two starting. `the_replay_class_replays_the_fleet_decision_for_decision`
+  then diverged at its first clock read. The window is now `capability_ops::debounce_window` (streams
+  `*/watch-debounce`, `emergent/debounce`, `group/requires-debounce`) and the health monitor's start-up wait is
+  `health/jitter`: a recording holds where each ended, and the replay's arbiter takes the same turn. Behaviour without
+  the `sim` feature is unchanged (the same tokio sleep). The `y2-schedule-run` replay corpus is re-recorded: its node
+  runs the emergent watcher, whose window is now a recorded choice. *Check:* none — no API, wire or configuration change.
 
 - **A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the
   gateway refused before sending** (`deprecations.md` §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's

@@ -380,6 +380,33 @@ against the scaffold's configuration plus `[persistence]` (#675's review, findin
 through the scheduler seam's arbiter (a *storage* choice ordered against the timer grid), then the class green in
 CI against a persisted configuration.
 
+### 3.1.4 An unrecorded wait ahead of a recorded read (2026-12-04, #887)
+
+The arbiter of §3.1.2 orders the waits it sees. A wait taken on tokio's timer directly is not one of them, and when a
+seamed read follows it, the read's place in the run is decided by that wait — on the wall in a recording, on the
+paused clock in a replay, which do not agree. Found in CI by `tests/faults_replay.rs` (run 47353717851): the emergent-group
+watcher's 50 ms debounce window (`sleep_until(deadline)`) began a millisecond or so after the membership governor's
+56 ms jitter. The replay, on the paused clock, always ended the window first and read the wall for the reconcile; the
+recording, on a slow runner where more than ~6 ms passed between the two waits starting, ended the jitter first —
+`recorded: membership/jitter sleep(56ms)`, `replayed: wall now_ms()` at seq 17. Reproduced by holding the recording's
+watcher 10 ms before its window (20 of 20 diverged, with CI's signature; 0 of 20 with the fix); unplanted, 0 of 50
+locally before and after. **Routed:** every `WATCHER_DEBOUNCE_WINDOW` site — `watch_capabilities`,
+`watch_requirement`, `watch_wiring`, `watch_demand`, the emergent-group watcher and a group's requirement watcher —
+through `capability_ops::debounce_window` (`sleep_ms`, one pinned future per window, so its end is fixed when it
+begins, as the deadline fixed it), and the health monitor's start-up jitter (`health/jitter`), which a non-SWIM node
+follows with sends. **Still direct, enumerated 2026-12-04** (a grep for `time::(sleep|sleep_until|timeout|timeout_at)` outside test
+modules in `src/agent`, `src/consensus.rs` and `mycelium-core/src`): the writer's backoff (`writer.rs`), the
+connection's reconnect wait (`connection.rs`), `stall.rs`, the SWIM probe acks (`swim.rs`), consensus round deadlines,
+the journal's ack timeout, `state_machine`'s waits, the listener's TLS handshake bound and the task supervisor's
+restart backoff (`tasks.rs`), `replica_sync`'s retry, the start-up wait for a first peer and the shutdown drains
+(`lifecycle.rs`), identity rotation's propagation wait (`agent/mod.rs`), a log cursor's idle poll (`kv_handle.rs`),
+a mesh request's deadline (`mesh_handle.rs`) and A2A's `working` event delay (`a2a.rs`). Each is a site of this kind
+when a seamed read follows it on a recorded node; none was seen ahead of a recorded read in the runs the replay class
+and the corpus take. **A second defect, seen while tracing it and not fixed here:** a named RNG stream's counter
+lives on `Seams`, which `installed::with_seams` builds per read, so every draw on a stream under a kernel is the
+stream's first — the governor's jitter and the health monitor's are both 56 ms in every recording, which is what put
+the two waits side by side.
+
 ## 4. Sleeps whose duration is a correctness assumption
 
 These are the sites where a fixed `sleep` stands in for a missing structural wait. The kernel's exploration mode
