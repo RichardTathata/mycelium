@@ -973,6 +973,9 @@ pub async fn handle_connection(
                 if signal_boundary.read().admits(&scope) {
                     let admit = match &scope {
                         SignalScope::Individual(_) => true,
+                        // Layer III's messages are never shed (`signal::never_shed`): a full channel still drops them,
+                        // counted by door.
+                        _ if crate::signal::never_shed(&kind) => true,
                         _ => {
                             let handler_fill = signal_handlers.fill_ratio(&kind);
                             let combined = handler_fill.max(crate::framing::gossip_shard_fill(&gossip_txs));

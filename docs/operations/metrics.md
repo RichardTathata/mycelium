@@ -136,15 +136,18 @@ captures the path tail, so the hierarchical slot is typed as-is; bearer when a t
 **What this node lost of the consensus messages** (unreleased; `/stats` only — no metric family matches, beside the
 shed doors' share of `gossip_signals_rejected_total`). `consensus_signal_drops` is `{kind: {door: n}}` for
 `consensus.propose`, `consensus.vote`, `consensus.commit` and `consensus.nack`, by door: `shed_inbound` (received and
-shed by the load-adaptive boundary — a phase-2 vote rides its proposal's Group scope, so it can be shed at the
-proposer, while a phase-1 promise is Individual and cannot), `shed_local` (emitted and shed before this node's own
-listener), `forward_full` (a relay refused by a full gossip shard), `handler_full` (a full listener or proposer
+shed by the load-adaptive boundary) and `shed_local` (emitted and shed before this node's own listener) — **both
+structurally 0 since consensus kinds are never shed** (`deprecations.md` §183; the totals `signals_shed_inbound` and
+`signals_shed_local` still count every other kind; the two columns stay so a node from before the exemption reads the
+same shape), `forward_full` (a relay refused by a full gossip shard), `handler_full` (a full listener or proposer
 channel — not always a loss to a ballot: the full channel can be a subscriber the message was not for, such as another
 proposal's `vote_rx`, a carry's `page_rx`, or an SSE tap), `outbound_unqueued` (an emit not queued — a full shard, or
 shutdown; every emitter, the ordered and control emits and a request answered `not_sent` included). The totals over every kind are
 `signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued` and
 `signal_handler_drops` (also on `SystemStats`). `consensus_messages_refused` is `{unverified, abstained}`: messages the
-engine could not decode or verify (once per message, however many proposals here decoded it), and proposals skipped
+engine could not decode or verify (once per message, however many proposals here decoded it — strictly, distinct
+nonces: a sender reusing a nonce after the transport seen-set's TTL is counted once until the counted set clears at
+4096; every such message is still dropped), and proposals skipped
 under `abstain_when_opaque`. A consensus message lost at any
 of these doors is not re-sent inside its ballot; the protocol's recovery is the proposer's next ballot, so a loss
 shows as a ballot that timed out (`mycelium_consensus_timeouts_total`) — or, with `max_ballots = 1`, as the

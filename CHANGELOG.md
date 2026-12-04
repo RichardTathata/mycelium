@@ -72,8 +72,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gossip carries, or a proposal in a step that retries. `deprecations.md` §182 (provisional): `SystemStats` gains five
   fields, and `gossip_signals_rejected_total` now rises on every load-shed. Nothing re-sends a shed
   consensus message inside its ballot (the shed follows the seen-set mark, so a relayed copy is a duplicate); the
-  protocol's recovery is the proposer's next ballot, which these tests (one ballot, by design) do not allow. Whether a
-  consensus message may be shed at all is left to the maintainer (the PR states the options); nothing else changes.
+  protocol's recovery is the proposer's next ballot, which these tests (one ballot, by design) do not allow. Decided:
+  consensus messages are no longer shed (below, under Changed).
 - **A node's own RPC request with a connected writer to its target is never dropped on that writer's full queue** (#864; design
   `docs/design/gateway-own-flood.md`, PR 1; `deprecations.md` §178). An `rpc_call`, and every gateway door's dispatch,
   was an Individual signal whose shard hand-off dropped it when the target's writer queue was full — behind the node's
@@ -1615,6 +1615,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   revocation).
   - ***Check:*** a provider's `GET /stats` `call_cancel_forwards.provider_exact_repeats` rises with a gateway's re-sends
     while `caller_envelopes_replayed` does not.
+
+- **Consensus messages are never shed under load** (stacked on #873; `deprecations.md` §183, provisional — it compacts at
+  merge). The load-adaptive shed of Cluster-, Group- and Groups-scope signals — at the receiver and in an emitter's own
+  delivery — now exempts the four consensus kinds (`consensus.propose`, `.vote`, `.commit`, `.nack`, exactly;
+  `mycelium_core::signal::never_shed`, `signal_kind::CONSENSUS_KINDS`), as the emitter's already exempted boundary
+  transitions. An electorate is fixed, so a shed moved no work and cost the proposer a ballot: with #873's counters the
+  carrier tests' flake was inferred to be a ballot-2 proposal shed by its acceptor. A full channel still drops one,
+  counted: on defaults an overloaded acceptor fills its 512/256-deep listener queue and drops there (`handler_full`);
+  `abstain_when_opaque` is opt-in (off by default), needs this node's own `sys/load` opacity marks (an opacity governor
+  or requirement watcher running) and is silent to the proposer (only the local `abstained` counter rises).
+  `consensus_signal_drops.*.shed_inbound` and `.shed_local` are now structurally 0; the totals still count other kinds.
+  After the change the six carrier tests decided ballot 2 at ballot 2 in 720 of 720 runs under load; with one failure
+  in 1170 runs before, that is no measured change in the flake's rate (p ≈ 0.54) — the case rests on the mechanism.
+  Tests, seen failing first without the exemption:
+  `under_a_forced_shed_a_consensus_proposal_and_vote_are_delivered_and_another_kind_is_shed`,
+  `a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted_unqueued`.
 
 - **A failed KV WAL `sync()` poisons the writer** (identity-and-lifecycle §9 O11, PR 1; `deprecations.md` §170). It
   used to return `Err` and carry on; after an `fsync` error a later one can succeed without the data, so a later

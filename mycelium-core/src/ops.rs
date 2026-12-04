@@ -54,6 +54,8 @@ fn deliver_locally(
             crate::signal::signal_kind::BOUNDARY_OPAQUE
                 | crate::signal::signal_kind::BOUNDARY_TRANSPARENT
         ) => true,
+        // Nor are Layer III's messages (`signal::never_shed`): shedding one moves no work and costs its proposer a ballot.
+        _ if crate::signal::never_shed(&signal.kind) => true,
         _ => combined_fill == 0.0 || crate::sim_seam::rng_f32(SHED_STREAM) >= combined_fill,
     };
     if admit {
