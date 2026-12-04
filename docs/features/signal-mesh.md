@@ -51,6 +51,13 @@ does not depend on membership).
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) — forwarded, or `ttl_exhausted`,
   `terminates_here`, `seen`; [`signal.suppression`](../reference/rule-catalogue.md#signalsuppression) — `suppressed` (dropped) or
   `delivered`, rev 2 (rev 1 described a hold the code does not have), never changing forwarding.
+- **Every loss on a node is counted, by door** (unreleased; the consensus drop counters): shed on receipt
+  (`signals_shed_inbound` — the shed comes after the seen-set, so a relayed copy of a shed signal is dropped as a
+  duplicate), shed on emit (`signals_shed_local`), a relay refused by a full gossip shard (`signal_forwards_dropped`),
+  a full subscriber (`signal_handler_drops`), an emit not queued (`signal_emits_unqueued`) — on `SystemStats` and
+  `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
+  `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
+  `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
 - **Not built:** delivery guarantees — a signal can be shed, dropped by a full receiver or missed by a node that was
   down; a boundary is self-imposed, so it does not stop a node acting on what it relays (a
   [guardrail](guardrails.md)'s Tier A); a signal's `sender` field is not signed, so a handler should not authorise on

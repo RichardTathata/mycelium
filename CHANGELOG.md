@@ -39,6 +39,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending`; and
   `a_grant_is_given_back_when_the_gateway_refused_before_sending` now names `StoreFull`, `CallNotDurable` and
   `CancelledBeforeSent`, which the release already handled.
+
+- **Every consensus message a node loses is counted, by kind and by door** (the maintainer's decision of 2026-12-02:
+  an uncounted Layer III drop is a defect). Under load a receiver sheds Cluster-, Group- and Groups-scope signals before
+  any subscriber sees them — admitted with probability `1 − max(kind fill, shard fill)` — and that shed was counted
+  nowhere; a relay refused by a full gossip shard was only logged. Consensus prepares, proposals and commits ride a
+  group's scope, and so do phase-2 votes (they take their proposal's scope; a phase-1 promise is Individual and is
+  never shed). Now counted, detection only (no shed, relay or queue decision changes): on `SystemStats` and
+  `GET /stats`, `signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued` (and
+  `signal_handler_drops`, now on `/stats` too) for every kind; `consensus_signal_drops`, `{kind: {door: n}}` for the four
+  `consensus.*` kinds (`shed_inbound`, `shed_local`, `forward_full`, `handler_full`, `outbound_unqueued`; watched on
+  every node, since a node without the `consensus` feature still relays them); and `consensus_messages_refused`
+  (`unverified`: a message that did not decode or verify, counted once however many receivers here decode
+  it; `abstained`: a proposal skipped under `abstain_when_opaque`). Every emitter counts a frame it could not queue
+  (`emit_signal`, `_async`, `_ordered`, `_control`'s shared copy, and a request answered `not_sent`). The two shed doors also increment `gossip_signals_rejected_total`, which already described
+  load shedding and counted only suppressed kinds. Layer II mechanism: `SignalHandlers::watch_drops`, `count_drop`,
+  `drops_at`, `watched_drops`, `SignalDropDoor`, `WatchedSignalDrops` (`mycelium-core`). Tests, each seen failing
+  first with its count removed: `a_shed_consensus_vote_is_counted_at_the_receiver`,
+  `a_consensus_signal_emitted_into_a_full_shard_is_counted_shed_and_unqueued`,
+  `the_engine_counts_what_it_refuses_and_what_it_abstains_from` (`src/consensus_drop_tests.rs`),
+  `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core`),
+  `every_emitter_counts_a_frame_it_could_not_queue`, `a_bad_vote_decoded_by_two_proposals_counts_once`,
+  `the_drop_counters_are_on_stats`. **The carrier flake's cause, inferred
+  with them:** `a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_record` and its five siblings fail
+  when ballot 2's proposal (or its vote) is shed by its receiver — reproduced locally once in 720 test runs (120
+  process runs of the six tests) under load: `Timeout { ballots_tried: 1, votes_last_ballot: 1 }` after 30.2 s, N2
+  holding the promise of ballot 2 and no acceptance, and the one loss on any node N2's `consensus.propose`
+  `shed_inbound = 1` — inferred from N2's state and that counter, which then counted over the whole test; the helper
+  now prints each step's losses since the step began, so the next reproduction is conclusive. In 450 further test runs
+  (75 process runs × 6 tests), all passing, 79 shed at least one consensus message (60 vote entries, 19 commit, 9
+  proposal) — a vote at a node that did not propose, the legacy vote beside the counted one, a commit whose record
+  gossip carries, or a proposal in a step that retries. `deprecations.md` §182 (provisional): `SystemStats` gains five
+  fields, and `gossip_signals_rejected_total` now rises on every load-shed. Nothing re-sends a shed
+  consensus message inside its ballot (the shed follows the seen-set mark, so a relayed copy is a duplicate); the
+  protocol's recovery is the proposer's next ballot, which these tests (one ballot, by design) do not allow. Whether a
+  consensus message may be shed at all is left to the maintainer (the PR states the options); nothing else changes.
 - **A node's own RPC request with a connected writer to its target is never dropped on that writer's full queue** (#864; design
   `docs/design/gateway-own-flood.md`, PR 1; `deprecations.md` §178). An `rpc_call`, and every gateway door's dispatch,
   was an Individual signal whose shard hand-off dropped it when the target's writer queue was full — behind the node's

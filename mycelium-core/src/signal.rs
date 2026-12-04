@@ -253,10 +253,118 @@ pub struct ClientServe {
     pub evicted: tokio::sync::watch::Receiver<bool>,
 }
 
+/// **Where a signal was lost on this node** — each door [`SignalDrops`] counts. A signal lost at any of
+/// them is not re-sent by the transport: whoever needed it learns of the loss only by what does not follow
+/// (a vote not counted, a ballot timing out). Detection, not prevention: counting changes no decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SignalDropDoor {
+    /// Received from a peer, and shed by the load-adaptive boundary before any subscriber saw it — a
+    /// Cluster-, Group- or Groups-scope signal admitted with probability `1 − max(kind fill, shard fill)`
+    /// (`connection.rs`). Its nonce is already in the seen-set, so a relayed copy is dropped as a duplicate.
+    ShedInbound = 0,
+    /// Emitted by this node, and shed by the same rule before this node's own subscribers saw it.
+    ShedLocal = 1,
+    /// Received from a peer; its relay onward refused by a full gossip shard (forwarding is unconditional,
+    /// so this is the one place a relayed signal is lost on its way through this node).
+    ForwardFull = 2,
+    /// Delivered, and refused by a subscriber's full channel — that subscriber's own loss (also summed in
+    /// [`SignalHandlers::handler_drops`]). Not always a loss to anyone who needed it: on a consensus kind the full
+    /// subscriber can be one the message was not for — another proposal's vote channel, a carry's page channel, or an
+    /// SSE tap.
+    HandlerFull = 3,
+    /// Emitted by this node, and not queued to a gossip shard: the shard was full (also counted in
+    /// `dropped_frames`), or the node is shutting down.
+    OutboundUnqueued = 4,
+}
+
+impl SignalDropDoor {
+    /// Every door. A slice, so a door added later changes no public type's shape.
+    pub const ALL: &'static [SignalDropDoor] = &[
+        SignalDropDoor::ShedInbound, SignalDropDoor::ShedLocal, SignalDropDoor::ForwardFull,
+        SignalDropDoor::HandlerFull, SignalDropDoor::OutboundUnqueued,
+    ];
+
+    /// The door's name on `/stats`.
+    pub fn name(self) -> &'static str {
+        match self {
+            SignalDropDoor::ShedInbound      => "shed_inbound",
+            SignalDropDoor::ShedLocal        => "shed_local",
+            SignalDropDoor::ForwardFull      => "forward_full",
+            SignalDropDoor::HandlerFull      => "handler_full",
+            SignalDropDoor::OutboundUnqueued => "outbound_unqueued",
+        }
+    }
+}
+
+/// How many doors there are; private, so adding one is not a breaking change.
+const DOORS: usize = 5;
+
+/// One watched kind's losses, by door (indexed by `SignalDropDoor as usize`).
+type DoorTally = [std::sync::atomic::AtomicU64; DOORS];
+
+/// **Signals this node lost, by door, and by kind for the kinds an upper layer asked to watch.** Every
+/// door's total covers every kind; the per-kind tally exists only for a kind registered with
+/// [`SignalHandlers::watch_drops`] (Layer III registers its four consensus kinds), so the table is bounded
+/// by what the node's own code registers, never by what a peer sends.
+#[derive(Default)]
+pub struct SignalDrops {
+    totals:  DoorTally,
+    watched: PapayaMap<Arc<str>, Arc<DoorTally>>,
+}
+
+impl SignalDrops {
+    fn watch(&self, kind: Arc<str>) {
+        // Insert-if-absent; no `compute` closure, so nothing here can run twice.
+        let _ = self.watched.pin().get_or_insert_with(kind, || Arc::new(DoorTally::default()));
+    }
+
+    fn count(&self, kind: &str, door: SignalDropDoor) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.totals[door as usize].fetch_add(1, Relaxed);
+        if let Some(t) = self.watched.pin().get(kind) {
+            t[door as usize].fetch_add(1, Relaxed);
+        }
+        // The shed doors are what `gossip_signals_rejected_total` has always described ("admission scope / load
+        // shedding"); before this count only a suppressed kind reached it.
+        #[cfg(feature = "metrics")]
+        if matches!(door, SignalDropDoor::ShedInbound | SignalDropDoor::ShedLocal) {
+            metrics::counter!("gossip_signals_rejected_total").increment(1);
+        }
+    }
+
+    fn total(&self, door: SignalDropDoor) -> u64 {
+        self.totals[door as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn watched(&self) -> Vec<WatchedSignalDrops> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut out: Vec<WatchedSignalDrops> = self.watched.pin().iter()
+            .map(|(k, t)| WatchedSignalDrops { kind: k.to_string(), by_door: std::array::from_fn(|i| t[i].load(Relaxed)) })
+            .collect();
+        out.sort_by(|a, b| a.kind.cmp(&b.kind));
+        out
+    }
+}
+
+/// A watched kind's losses on this node ([`SignalHandlers::watched_drops`]); read each door with [`at`](Self::at).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WatchedSignalDrops {
+    /// The signal kind.
+    pub kind: String,
+    by_door: [u64; DOORS],
+}
+
+impl WatchedSignalDrops {
+    /// Its losses at `door`.
+    pub fn at(&self, door: SignalDropDoor) -> u64 { self.by_door[door as usize] }
+}
+
 struct HandlerTable {
     map:   PapayaMap<Arc<str>, Arc<Vec<FilteredSender>>>,
-    /// Signals dropped to a full subscriber channel (row B).
-    drops: std::sync::atomic::AtomicU64,
+    /// Signals lost on this node, by door — including those dropped to a full subscriber channel (row B).
+    drops: SignalDrops,
     /// Client serve streams closed because an in-process receiver registered for their kind.
     client_evictions: std::sync::atomic::AtomicU64,
 }
@@ -265,7 +373,7 @@ impl HandlerTable {
     fn new() -> Self {
         Self {
             map: PapayaMap::new(),
-            drops: std::sync::atomic::AtomicU64::new(0),
+            drops: SignalDrops::default(),
             client_evictions: std::sync::atomic::AtomicU64::new(0),
         }
     }
@@ -409,7 +517,7 @@ impl HandlerTable {
             match crate::sim_seam::chan_try_send(SIGNAL_CHAN, &fs.tx, signal.clone()) {
                 crate::sim_seam::ChanVerdict::Sent => {}
                 crate::sim_seam::ChanVerdict::Full => {
-                    self.drops.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.drops.count(&signal.kind, SignalDropDoor::HandlerFull);
                     #[cfg(feature = "metrics")]
                     metrics::counter!("gossip_signal_handler_drops_total").increment(1);
                     warn!(
@@ -1090,7 +1198,29 @@ impl SignalHandlers {
 
     /// Signals dropped because a subscriber's channel was full, summed over every subscriber.
     pub fn handler_drops(&self) -> u64 {
-        self.handlers.drops.load(std::sync::atomic::Ordering::Relaxed)
+        self.handlers.drops.total(SignalDropDoor::HandlerFull)
+    }
+
+    /// Keeps a per-door tally of `kind`'s losses ([`watched_drops`](Self::watched_drops)). Layer III watches its
+    /// consensus kinds; every kind is in the door totals ([`drops_at`](Self::drops_at)) whether watched or not.
+    pub fn watch_drops(&self, kind: Arc<str>) {
+        self.handlers.drops.watch(kind);
+    }
+
+    /// Counts one `kind` signal lost at `door` — for the doors outside this type: the receiver's load-shed and
+    /// relay (`connection.rs`) and the emitter's (`ops.rs`). A full subscriber channel is counted where it happens.
+    pub fn count_drop(&self, kind: &str, door: SignalDropDoor) {
+        self.handlers.drops.count(kind, door);
+    }
+
+    /// Signals of every kind lost at `door` since start.
+    pub fn drops_at(&self, door: SignalDropDoor) -> u64 {
+        self.handlers.drops.total(door)
+    }
+
+    /// Each watched kind's losses, by door, sorted by kind.
+    pub fn watched_drops(&self) -> Vec<WatchedSignalDrops> {
+        self.handlers.drops.watched()
     }
 
     /// New kinds the sender log declined to track because it held [`SIGNAL_LOG_MAX_KINDS`] kinds and

@@ -245,6 +245,11 @@ impl GossipAgent {
             anti_entropy_replies_skipped:
                 self.task_ctx.transport_bounds.anti_entropy_replies_skipped.load(Ordering::Relaxed),
             signal_handler_drops:     self.task_ctx.signal_handlers.handler_drops(),
+            signals_shed_inbound:     self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedInbound),
+            signals_shed_local:       self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ShedLocal),
+            signal_forwards_dropped:  self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull),
+            signal_emits_unqueued:    self.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::OutboundUnqueued),
+            consensus_signal_drops:   self.task_ctx.signal_handlers.watched_drops(),
             signal_client_evictions:  self.task_ctx.signal_handlers.client_evictions(),
             signal_log_kinds_evicted: self.task_ctx.signal_handlers.log_kinds_evicted(),
             signal_log_kinds_refused: self.task_ctx.signal_handlers.log_kinds_refused(),

@@ -193,6 +193,8 @@ fn spawn_handler_with(
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
         #[cfg(feature = "consensus")]
+        consensus_refused: Default::default(),
+        #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
         core: core_ctx,
         schedules_running: Arc::new(papaya::HashMap::new()),
@@ -4957,6 +4959,8 @@ async fn test_subscribe_notified_via_gossip() {
         let task_ctx = Arc::new(TaskCtx {
         #[cfg(feature = "consensus")]
         consensus_accepted: Arc::new(papaya::HashMap::new()),
+        #[cfg(feature = "consensus")]
+        consensus_refused: Default::default(),
         #[cfg(feature = "consensus")]
         acceptor_records: std::sync::Mutex::new(()),
             core: core_ctx,
@@ -20231,13 +20235,31 @@ async fn recording_mesh(records: impl Fn(usize) -> bool) -> (Vec<GossipAgent>, V
     }).await
 }
 
-/// For a failed step of [`carry_over_an_outvoted_acceptance`]: what each node's transport dropped — frames to a peer
-/// in reconnect backoff (or oversized), and signals a handler's full queue could not take. A consensus message among
-/// them is never re-sent inside its ballot, and these tests allow one ballot.
+/// Each node's consensus losses by kind and door, keyed `kind:door` — what [`mesh_losses`] subtracts a baseline from.
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
-fn mesh_losses(agents: &[GossipAgent]) -> String {
+fn consensus_losses(agents: &[GossipAgent]) -> Vec<std::collections::BTreeMap<String, u64>> {
+    agents.iter().map(|n| n.system_stats().consensus_signal_drops.iter().flat_map(|w| {
+        mycelium_core::signal::SignalDropDoor::ALL.iter()
+            .map(|d| (format!("{}:{}", w.kind.trim_start_matches("consensus."), d.name()), w.at(*d))).collect::<Vec<_>>()
+    }).collect()).collect()
+}
+
+/// For a failed step of [`carry_over_an_outvoted_acceptance`]: what each node's transport dropped — frames to a peer
+/// in reconnect backoff (or oversized), and signals a handler's full queue could not take — and each node's consensus
+/// losses by kind and door **since `since`** (taken as the step began, so a loss shown is the step's own), with the
+/// engine's refusals. A consensus message among them is never re-sent inside its ballot, and these tests allow one.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+fn mesh_losses(agents: &[GossipAgent], since: &[std::collections::BTreeMap<String, u64>]) -> String {
     let of: Vec<(u64, u64)> = agents.iter().map(|n| (n.system_stats().dropped_frames, n.task_ctx.signal_handlers.handler_drops())).collect();
-    format!("dropped (frames, signals) by N0..N3: {of:?}")
+    let now = consensus_losses(agents);
+    let consensus: Vec<String> = agents.iter().enumerate().map(|(i, n)| {
+        let lost: Vec<String> = now[i].iter().filter_map(|(k, v)| {
+            let d = v - since.get(i).and_then(|m| m.get(k)).copied().unwrap_or(0);
+            (d > 0).then(|| format!("{k}={d}"))
+        }).collect();
+        format!("[{}] {:?}", lost.join(" "), n.task_ctx.consensus_refused)
+    }).collect();
+    format!("dropped (frames, signals) by N0..N3: {of:?}; consensus losses during the step by N0..N3: {consensus:?}")
 }
 
 /// What [`carry_over_an_outvoted_acceptance`] ends with.
@@ -20315,6 +20337,7 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
     let accepted = |n: &GossipAgent| held_for_contended_slot(n).and_then(|h| h.1);
     let was_dropped = || proposal_dropped.load(std::sync::atomic::Ordering::SeqCst);
     let unbounded = ConsensusConfig { phase1_timeout: Duration::from_secs(30), max_ballots: 1, ..ConsensusConfig::default() };
+    let before_b1 = consensus_losses(&agents);
     {
         let c1 = n1.consensus();
         let r1 = c1.group_propose("old", &slot, v1.clone(), unbounded);
@@ -20324,7 +20347,7 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
         tokio::select! {
             r1 = &mut r1 => panic!("v1 at ballot 1 reaches no quorum, and N1 accepts it before its proposal ends: {r1:?} after {:?}; \
                 N1 holds {:?}, N2 holds {:?}; N2 dropped the proposal: {}; {}", began.elapsed(), accepted(n1), held_for_contended_slot(n2),
-                was_dropped(), mesh_losses(&agents)),
+                was_dropped(), mesh_losses(&agents, &before_b1)),
             reached = tokio::time::timeout(Duration::from_secs(70), reached) => if reached.is_err() {
                 panic!("in 70 s, N1 did not accept its v1 at ballot 1 and N2 drop the proposal: N1 holds {:?}; N2 dropped the proposal: {}", accepted(n1), was_dropped());
             },
@@ -20344,6 +20367,7 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
     // ballot. N0 and N2 both answer, so each phase returns once they have; the 30 s bounds each phase only if N2 does
     // not answer. One ballot: a retry could only fail the assertion.
     let decides = ConsensusConfig { max_ballots: 1, ..commit_cfg() };
+    let before_b2 = consensus_losses(&agents);
     let began = time::Instant::now();
     let r0 = n0.consensus().group_propose("old", &slot, v0.clone(), decides).await;
     // On a failure, what each side held: a `Timeout` with no votes ended in phase 1 (short of a promise quorum, or
@@ -20353,7 +20377,7 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
         "v0 is decided in old at ballot 2 by {{N0, N2}}: {r0:?} after {:?}; N0 holds {:?}, N2 holds {:?}; withheld at N0 {:?}, \
          at N2 {:?}; the ballot key at N0 {:?}, at N2 {:?}; {}",
         began.elapsed(), held_for_contended_slot(n0), held_for_contended_slot(n2), withheld(n0), withheld(n2),
-        n0.kv().get(&ballot_key), n2.kv().get(&ballot_key), mesh_losses(&agents));
+        n0.kv().get(&ballot_key), n2.kv().get(&ballot_key), mesh_losses(&agents, &before_b2));
     poll_until(|| n2.consensus().consensus_get(&slot) == Some(v0.clone()), 10_000).await;
     if carrier_holds_record { poll_until(|| n3.consensus().consensus_get(&slot) == Some(v0.clone()), 10_000).await; }
     assert_eq!(accepted(n1), Some((1, Some(v1.clone()))), "N1 still holds only its outvoted acceptance");

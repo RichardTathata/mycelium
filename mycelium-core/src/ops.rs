@@ -58,8 +58,11 @@ fn deliver_locally(
     };
     if admit {
         signal_handlers.deliver(signal);
-    } else if let Some(s) = sink {
-        let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
+    } else {
+        signal_handlers.count_drop(&signal.kind, crate::signal::SignalDropDoor::ShedLocal);
+        if let Some(s) = sink {
+            let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
+        }
     }
 }
 
@@ -107,11 +110,15 @@ pub fn emit_signal(
         let scope_label = scope_label(&sig.scope);
         metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label).increment(1);
     }
-    dispatch_gossip_try_send(
+    let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
         WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: sig.scope.clone(), kind: sig.kind.clone(), payload: sig.payload.clone(), hlc_seq: None },
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
-    )
+    );
+    if !queued {
+        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    }
+    queued
 }
 
 /// [`emit_signal`] for an Individual frame of a **control kind** (B1, [`crate::control_lane`]): the frame
@@ -159,6 +166,10 @@ pub fn emit_signal_control(
     let shared = crate::framing::dispatch_encoded_try_send(
         &ctx.gossip_txs, &kind, frame.clone(), ctx.node_id.id_hash(), forward_hint(&scope), &ctx.kv_state.dropped_frames,
     );
+    // The shared copy not queued: counted whatever the lane does with its own (the lane counts its own losses).
+    if !shared {
+        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    }
     let lane = if target == ctx.node_id {
         // Addressed to this node: delivered above, nothing to carry.
         LaneVerdict::Unavailable
@@ -268,6 +279,9 @@ pub async fn emit_request(
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
     });
     let sent = offer_request(ctx, &kind, &target, &scope, frame, wait_ms).await;
+    if sent == RequestSend::NotSent {
+        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    }
     // A request no queue took was not emitted (#865's review, 6).
     #[cfg(feature = "metrics")]
     if sent != RequestSend::NotSent {
@@ -353,14 +367,18 @@ pub fn emit_signal_ordered(
         deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
     }
     let hint = forward_hint(&sig.scope);
-    dispatch_gossip_try_send(
+    let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
         WireMessage::Signal {
             ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(),
             scope: sig.scope.clone(), kind: sig.kind.clone(), payload: sig.payload.clone(), hlc_seq: Some(hlc_seq),
         },
         ctx.node_id.id_hash(), hint, &ctx.kv_state.dropped_frames,
-    )
+    );
+    if !queued {
+        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    }
+    queued
 }
 
 /// Like [`emit_signal`] but awaits gossip channel capacity instead of dropping.
@@ -392,11 +410,15 @@ pub async fn emit_signal_async(
         deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
     }
     let hint = forward_hint(&scope);
-    dispatch_gossip_send(
+    let queued = dispatch_gossip_send(
         &ctx.gossip_txs,
-        WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope, kind, payload, hlc_seq: None },
+        WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope, kind: Arc::clone(&kind), payload, hlc_seq: None },
         ctx.node_id.id_hash(), hint,
-    ).await
+    ).await;
+    if !queued {
+        ctx.signal_handlers.count_drop(&kind, crate::signal::SignalDropDoor::OutboundUnqueued);
+    }
+    queued
 }
 
 fn forward_hint(scope: &SignalScope) -> ForwardHint {

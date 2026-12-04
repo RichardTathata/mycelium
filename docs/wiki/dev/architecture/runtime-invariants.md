@@ -505,6 +505,14 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   signals (`signal_handler_drops`) instead of holding its kind at 1.0 for every subscriber. SSE streams
   register as **taps** (`register_tap`) and never count, so a fast observer cannot hide a saturated
   worker. Do not put the MAX back — load-shed is for a kind whose *every* worker is full.
+- **Every signal loss is counted, by door** (consensus drop counters, 2026-12-02) — `SignalDrops` in
+  `mycelium-core/src/signal.rs`: `shed_inbound` (the receiver's shed in `connection.rs`, which runs **after**
+  the seen-set mark, so a relayed copy of a shed signal is a duplicate and nothing re-delivers it),
+  `shed_local` (`ops::deliver_locally`), `forward_full` (`connection::relay_signal`), `handler_full`,
+  `outbound_unqueued` (`emit_signal*`). Totals for every kind; a per-door tally only for kinds an upper layer
+  registers with `watch_drops` (the agent registers the four `consensus.*` kinds, always — a node without the
+  `consensus` feature still relays them), so the table is bounded by the node's own code. Counting is the
+  whole change: no shed, relay or queue decision reads it. A new door that drops a signal adds its count.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an
   eighth per pass, one evictor at a time — never a kind with a local **worker** (an SSE tap is not one) or
