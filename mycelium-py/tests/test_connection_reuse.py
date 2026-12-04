@@ -38,8 +38,13 @@ class _CountingHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # A client that gave up before the reply (a parked take it abandoned) is normal here: no traceback over
+            # another test's progress line (#888).
+            self.close_connection = True
 
     def do_GET(self) -> None:  # noqa: N802
         self._reply({"found": False, "keys": []})
@@ -273,3 +278,16 @@ def test_concurrent_threads_each_with_a_live_loop_keep_their_clients(stub):
         f"100 reads on two concurrent loops used {stub.connections} connections — "
         "the pool is evicting live sibling loops' clients"
     )
+
+
+def test_the_stub_takes_a_client_that_left_before_its_reply_as_normal():
+    # #888 / #889's review: a parked take its client abandoned is answered into a closed socket; the stub drops the
+    # reply instead of printing a traceback over another test's progress line.
+    import socket
+    ours, theirs = socket.socketpair()
+    try:
+        theirs.sendall(b"GET /gateway/kv HTTP/1.1\r\nHost: stub\r\n\r\n")
+        theirs.close()
+        _CountingHandler(ours, ("stub", 0), None)
+    finally:
+        ours.close()

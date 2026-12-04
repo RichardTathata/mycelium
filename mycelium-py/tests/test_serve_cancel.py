@@ -37,6 +37,14 @@ class _Node(BaseHTTPRequestHandler):
     burst = 0
 
     def do_GET(self) -> None:  # noqa: N802
+        # A subscriber that stops reading before the stream ends is normal here: no traceback over another test's
+        # progress line (#888).
+        try:
+            self._stream()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def _stream(self) -> None:
         _Node.seen.append(("GET", self.path, {}))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -68,8 +76,11 @@ class _Node(BaseHTTPRequestHandler):
         self.send_response(_Node.respond_status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def log_message(self, *_: object) -> None:
         pass
@@ -195,3 +206,19 @@ def test_a_cancel_reaches_the_request_in_hand_whatever_is_queued_behind_it(port)
 
     assert asyncio.run(run()), "the cancel for the request in hand was not received"
     assert _serve_path() == "/gateway/rpc/serve/depot.custom?cancel_events=true&stops_on_cancel=true&read_ahead=1"
+
+
+@pytest.mark.parametrize("request_line", [b"GET /gateway/subscribe HTTP/1.0\r\n\r\n",
+                                          b"POST /gateway/rpc/cancel HTTP/1.0\r\nContent-Length: 0\r\n\r\n"])
+def test_the_stub_takes_a_client_that_left_before_its_reply_as_normal(request_line):
+    # #888 / #889's review: a subscriber that stopped reading, or a caller that left, is written to through a closed
+    # socket; the stub drops the write instead of printing a traceback over another test's progress line.
+    import socket
+    _Node.seen, _Node.respond_status, _Node.burst = [], 200, 0
+    ours, theirs = socket.socketpair()
+    try:
+        theirs.sendall(request_line)
+        theirs.close()
+        _Node(ours, ("stub", 0), None)
+    finally:
+        ours.close()

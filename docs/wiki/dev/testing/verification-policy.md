@@ -79,7 +79,13 @@ an auditor enumerated surfaces from the code instead of the description:
   file because the verbose log keys a test by its leaf title), and the **script-style suites**' cases: each
   suite's `--list` prints one `@@case-list@@ <suite>::<case>` line per case without running anything, and a run
   prints `@@case@@ <suite>::<case>` as each case starts (keyed `script <suite>::<case>`; a marker inside GitHub's
-  echo of a step's source, `##[group]Run …`, is not a run). A shell suite whose cases are calls (`run_demo`,
+  echo of a step's source, `##[group]Run …`, is not a run). A pytest result is read from its `-v` progress line, which
+pytest writes in two pieces (the id, then the verdict): other output landing between them — a stub server's
+traceback on stderr (#888) — leaves the id on one line and the verdict on a later one. The parser reads an id only at a
+line's start (after at most `socketserver`'s `-----` separator), holds one without a verdict for a later line that
+starts with a verdict and carries `[ n%]`, and drops it at any other result, step boundary, cargo header or universe
+marker; a doubtful shape is left unread, because the gate must never count a test as run that did not run (#889's
+review: an id quoted in an assertion, an `-rA` summary, a skip reason holding a verdict word). A shell suite whose cases are calls (`run_demo`,
   `run_scenario`, `leg`, `run`) derives its list from them with `scripts/list-script-cases.py`, which reads the
   shell grammar and fails the listing on a call it cannot read rather than dropping it. That covers
   `scripts/test-*` (except the inventory's own mutation suite, below), `wire-check-examples.sh` (one case per
