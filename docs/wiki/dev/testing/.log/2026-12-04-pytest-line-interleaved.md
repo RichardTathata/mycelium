@@ -10,4 +10,13 @@ which raised `BrokenPipeError` before), and the parser holds an id without a ver
 finds an id anywhere on a line (the self-test's `pytest-interleaved` case, which failed before). Against the run's own
 log the old parser counted 639 Python results, the new 640 — the one test, and nothing else moved.
 
+**Review round 1 (#889).** The first parser searched for an id anywhere on a line and a verdict anywhere before `[ n%]`,
+which credited tests that had not run: an id quoted in `E   AssertionError: …::test_z PASSED`, an `-rA` summary
+whose message ends in a verdict word, a skip reason holding `FAILED`, an unrelated `… ERROR … [ 50%]` line, a held id
+carried across a step, a cargo header or a universe marker. Ten shapes are the self-test's `pytest-no-false-credit`
+case (eight failed against the first parser). An id is now read only at a line's start, a verdict only at a line's
+start, a held id is dropped at each boundary and is known only once its verdict is read; a verdict run onto the end of
+other output is left unread (a false alarm at worst). The two other stubs that can reply after their client left
+(`test_serve_cancel.py`, `test_connection_reuse.py`) drop the reply the same way, each with a fail-first test.
+
 Durable knowledge on the [verification-policy page](../verification-policy.md) § The record.

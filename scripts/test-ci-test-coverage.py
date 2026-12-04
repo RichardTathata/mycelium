@@ -9,7 +9,7 @@ import tempfile
 
 SUITE = "scripts/test-ci-test-coverage.py"
 CASES = ["log-formats", "script-cases", "scripts-only-mode", "named-blocks", "exceptions-scope",
-         "run-group-echo", "pytest-interleaved", "list-script-cases", "fetch-waits-for-the-listing", "fetch-retries-the-log", "fetch-gives-up",
+         "run-group-echo", "pytest-interleaved", "pytest-no-false-credit", "list-script-cases", "fetch-waits-for-the-listing", "fetch-retries-the-log", "fetch-gives-up",
          "fetch-skips-a-cancelled-job", "fetch-refuses-a-bad-wait"]
 if sys.argv[1:] == ["--list"]:
     for c in CASES:
@@ -317,7 +317,7 @@ def run_group_echo() -> list[str]:
 def pytest_interleaved() -> list[str]:
     """#888: a stub server's traceback on stderr lands in the middle of pytest's `-v` progress line, which pytest
     writes in two pieces — the test id before the test runs, the verdict after. The id then ends one line and the
-    verdict starts (or ends) another, or a stderr line without a newline runs into the id. Each shape is a test that
+    verdict starts another, or socketserver's `-----` separator runs into the id. Each shape is a test that
     ran; a verdict that says SKIPPED is still a skip, and a pending id the next result line overtakes is not credited."""
     log = """2026-12-04T14:27:40.7147532Z tests/test_k.py::test_door[delete] PASSED [ 41%]
 2026-12-04T14:27:40.7150217Z tests/test_k.py::test_door[set_with_min_acks] Traceback (most recent call last):
@@ -327,7 +327,8 @@ def pytest_interleaved() -> list[str]:
 2026-12-04T14:27:40.7165984Z ----------------------------------------
 2026-12-04T14:27:41.2221078Z PASSED [ 41%]
 2026-12-04T14:27:41.3Z tests/test_k.py::test_glued_end Exception ignored in: <socket>
-2026-12-04T14:27:41.4Z BrokenPipeError: [Errno 32] Broken pipePASSED [ 42%]
+2026-12-04T14:27:41.4Z BrokenPipeError: [Errno 32] Broken pipe
+2026-12-04T14:27:41.45Z PASSED [ 42%]
 2026-12-04T14:27:41.5Z ----------------------------------------tests/test_k.py::test_glued_start PASSED [ 43%]
 2026-12-04T14:27:41.6Z tests/test_k.py::test_skipped_after_noise Traceback (most recent call last):
 2026-12-04T14:27:41.7Z SKIPPED (no node) [ 44%]
@@ -343,8 +344,52 @@ def pytest_interleaved() -> list[str]:
     failures = []
     if executed != want:
         failures.append(f"pytest interleaved: extra {sorted(executed - want)}, missing {sorted(want - executed)}")
-    if universe - executed != {k + "test_skipped_after_noise", k + "test_overtaken"}:
+    # The overtaken id never got a verdict, so it is not known from this log (the collected universe knows it).
+    if universe - executed != {k + "test_skipped_after_noise"}:
         failures.append(f"pytest interleaved: known and not executed {sorted(universe - executed)}")
+    return failures
+
+
+# #889's review: shapes the interleave-tolerant parser must not credit (a test counted as run that did not run is the
+# one thing the gate must never do), and the ones it must still read. Each was run against the PR's first parser.
+NO_FALSE_CREDIT = [
+    # (name, log, executed, known and not executed)
+    ("an id quoted in an assertion message", "E   AssertionError: tests/t.py::test_z PASSED\n", set(), set()),
+    ("an -rA summary line whose message ends in a verdict word", "FAILED tests/t.py::test_a - assert state == ERROR\n",
+     set(), set()),
+    ("a skip reason holding a bracket and a verdict word",
+     "tests/t.py::test_a Traceback (most recent call last):\nSKIPPED (needs [node] else FAILED path) [ 44%]\n",
+     set(), {"test_a"}),
+    ("an unrelated line with a verdict word and a percentage after a held id",
+     "tests/t.py::test_a hello from -s\ncargo build ERROR something [ 50%]\n", set(), set()),
+    ("a held id carried across a step boundary",
+     "tests/t.py::test_hung Traceback (most recent call last):\n##[error]The operation was canceled.\n"
+     "##[group]Run pytest other -v\npytest other -v\n##[endgroup]\n"
+     "----------tests/t.py::test_b Exception ignored in: <socket>\nPASSED [ 10%]\n", {"test_b"}, {"test_b"}),
+    ("a held id carried across a cargo target header",
+     "tests/t.py::test_a Traceback\n     Running unittests src/lib.rs (target/debug/deps/mycelium-0123abcd)\n"
+     "test foo ... ok\nPASSED [ 5%]\n", set(), set()),
+    ("a held id carried across a universe marker",
+     "tests/t.py::test_a Traceback\n@@test-universe@@ begin rust-python\n@@test-universe@@ end\nPASSED [ 5%]\n",
+     set(), set()),
+    ("a verdict run onto the end of noise is not taken (conservative: a false alarm, never a false credit)",
+     "tests/t.py::test_a Traceback\nBroken pipePASSED [ 41%]\n", set(), set()),
+    ("a shell trace naming an id", "+ pytest tests/t.py::test_a -v\nPASSED [ 5%]\n", set(), set()),
+    ("a parametrised id with a space, split by a traceback", "tests/t.py::test_p[a b] Traceback\nPASSED [ 5%]\n",
+     {"test_p[a b]"}, {"test_p[a b]"}),
+]
+
+
+def pytest_no_false_credit() -> list[str]:
+    failures = []
+    for name, log, want_run, want_known in NO_FALSE_CREDIT:
+        executed, universe = set(), set()
+        cov.scan(log, executed, universe)
+        run = {k.split("::", 1)[1] for k in executed if k.startswith("python ")}
+        known = {k.split("::", 1)[1] for k in universe if k.startswith("python ")}
+        if run != want_run or known != want_known:
+            failures.append(f"pytest no false credit, {name}: executed {sorted(run)} (want {sorted(want_run)}), "
+                            f"known {sorted(known)} (want {sorted(want_known)})")
     return failures
 
 
@@ -431,6 +476,8 @@ def main() -> int:
     failures += run_group_echo()
     case("pytest-interleaved")
     failures += pytest_interleaved()
+    case("pytest-no-false-credit")
+    failures += pytest_no_false_credit()
     case("list-script-cases")
     failures += list_script_cases()
     case("fetch-waits-for-the-listing")

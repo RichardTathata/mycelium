@@ -55,14 +55,18 @@ RUST_RESULT = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored(?:, .*)?)$")
 RUST_LISTED = re.compile(r"^(.+): (test|bench)$")
 # A pytest `-v` progress line is written in two pieces — the id before the test runs, the verdict after it — so
 # output a test's stub server writes to stderr can land between them (#888): `<id> Traceback …` on one line and
-# `PASSED [ 41%]` on a later one, or a stderr line with no newline run into the id or into the verdict. The id is
-# found anywhere on the line (starting at a path character, so a run of `-` before it is not taken into it), an id
-# left without a verdict waits for the next bare verdict, and any other result line overtakes it.
+# `PASSED [ 41%]` on a later one, or `socketserver`'s `-----…` separator run into the next id. An id is read only at
+# the start of a line, after at most a run of `-` (so a test id quoted in an assertion message, an `-rA` summary or a
+# shell trace is never one); an id left without a verdict is held for a later line that *starts* with a verdict and
+# carries pytest's `[ n%]`, and the first verdict on that line is the one taken. Any other result line, a step
+# boundary (`##[group]Run`), a cargo target header or a universe marker drops a held id. The gate must never count a
+# test as run that did not run, so every doubtful shape — a verdict run onto the end of other output included — is
+# left unread: a false alarm at worst (#889's review).
 PY_VERDICTS = r"(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)"
-PY_ID = r"((?:[\w.][\w.-]*/)*[\w.-]*\.py::"
+PY_ID = r"^-*((?:[\w.][\w.-]*/)*[\w.-]*\.py::"
 PY_RESULT = re.compile(PY_ID + r"\S.*?) " + PY_VERDICTS + r"\b")
-PY_PENDING = re.compile(r"^" + PY_ID + r"[^\s\[]+(?:\[[^\]]*\])?) \S")
-PY_VERDICT = re.compile(PY_VERDICTS + r"\b(?:[^\[]*)\[\s*\d+%\]\s*$")
+PY_PENDING = re.compile(PY_ID + r"[^\s\[]+(?:\[[^\]]*\])?) \S")
+PY_VERDICT = re.compile(r"^" + PY_VERDICTS + r"\b.*\[\s*\d+%\]")
 PY_COLLECTED = re.compile(r"^(\S+\.py::\S+)\s*$")
 JEST_FILE = re.compile(r"^(PASS|FAIL)\s+(\S+\.test\.ts)")
 JEST_LISTED = re.compile(r"(?:^|/)mycelium-ts/(\S+\.test\.ts)\s*$")
@@ -124,12 +128,14 @@ def scan(text: str, executed: set, universe: set):
         # marker written literally there (even under a branch never taken) is not a run, and a mark opens nothing.
         if line.startswith("##[group]Run "):
             in_step_source = True
+            py_pending = None
             continue
         if in_step_source:
             if line.startswith("##[endgroup]"):
                 in_step_source = False
             continue
         if UNIVERSE_MARK in line:
+            py_pending = None
             mark = line.split(UNIVERSE_MARK, 1)[1].split()
             if mark[:1] == ["begin"] and len(mark) <= 2:
                 universe_mode, listed = True, 0
@@ -166,10 +172,12 @@ def scan(text: str, executed: set, universe: set):
             jest_file = None
         m = RUNNING.match(line)
         if m:
+            py_pending = None
             target = f"{m.group(1)}::{m.group(2)}"
             continue
         m = DOCTESTS.match(line)
         if m:
+            py_pending = None
             target = f"doc:{m.group(1)}"
             continue
         if target:
@@ -185,7 +193,7 @@ def scan(text: str, executed: set, universe: set):
                 universe.add(f"rust {target}::{m.group(1)}")
                 listed += 1
                 continue
-        m = PY_RESULT.search(line.strip())
+        m = PY_RESULT.match(line.rstrip())
         if m:
             py_pending = None
             key = f"python {canonical_py(m.group(1), TRACKED)}"
@@ -194,15 +202,17 @@ def scan(text: str, executed: set, universe: set):
                 executed.add(key)
             continue
         if not universe_mode:
-            m = PY_PENDING.match(line.strip())
+            m = PY_PENDING.match(line.rstrip())
             if m:
+                # Known only once its verdict is read: a line wrongly taken for an id adds nothing (a test that was
+                # killed mid-run is still known from the collected universe).
                 py_pending = canonical_py(m.group(1), TRACKED)
-                universe.add(f"python {py_pending}")
                 continue
-            m = PY_VERDICT.search(line.strip()) if py_pending else None
+            m = PY_VERDICT.match(line.rstrip()) if py_pending else None
             if m:
                 key = f"python {py_pending}"
                 py_pending = None
+                universe.add(key)
                 if m.group(1) != "SKIPPED":
                     executed.add(key)
                 continue
