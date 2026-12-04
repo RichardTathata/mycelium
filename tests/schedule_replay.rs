@@ -144,19 +144,28 @@ async fn one_node(kernel: Kernel, replaying: bool) -> (Trace, Vec<serde_json::Va
             }
         })
         .unwrap();
+    let (mut gap_run, mut candidacy_rewritten, mut holding_rewritten) = (false, false, false);
     for _ in 0..400 {
-        let gap_run = sink.snapshot().iter().any(|d| d.rule == "sched.run" && d.reason == "ran_for_gap");
-        let reasserted = {
+        gap_run = sink.snapshot().iter().any(|d| d.rule == "sched.run" && d.reason == "ran_for_gap");
+        {
             let w = watches.lock().unwrap();
-            ran.load(std::sync::atomic::Ordering::Relaxed) > 1
-                && w.0.has_changed().unwrap_or(false)
-                && w.1.has_changed().unwrap_or(false)
-        };
-        if gap_run && reasserted {
+            let after_overrun = ran.load(std::sync::atomic::Ordering::Relaxed) > 1;
+            candidacy_rewritten = after_overrun && w.0.has_changed().unwrap_or(false);
+            holding_rewritten = after_overrun && w.1.has_changed().unwrap_or(false);
+        }
+        if gap_run && candidacy_rewritten && holding_rewritten {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    // Running out of polls is not an end: a run cut short here would be recorded (or replayed) as a shorter corpus
+    // than the run it claims to be (#890's review).
+    assert!(
+        gap_run && candidacy_rewritten && holding_rewritten,
+        "the run did not reach its end in 400 polls: gap run decided {gap_run}, candidacy (`cap/{node}/schedule/close`) \
+         rewritten after the overrun {candidacy_rewritten}, holding (`cap/{node}/schedule/close.holder`) rewritten after \
+         the overrun {holding_rewritten}"
+    );
     handle.stop();
     a.shutdown().await;
     let ctx = take().expect("the kernel this thread ran under");
