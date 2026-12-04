@@ -10,7 +10,8 @@
 #   This script shows that refusal and its way out, for each feature:
 #     - `cargo check -p mycelium-core --features <f>` without the cfg fails, and its error names the cfg;
 #     - the same with the cfg succeeds.
-#   The cfg is stripped from, or appended to, whatever RUSTFLAGS the caller has (CI's jobs set it), never replacing
+#   Cargo runs with `--color never`, so the error is matched as text whatever CARGO_TERM_COLOR says (CI sets
+#   `always`). The cfg is stripped from, or appended to, whatever RUSTFLAGS the caller has (CI's jobs set it), never replacing
 #   other flags. A target directory of its own keeps the two flag sets out of the caller's build cache.
 #
 # USAGE
@@ -28,7 +29,7 @@ target="${CARGO_TARGET_DIR:-target}/provisional-oid-cfg"
 
 ok=1
 for f in provisional-consent-grade provisional-ca-generation; do
-  if out=$(RUSTFLAGS="$without" cargo check -q -p mycelium-core --features "$f" --target-dir "$target" 2>&1); then
+  if out=$(RUSTFLAGS="$without" cargo check -q --color never -p mycelium-core --features "$f" --target-dir "$target" 2>&1); then
     echo "::error::check-provisional-oid-cfg: mycelium-core compiled with \`$f\` and without \`--cfg $cfg\`"
     ok=0
   elif ! grep -q "^error: .*$cfg" <<<"$out"; then
@@ -40,7 +41,7 @@ for f in provisional-consent-grade provisional-ca-generation; do
   fi
 done
 for f in provisional-consent-grade provisional-ca-generation; do
-  if out=$(RUSTFLAGS="$with" cargo check -q -p mycelium-core --features "$f" --target-dir "$target" 2>&1); then
+  if out=$(RUSTFLAGS="$with" cargo check -q --color never -p mycelium-core --features "$f" --target-dir "$target" 2>&1); then
     echo "check-provisional-oid-cfg: \`$f\` with \`--cfg $cfg\` compiles"
   else
     echo "::error::check-provisional-oid-cfg: mycelium-core with \`$f\` and \`--cfg $cfg\` did not compile:"
