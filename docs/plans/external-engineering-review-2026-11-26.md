@@ -1,6 +1,6 @@
 # The third-party engineering review of 2026-11-26 — verification and the plan that answers it
 
-**Status:** **rev 0.4, 2026-11-30 — tier 1, tier 2's four buckets and bucket W merged, unreleased.** Tier 1 (ER1–ER9,
+**Status:** **rev 0.4, 2026-11-30 — tier 1, tier 2's four buckets and bucket W merged; released in v2.41.0 with buckets T and K.** Tier 1 (ER1–ER9,
 ER6-T) #839–#847, with ER5 PR 2 *not built* ([`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md));
 ER10 #849; tier 2 (§8) D #851, C #852, B #853, A #854, with the follow-ups E1 #855 and E2 #857; rounds 23–28 (§9)
 bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862. Open: §9's bucket K and its low batch, tier 3, ER19, ER26, D1. Earlier:
@@ -762,7 +762,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   `call_issuer.rs:346`. The store limit is opt-in, hence Medium — but it is a wrong ack, first in its PR.
   **Decision:** a write the node's own store refused is neither WAL-appended nor gossiped, and is answered by name
   (`507 store_full`), with `application` in the receipt; changes a `floor_*` pin in the open (recommended). S–M.
-  **State: delivered, unreleased (bucket K, 2026-11-30).** *"neither WAL-appended nor gossiped"* — `kv_set_with_receipt`
+  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"neither WAL-appended nor gossiped"* — `kv_set_with_receipt`
   returns before the WAL on `Refused`, `kv_set_requiring_sync` holds a live-entry slot from before its WAL sync to its
   apply (`store::reserve_slot`, #863's review S1 — a check-then-sync let a racing new key take the slot, and a crash then
   replayed the refused record and lost the acknowledged one), the inbound path appends nothing the store refused,
@@ -798,7 +798,7 @@ Several are wider than filed; the siblings below were found by reading and are n
 - **ER44 · Scatter with bad addresses** *(R25, Low; wider)* — `mesh.rs:795` `filter_map` drops them; with only bad
   addresses nothing is dispatched yet the door records `Unknown` and the caller gets an unfixable 504. Reject the
   whole list with 400 before the door decision (recommended). S.
-  **State: delivered, unreleased (bucket K, 2026-11-30).** *"Reject the whole list with 400 before the door decision"* —
+  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"Reject the whole list with 400 before the door decision"* —
   `gw_scatter` answers `400 invalid_targets` naming each bad entry (`index`, `value`) before `door::decide_raw`; an
   empty list too (nothing to dispatch is the same unfixable 504):
   `a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides` (`tests/exposure_doors.rs`; only-bad, empty
@@ -810,7 +810,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   `sim_seam.rs:788` always adds one period, `:744/:785` anchor at the first poll; 22 of 23 production tickers use
   Skip or Delay, so tick completion times replay wrong (decision order holds). Copy tokio's next-deadline rules. S–M;
   re-records any corpus it moves, in the open.
-  **State: delivered, unreleased (bucket K, 2026-11-30).** *"Copy tokio's next-deadline rules"* — `sim_seam::next_deadline`
+  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"Copy tokio's next-deadline rules"* — `sim_seam::next_deadline`
   (`Burst` the grid, `Delay` now + period, `Skip` the next grid point, on time within 5 ms) and the replay's deadline
   anchored at the ticker's creation: `a_replayed_ticker_keeps_tokios_next_deadline_rules` (recorded and replayed tick
   times equal for all three behaviours — seen failing first for all three, e.g. `Delay` recorded `[21, 87, 118, 148,
@@ -831,7 +831,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   own example (`05-skills.md:291`) omits it. Refuse 0 and > `MAX_PERMITS` at load; **decision:** omitted means no
   limit, documented, the semaphore built before advertising (recommended). S.
 
-**Bucket T, closed on evidence (PR #862, unreleased; the independent review is the PR's).**
+**Bucket T, closed on evidence (PR #862, released in v2.41.0; the independent review is the PR's).**
 - **ER46.** *"Recover presence from the file's keys and the applied env vars"* — `doctor::file_keys` (the file's keys,
   flattened as the JSON form is) and `Presence::from_env` over `GossipConfig::ENV_OVERRIDES` (every variable
   `apply_env_overrides` reads; `env_overrides_table_names_every_variable_read` holds the two equal), combined in

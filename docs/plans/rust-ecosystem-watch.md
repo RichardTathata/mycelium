@@ -125,8 +125,8 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     them (-0572) is in component-model async, which is already compiled in and on in the engine; what this row would
     add is the host's use of it.
   - Fourteen more, RUSTSEC-2026-0633 to -0643 and -0646 to -0648 (published 2026-12-04, no 49.x fix), are answered by
-    moving to the 48 LTS line, 48.0.11, on `main`, unreleased. Six are reachable by a hosted component or treated as
-    reachable (CHANGELOG, Unreleased, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
+    moving to the 48 LTS line, 48.0.11, released in v2.41.0. Six are reachable by a hosted component or treated as
+    reachable (CHANGELOG, 2.41.0, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
     component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
     1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release.
   - Async components change the confinement model: streams that cross components need new answers for the fuel

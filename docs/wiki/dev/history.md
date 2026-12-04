@@ -22,6 +22,30 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.41.0 release — 2026-12-05 (tag `v2.41.0`) — wave 1b in part, I7-S, the critique's first rows, the engineering review
+
+A **MINOR** cut from `main` at `59863356` (#886) on `release-2.41.0`, once the engineering review's wave and I7-S's
+second PR had merged (the maintainer's decision). 110 merges since v2.40.0 (#763–#896). **Identity and lifecycle wave
+1b, in part:** **I4** (#775, #781, #794, #799, #806, #816 — the soak found a defect, so the row stays open; §9 O10
+#821, O13 #826, O14 #869; B1's control lane #832, #838), **I2** PRs 1, 2a, 2b-1 of seven (#796, #805, #812), **I7**
+PRs 1, 2, 3a of four (#800, #810, #813), and **I7-S** closed: PR 1 (#820) and PR 2, the addressed node's journal of
+the answers it gave (#886), which set `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` `false`. I2's and I7's
+extensions sit under provisional OIDs that a shipped build neither writes nor reads; their features now compile only
+with `--cfg mycelium_unstable_provisional_oids`, and the release gate fails on a release build that enables one rather
+than on the constants, which are warnings (#885, the maintainer's decision of 2026-12-04). **The critique plan:** CR1
+and its follow-ups (#774, #777, #778, #780), CR2's first PR (#786), CR10 (#784, #792), CR12 (#793), CR13's counter
+(#782), CR30's switch (#787). **The engineering review of 2026-11-26:** ER1–ER9 (#839–#847) and follow-ups (#848,
+#855, #857), ER10 (#849), tier 2's buckets A–D (#854, #853, #852, #851), buckets W, T, K (#858, #862, #863), ER5 PR 2
+(#871). **Counted losses:** consensus drops counted and never shed (#873, #878), writer losses (#875) and a writer's
+idle timeout (#870), a node's own RPC request (#865), a grant given back at every door (#872). **Security:** wasmtime
+48.0.11, the LTS line, for fourteen advisories (RUSTSEC-2026-0633 to -0643, -0646 to -0648; #896), with a
+wide-arithmetic component refused; the advisories `url` (#829) and the companions' floors (#828). Also SO3 (#827,
+#830), N3 (#767), N5 (#770), C5 (#836), O11 PR 1 (#824), the replay seam for the watchers' debounce (#890, #887), the
+coverage parser (#889) and the AFN smoke's ports (#894). Companions: `mycelium-py` 0.2.16, `mycelium-ts` 0.2.10,
+`mycelium-reason` 0.12.0, `langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium` 0.1.2;
+`mycelium-guardrails` stays 1.1.1. Wire **v12** unchanged; upgrade notes `deprecations.md` §99–§187 (§125 and §127 not
+used), put in numeric order by the release. Log: `.log/2026-12-04-release-v2.41.0.md`.
+
 ## v2.40.1 release — 2026-11-21 (tag `v2.40.1`) — a grant's issued record answers its own request; wasmtime 49.0.7
 
 A **security PATCH** cut from the v2.40.0 tag on `release-2.40.x` (PR branch `release/v2.40.1`, #823), not from `main`, which carries unreleased wave 1b

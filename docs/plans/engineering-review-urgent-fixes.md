@@ -1,6 +1,6 @@
 # The engineering review of 2026-11-26 — the urgent rows, as built
 
-**Status:** **rev 0.4, 2026-11-30 — built and merged, unreleased**, except ER5 PR 2 (built, in review, 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
+**Status:** **rev 0.4, 2026-11-30 — built and merged, released in v2.41.0**, ER5 PR 2 included (#871, merged after 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
 ER9 #841, ER3 #842, ER5 PR 1 #843, ER2 #844, ER7 #845, ER4 #846, ER6 PR A and B with ER6-T's fence #847 (2026-11-28);
 the follow-ups found while building in #848 (SF-1), #855 (E1: ER4-F1, ER4-F2, ER5-F1–F3, ER10-F3) and #857 (E2:
 ER8-F1, ER9-F2, ER9-F3, ER10-F1, SF-F1, ER3-F1). Each PR was reviewed independently until its finder confirmed the

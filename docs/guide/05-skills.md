@@ -317,7 +317,7 @@ This manifest sets no `[capability.policy]`, so the skill runs every call it rec
 `max_concurrent` is **no limit**. To cap the calls in flight on this node, add
 `[capability.policy] max_concurrent = <n>` with `n` of at least 1; a call past the cap is answered
 `{"error": "skill saturated"}` at once. `max_concurrent = 0` is refused when the manifest loads, naming the field
-(an omitted value once panicked after the skill was advertised — [deprecations § 174](deprecations.md#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)).
+(an omitted value once panicked after the skill was advertised — [deprecations § 174](deprecations.md#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-2410-engineering-review-er48)).
 
 #### Skill composition — skills calling skills
 

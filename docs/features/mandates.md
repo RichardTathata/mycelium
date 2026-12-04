@@ -84,7 +84,7 @@ work.
   the gateway re-sends until the provider answers, on a back-off it paces itself: 500 ms, each gap twice the last, to
   30 s (`CANCEL_FORWARD_RETRY_MS`, `CANCEL_FORWARD_RETRY_CAP_MS`; attempts at 0, 0.5, 1.5 and 3.5 s — **three inside
   *F* = 2 s**, four while the receipt waits), at most 16 attempts (`MAX_CANCEL_FORWARD_ATTEMPTS`; §9 O14, the decision
-  of 2026-11-30, [deprecations §180](../guide/deprecations.md#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)).
+  of 2026-11-30, [deprecations §180](../guide/deprecations.md#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-2410-identity-and-lifecycle-9-o14)).
   **A re-send is the same signed bytes:** the envelope is signed once per forward and signed again only at 270 s
   (`CANCEL_FORWARD_RESIGN_AFTER_MS`, one cap gap inside the provider's 300 s freshness bound). **The provider answers an
   exact repeat of a frame it verified from its own answer** — given, or still in progress — before its receive
@@ -117,7 +117,7 @@ work.
   evidence on which a lane of its own for control signals is to be decided
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)).
 - **The cancel-forward rides the [control lane](../guide/00-concepts.md#control-lane)** (B1, `docs/design/control-lane.md`,
-  [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
+  [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)): each attempt is sent by the shared path and, as the same encoded frame,
   on the gateway's second connection to the provider, so it waits behind none of the gateway's gossip in its writer nor
   behind the provider's reader of it. The provider's answer rides its lane back **only** for a request that passed the
   receive boundary signed as its own sender (`via` is the frame's `sender`); a receive-boundary refusal goes by the shared path only, so a

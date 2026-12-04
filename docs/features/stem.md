@@ -33,7 +33,7 @@ stem-examples Docker suite runs as stems, in a path-filtered workflow (`cluster-
   over the mesh), `--config`, `--peers`, `--tick-ms`, `--self-elect` and `--trace-dir`
   ([capability lifecycle § Running a stem](../operations/capability-lifecycle.md#running-a-stem)); an option given
   without its value, or followed by another option, exits 2 naming it
-  ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)).
+  ([deprecations § 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47)).
 - **Credentials and authority:** with [`compliance`](../../mycelium-wasm-host/Cargo.toml) (in the published set), a
   stem's configuration takes named and scoped gateway tokens, `[oidc]` and
   [`[authority]`](declared-authority.md); a stem built without it refuses each at start by name. `compliance` brings

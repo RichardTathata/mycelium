@@ -83,9 +83,9 @@ has no row for this feature. The end-to-end runs are tests in [`src/doctor.rs`](
   reads the nearest existing ancestor instead, and `start()` creates the node's directory as before
   ([deprecations § 57](../guide/deprecations.md#57-validate-no-longer-creates-the-persistence-base-path-2370-adopter-surface-x1)).
 - **Changed with it:** a field's source is the layer that set it, not the layer whose value differs
-  ([deprecations § 171](../guide/deprecations.md#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46));
+  ([deprecations § 171](../guide/deprecations.md#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-2410-engineering-review-er46));
   an option given without its value is a usage error, exit 2
-  ([§ 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)).
+  ([§ 172](../guide/deprecations.md#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47)).
 - The plan row is [`adopter-surface.md`](../plans/adopter-surface.md) X1; the source by presence is the engineering
   review's ER46 ([plan](../plans/external-engineering-review-2026-11-26.md)).
 
