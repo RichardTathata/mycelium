@@ -24,18 +24,21 @@
 #     - each `cargo build` there, its `--features` resolved from the workflow's env, the Dockerfile's ARG defaults and
 #       every `--build-arg`, followed through every workspace crate's `[features]` and non-dev dependencies (with
 #       `[workspace.dependencies]`): it must not turn on `mycelium/…` or `mycelium-core/…` `provisional-*`;
-#     - FAILING CLOSED (#885's review): a build is read only as `[RUN] [--mount=…] [VAR=…] cargo build` with `-p`,
-#       `--bin`, one `--features`, `--target`, `--target-dir`, `--profile`, `-j` and the plain flags. Any other command
-#       that runs cargo or cross in a release file — `-F`, `--manifest-path`, a second `--features`, an unknown flag,
-#       `cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`, cargo behind another command — is a finding, as is a
-#       `*_FEATURES` value that is not a plain list (`${{ vars.… }}`) or a variable with no value. A script passed in one
-#       argument (`sh -c '…'`) is read as a line of its own;
+#     - AN ALLOWLIST (#885's review, rounds 1 and 3): in those files, a line that is not a comment and names `cargo`
+#       or `cross` as a word, or whose command word is a `$` expansion, is a finding unless the whole line is a build
+#       the parser reads in full — `[RUN [--mount=…]…] cargo build OPTIONS [&& cargo build OPTIONS]… [&& OTHER]…`, with
+#       the options listed at `BUILD_VALUE`/`BUILD_FLAG` (one `--features`), OTHER naming neither cargo nor cross, and
+#       none of ( ) [ ] { } ` ; | < > or `$(` on the line. A `*_FEATURES` value that is not a plain list
+#       (`${{ vars.… }}`) and a variable with no value are findings too;
 #     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
 #       `rustc-args`/`rustdoc-args` naming the cfg).
-#   What it does not see: a release build added in another file; the cfg or a feature arriving through the environment
-#   from outside these files (a job `env:` fed by `${{ vars.* }}` or a secret under another name than `*_FEATURES`, a
-#   `RUSTFLAGS` set on the runner); a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a
-#   dependency outside the workspace. Environment values are merged across the two files, so it may over-report.
+#   What it guarantees, then: every cargo or cross build written in those files is either read in full and followed,
+#   or refused by name. What it does not see: a build run through a program with another name (`make`, a script, a
+#   binary copied under another name) or a command word that starts with a literal and expands later (`x$Y build`); a
+#   release build in another file; the cfg or a feature arriving through the environment from outside these files (a
+#   job `env:` fed by `${{ vars.* }}` or a secret under a name other than `*_FEATURES`, `RUSTFLAGS` set on the runner);
+#   a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a dependency outside the workspace.
+#   Environment values are merged across the two files, so it may over-report.
 #
 #   THE THIRD CONSTANT, NOT NARROWED (2026-12-04). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is behind neither
 #   feature: it gates nothing at run time. A consent decision is refused by a build without `provisional-consent-grade`,
@@ -262,6 +265,26 @@ shipped = ["provisional-consent-grade"]'
   evade two-features "$rb" 'cargo build --release --locked --bin mycelium --features cli --features "$NODE_FEATURES,shipped"' "(2g) a second --features"
   evade quoted-hash "$rb" 'echo "step #1" && cargo build --release --locked --bin mycelium --features "$NODE_FEATURES,shipped"' "(2i) a quoted # ahead of the build"
   evade vars-env 'NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics' 'NODE_FEATURES: ${{ vars.NODE_FEATURES }}' "a feature list the check cannot read (a repository variable)"
+  # #885's review, round 3: a build whose command word is not literally `cargo` was skipped, not refused. The allowlist
+  # refuses every line that names cargo or cross, or starts a command with `$`, unless it reads the whole line.
+  local rs='--release --locked --bin mycelium --features "$NODE_FEATURES,shipped"'
+  evade var-cargo "$rb" "\$CARGO build $rs" "(3) \$CARGO build"
+  evade default-cargo "$rb" "\"\${CARGO:-cargo}\" build $rs" "(3) \${CARGO:-cargo} build"
+  evade subshell "$rb" "(cargo build $rs)" "(3) a subshell"
+  evade substitution "$rb" "out=\$(cargo build $rs)" "(3) a command substitution"
+  evade sh-c "$rb" 'sh -c "cargo build --release --locked --bin mycelium --features cli,shipped"' "(3) sh -c"
+  evade env-cargo "$rb" "env cargo build $rs" "(3) env cargo build"
+  evade if-cargo "$rb" "if true; then cargo build $rs; fi" "(3) cargo build inside if"
+  evade sub-var "$rb" "B=build; cargo \$B $rs" "(3) the subcommand in a variable"
+  evade args-var "$rb" 'ARGS="--features cli,shipped"; cargo build --release --locked --bin mycelium $ARGS' "(3) the flags in a variable"
+  tree exec-form
+  plant_in exec-form Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+shipped = ["provisional-consent-grade"]'
+  plant_in exec-form docker/Dockerfile.node 'ARG TARGETARCH' 'ARG TARGETARCH
+RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,shipped"]'
+  refused exec-form "(3) a Dockerfile RUN in exec form"
+  tree unrelated-env; plant_in unrelated-env .github/workflows/release.yml '  NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics' '  NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics
+  CARGO_UNSTABLE_X: shipped'; passes unrelated-env
   tree manifest-path
   plant_in manifest-path mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/provisional-consent-grade", "dep:tracing-subscriber"'
   plant_in manifest-path .github/workflows/release.yml 'cargo build --release --locked -p mycelium-wasm-host' 'cargo build --release --locked --manifest-path mycelium-wasm-host/Cargo.toml'
@@ -364,72 +387,86 @@ def code(line):
     return line
 
 import shlex
-# A release build is read only in the shapes below; any other command that runs cargo or cross in a release file is a
-# finding (#885's review: the parser failed open on `-F`, `cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`,
-# `--manifest-path` and a second `--features`).
-NONBUILD = {"--version", "-V", "version", "metadata", "tree", "pkgid", "locate-project", "fetch"}
+# AN ALLOWLIST, NOT A PATTERN (#885's review, round 3). In a release file, after quote-aware comment stripping, a line
+# that names `cargo` or `cross` as a word, or whose command word starts with `$`, is a finding unless the whole line is
+# a build the parser reads in full:
+#   [RUN [--mount=…|--network=…|--security=…]…]  cargo build OPTIONS  [&& cargo build OPTIONS]…  [&& OTHER]…
+# where OPTIONS are only -p/--package, --bin, one --features, --target, --target-dir, --profile, -j/--jobs (each with a
+# value) and --release, --locked, --frozen, --offline, --no-default-features, -q/--quiet, -v/--verbose; OTHER is a
+# command that names neither cargo nor cross and whose first word is not a `$` expansion; and the line holds none of
+# ( ) [ ] { } ` ; | < > — so no subshell, command substitution, exec form, group, pipe, redirection or `${VAR:-…}`
+# can carry a build past the reader. In the real tree that allows exactly the two `cargo build` lines in each of
+# release.yml (the macOS job) and docker/Dockerfile.node (one RUN, with `mkdir` and `cp` after the builds).
 BUILD_VALUE = {"-p", "--package", "--bin", "--features", "--target", "--target-dir", "--profile", "-j", "--jobs"}
 BUILD_FLAG = {"--release", "--locked", "--frozen", "--offline", "--no-default-features", "-q", "--quiet", "-v",
               "--verbose"}
-PREFIX = re.compile(r"^(RUN|-|run:|--mount=\S*|--network=\S*|--security=\S*|[A-Za-z_][A-Za-z0-9_]*=.*)$")
+NAMES_CARGO = re.compile(r"(?<![\w-])(cargo|cross)(?![\w-])")
+FORBIDDEN = set("()[]{}`;|<>")
+DOCKER_RUN = re.compile(r"^\s*RUN\s+((?:--(?:mount|network|security)=\S+\s+)*)")
+ASSIGN = re.compile(r"^[A-Za-z_][\w.-]*=")
+KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "!", "time", "case", "esac"}
 
-def is_cargo(tok):
-    b = tok.rsplit("/", 1)[-1]
-    return b == "cargo" or b == "cross" or b.startswith("cargo-") or b.startswith("cross-")
+def dollar_command(line):
+    """Whether a command word on this line is a `$` expansion (`$CARGO build`, `"$X" …`)."""
+    # `${{ … }}` is the workflow's, filled in before the shell runs; any `${…}` keeps its `$` but loses its braces, so
+    # the split below cannot cut it in two.
+    line = re.sub(r"\$\{\{.*?\}\}", "X", line)
+    line = re.sub(r"\$\{[^{}]*\}", "$V", line)
+    # A quoted word keeps only whether it starts with `$`, so a separator inside a string is not one; a `[[ … ]]` or
+    # `[ … ]` test is a command of its own, whose `&&` and operands are not command words.
+    line = re.sub(r"\"([^\"]*)\"|'([^']*)'", lambda m: '"$V"' if (m.group(1) or m.group(2) or "").startswith("$") else '"s"', line)
+    line = re.sub(r"\[\[.*?\]\]|\[ [^]]* \]", "true", line)
+    for part in re.split(r"&&|\|\||;|\||\$\(|`|\(|\)|\{|\}", line):
+        words = part.split()
+        while words and (ASSIGN.match(words[0]) or words[0] in KEYWORDS):
+            words = words[1:]
+        if words and words[0].lstrip("\"'").startswith("$") and not words[0].lstrip("\"'").startswith("${{"):
+            return True
+    return False
 
-def commands(text):
-    """The simple commands of a logical line, as token lists; None for a line shlex cannot split."""
-    out = []
-    for part in re.split(r"&&|\|\||;|\|", text):
-        try:
-            toks = shlex.split(part, posix=True)
-        except ValueError:
-            return None
-        if toks:
-            out.append(toks)
-    return out
-
-def read_builds(rel, n, text, depth=0):
-    """Release builds in `text`, appended to `builds`; any cargo/cross command not read is a finding."""
-    found = False
-    cmds = commands(text)
-    if cmds is None:
-        if re.search(r"\b(cargo|cross)\b", text):
-            out.append(f"{rel}:{n}: a line naming cargo or cross the check cannot split — it cannot see this release build")
+def read_line(rel, n, line):
+    """True when `line` is a build the parser reads in full (appended to `builds`); a finding when it names cargo or
+    cross, or starts a command with `$`, and is not; False for any other line."""
+    where = f"{rel}:{n}"
+    if not NAMES_CARGO.search(line) and not dollar_command(line):
         return False
-    for toks in cmds:
-        for i, t in enumerate(toks):
-            if t == "--build-arg" and i + 1 < len(toks) and "=" in toks[i + 1]:
-                k, v = toks[i + 1].split("=", 1)
-                buildargs.append((k, v))
-            # A script inside one argument (`sh -c '…'`) is read as a line of its own.
-            if " " in t and re.search(r"\b(cargo|cross)\b", t) and depth < 3:
-                found |= read_builds(rel, n, t, depth + 1)
-        idx = next((i for i, t in enumerate(toks) if is_cargo(t)), None)
-        if idx is None:
+    bad = lambda why: out.append(f"{where}: a line the check cannot read as a plain release build ({why}) — it fails closed")
+    rest = line
+    if rel.endswith("Dockerfile.node") or "Dockerfile" in rel:
+        m = DOCKER_RUN.match(line)
+        if not m:
+            bad("not a `RUN` with `cargo build`"); return False
+        rest = line[m.end():]
+    hit = sorted(set(rest) & FORBIDDEN)
+    if hit:
+        bad("it holds " + " ".join(f"`{c}`" for c in hit)); return False
+    if "$(" in rest:
+        bad("a command substitution"); return False
+    got = []
+    for seg in rest.split("&&"):
+        try:
+            toks = shlex.split(seg, posix=True)
+        except ValueError:
+            bad("it cannot be split"); return False
+        if not toks:
+            bad("an empty command"); return False
+        if not NAMES_CARGO.search(seg):
+            if toks[0].startswith("$"):
+                bad(f"`{toks[0]}` as a command"); return False
             continue
-        where = f"{rel}:{n}"
-        bad = lambda why: out.append(f"{where}: a release build the check cannot read ({why}) — it fails closed")
-        if not all(PREFIX.match(t) for t in toks[:idx]):
-            bad(f"`{' '.join(toks[:idx + 1])}`: cargo is not the command"); continue
-        if toks[idx] != "cargo":
-            bad(f"`{toks[idx]}`, not cargo"); continue
-        sub = toks[idx + 1] if idx + 1 < len(toks) else ""
-        if sub in NONBUILD:
-            continue
-        if sub != "build":
-            bad(f"`cargo {sub}`, not `cargo build`"); continue
-        found = True
-        pkg, feats, nfeat, dflt, rest, j = None, None, 0, True, toks[idx + 2:], 0
-        ok = True
-        while j < len(rest):
-            t = rest[j]
+        if toks[:2] != ["cargo", "build"]:
+            bad(f"`{' '.join(toks[:3])}`, not `cargo build`"); return False
+        pkg, feats, nfeat, dflt, rest_t, j = None, None, 0, True, toks[2:], 0
+        while j < len(rest_t):
+            t = rest_t[j]
             name, eq, val = t.partition("=")
             if name in BUILD_VALUE:
                 if not eq:
-                    if j + 1 >= len(rest):
-                        bad(f"`{t}` without a value"); ok = False; break
-                    val = rest[j + 1]; j += 1
+                    if j + 1 >= len(rest_t):
+                        bad(f"`{t}` without a value"); return False
+                    val = rest_t[j + 1]; j += 1
+                if NAMES_CARGO.search(val):
+                    bad(f"`{t} {val}`"); return False
                 if name in ("-p", "--package"):
                     pkg = val
                 if name == "--features":
@@ -437,14 +474,28 @@ def read_builds(rel, n, text, depth=0):
             elif t in BUILD_FLAG:
                 dflt = dflt and t != "--no-default-features"
             else:
-                bad(f"`{t}`"); ok = False; break
+                bad(f"`{t}`"); return False
             j += 1
-        if not ok:
-            continue
         if nfeat > 1:
-            bad("more than one `--features`"); continue
-        builds.append((where, pkg, feats, dflt))
-    return found
+            bad("more than one `--features`"); return False
+        got.append((where, pkg, feats, dflt))
+    if not got:
+        bad("it names cargo or cross but builds nothing the check reads"); return False
+    builds.extend(got)
+    return True
+
+def read_build_args(rel, n, line):
+    """`--build-arg NAME=value` pairs, expanded against `env` below (#885's review, round 1)."""
+    if "--build-arg" not in line:
+        return
+    try:
+        toks = shlex.split(line, posix=True)
+    except ValueError:
+        out.append(f"{rel}:{n}: a `--build-arg` line the check cannot split — it fails closed"); return
+    for i, t in enumerate(toks):
+        if t == "--build-arg" and i + 1 < len(toks) and "=" in toks[i + 1]:
+            k, v = toks[i + 1].split("=", 1)
+            buildargs.append((k, v))
 
 # 1. The release build files, as text: no feature, cfg or `--all-features` on a line that is not a comment.
 release_files = [".github/workflows/release.yml", "docker/Dockerfile.node"]
@@ -483,9 +534,8 @@ for rel in release_files:
                 out.append(f"{rel}:{n}: a release build's `{m.group(1)}` is `{v}`, which the check cannot read — it fails closed")
             else:
                 env.setdefault(m.group(1), set()).add(v)
-        if rel.endswith(".yml") and re.match(r"\s*[\w-]+:\s*[|>]?\s*$", line):
-            continue  # a YAML key opening a block
-        seen_build |= read_builds(rel, n, line)
+        read_build_args(rel, n, line)
+        seen_build |= read_line(rel, n, line)
     if rel in ("docker/Dockerfile.node", ".github/workflows/release.yml") and not seen_build:
         out.append(f"{rel} has no `cargo build` line — the check cannot see this release build (renamed or moved?)")
 

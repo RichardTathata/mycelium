@@ -7662,8 +7662,11 @@ The release rule moves with it (the maintainer's decision of 2026-12-04, narrowi
 `CA_GENERATION_OID_IS_PROVISIONAL` is `true`; it names each as a warning, and fails when a release build — the release
 workflow's, `docker/Dockerfile.node`, a published crate's default features or its docs.rs build — enables either
 feature, the cfg or `--all-features`, followed through the workspace's feature graph (with every `--build-arg` and
-`[workspace.dependencies]`). A release build it cannot read — `-F`, `--manifest-path`, a second `--features`, `cargo
-auditable`, `cross`, `cargo b`, `cargo +toolchain`, a feature list from a repository variable — is itself a finding. That finding fails the script
+`[workspace.dependencies]`). In those files a line that names `cargo` or `cross`, or starts a command with a `$` expansion, is
+itself a finding unless it is a plain `cargo build` the check reads in full (one `--features`; no `-F`, `--manifest-path`,
+`cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`, `$CARGO`, subshell, substitution, pipe, exec form or `${…:-…}`),
+as is a feature list from a repository variable. A build run through a program with another name (`make`, a script)
+is not seen. That finding fails the script
 without `--release` too, so CI is red on the pull request that adds one. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`
 (I7-S) still blocks `--release` by itself: it is behind neither feature.
 
