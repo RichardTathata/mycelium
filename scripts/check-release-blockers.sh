@@ -32,9 +32,13 @@
 #       (`${{ vars.… }}`) and a variable with no value are findings too;
 #     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
 #       `rustc-args`/`rustdoc-args` naming the cfg).
+#   A YAML folded block scalar (`run: >`, `>-`, `>+`) in release.yml is refused, since it joins lines this reader
+#   reads apart; cargo spliced with quotes or a backslash (`c""argo`, `ca\rgo`) still names cargo; `eval`, `sh`,
+#   `bash`, `env`, `exec`, `source`, `xargs` and the like are refused as a command beside an allowlisted build.
 #   What it guarantees, then: every cargo or cross build written in those files is either read in full and followed,
 #   or refused by name. What it does not see: a build run through a program with another name (`make`, a script, a
-#   binary copied under another name) or a command word that starts with a literal and expands later (`x$Y build`); a
+#   binary copied under another name) or a command word that starts with a literal and expands later (`x$Y build`),
+#   including a name assembled from variables (`c${A}go`); a
 #   release build in another file; the cfg or a feature arriving through the environment from outside these files (a
 #   job `env:` fed by `${{ vars.* }}` or a secret under a name other than `*_FEATURES`, `RUSTFLAGS` set on the runner);
 #   a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a dependency outside the workspace.
@@ -283,6 +287,17 @@ shipped = ["provisional-consent-grade"]'
   plant_in exec-form docker/Dockerfile.node 'ARG TARGETARCH' 'ARG TARGETARCH
 RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,shipped"]'
   refused exec-form "(3) a Dockerfile RUN in exec form"
+  # #885's review, round 4: a folded `run: >` block, a command word spliced with quotes or a backslash, and `eval` of
+  # a repository variable after an allowlisted build.
+  evade folded '      - name: Smoke' '      - name: Build once more
+        run: >
+          cargo build --release --locked --bin mycelium
+          --features "$NODE_FEATURES,shipped"
+      - name: Smoke' "(4) a folded block scalar"
+  evade quote-splice "$rb" "c\"\"argo build $rs" "(4) c\"\"argo"
+  evade quote-splice2 "$rb" "c\"a\"rgo build $rs" "(4) c\"a\"rgo"
+  evade backslash-splice "$rb" "ca\\rgo build $rs" "(4) a backslash inside cargo"
+  evade eval-after "$rb" "$rb && eval \"\$BUILD_CMD\"" "(4) eval after an allowlisted build"
   tree unrelated-env; plant_in unrelated-env .github/workflows/release.yml '  NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics' '  NODE_FEATURES: cli,tls,compliance,a2a,llm,metrics
   CARGO_UNSTABLE_X: shipped'; passes unrelated-env
   tree manifest-path
@@ -402,6 +417,7 @@ BUILD_FLAG = {"--release", "--locked", "--frozen", "--offline", "--no-default-fe
               "--verbose"}
 NAMES_CARGO = re.compile(r"(?<![\w-])(cargo|cross)(?![\w-])")
 FORBIDDEN = set("()[]{}`;|<>")
+RUNS_A_COMMAND = {"eval", "sh", "bash", "dash", "zsh", "source", ".", "exec", "env", "xargs", "command", "nohup"}
 DOCKER_RUN = re.compile(r"^\s*RUN\s+((?:--(?:mount|network|security)=\S+\s+)*)")
 ASSIGN = re.compile(r"^[A-Za-z_][\w.-]*=")
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "!", "time", "case", "esac"}
@@ -428,7 +444,10 @@ def read_line(rel, n, line):
     """True when `line` is a build the parser reads in full (appended to `builds`); a finding when it names cargo or
     cross, or starts a command with `$`, and is not; False for any other line."""
     where = f"{rel}:{n}"
-    if not NAMES_CARGO.search(line) and not dollar_command(line):
+    # A word spliced with quotes or a backslash (`c""argo`, `c"a"rgo`, `ca\rgo`) is still cargo to the shell, so the
+    # match is made with every quote and backslash removed (#885's review, round 4).
+    spliced = re.sub(r"[\"'\\]", "", line)
+    if not NAMES_CARGO.search(spliced) and not dollar_command(line):
         return False
     bad = lambda why: out.append(f"{where}: a line the check cannot read as a plain release build ({why}) — it fails closed")
     rest = line
@@ -453,6 +472,9 @@ def read_line(rel, n, line):
         if not NAMES_CARGO.search(seg):
             if toks[0].startswith("$"):
                 bad(f"`{toks[0]}` as a command"); return False
+            # A command that runs another command line (#885's review, round 4: `&& eval "$BUILD_CMD"`).
+            if toks[0] in RUNS_A_COMMAND:
+                bad(f"`{toks[0]}` after a build"); return False
             continue
         if toks[:2] != ["cargo", "build"]:
             bad(f"`{' '.join(toks[:3])}`, not `cargo build`"); return False
@@ -534,6 +556,10 @@ for rel in release_files:
                 out.append(f"{rel}:{n}: a release build's `{m.group(1)}` is `{v}`, which the check cannot read — it fails closed")
             else:
                 env.setdefault(m.group(1), set()).add(v)
+        # A YAML folded block scalar joins its lines with spaces, so a build could continue on a line this reader takes
+        # for another command (#885's review, round 4). The release files have none; any is refused.
+        if rel.endswith((".yml", ".yaml")) and re.search(r"(^|\s)[\w-]+:\s*>[-+0-9]*\s*$", line):
+            out.append(f"{rel}:{n}: a YAML folded block scalar (`>`) the check does not read line by line — it fails closed")
         read_build_args(rel, n, line)
         seen_build |= read_line(rel, n, line)
     if rel in ("docker/Dockerfile.node", ".github/workflows/release.yml") and not seen_build:

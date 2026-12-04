@@ -1714,8 +1714,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   features. In the release files, a line that names `cargo` or `cross`, or starts a command with a `$` expansion, is
   a finding unless it is a plain `cargo build` the check reads in full — so `-F`, `--manifest-path`, a second
   `--features`, `cargo auditable`, `cross`, `cargo b`, `cargo +toolchain`, `$CARGO build`, a subshell, a command
-  substitution, a Dockerfile exec form and a feature list from a repository variable are each refused by name (#885's
-  review); a build run through a program with another name (`make`, a script) is not seen. Tests, each seen failing first: `scripts/check-release-blockers.sh --self-test`, whose planted
+  substitution, a Dockerfile exec form, cargo spliced with quotes or a backslash, `eval` or `sh` beside a build, a YAML
+  folded block scalar and a feature list from a repository variable are each refused by name (#885's review); a build run through a program with another name (`make`, a script) is not seen. Tests, each seen failing first: `scripts/check-release-blockers.sh --self-test`, whose planted
   trees cover a release feature list, a Dockerfile ARG, a `--build-arg`, RUSTFLAGS, `--all-features`, a feature reached
   through a dependency or through `[workspace.dependencies]`, a published default, docs.rs, a missing build line, each
   refused shape above (with `sh -c`, `env cargo`, `if … then cargo`, the subcommand or flags in a variable) and a quoted
