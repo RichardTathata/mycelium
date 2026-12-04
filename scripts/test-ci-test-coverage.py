@@ -9,7 +9,7 @@ import tempfile
 
 SUITE = "scripts/test-ci-test-coverage.py"
 CASES = ["log-formats", "script-cases", "scripts-only-mode", "named-blocks", "exceptions-scope",
-         "run-group-echo", "list-script-cases", "fetch-waits-for-the-listing", "fetch-retries-the-log", "fetch-gives-up",
+         "run-group-echo", "pytest-interleaved", "list-script-cases", "fetch-waits-for-the-listing", "fetch-retries-the-log", "fetch-gives-up",
          "fetch-skips-a-cancelled-job", "fetch-refuses-a-bad-wait"]
 if sys.argv[1:] == ["--list"]:
     for c in CASES:
@@ -314,6 +314,40 @@ def run_group_echo() -> list[str]:
     return failures
 
 
+def pytest_interleaved() -> list[str]:
+    """#888: a stub server's traceback on stderr lands in the middle of pytest's `-v` progress line, which pytest
+    writes in two pieces — the test id before the test runs, the verdict after. The id then ends one line and the
+    verdict starts (or ends) another, or a stderr line without a newline runs into the id. Each shape is a test that
+    ran; a verdict that says SKIPPED is still a skip, and a pending id the next result line overtakes is not credited."""
+    log = """2026-12-04T14:27:40.7147532Z tests/test_k.py::test_door[delete] PASSED [ 41%]
+2026-12-04T14:27:40.7150217Z tests/test_k.py::test_door[set_with_min_acks] Traceback (most recent call last):
+2026-12-04T14:27:40.7161114Z   File "/usr/lib/python3.12/socketserver.py", line 697, in process_request_thread
+2026-12-04T14:27:40.7165148Z     self.wfile.write(data)
+2026-12-04T14:27:40.7165810Z BrokenPipeError: [Errno 32] Broken pipe
+2026-12-04T14:27:40.7165984Z ----------------------------------------
+2026-12-04T14:27:41.2221078Z PASSED [ 41%]
+2026-12-04T14:27:41.3Z tests/test_k.py::test_glued_end Exception ignored in: <socket>
+2026-12-04T14:27:41.4Z BrokenPipeError: [Errno 32] Broken pipePASSED [ 42%]
+2026-12-04T14:27:41.5Z ----------------------------------------tests/test_k.py::test_glued_start PASSED [ 43%]
+2026-12-04T14:27:41.6Z tests/test_k.py::test_skipped_after_noise Traceback (most recent call last):
+2026-12-04T14:27:41.7Z SKIPPED (no node) [ 44%]
+2026-12-04T14:27:41.8Z tests/test_k.py::test_overtaken Traceback (most recent call last):
+2026-12-04T14:27:41.9Z tests/test_k.py::test_next PASSED [ 45%]
+2026-12-04T14:27:42.0Z PASSED [ 46%]
+"""
+    executed, universe = set(), set()
+    cov.scan(log, executed, universe)
+    k = "python tests/test_k.py::"
+    want = {k + "test_door[delete]", k + "test_door[set_with_min_acks]", k + "test_glued_end", k + "test_glued_start",
+            k + "test_next"}
+    failures = []
+    if executed != want:
+        failures.append(f"pytest interleaved: extra {sorted(executed - want)}, missing {sorted(want - executed)}")
+    if universe - executed != {k + "test_skipped_after_noise", k + "test_overtaken"}:
+        failures.append(f"pytest interleaved: known and not executed {sorted(universe - executed)}")
+    return failures
+
+
 def list_script_cases() -> list[str]:
     """L3: scripts/list-script-cases.py derives a suite's --list from its call sites. It reads the shell grammar
     (indentation, digits, a trailing `|| exit 1`, a continued line; not a heredoc or a comment), and a call site it
@@ -395,6 +429,8 @@ def main() -> int:
     failures += exceptions_scope()
     case("run-group-echo")
     failures += run_group_echo()
+    case("pytest-interleaved")
+    failures += pytest_interleaved()
     case("list-script-cases")
     failures += list_script_cases()
     case("fetch-waits-for-the-listing")

@@ -7,7 +7,8 @@ the run's own jobs and the test universe the compiler and runners list, and fail
 executed — passed or failed, not skipped, not ignored, not filtered out, not in a step that did not run.
 
   * **Executed:** a Rust ``test <name> ... ok|FAILED`` line under a ``Running <target> (deps/<bin>-…)``
-    or ``Doc-tests <crate>`` header (cargo's own lines); a pytest ``-v`` ``<nodeid> PASSED|FAILED|XPASS|XFAIL|ERROR`` line;
+    or ``Doc-tests <crate>`` header (cargo's own lines); a pytest ``-v`` ``<nodeid> PASSED|FAILED|XPASS|XFAIL|ERROR`` line
+    (or its two halves with other output between them, #888);
     a jest ``--verbose`` ``✓``/``✕`` line under its ``PASS|FAIL <file>`` header; a script-style suite's
     ``@@case@@ <suite>::<case>`` line, printed as the case starts (anywhere on the line: a Docker runner's
     output arrives prefixed with its container's name).
@@ -52,7 +53,16 @@ RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S+) \((?:\S*/)?deps/([A-Za-z
 DOCTESTS = re.compile(r"^\s*Doc-tests (\S+)")
 RUST_RESULT = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored(?:, .*)?)$")
 RUST_LISTED = re.compile(r"^(.+): (test|bench)$")
-PY_RESULT = re.compile(r"^(\S+\.py::\S.*?) (PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)\b")
+# A pytest `-v` progress line is written in two pieces — the id before the test runs, the verdict after it — so
+# output a test's stub server writes to stderr can land between them (#888): `<id> Traceback …` on one line and
+# `PASSED [ 41%]` on a later one, or a stderr line with no newline run into the id or into the verdict. The id is
+# found anywhere on the line (starting at a path character, so a run of `-` before it is not taken into it), an id
+# left without a verdict waits for the next bare verdict, and any other result line overtakes it.
+PY_VERDICTS = r"(PASSED|FAILED|SKIPPED|XFAIL|XPASS|ERROR)"
+PY_ID = r"((?:[\w.][\w.-]*/)*[\w.-]*\.py::"
+PY_RESULT = re.compile(PY_ID + r"\S.*?) " + PY_VERDICTS + r"\b")
+PY_PENDING = re.compile(r"^" + PY_ID + r"[^\s\[]+(?:\[[^\]]*\])?) \S")
+PY_VERDICT = re.compile(PY_VERDICTS + r"\b(?:[^\[]*)\[\s*\d+%\]\s*$")
 PY_COLLECTED = re.compile(r"^(\S+\.py::\S+)\s*$")
 JEST_FILE = re.compile(r"^(PASS|FAIL)\s+(\S+\.test\.ts)")
 JEST_LISTED = re.compile(r"(?:^|/)mycelium-ts/(\S+\.test\.ts)\s*$")
@@ -107,6 +117,7 @@ def scan(text: str, executed: set, universe: set):
     in_step_source = False
     listed = 0
     source = ""
+    py_pending = None   # a pytest id whose verdict has not been written yet (#888)
     for raw in text.split("\n"):
         line = clean(raw)
         # GitHub echoes a `run:` block's source between `##[group]Run …` and `##[endgroup]` before running it. A
@@ -174,13 +185,27 @@ def scan(text: str, executed: set, universe: set):
                 universe.add(f"rust {target}::{m.group(1)}")
                 listed += 1
                 continue
-        m = PY_RESULT.match(line.strip())
+        m = PY_RESULT.search(line.strip())
         if m:
+            py_pending = None
             key = f"python {canonical_py(m.group(1), TRACKED)}"
             universe.add(key)
             if m.group(2) != "SKIPPED" and not universe_mode:
                 executed.add(key)
             continue
+        if not universe_mode:
+            m = PY_PENDING.match(line.strip())
+            if m:
+                py_pending = canonical_py(m.group(1), TRACKED)
+                universe.add(f"python {py_pending}")
+                continue
+            m = PY_VERDICT.search(line.strip()) if py_pending else None
+            if m:
+                key = f"python {py_pending}"
+                py_pending = None
+                if m.group(1) != "SKIPPED":
+                    executed.add(key)
+                continue
         if universe_mode:
             m = PY_COLLECTED.match(line.strip())
             if m:

@@ -92,8 +92,13 @@ class _Stub(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # A client that gave up before the reply (the slow-read test's wait) is normal here: drop the reply and
+            # close, rather than let the server print a traceback over another test's progress line (#888).
+            self.close_connection = True
 
     def do_GET(self) -> None:  # noqa: N802
         _Stub.seen.append(("GET", self.path, None))
@@ -184,6 +189,22 @@ def test_an_a2a_send_and_stream_are_signed_over_the_skill_and_the_text(stub):
     assert streamed["cn"]["c"] == meta["cn"]["c"] + 1, "each send takes the next counter"
     _verify(streamed["cs"]["k"], _cs_message(signer, streamed, *a2a_binding("depot/dispatch", "go")), streamed["cs"]["sig"])
     assert "_meta" not in _task_params("t", "depot/dispatch", "go", None)
+
+
+def test_the_stub_takes_a_client_that_left_before_its_reply_as_normal():
+    # #888: the slow-read test below leaves its request behind when the wait gives up; the stub's late reply then met
+    # a closed socket, and the server printed a BrokenPipeError traceback into the middle of the next test's progress
+    # line. A client that leaves is normal for this stub: its reply is dropped, nothing is raised.
+    import socket
+    ours, theirs = socket.socketpair()
+    try:
+        theirs.sendall(b"GET /gateway/grants/r-1 HTTP/1.1\r\nHost: stub\r\n\r\n")
+        theirs.close()
+        _Stub.seen, _Stub.answer, _Stub.delay = [], {"ok": True, "state": "pending"}, 0.0
+        _Stub(ours, ("stub", 0), None)
+        assert _Stub.seen == [("GET", "/gateway/grants/r-1", None)], "the request was read before the client left"
+    finally:
+        ours.close()
 
 
 def test_a_wait_ends_within_its_timeout_even_when_a_read_is_slow(stub):
