@@ -222,6 +222,53 @@ default (empty) allowlist permits all; lock it down in production.
 > tool for an outside LLM to call (server role); `connect_mcp_server` pulls an *outside* server's
 > tools **into** your mesh (client role). This section is the latter.
 
+### Declaring the bridge in node.toml
+
+The released `mycelium` binary — or any node, since this is a `GossipConfig` field — bridges a server
+from its configuration, with no code:
+
+```toml
+[egress]
+allow_hosts = ["127.0.0.1"]
+
+[[egress_credentials]]               # only if the server wants a credential
+name       = "docs-mcp"
+host       = "127.0.0.1"
+port       = 8500
+form       = "header"
+header     = "x-api-key"
+value_file = "/run/secrets/docs-mcp"  # or value_env = "DOCS_MCP_KEY"; read once at start
+
+[[mcp_bridge]]
+url        = "http://127.0.0.1:8500/mcp"
+credential = "docs-mcp"               # the binding's name — never the value
+# probe_interval_secs = 15
+```
+
+At `start()` the node bridges the server exactly as `connect_mcp_server` does — the same task serves
+the tools, so the door is the same: the gateway's bearer, `mcp:invoke`, the action preflight, the
+caller-context check, provider enforcement, `door_cannot_stop` and the node's own stop. Then it
+**keeps** the bridge: every `probe_interval_secs` it asks the server for its tools. A server that does
+not answer has its tools **withdrawn** — the node stops claiming tools it cannot serve — and is
+re-bridged with backoff (1 s, doubling to 60 s) once it answers again; a server whose list changed is
+re-bridged at once, the new registration before the old one is dropped. Shutdown withdraws the tools.
+`/stats` reports each bridge under `mcp_bridges` (`state`, `tools`, `connect_attempts`, `connects`,
+`downs`, `rebridges`, `last_failure`), and with `metrics`, `mycelium_mcp_bridge_up{bridge}` and
+`mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`.
+
+**The credential** is an [`[[egress_credentials]]` binding](../features/credentials-at-egress.md): the
+bridge's requests carry only its placeholder, and the egress gate attaches the value on a request to
+the binding's host (and port, and path prefix) and refuses it anywhere else. The value is never in
+the unit file, a log line, `/stats` or the KV; what the server echoes of it — in a tool's description,
+which is gossiped, or in a result — is masked before the node reads it.
+
+**Refused at load, by index:** an unknown key; a URL that is not `http(s)`, or carries a user or
+password; a host `egress.allow_hosts` does not permit (the bridge could reach nothing); a `credential`
+naming no binding, or a binding that would not attach to this URL; a `probe_interval_secs` outside
+`1..=3600`; a URL listed twice. A binding whose value cannot be read refuses the start, as any binding
+does, and a build without `gateway` refuses the section. The section is read once: change it and
+restart.
+
 **Multi-turn tool calling.** The planning cycle loops until the LLM emits a
 final answer (no more tool calls). A `max_turns` limit prevents infinite loops.
 The SSE stream emits `Thinking`, `ToolCall`, `ToolResult`, and `Assistant`

@@ -19,7 +19,8 @@ discovered and called the same way. `mcp.invoke` is a protected kind: the gatewa
 
 ## Turn it on
 
-This feature is turned on in code; `/mcp` needs `gateway` and an `http_port`.
+Tools are registered in code; an external server can also be bridged from the configuration (below). `/mcp` needs
+`gateway` and an `http_port`.
 
 - [`register_mcp_tool`](../../src/agent/mcp_handle.rs): a name, a description, a JSON Schema and a handler;
   [`register_mcp_tool_with_principal`](../../src/agent/mcp_handle.rs) and
@@ -40,6 +41,35 @@ This feature is turned on in code; `/mcp` needs `gateway` and an `http_port`.
   shape: its `inputSchema`, with the server's own `description` for the tool at the top level, so `tools/list` shows it
   (`a_bridged_servers_tool_keeps_its_description`).
 - `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs).
+
+### Declare a bridge in configuration
+
+[`mcp_bridge`](../reference/configuration.md#mcp_bridge) (`[[mcp_bridge]]`, `url`, optional `credential` and
+`probe_interval_secs`; `gateway`) bridges an external MCP server at `start()` through the same machinery as
+`connect_mcp_server` — the same task serves the tools, so the door, the provider check and the node's own stop are
+those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/agent/mcp_declared.rs)):
+
+- **Re-bridged.** Every `probe_interval_secs` (default 15) the node asks the server for its tools. One that does not
+  answer has its tools withdrawn and is re-bridged with backoff, 1 s doubling to 60 s, through the timer seam; a list
+  that changed is re-bridged at once, the new registration before the old is dropped. Shutdown withdraws the tools.
+- **The credential** names an [`[[egress_credentials]]` binding](credentials-at-egress.md): each request to the
+  server — handshake, list, probe, forward, cancel notice — carries only its placeholder, and the egress gate attaches
+  the value where the binding authorises and refuses it elsewhere. What the server echoes of the value is masked before
+  the node reads the answer, so it reaches neither a gossiped `tools/` value nor a caller.
+- **Egress.** The URL must be on [the allow-list](egress-allow-list.md) at load, and every request and redirect hop is
+  checked again as it is sent.
+- **Refused by index at load:** an unknown key, a URL that is not `http(s)` or carries a user or password, a host the
+  allow-list denies, a `credential` naming no binding or a binding that would not attach to the URL,
+  `probe_interval_secs` outside `1..=3600`, one URL twice; at start, a binding whose value cannot be read; in a build
+  without `gateway`, the section.
+- **Seen:** `/stats` `mcp_bridges` — per bridge its `url` (no query), `state` (`connecting`, `up`, `down`), `tools`,
+  `connect_attempts`, `connects`, `downs`, `rebridges`, `last_failure` (a class); with `metrics`,
+  `mycelium_mcp_bridge_up{bridge}` and `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`.
+- Tests in [`src/agent/mcp_declared_tests.rs`](../../src/agent/mcp_declared_tests.rs):
+  `a_declared_bridge_is_listed_and_forwards_only_an_admitted_call`, `an_out_of_scope_call_never_reaches_the_declared_bridge`,
+  `the_bridges_credential_reaches_the_server_and_nowhere_else`, `a_server_that_goes_away_and_comes_back_is_rebridged`,
+  `a_changed_tool_list_is_rebridged_without_an_outage`; the loader's refusals in
+  `mcp_bridge_entries_load_and_malformed_ones_are_refused_by_index` ([`mycelium-core/src/config.rs`](../../mycelium-core/src/config.rs)).
 
 ## See it work
 
@@ -77,7 +107,11 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   `Mcp-Session-Id`**, so the cancel is keyed by principal and request id: clients that share one token can cancel
   each other's calls — give each its own token. **A tool registered with
   the default `register_mcp_tool` is presumed stoppable**: dropping its handler's future stops what that future
-  does, not work the handler spawned for itself.
+  does, not work the handler spawned for itself. **A declared bridge** sees a server only through its probes: a
+  restart between two probes that leaves the tool list as it was is not seen (nothing needs re-establishing — the
+  bridge keeps no MCP session), one failed probe withdraws the tools until the server answers again, and the
+  section is read once — a change takes a restart. The masking of an echoed credential matches the value's bytes
+  as the server wrote them; an echo the server transformed (escaped, encoded) is not masked.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`
   among the doors.
