@@ -1416,6 +1416,14 @@ Several are wider than filed; the siblings below were found by reading and are n
 - Docs (R26, into ER35): chapter 24's award example neither compiles nor uses the verified planner
   (`plan_award_verified` with a signed close).
 
+**State of the non-Rust half (branch `low-batch-non-rust`):** delivered, unreleased — the Ops Console's three (the
+`staleness_known` reading, the member count from `view_confidence.peers_known`, every digit of the store hash; the
+render job's `values-fleet` and `values-stub` cases), the four Python items (the template reads `http_port` from
+`node.toml`; the docstring says `result`; the first span that parses; `dict[str, str]`) and chapter 24 (quoted from
+`mycelium-commitment/tests/guide_award.rs`, which compiles and runs it). Each failed first; the commits say how.
+**Not built here:** the gauge `mycelium_emergent_max_staleness_ms` at `0` with no peer heard (Rust), and the metrics,
+quota and federation bullets.
+
 ### Not defects
 The HLC sharing a peer's stamp at the top of its 16-bit counter is the documented boundary (`hlc.rs:44-47`). A quorum
 write with a memory-only peer waits ~1 s for the full replica report — an optimisation to consider.
