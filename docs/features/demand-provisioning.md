@@ -58,6 +58,9 @@ same way.
   install, never an instruction; an entry providing a model's `llm-meta` ad is never installed; a stem runs only the
   kinds its `[hosts].kinds` declares, and refuses an entry of any other kind at `prov.eligible` as `kind_not_declared`
   (rev 3) — an empty `kinds` installs nothing.
+- **A name ending `.shadow` is the shadow lane's** (ER4-F2): a line providing one is refused `reserved_name`
+  (`prov.demand_response` rev 4; rev 3 installed it, and it held the name a proposal is shadowed under —
+  [shadow acceptance](shadow-acceptance.md)).
 - **One live build per name, per provisioner** (ER4, R12-01). The name an entry serves — `{name}.shadow` in the
   shadow lane — is held from its reservation until its entry leaves the provisioner's map (a withdraw, a shed, a probe
   failure, a failed install, a stop). A second catalogue line for a held name, another digest, waits:
@@ -70,7 +73,7 @@ same way.
 - **The line installed is one that satisfies what was asked for** (ER20, R12-02). The demand pass reads each fresh
   requirement of the name with its attributes (`CapabilitiesHandle::requirement_filters`) and considers a line only
   for the requirements it satisfies, unmet when one of them has no provider that satisfies it; a line no requirement
-  asks for is `no_matching_demand` (`prov.demand_response` rev 3), as the presence pass already read its floor's
+  asks for is `no_matching_demand` (since `prov.demand_response` rev 3), as the presence pass already read its floor's
   filter. Before, a name-only filter stood in for every requirement, so the first line of the name was installed
   whatever edition was asked for (`the_demand_pass_installs_the_edition_that_was_asked_for`). One build per name still
   holds: while one edition is live here, a requirement for another edition of the name waits `capability_already_held`.

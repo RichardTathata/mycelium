@@ -77,8 +77,9 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
     assert e.value.kind == "insufficient scope"
     assert e.value.detail == "artifact:publish"
 
-    # ER12: the other 409, told apart by kind; and the 503 for a line nothing applied.
-    for status, kind in [(409, "superseded"), (503, "not written")]:
+    # ER12: the other 409, told apart by kind; the 503 for a line refused before anything was applied;
+    # and (ER43) the 507 for a store at its live-entry cap.
+    for status, kind in [(409, "superseded"), (503, "not written"), (507, "store_full")]:
         _Stub.status, _Stub.reply = status, {"error": kind, "detail": "x"}
         with pytest.raises(ArtifactError) as e:
             MyceliumAgent("127.0.0.1", port).artifacts().publish(LINE)

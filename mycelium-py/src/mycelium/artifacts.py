@@ -12,8 +12,9 @@ Refusals are by name (``ArtifactError.kind``): ``unsigned entry``, ``untrusted p
 ``provenance does not verify``, ``no trusted publishers configured`` (all 403),
 ``librarian-managed signer`` (409 — a librarian's manifest is the truth for its key and would
 tombstone the line), ``superseded`` (409 — a newer value already holds the line's key; read it
-before publishing again, since a retry would overwrite it), ``not written`` (503 — nothing was
-applied), ``malformed entry`` (400). The two 409s are told apart by ``kind``, never by the status.
+before publishing again, since a retry would overwrite it), ``store_full`` (507 — the node's store
+is at its live-entry cap, ``max_store_entries``; nothing was applied), ``not written`` (503 — refused
+before anything was applied, an oversized line), ``malformed entry`` (400). The two 409s are told apart by ``kind``, never by the status.
 
 A ``200``'s receipt carries the line (``key``, ``artifact``, ``signer``, ``kind``, ``provides``)
 and the write's local rungs: ``operation_id``, ``application`` (``applied`` or

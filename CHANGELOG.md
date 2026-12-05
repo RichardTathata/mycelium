@@ -9,6 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Documentation
+
+- **Released docs corrected against the code at 2.41.0** (a docs audit). The WASM host's artifact publish answers a
+  store at its entry cap `507 store_full`, not `503 not written` (the feature page, both SDKs' module docs and their
+  stubbed tests; the 2.41.0 notes and deprecations §141 carry a dated post-release correction). `prov.presence_floor`
+  is rev 5 and `prov.demand_response` rev 4 on their feature pages, with `reserved_name`. The `max_store_entries` row
+  says `-32027` is a refused call mint's alone and names the fire-and-forget writers that still gossip a refused
+  value. The ER9 entry carries a dated correction: three readers of the membership intents keep their own reading
+  (ER9-F1, not built). ER6-T's fourth form (a lost `Ack` with no restart) is named beside the other three; the
+  tuple-space id assumption names ER3-F1's discriminator; `StateMachine::state`'s doc no longer calls the KV key
+  durable. No behaviour change.
+
 ## [2.41.0] — 2026-12-05
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, and a **source break once**
@@ -1327,6 +1339,12 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
   409s told apart by `kind` (`mycelium-ts`'s `PublishReceipt` gains the fields; `mycelium-py` documents its receipt
   dict; no version bump).
 
+  > **Post-release correction (2026-12-05).** `503 not written` does not name "a newer value kept the key": that is
+  > `409 superseded`, as the next sentence says. Nor is a store at its entry cap a `503`: ER43, in this release,
+  > answers it **`507 store_full`** (deprecations §175). In 2.41.0 a `503 not written` is a write refused before
+  > anything was applied for another reason (an oversized line) — `mycelium-wasm-host/src/gateway.rs`. Both SDKs'
+  > module docs now list `store_full` (507).
+
 - **The artifact tools no longer advertise object stores they cannot open** (ER22, decision D8; R19 store
   backends). `mycelium-wasm-host` builds `object_store` with `aws` and `gcp` only, yet `mycelium-artifact`'s help, the
   adapter's module doc, the crate README, `docs/operations/artifacts.md` and `what-is-proven.md` named Azure
@@ -1549,6 +1567,13 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
   opacity reaches consensus only under the opt-in `abstain_when_opaque` / `count_opaque_as_absent`. "Governed" has one definition
   (`membership_governor::governed_groups`), read fleet-wide by the gateway and per node by the watcher.
   *Check:* after a drain, `GET /gateway/kv/keys?prefix=gcap/{group}/` lists no key ending in the drained node.
+
+  > **Post-release correction (2026-12-05).** "Governed" has one definition for the gateway's membership routes and
+  > the projection watcher, not for every reader: three readers of the membership intents still apply their own
+  > freshness test and do not count an electorate group — `declared_electorate_min` (`src/agent/helpers.rs`, the
+  > electorate floor), `detect_governed_group_conflicts` and `governed_group_statuses` (`src/agent/emergent.rs`, the
+  > conflict detector and the snapshot's group statuses). Folding them into `governed_groups` is review follow-up
+  > ER9-F1, *not built*.
 
 - **A promoted blackboard does not bring back, or reuse, a completed fact** (engineering review ER6, R11-01 and
   R11-04). A mirror's sync only added the snapshot's live facts, so a persistent mirror that was away while the primary

@@ -10,8 +10,9 @@
  * Refusals are by name (`ArtifactError.kind`): `unsigned entry`, `untrusted publisher`,
  * `provenance does not verify`, `no trusted publishers configured` (403), `librarian-managed
  * signer` (409), `superseded` (409 — a newer value already holds the line's key; read it before
- * publishing again, since a retry would overwrite it), `not written` (503 — nothing was applied),
- * `malformed entry` (400), `insufficient scope` (403, from the auth layer). The two 409s are told
+ * publishing again, since a retry would overwrite it), `store_full` (507 — the node's store is at its
+ * live-entry cap, `max_store_entries`; nothing was applied), `not written` (503 — refused before anything
+ * was applied, an oversized line), `malformed entry` (400), `insufficient scope` (403, from the auth layer). The two 409s are told
  * apart by `kind`, never by the status.
  */
 
