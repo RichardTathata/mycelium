@@ -951,6 +951,117 @@ pub fn validate_credential_bindings(bindings: &[CredentialBinding], egress: &Egr
     Ok(())
 }
 
+/// The default [`McpBridgeConfig::probe_interval_secs`]: how often a declared bridge asks its server for its tools.
+pub const DEFAULT_MCP_BRIDGE_PROBE_SECS: u64 = 15;
+/// The largest [`McpBridgeConfig::probe_interval_secs`] `validate()` accepts: an hour.
+pub const MAX_MCP_BRIDGE_PROBE_SECS: u64 = 3_600;
+
+fn default_mcp_bridge_probe_secs() -> u64 { DEFAULT_MCP_BRIDGE_PROBE_SECS }
+
+/// A **declared MCP bridge** (`[[mcp_bridge]]`): an external MCP server whose tools this node bridges into the
+/// `tools/` namespace at `start()`, and keeps bridged — the configuration form of `connect_mcp_server` (`mycelium`,
+/// feature `gateway`). The node keeps the door: a bridged call passes the gateway's auth, `mcp:invoke` scope and action
+/// preflight, and the provider check, exactly as a call to a server bridged in code does; the server only does the
+/// work. In TOML:
+///
+/// ```toml
+/// [[mcp_bridge]]
+/// url = "http://127.0.0.1:8500/mcp"
+/// credential = "docs-mcp"          # optional: an [[egress_credentials]] binding's name — never a value
+/// probe_interval_secs = 15         # optional: how often the node asks the server for its tools
+/// ```
+///
+/// `validate()` refuses, by index (`mcp_bridge[i]`) and never by a field's contents: a URL that is not `http(s)` with a
+/// host, or that carries a user or password (a credential is a binding, never part of the file's URL); a URL whose host
+/// `egress.allow_hosts` does not permit; a `credential` that names no `[[egress_credentials]]` binding, or a binding
+/// that would not attach to this URL; a `probe_interval_secs` outside `1..=3600`; two entries with one URL. An unknown
+/// key is refused at load (`deny_unknown_fields`). A build without `gateway` refuses the section at `start()`.
+///
+/// `#[non_exhaustive]`: outside this crate, build one with [`McpBridgeConfig::new`] and assign what differs.
+///
+/// ```
+/// let mut b = mycelium_core::config::McpBridgeConfig::new("http://127.0.0.1:8500/mcp");
+/// b.credential = Some("docs-mcp".into());
+/// # let _ = b;
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct McpBridgeConfig {
+    /// The server's MCP endpoint (`http://` or `https://`). The node posts `initialize`, `tools/list` and each
+    /// forwarded `tools/call` here, under the egress allow-list (this URL and every redirect hop).
+    pub url: String,
+    /// The **name** of an `[[egress_credentials]]` binding (post-360 plan row L) the node attaches to every request it
+    /// sends this server — the handshake, the tool list, each forward and each cancel notice. The binding says which
+    /// header, which form and where the value is read from (`value_env` / `value_file`, once at `start()`); the value
+    /// is held only in the egress gate. `None` (default): the requests carry no credential.
+    #[serde(default)]
+    pub credential: Option<String>,
+    /// How often, in seconds, the node asks the server for its tools while it is bridged: a failed answer withdraws the
+    /// bridged tools and re-bridges with backoff; a changed list re-bridges at once. `1..=3600`, default 15.
+    #[serde(default = "default_mcp_bridge_probe_secs")]
+    pub probe_interval_secs: u64,
+}
+
+impl McpBridgeConfig {
+    /// A bridge to `url`, with no credential and the default probe interval.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into(), credential: None, probe_interval_secs: DEFAULT_MCP_BRIDGE_PROBE_SECS }
+    }
+}
+
+/// Every `[[mcp_bridge]]`'s rules ([`McpBridgeConfig`]) — what `GossipConfig::validate` runs. A refusal names the
+/// entry by index and says which rule; it never echoes the URL's path or query, or the `credential` string (a value
+/// pasted there would otherwise reach a start-time log line — the rule `validate_credential_bindings` keeps).
+pub fn validate_mcp_bridges(
+    bridges: &[McpBridgeConfig],
+    egress: &EgressPolicy,
+    bindings: &[CredentialBinding],
+) -> Result<(), GossipError> {
+    let refuse = |i: usize, why: String| GossipError::InvalidField { field: "mcp_bridge", reason: format!("[{i}] {why}") };
+    for (i, b) in bridges.iter().enumerate() {
+        let parsed = url::Url::parse(&b.url).map_err(|_| refuse(i, "the url does not parse as a URL".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(refuse(i, "the url's scheme must be http or https — an MCP bridge speaks Streamable HTTP".into()));
+        }
+        let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
+            return Err(refuse(i, "the url names no host".into()));
+        };
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(refuse(
+                i,
+                "the url carries a user or password; a credential is never written in the url — declare an \
+                 [[egress_credentials]] binding and name it in `credential`"
+                    .into(),
+            ));
+        }
+        if !egress.permits_url(&b.url) {
+            return Err(refuse(
+                i,
+                format!(
+                    "egress.allow_hosts does not permit the url's host `{host}`, so the bridge could reach nothing — add \
+                     the host to egress.allow_hosts or remove the bridge"
+                ),
+            ));
+        }
+        if let Some(name) = &b.credential {
+            let Some(binding) = bindings.iter().find(|c| &c.name == name) else {
+                return Err(refuse(i, "`credential` names no [[egress_credentials]] binding on this node".into()));
+            };
+            binding
+                .authorises_url(&b.url)
+                .map_err(|why| refuse(i, format!("{why} — every request to this bridge would be refused at the egress gate")))?;
+        }
+        if !(1..=MAX_MCP_BRIDGE_PROBE_SECS).contains(&b.probe_interval_secs) {
+            return Err(refuse(i, format!("probe_interval_secs must be 1..={MAX_MCP_BRIDGE_PROBE_SECS}")));
+        }
+        if let Some(j) = bridges[..i].iter().position(|o| o.url == b.url) {
+            return Err(refuse(i, format!("the same url as mcp_bridge[{j}] — a node bridges one server once")));
+        }
+    }
+    Ok(())
+}
+
 /// The host a URL names, read **the way the HTTP client reads it** — the WHATWG parser (`url`) that
 /// reqwest uses — so the host the egress gate allows is the host the client dials.
 ///
@@ -2081,6 +2192,14 @@ pub struct GossipConfig {
     #[serde(default)]
     pub egress_credentials: Vec<CredentialBinding>,
 
+    /// **Declared MCP bridges** (`[[mcp_bridge]]`): external MCP servers whose tools this node bridges at `start()`
+    /// and keeps bridged — re-bridged with backoff when the server cannot be reached, and at once when its tool list
+    /// changes; withdrawn at shutdown. Empty (default) = none. Each entry is a [`McpBridgeConfig`]; `validate()` refuses
+    /// a malformed one by index, and `start()` refuses the section in a build without `gateway`. Read once, at
+    /// `start()`: a change needs a restart. No environment variable.
+    #[serde(default)]
+    pub mcp_bridge: Vec<McpBridgeConfig>,
+
     /// `[authority]` — this node's evaluator, execution authority and evidence journal built from its
     /// declaration (identity-and-lifecycle I0). `None` (default): nothing is attached from configuration,
     /// and an embedder attaches in code (`with_action_evaluator`, …) as before. When set, `start()` loads
@@ -2467,6 +2586,7 @@ impl Default for GossipConfig {
             consensus_electorate:          None,
             egress:                        EgressPolicy::default(),
             egress_credentials:            Vec::new(),
+            mcp_bridge:                    Vec::new(),
             oidc:                          None,
             authority:                     None,
             tls:                           None,
@@ -3832,6 +3952,55 @@ mod tests {
         assert!(!p.permits_url("http://evil.example\\@allowed.example/mcp"), "the userinfo trick is refused");
         assert!(!p.permits_url("http://evil.example\\.allowed.example/"), "the suffix trick is refused");
         assert!(p.permits_url("http://allowed.example/"));
+    }
+
+    // ── Declared MCP bridges: `[[mcp_bridge]]` ────────────────────────────────
+
+    /// **`[[mcp_bridge]]` loads, and each malformed entry is refused by index and by rule** — never by the URL's path
+    /// or query, nor by the `credential` string. Refused: an unknown key (at parse), a scheme other than http(s), a
+    /// URL with no host or with a user or password, a host the allow-list denies, a credential that names no binding
+    /// or a binding that would not attach to the URL, a probe interval outside `1..=3600`, and a URL listed twice.
+    /// Seen failing first: `validate()` accepted every one.
+    #[test]
+    fn mcp_bridge_entries_load_and_malformed_ones_are_refused_by_index() {
+        let cfg: GossipConfig = toml::from_str(
+            "[[egress_credentials]]\nname = \"docs-mcp\"\nhost = \"127.0.0.1\"\nport = 8500\nform = \"header\"\nheader = \"x-api-key\"\nvalue_env = \"DOCS_MCP_KEY\"\n\n\
+             [[mcp_bridge]]\nurl = \"http://127.0.0.1:8500/mcp\"\ncredential = \"docs-mcp\"\n\n\
+             [[mcp_bridge]]\nurl = \"https://tools.example/mcp\"\nprobe_interval_secs = 60\n",
+        )
+        .expect("parses");
+        cfg.validate().expect("two well-formed bridges validate");
+        assert_eq!(cfg.mcp_bridge.len(), 2);
+        assert_eq!(cfg.mcp_bridge[0].credential.as_deref(), Some("docs-mcp"));
+        assert_eq!(cfg.mcp_bridge[0].probe_interval_secs, DEFAULT_MCP_BRIDGE_PROBE_SECS);
+        assert_eq!(cfg.mcp_bridge[1].probe_interval_secs, 60);
+
+        let unknown = toml::from_str::<GossipConfig>("[[mcp_bridge]]\nurl = \"http://127.0.0.1:8500/mcp\"\nheader = \"x\"\n")
+            .expect_err("an unknown key is refused at load")
+            .to_string();
+        assert!(unknown.contains("header"), "the unknown key is named: {unknown}");
+
+        const SECRET: &str = "s3cr3t-pasted";
+        let refused = |edit: &dyn Fn(&mut GossipConfig), needle: &str| {
+            let mut c = cfg.clone();
+            edit(&mut c);
+            let e = c.validate().expect_err(needle).to_string();
+            assert!(e.contains("mcp_bridge") && e.contains(needle), "{needle}: {e}");
+            assert!(!e.contains(SECRET), "a refusal never echoes the url's path or query or the credential: {e}");
+        };
+        refused(&|c| c.mcp_bridge[1].url = format!("ftp://tools.example/{SECRET}"), "[1] the url's scheme must be http or https");
+        refused(&|c| c.mcp_bridge[1].url = format!("unix:/run/{SECRET}"), "[1] the url's scheme must be http or https");
+        refused(&|c| c.mcp_bridge[1].url = "not a url".into(), "[1] the url does not parse");
+        refused(&|c| c.mcp_bridge[1].url = format!("https://user:{SECRET}@tools.example/mcp"), "[1] the url carries a user or password");
+        refused(&|c| {
+            c.egress = EgressPolicy { allow_hosts: vec!["127.0.0.1".into()] };
+            c.mcp_bridge[1].url = format!("https://tools.example/mcp?key={SECRET}");
+        }, "[1] egress.allow_hosts does not permit the url's host `tools.example`");
+        refused(&|c| c.mcp_bridge[1].credential = Some(SECRET.into()), "[1] `credential` names no [[egress_credentials]] binding");
+        refused(&|c| c.mcp_bridge[0].url = "http://127.0.0.1:8501/mcp".into(), "[0] credential `docs-mcp` is not bound to 127.0.0.1 on that port");
+        refused(&|c| c.mcp_bridge[1].probe_interval_secs = 0, "[1] probe_interval_secs must be 1..=3600");
+        refused(&|c| c.mcp_bridge[1].probe_interval_secs = 3_601, "[1] probe_interval_secs must be 1..=3600");
+        refused(&|c| c.mcp_bridge[1].url = c.mcp_bridge[0].url.clone(), "[1] the same url as mcp_bridge[0]");
     }
 
     // ── Post-360 plan row L: credential bindings ──────────────────────────────

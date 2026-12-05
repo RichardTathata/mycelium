@@ -140,6 +140,8 @@ pub(crate) use http::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) use federation_http::{call_refusal, federated_execution, refused_before_any_send};
 mod mcp;
+#[cfg(feature = "gateway")]
+mod mcp_declared;
 pub(crate) mod opacity;
 #[cfg(feature = "consensus")]
 mod consensus_ops;

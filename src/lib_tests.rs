@@ -21829,3 +21829,17 @@ async fn a_join_by_hand_in_the_same_window_is_not_undone() {
     assert!(dropped, "the projection ends");
     assert!(member, "the application's own join stands");
 }
+
+/// **A build without `gateway` refuses `[[mcp_bridge]]` at `start()`, by name** — the class v2.18.1 closed: the
+/// section would otherwise be accepted and bridge nothing. Seen failing first: the node started.
+#[cfg(not(feature = "gateway"))]
+#[tokio::test]
+async fn a_build_without_gateway_refuses_a_declared_mcp_bridge() {
+    let port = crate::test_util::alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.mcp_bridge = vec![crate::McpBridgeConfig::new("http://127.0.0.1:9/mcp")];
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    let e = agent.start().await.expect_err("refused").to_string();
+    assert!(e.contains("mcp_bridge") && e.contains("gateway"), "{e}");
+}
