@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """governed-call-py: the published node, a declared unit, a permitted write, and a write the gateway refuses."""
-import os, subprocess, sys, time, urllib.request
+import os, re, subprocess, sys, time, urllib.request
 import httpx
 from mycelium import MyceliumAgent
 
 BIN = os.environ.get("MYCELIUM_BIN", "mycelium")   # the published binary, on PATH or named here
-PORT = 8300                                         # http_port in node.toml
+PORT = int(re.search(r"^http_port\s*=\s*(\d+)", open("node.toml").read(), re.M)[1])   # node.toml's http_port: change it there
 os.makedirs("data", exist_ok=True)
 log = open("data/node.log", "w")
 try:

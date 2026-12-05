@@ -35,6 +35,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tuple-space id assumption names ER3-F1's discriminator; `StateMachine::state`'s doc no longer calls the KV key
   durable. No behaviour change.
 
+### Fixed
+
+- **The `governed-call-py` template reads its gateway port from `node.toml`** (the engineering review of 2026-11-26,
+  §9's low batch, R25). `main.py` carried `PORT = 8300` beside the configuration's `http_port = 8300`; moving the port
+  in `node.toml` left the program polling the old one for a minute and reporting that the node never became healthy.
+  `mycelium-py/tests/test_template_governed_call_py.py` runs the template against a stand-in node on a moved port.
+
 ## [2.41.0] — 2026-12-05
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, and a **source break once**
