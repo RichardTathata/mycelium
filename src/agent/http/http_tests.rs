@@ -3568,3 +3568,51 @@ async fn the_raw_route_gate_decides_before_the_handlers_extractor() {
     assert_eq!(r.status(), 400, "a body that is not JSON is the handler's refusal, not the gate's");
     agent.shutdown().await;
 }
+
+/// The engineering review of 2026-11-26, §9 (R27): `/stats` `store_entries` and the `gossip_store_entries` gauge
+/// counted tombstones (`store.len()`); `SystemStats::store_entries` did not. Both now count live entries, and
+/// `store_tombstones` / `gossip_store_tombstones` stand beside them. Seen failing first: `/stats` counted the three
+/// tombstones, and had no `store_tombstones`.
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside() {
+    use bytes::Bytes;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let (gossip, http) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip;
+    cfg.http_port = Some(http);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg);
+    let ctx = Arc::clone(&agent.task_ctx);
+    // On this thread, before the node's tasks write: the gauge's local recorder sees these applications.
+    let _ = mycelium_core::ops::kv_set(&ctx.core, Arc::from("app/live"), Bytes::from_static(b"1"));
+    for k in ["app/x", "app/y", "app/z"] {
+        let _ = mycelium_core::ops::kv_delete(&ctx.core, Arc::from(k));
+    }
+    let text = handle.render();
+    assert!(text.lines().any(|l| l == "gossip_store_entries 1"), "the gauge counts the live entry:\n{text}");
+    assert!(text.lines().any(|l| l == "gossip_store_tombstones 3"), "tombstones have their own gauge:\n{text}");
+
+    agent.start().await.expect("starts");
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{http}/stats");
+    // The node's own soft state may land between the scrape and the count: read until a scrape sits between two
+    // equal counts.
+    let live = || ctx.kv_state.live_count.load(std::sync::atomic::Ordering::SeqCst) as u64;
+    let (mut body, mut settled) = (serde_json::Value::Null, None);
+    for _ in 0..100 {
+        let before = live();
+        if let Ok(r) = client.get(&url).send().await && let Ok(b) = r.json::<serde_json::Value>().await {
+            body = b;
+            if live() == before { settled = Some(before); break; }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tombstones = body["store_tombstones"].as_u64().expect("`store_tombstones` on /stats");
+    assert!(tombstones >= 3, "the three tombstones: {body}");
+    assert_eq!(body["store_entries"].as_u64(), settled, "`store_entries` is the live count: {body}");
+    assert!(agent.system_stats().store_tombstones >= 3, "and `SystemStats` carries them beside `store_entries`");
+    agent.shutdown().await;
+}

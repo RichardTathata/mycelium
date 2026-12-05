@@ -81,6 +81,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   but delivered late brought back an export the partner had withdrawn. The newer sighting is kept, by its own
   `observed_at`. The built-in client was not affected.
 
+### Changed
+
+- **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
+  `deprecations.md` §188). `gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot's `store_entries` and
+  the `sys/health/` report counted tombstones (`SystemStats::store_entries` did not); each now counts live entries,
+  with `gossip_store_tombstones` / `store_tombstones` beside it. `SystemStats`, `FleetSnapshot` and `HealthReport` gain
+  `store_tombstones`.
+
 ## [2.41.0] — 2026-12-05
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, and a **source break once**

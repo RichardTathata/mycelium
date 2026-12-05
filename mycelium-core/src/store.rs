@@ -1122,9 +1122,24 @@ fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate, slot_held: bool) 
             }
         }
         #[cfg(feature = "metrics")]
-        metrics::gauge!("gossip_store_entries").set(kv.store.len() as f64);
+        set_entry_gauges(kv);
     }
     LocalApplication::Applied
+}
+
+/// The tombstones the store holds: its slots less its live entries (`live_count`, exact). A map's length read beside
+/// a concurrent write may be a slot ahead or behind, so this is exact only when the store is quiet — a figure, not a
+/// bound.
+pub fn tombstone_count(kv: &KvState) -> usize {
+    kv.store.len().saturating_sub(kv.live_count.load(Ordering::SeqCst))
+}
+
+/// Set `gossip_store_entries` (live entries) and `gossip_store_tombstones` beside it. The entry gauge was the store's
+/// slot count, tombstones included (engineering review 2026-11-26, §9, R27; `deprecations.md` §188).
+#[cfg(feature = "metrics")]
+pub fn set_entry_gauges(kv: &KvState) {
+    metrics::gauge!("gossip_store_entries").set(kv.live_count.load(Ordering::SeqCst) as f64);
+    metrics::gauge!("gossip_store_tombstones").set(tombstone_count(kv) as f64);
 }
 
 /// Returns all live (non-tombstone) key-value pairs whose key starts with `prefix`.

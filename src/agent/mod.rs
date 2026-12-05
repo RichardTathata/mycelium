@@ -590,7 +590,11 @@ pub(crate) const CONSENSUS_SIGNAL_KINDS: [&str; 4] = mycelium_core::signal::sign
 #[derive(Debug)]
 pub struct SystemStats {
     pub peers: usize,
+    /// Live entries this node holds (tombstones are not entries).
     pub store_entries: usize,
+    /// Tombstones this node holds, beside [`store_entries`](Self::store_entries), until the GC sweep collects them
+    /// (`deprecations.md` §188).
+    pub store_tombstones: usize,
     pub cached_connections: usize,
     /// Pending message count per gossip shard (index matches shard number).
     pub gossip_shard_queue_depths: Vec<usize>,

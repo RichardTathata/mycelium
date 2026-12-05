@@ -158,7 +158,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     let mut body = json!({
         "node_id":       ctx.agent_ctx.node_id.to_string(),
         "cluster_name":  ctx.agent_ctx.config.cluster_name,
-        "store_entries": kv.store.pin().len(),
+        // Live entries, and the tombstones held beside them (deprecations §188: `store_entries` counted both).
+        "store_entries": kv.live_count.load(std::sync::atomic::Ordering::SeqCst),
+        "store_tombstones": crate::store::tombstone_count(kv),
         // SWIM membership-view size — the map the de-pin reads; the direct diagnostic
         // for connection-fan-out / scale behaviour (small here ⇒ de-pin precondition unmet).
         "peers":         ctx.agent_ctx.peers.pin().len(),

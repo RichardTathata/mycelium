@@ -139,6 +139,7 @@ the notice.
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
+| 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats`, `FleetSnapshot` or `HealthReport` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7783,3 +7784,35 @@ default) are unaffected.
 - ***Check:*** `wasm-tools validate --features=-wide-arithmetic component.wasm` passes for a component the host will
   compile.
 - **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.
+
+## 188. The entry figure counts live entries, and tombstones are counted beside it (unreleased, engineering review 2026-11-26, §9, R27)
+
+**What changes.** A node's *entry* figure was the store's slot count — live entries **and tombstones** — in four places,
+and live entries only in a fifth (`SystemStats::store_entries`, since the 2026-07-15 audit). A node that had deleted
+many keys read as holding them. Now every one counts **live entries**, and the tombstones held stand beside it:
+
+- **`gossip_store_entries`** (gauge): live entries; new gauge **`gossip_store_tombstones`**. Both are set where an
+  application changes the store and at the GC sweep.
+- **`GET /stats`** `store_entries`: live entries; new key **`store_tombstones`**.
+- **`SystemStats`**: `store_entries` unchanged (already live); new field **`store_tombstones`**.
+- **The fleet snapshot** (`FleetSnapshot`, `/gateway/fleet`, the input of `diagnose_fleet`): `store_entries` live; new
+  field **`store_tombstones`**.
+- **The `sys/health/{node}` self-report** (`HealthReport`): `store_entries` live; a third field, **`store_tombstones`**,
+  appended to the record. A node before this change reads the new record's first two fields and ignores the third (the
+  KV codec reads a prefix); this node reads an old two-field record with its tombstones `0`
+  (`HealthReport::decode`).
+
+**What you see.** The figure reads lower by the tombstones held — until the GC sweep collects them
+(`propagation_window_secs`), possibly by a large margin on a node that deletes. During a rolling upgrade the
+`store_convergence` spread (`min_entries`/`max_entries`) compares old nodes' slot counts with new nodes' live counts, and
+can show a spread that is only the difference; it closes when the fleet runs one version.
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats`, `FleetSnapshot` or `HealthReport` built by struct
+expression (none is `#[non_exhaustive]`; as in §182) — add `store_tombstones`. No, for the figure.
+
+- ***Check:*** after `delete` of a key, `GET /stats` shows `store_entries` one lower and `store_tombstones` one higher.
+- **Code:** `mycelium-core/src/store.rs` (`tombstone_count`, the gauges), `src/agent/http/node.rs` (`/stats`),
+  `src/agent/introspect.rs`, `src/agent/emergent.rs` (`HealthReport`, `compute_fleet_snapshot`), `src/agent/tasks.rs`
+  (the GC sweep). Tests: `stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside`
+  (`src/agent/http/http_tests.rs`), `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it`
+  (`src/agent/emergent.rs`).
