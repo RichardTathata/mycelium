@@ -1569,11 +1569,12 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
   *Check:* after a drain, `GET /gateway/kv/keys?prefix=gcap/{group}/` lists no key ending in the drained node.
 
   > **Post-release correction (2026-12-05).** "Governed" has one definition for the gateway's membership routes and
-  > the projection watcher, not for every reader: three readers of the membership intents still apply their own
-  > freshness test and do not count an electorate group — `declared_electorate_min` (`src/agent/helpers.rs`, the
-  > electorate floor), `detect_governed_group_conflicts` and `governed_group_statuses` (`src/agent/emergent.rs`, the
-  > conflict detector and the snapshot's group statuses). Folding them into `governed_groups` is review follow-up
-  > ER9-F1, *not built*.
+  > the projection watcher, not for every reader: three readers of the membership intents keep their own reading.
+  > `detect_governed_group_conflicts` and `governed_group_statuses` (`src/agent/emergent.rs`, the conflict detector
+  > and the snapshot's group statuses) apply the same freshness (`MEMBERSHIP_INTENT_TTL_MS`) but omit electorate
+  > groups and the intent's `target`; `declared_electorate_min` (`src/agent/helpers.rs`, the electorate floor) reads
+  > the intent by key under its own 30 s TTL (`ELECTORATE_INTENT_TTL_MS`). Folding them into `governed_groups` is
+  > review follow-up ER9-F1, *not built*.
 
 - **A promoted blackboard does not bring back, or reuse, a completed fact** (engineering review ER6, R11-01 and
   R11-04). A mirror's sync only added the snapshot's live facts, so a persistent mirror that was away while the primary

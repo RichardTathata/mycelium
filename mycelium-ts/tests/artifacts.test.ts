@@ -55,9 +55,9 @@ test("a refusal keeps the gateway's name for it", async () => {
   // ER12: the other 409, told apart by kind; and the 503 for a line refused before anything was applied.
   stub({ error: "superseded", detail: "a newer value already holds this key" }, 409);
   await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "superseded", status: 409 });
-  stub({ error: "not written", detail: "the KV write was refused before anything was applied: value too large" }, 503);
+  stub({ error: "not written", detail: "the KV write was refused before anything was applied: write rejected: key + value exceeds MAX_KV_WRITE_BYTES (10420224 bytes)" }, 503);
   await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "not written", status: 503 });
   // ER43: a store at its live-entry cap is answered by name, `507 store_full` (mycelium-wasm-host/src/gateway.rs).
-  stub({ error: "store_full", detail: "refused: the node's store is at its live-entry cap (max_store_entries)" }, 507);
+  stub({ error: "store_full", detail: "store_full: this node's store is at its live-entry cap (max_store_entries = 4) and refused installable/route/optimize/ab; nothing was applied, and the record was neither appended to the WAL nor gossiped" }, 507);
   await expect(arts().publish(LINE)).rejects.toMatchObject({ kind: "store_full", status: 507 });
 });

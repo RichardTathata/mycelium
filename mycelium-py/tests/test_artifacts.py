@@ -79,8 +79,15 @@ def test_a_refusal_keeps_the_gateway_s_name_for_it(port):
 
     # ER12: the other 409, told apart by kind; the 503 for a line refused before anything was applied;
     # and (ER43) the 507 for a store at its live-entry cap.
-    for status, kind in [(409, "superseded"), (503, "not written"), (507, "store_full")]:
-        _Stub.status, _Stub.reply = status, {"error": kind, "detail": "x"}
+    for status, kind, detail in [
+        (409, "superseded", "a newer value already holds this key, and last-writer-wins kept it; read it before publishing again"),
+        (503, "not written", "the KV write was refused before anything was applied: write rejected: key + value exceeds "
+                             "MAX_KV_WRITE_BYTES (10420224 bytes)"),
+        (507, "store_full", "store_full: this node's store is at its live-entry cap (max_store_entries = 4) and refused "
+                            "installable/route/optimize/ab; nothing was applied, and the record was neither appended "
+                            "to the WAL nor gossiped"),
+    ]:
+        _Stub.status, _Stub.reply = status, {"error": kind, "detail": detail}
         with pytest.raises(ArtifactError) as e:
             MyceliumAgent("127.0.0.1", port).artifacts().publish(LINE)
         assert (e.value.kind, e.value.status) == (kind, status)

@@ -58,9 +58,10 @@ same way.
   install, never an instruction; an entry providing a model's `llm-meta` ad is never installed; a stem runs only the
   kinds its `[hosts].kinds` declares, and refuses an entry of any other kind at `prov.eligible` as `kind_not_declared`
   (rev 3) — an empty `kinds` installs nothing.
-- **A name ending `.shadow` is the shadow lane's** (ER4-F2): a line providing one is refused `reserved_name`
-  (`prov.demand_response` rev 4; rev 3 installed it, and it held the name a proposal is shadowed under —
-  [shadow acceptance](shadow-acceptance.md)).
+- **A name ending `.shadow` is the shadow lane's** (ER4-F2): a gossiped catalogue line providing one is dropped at
+  load (`InstallableCatalog::from_kv`), with no trace; a catalogue built in code is refused by `provision_round`,
+  traced `reserved_name` (`prov.demand_response` rev 4; rev 3 installed it, and it held the name a proposal is
+  shadowed under — [shadow acceptance](shadow-acceptance.md)).
 - **One live build per name, per provisioner** (ER4, R12-01). The name an entry serves — `{name}.shadow` in the
   shadow lane — is held from its reservation until its entry leaves the provisioner's map (a withdraw, a shed, a probe
   failure, a failed install, a stop). A second catalogue line for a held name, another digest, waits:

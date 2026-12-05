@@ -55,10 +55,11 @@ destination.
   past every id it held, and a space with no history starts from the wall clock's ms × 1024 plus a discriminator
   drawn below 1 024 through the replay seam (ER3, ER3-F1). **The limit:** two fresh starts of one namespace whose
   clocks read within *N*/1024 ms of each other (*N* the ids the earlier one issued, plus up to 1 023 for the
-  discriminators) can overlap; two started in the same millisecond start at different ids (1 in 1 024 at the same
-  one) and overlap once either has issued as many ids as their discriminators are apart — the discriminator narrows
-  that case, it does not close it (a stated limit, decided 2026-11-28); and a store recreated in-process within milliseconds after issuing more than 1 024 ids, can overlap, and *N* stores
-  created in one process put the last base about *N* ms ahead of the clock
+  discriminators) can overlap. Two started in the same millisecond start at different ids (1 in 1 024 at the same
+  one) and overlap once either has issued as many ids as their discriminators are apart: the discriminator narrows
+  that case, it does not close it (a stated limit, decided 2026-11-28). A store recreated in-process within
+  milliseconds after issuing more than 1 024 ids can overlap too. And *N* stores created in one process put the last
+  base about *N* ms ahead of the clock
   ([the ledger row](../operations/what-is-proven.md#fresh-id-space-not-reissued)).
 - **Evidence:** the ledger rows
   [a composed effect is refused at the destination](../operations/what-is-proven.md#composed-effect-refused-at-destination)

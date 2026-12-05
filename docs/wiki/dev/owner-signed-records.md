@@ -8,7 +8,7 @@ canon: `src/lib.rs` § KV namespace ownership · `docs/threat-model.md` §5 Boun
 its owner and verified at read.*
 
 This page states the rule, says what it covers and what it does not, and lists — by enumeration, against the code
-at `7d4c86a6` — every KV namespace a decision reads and whether the rule holds there. The inventory is the starting
+at `d8d1e3cf` — every KV namespace a decision reads and whether the rule holds there. The inventory is the starting
 list for the hardening plan. A row's **Meets** cites the code that verifies and the test that forges; anything less
 is **Partly** or **Does not hold**.
 
@@ -122,14 +122,14 @@ signing key · electorate certificates · `sys/audit/` records · `facts/` · I4
 prefixes beside it, and the crate doc's ownership table:
 
 ```bash
-git grep -n "refuse_protected_key" -- src/            # the doors: kv.rs:56,137,216 · overlay.rs:229 · authz.rs:2409
+git grep -n "refuse_protected_key" -- src/            # the doors: kv.rs:56,137,216 · overlay.rs:229; its definition: authz.rs:2409
 git grep -n "OWNED_KV_PREFIXES\|APPLICATION_KV_PREFIXES\|OWNED_LOG_STREAMS" -- src/agent/http/authz.rs
 sed -n 82,200p src/lib.rs                             # § KV namespace ownership
 git grep -n "SELF_OWNED_SYS_PREFIXES" -- mycelium-core/src/connection.rs   # what the tripwire watches
 ```
 
 For each prefix: the writer, every reader that decides on it, the verifying code, the behaviour on absence, and a
-test that forges. Citations are `file:line` at `7d4c86a6`, each re-read for this page; test names are given so a
+test that forges. Citations are `file:line` at `d8d1e3cf`, each re-read for this page; test names are given so a
 moved line can be found. *Inferred* marks an effect traced through the code with no test that shows it.
 
 **Status** — the last column of every table, one of:
