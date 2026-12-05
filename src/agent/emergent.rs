@@ -1349,10 +1349,17 @@ pub fn diagnose_fleet(s: &FleetSnapshot) -> FleetDiagnosis {
         caveats.push("this observer is itself opaque/shedding, so its own inputs may be degraded".into());
     }
     if vc.peers_heard < vc.peers_known {
+        // With no peer heard there is no age to report: `max_staleness_ms` is then a placeholder `0`, which read as
+        // "the freshest view" (deprecations §190).
+        let staleness = if vc.staleness_known() {
+            format!("stalest {} ms", vc.max_staleness_ms)
+        } else {
+            "staleness unknown".to_string()
+        };
         caveats.push(format!(
-            "partial view — heard {} of {} peers (stalest {} ms); pathologies on unheard nodes are \
+            "partial view — heard {} of {} peers ({staleness}); pathologies on unheard nodes are \
              invisible from here",
-            vc.peers_heard, vc.peers_known, vc.max_staleness_ms,
+            vc.peers_heard, vc.peers_known,
         ));
     }
     let caveat = if caveats.is_empty() { None } else { Some(format!("⚠ {}.", caveats.join("; "))) };
@@ -2149,6 +2156,27 @@ mod tests {
             && f.cause.contains("ai/llm") && f.cause.contains("Action:")));
         let caveat = d.caveat.expect("partial view is caveated");
         assert!(caveat.contains("heard 1 of 3"), "caveat names the partial view: {caveat}");
+    }
+
+    /// The engineering review of 2026-11-26, §9 (the staleness `0`, found again by #898's review): the partial-view
+    /// caveat printed `stalest {max_staleness_ms} ms` whatever `staleness_known` said, so an isolated node read
+    /// "heard 0 of 4 peers (stalest 0 ms)" — freshest in the fleet. With no peer heard, the caveat says staleness is
+    /// unknown. Seen failing first: the caveat said `stalest 0 ms`.
+    #[test]
+    fn the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard() {
+        let mut s = nominal_snapshot();
+        s.view_confidence.peers_known = 4;
+        s.view_confidence.peers_heard = 0;
+        s.view_confidence.max_staleness_ms = 0;
+        let caveat = diagnose_fleet(&s).caveat.expect("a partial view is caveated");
+        assert!(caveat.contains("heard 0 of 4"), "{caveat}");
+        assert!(!caveat.contains("0 ms"), "no placeholder age: {caveat}");
+        assert!(caveat.contains("staleness unknown"), "says it is unknown: {caveat}");
+        // A heard peer keeps its measured age.
+        s.view_confidence.peers_heard = 1;
+        s.view_confidence.max_staleness_ms = 9_000;
+        let caveat = diagnose_fleet(&s).caveat.expect("still partial");
+        assert!(caveat.contains("stalest 9000 ms"), "{caveat}");
     }
 
     /// **P10 reaches the operator, or it may as well not exist.** The detector, the `/stats` gauge

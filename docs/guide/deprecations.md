@@ -7844,7 +7844,9 @@ before. A histogram aggregates across nodes (`sum by (le)`), which a summary's q
 window — an isolated node looked the freshest in the fleet, and no staleness alert could fire for it. With no peer
 heard, staleness is unknown (`ViewConfidence::staleness_known()` is `false`), and `/metrics` now carries **no sample**
 of the gauge, nor its `# HELP`/`# TYPE` lines; the detector tick no longer sets it then. `/gateway/fleet` already said
-so (`staleness_known: false`).
+so (`staleness_known: false`). The diagnosis caveat (`/gateway/diagnose`, `diagnose_fleet`) said "heard 0 of 4 peers (stalest 0 ms)" for the
+same node; it now says "(staleness unknown)". The JSON keeps `max_staleness_ms: 0` beside `staleness_known: false`
+(the documented placeholder, a field's shape that does not change on 2.x).
 
 **Will the compiler tell me?** No: a change in what `/metrics` exports.
 
@@ -7854,7 +7856,8 @@ isolated node. A panel shows a gap where it showed `0`.
 - ***Check:*** a node with no peers and `GOSSIP_EMERGENT_DETECTORS=1` exports `mycelium_emergent_peers_heard 0` and no
   `mycelium_emergent_max_staleness_ms`.
 - **Code:** `src/agent/http/node.rs` (`metrics_handler`, `without_metric`), `src/agent/emergent.rs` (the detector
-  tick). Test: `an_isolated_node_exports_no_staleness_sample` (`src/lib_tests.rs`).
+  tick, `diagnose_fleet`'s caveat). Tests: `an_isolated_node_exports_no_staleness_sample` (`src/lib_tests.rs`),
+  `the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard` (`src/agent/emergent.rs`).
 
 ## 191. Every local KV write and delete is counted (unreleased, engineering review 2026-11-26, §9, R27)
 
