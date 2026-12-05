@@ -83,7 +83,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **No `mycelium_emergent_max_staleness_ms` sample while no peer is heard** (engineering review 2026-11-26, §9, R25;
   `deprecations.md` §190). It was exported as `0`, so an isolated node looked the freshest in the fleet and no
   staleness alert fired for it.
-
+- **`gossip_kv_writes_total` and `gossip_kv_deletes_total` count every local write** (engineering review 2026-11-26,
+  §9, R27; `deprecations.md` §191): the gateway's zero-ack `PUT`/`DELETE` and every other writer that applies to the
+  store directly were uncounted (`mycelium_core::ops::count_local_write`).
 
 ### Changed
 

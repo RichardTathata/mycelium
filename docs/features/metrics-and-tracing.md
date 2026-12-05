@@ -52,6 +52,15 @@ its page rendered by `scripts/ops-console-render.sh`. Each browser showcase in t
 - **Not built:** `/metrics`, `/stats`, `/health` and `/ready` are public on a credentialed node (the
   [gateway](http-gateway.md)'s stated exception); a dropped signal or a slow subscriber is logged, not surfaced to the
   client; the series reflect one node's view, not the fleet's.
+- **A figure names what it counts, and nothing more** (engineering review 2026-11-26, §9; deprecations §188–§191): the
+  entry figure (`gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot, `sys/health/`) counts live
+  entries, with tombstones beside it (`gossip_store_tombstones`, `store_tombstones`); the two latency metrics are
+  histograms with `_bucket` series; `mycelium_emergent_max_staleness_ms` has no sample while no peer is heard; and
+  `gossip_kv_writes_total` / `gossip_kv_deletes_total` count every local write. Tests:
+  `stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside`,
+  `the_latency_metrics_are_exported_as_histograms` and `every_direct_local_write_is_counted`, in
+  [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs); `an_isolated_node_exports_no_staleness_sample`,
+  in [`src/lib_tests.rs`](../../src/lib_tests.rs).
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for metrics on their own.
 
 ## Go deeper

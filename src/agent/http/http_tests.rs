@@ -3591,6 +3591,40 @@ fn the_latency_metrics_are_exported_as_histograms() {
     }
 }
 
+/// The engineering review of 2026-11-26, §9 (R27, ER36): `gossip_kv_writes_total` and `gossip_kv_deletes_total`
+/// counted the `mycelium_core::ops` writes and not the writers that apply directly — among them the gateway's
+/// zero-ack `PUT`/`DELETE` (`kv::kv_write`), `kv_delete_held`, `kv_write_local` and the overlay's append and
+/// compaction (`write_and_persist`). Each local write is now counted where it is applied. Seen failing first: 0.
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn every_direct_local_write_is_counted() {
+    use bytes::Bytes;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let port = crate::test_util::alloc_port();
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), GossipConfig::default());
+    let ctx = Arc::clone(&agent.task_ctx);
+    let (_, applied) = super::kv::kv_write(&ctx, Arc::from("app/gw"), Bytes::from_static(b"1"), false);
+    assert!(applied.is_some());
+    super::kv::kv_write(&ctx, Arc::from("app/gw"), Bytes::new(), true);
+    mycelium_core::ops::kv_write_local(&ctx.core, Arc::from("app/local"), Some(Bytes::from_static(b"1")));
+    mycelium_core::ops::kv_write_local(&ctx.core, Arc::from("app/local"), None);
+    super::overlay::write_and_persist(&ctx, Arc::from("app/log"), Bytes::from_static(b"1"), false);
+    super::overlay::write_and_persist(&ctx, Arc::from("app/log"), Bytes::new(), true);
+    // Put a live record to delete at its own stamp (`kv_set` is counted already: one write).
+    assert!(mycelium_core::ops::kv_get(&ctx.core, "app/held").is_none());
+    let _ = mycelium_core::ops::kv_set(&ctx.core, Arc::from("app/held"), Bytes::from_static(b"1"));
+    let stamp = ctx.kv_state.store.pin().get("app/held").map(|e| e.timestamp).unwrap();
+    assert!(mycelium_core::ops::kv_delete_held(&ctx.core, Arc::from("app/held"), stamp));
+
+    let text = handle.render();
+    let value = |name: &str| text.lines().find(|l| l.starts_with(name)).and_then(|l| l.split_whitespace().last())
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    assert_eq!(value("gossip_kv_writes_total"), 4, "three direct writes and one `kv_set`:\n{text}");
+    assert_eq!(value("gossip_kv_deletes_total"), 4, "four direct tombstones:\n{text}");
+}
+
 /// The engineering review of 2026-11-26, §9 (R27): `/stats` `store_entries` and the `gossip_store_entries` gauge
 /// counted tombstones (`store.len()`); `SystemStats::store_entries` did not. Both now count live entries, and
 /// `store_tombstones` / `gossip_store_tombstones` stand beside them. Seen failing first: `/stats` counted the three

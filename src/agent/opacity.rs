@@ -246,6 +246,7 @@ pub(crate) fn clear_own_replayed_marks(ctx: &mycelium_core::CoreCtx, node_id: &c
     for (key, _) in &held {
         let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, &ctx.hlc);
         apply_and_notify(&ctx.kv_state, &upd);
+        mycelium_core::ops::count_local_write(true);
     }
     held.len()
 }
@@ -479,6 +480,7 @@ where
                             ctx.soft_state_gate.write(|| {
                                 let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&load_key), encode_load_state(&LoadState { fill_ratio, is_opaque: true, written_at_ms }), false, &ctx.hlc);
                                 apply_and_notify(&ctx.kv_state, &upd);
+                                mycelium_core::ops::count_local_write(false);
                                 dispatch_gossip_try_send(&ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd), ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames);
                             });
                         }
@@ -488,6 +490,7 @@ where
                             is_opaque = false;
                             let upd = make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&load_key), Bytes::new(), true, &ctx.hlc);
                             apply_and_notify(&ctx.kv_state, &upd);
+                            mycelium_core::ops::count_local_write(true);
                             dispatch_gossip_try_send(&ctx.gossip_txs, crate::framing::local_kv_wire_msg(&ctx, upd), ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames);
                         }
                         OpacityTransition::Hold => {}

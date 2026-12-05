@@ -468,6 +468,7 @@ fn write_opacity_key(ctx: &TaskCtx, opacity_key: &Arc<str>) {
             &ctx.node_id, ctx.default_ttl, Arc::clone(opacity_key), payload, false, &ctx.hlc,
         );
         apply_and_notify(&ctx.kv_state, &upd);
+        mycelium_core::ops::count_local_write(false);
         dispatch_gossip_try_send(
             &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
             ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
@@ -485,6 +486,7 @@ fn clear_opacity_key(ctx: &TaskCtx, opacity_key: &Arc<str>) {
         &ctx.node_id, ctx.default_ttl, Arc::clone(opacity_key), Bytes::new(), true, &ctx.hlc,
     );
     apply_and_notify(&ctx.kv_state, &upd);
+    mycelium_core::ops::count_local_write(true);
     dispatch_gossip_try_send(
         &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
         ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,

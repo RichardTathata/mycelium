@@ -299,6 +299,7 @@ pub(super) fn kv_write(ctx: &Arc<TaskCtx>, key: Arc<str>, value: Bytes, tombston
     if application == mycelium_core::receipt::LocalApplication::Refused {
         return (false, Some(application));
     }
+    mycelium_core::ops::count_local_write(tombstone);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }

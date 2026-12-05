@@ -142,6 +142,7 @@ the notice.
 | 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats`, `FleetSnapshot` or `HealthReport` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held |
 | 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear |
 | 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard |
+| 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7854,3 +7855,24 @@ isolated node. A panel shows a gap where it showed `0`.
   `mycelium_emergent_max_staleness_ms`.
 - **Code:** `src/agent/http/node.rs` (`metrics_handler`, `without_metric`), `src/agent/emergent.rs` (the detector
   tick). Test: `an_isolated_node_exports_no_staleness_sample` (`src/lib_tests.rs`).
+
+## 191. Every local KV write and delete is counted (unreleased, engineering review 2026-11-26, §9, R27)
+
+**What changes.** `gossip_kv_writes_total` and `gossip_kv_deletes_total` counted the `mycelium_core::ops` verbs and
+not the writers that apply to the store directly: the gateway's zero-ack `PUT`/`DELETE` and its other routes through
+`kv_write` (governance overrides, prompts), the overlay's append and compaction, `kv_delete_held`, `kv_write_local`,
+the soft-state registrations, refreshes, clears and withdrawals, the consensus writes, the mailbox, the opacity marks
+(demand, load and the snapshot's), the group membership key, the state machine's owned writes and `sys/quorum/`
+evidence. Each local write is now counted where it is applied (`mycelium_core::ops::count_local_write`). Not counted,
+as before: inbound gossip and a WAL replay; nor a write the store refused at its live-entry cap, where the writer reads
+the refusal — the fire-and-forget writers that do not (ER43's *not built*: the mailbox, the overlay, the opacity marks,
+consensus, the group key) count a refused live write too.
+
+**Will the compiler tell me?** No: a change in what `/metrics` exports.
+
+**Migration.** Re-baseline any rate on the two counters: they read higher, by the node's own background writes (a
+soft-state refresh is a write each tick).
+
+- ***Check:*** a `PUT /gateway/kv` raises `gossip_kv_writes_total` by one.
+- **Code:** `mycelium-core/src/ops.rs` (`count_local_write`) and each writer it names. Test:
+  `every_direct_local_write_is_counted` (`src/agent/http/http_tests.rs`).

@@ -1100,6 +1100,7 @@ pub(crate) fn release_envelope(ctx: &TaskCtx, slot: &str, env: &crate::consensus
     let tls = ctx.tls.get().map(std::sync::Arc::as_ref);
     for upd in &out {
         apply_and_notify(&ctx.kv_state, upd);
+        mycelium_core::ops::count_local_write(upd.is_tombstone);
         dispatch_gossip_try_send(
             &ctx.gossip_txs, make_kv_wire_msg(upd.clone(), ctx.node_id.id_hash(), tls),
             ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
@@ -1146,6 +1147,7 @@ pub(crate) async fn release_decision_durable(ctx: &TaskCtx, slot: &str, value: &
                     Arc::from(format!("{ns}{slot}").as_str()), Bytes::new(), true, &ctx.hlc,
                 );
                 apply_and_notify(&ctx.kv_state, &upd);
+                mycelium_core::ops::count_local_write(true);
                 dispatch_gossip_try_send(
                     &ctx.gossip_txs, make_kv_wire_msg(upd.clone(), ctx.node_id.id_hash(), tls),
                     ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
@@ -1313,6 +1315,7 @@ impl ConsensusEngine {
         let tc  = &self.task_ctx;
         let upd = make_gossip_update(&tc.node_id, tc.default_ttl, Arc::from(key.as_str()), value, false, &tc.hlc);
         apply_and_notify(&tc.kv_state, &upd);
+        mycelium_core::ops::count_local_write(false);
         let tls = tc.tls.get().map(std::sync::Arc::as_ref);
         let msg = make_kv_wire_msg(upd.clone(), tc.node_id.id_hash(), tls);
         dispatch_gossip_try_send(
@@ -1677,6 +1680,7 @@ impl ConsensusEngine {
         let tc  = &self.task_ctx;
         let upd = make_gossip_update(&tc.node_id, tc.default_ttl, Arc::from(key), Bytes::new(), true, &tc.hlc);
         apply_and_notify(&tc.kv_state, &upd);
+        mycelium_core::ops::count_local_write(true);
         let tls = tc.tls.get().map(std::sync::Arc::as_ref);
         let msg = make_kv_wire_msg(upd.clone(), tc.node_id.id_hash(), tls);
         dispatch_gossip_try_send(
@@ -1692,6 +1696,7 @@ impl ConsensusEngine {
         let tc  = &self.task_ctx;
         let upd = make_gossip_update(&tc.node_id, tc.default_ttl, Arc::from(key), value, false, &tc.hlc);
         apply_and_notify(&tc.kv_state, &upd);
+        mycelium_core::ops::count_local_write(false);
         let tls = tc.tls.get().map(std::sync::Arc::as_ref);
         let msg = make_kv_wire_msg(upd.clone(), tc.node_id.id_hash(), tls);
         dispatch_gossip_send(
