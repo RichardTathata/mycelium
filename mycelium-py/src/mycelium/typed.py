@@ -92,16 +92,16 @@ def _extract_json_object(text: str) -> Optional[str]:
     Both LLMs and the EchoBackend wrap JSON in prose, and prose has braces of its own — a ``{name}``
     placeholder, a set written ``{a, b}`` — so the first balanced brace is not the answer. Each balanced span is
     tried in order; one that does not parse is skipped **whole**, so nothing inside a failed candidate (a nested
-    object of a malformed answer) is ever returned. Linear in ``text``: each span is parsed at most once, and a
+    object of a malformed answer) is ever returned, and a ``{`` never closed (a truncated answer) ends the search.
+    Linear in ``text``: each span is parsed at most once, and a
     nesting too deep to decode is a span that does not parse.
     """
     matches = _brace_matches(text)
     i = text.find("{")
     while i != -1:
         j = matches.get(i)
-        if j is None:  # never closed: no object starts here; look inside it
-            i = text.find("{", i + 1)
-            continue
+        if j is None:  # never closed (a truncated answer): nothing after it can be the answer
+            return None
         try:
             obj = json.loads(text[i : j + 1])
         except (ValueError, RecursionError):
@@ -130,7 +130,8 @@ async def call_typed(
     ``model.model_validate_json``. On a parse or validation failure the call
     is retried (up to ``retries`` more times) with the error appended to the
     skill context as ``validation_feedback`` — templates that render
-    ``{{validation_feedback}}`` let the model self-correct.
+    ``{{validation_feedback}}`` let the model self-correct. A known gap: an
+    unbalanced ``"`` inside a brace in the prose can hide a later answer.
 
     :param client:     A :class:`~mycelium.prompt_skill.PromptSkillClient`.
     :param ns:         Capability namespace (e.g. ``"llm"``).

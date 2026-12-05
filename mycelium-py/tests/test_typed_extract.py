@@ -106,3 +106,11 @@ def test_nesting_too_deep_to_decode_is_a_failed_attempt_not_an_escape() -> None:
     for text in ('{"a":' * 100000, '{"a":' * 100000 + "1" + "}" * 100000):
         with pytest.raises(TypedCallError):
             asyncio.run(call_typed(_answering(text), "llm", "m", "x", _lot_model(), retries=1))
+
+
+def test_nothing_after_an_unclosed_brace_is_the_answer() -> None:
+    # #898's re-review: a truncated answer is not a reason to accept the object nested in it.
+    text = '{"produce": "pears", "kilos": 4, "alt": {"produce": "apples", "kilos": 9}'
+    assert _extract_json_object(text) is None
+    with pytest.raises(TypedCallError):
+        asyncio.run(call_typed(_answering(text), "llm", "m", "x", _lot_model(), retries=0))
