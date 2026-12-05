@@ -76,8 +76,9 @@ for i in range(16000):
     if len(out)==n: break
 print(*out)' "$1"
 }
-read -r listed_port unlisted_port < <(free_ports 2)
-[[ -n "$unlisted_port" ]] || { echo "ops-console-render: no two free loopback ports" >&2; exit 1; }
+ports=$(free_ports 2) || ports=""
+read -r listed_port unlisted_port <<<"$ports"
+[[ -n "${unlisted_port:-}" ]] || { echo "ops-console-render: no two free loopback ports" >&2; exit 2; }
 listed="http://127.0.0.1:$listed_port"
 token="ops-console-ci"
 OBSERVED_FLEET_CORS="$listed" OBSERVED_FLEET_TOKEN="$token" target/debug/examples/observed_fleet >"$work/fleet.log" 2>&1 &

@@ -36,7 +36,8 @@ echo "arm,n,het,drift,seed,lambda_hz,submitted,completed,thr_hz,mean_ms,p50_ms,p
 echo "▶ Building release binary…"
 cargo build --release --example three_arm_workdist 2>/dev/null
 
-PORT=31000
+# Below 16000 (testing.md § Ports): 11500..13499, walked and wrapped so no run reuses a port another just released.
+PORT=11500
 total=0; for _ in $ARMS; do for _ in $HETS; do for _ in $DRIFTS; do for _ in $SEEDS; do total=$((total+1)); done; done; done; done
 i=0
 for seed in $SEEDS; do
@@ -51,7 +52,7 @@ for seed in $SEEDS; do
           ./target/release/examples/three_arm_workdist 2>>"$OUT_DIR/run.log" >> "$SUMMARY"
         # Fresh port range per run: no TIME_WAIT interaction between clusters.
         PORT=$((PORT + N + 8))
-        if [ "$PORT" -gt 63000 ]; then PORT=31000; fi
+        if [ "$PORT" -gt $((13500 - N - 8)) ]; then PORT=11500; fi
       done
     done
   done

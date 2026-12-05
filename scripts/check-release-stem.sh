@@ -37,8 +37,9 @@ for i in range(16000):
     if len(out)==n: break
 print(*out)' "$1"
 }
-read -r port http < <(free_ports 2)
-[ -n "$http" ] || { echo "check-release-stem: no two free loopback ports" >&2; exit 2; }
+ports=$(free_ports 2) || ports=""
+read -r port http <<<"$ports"
+[ -n "${http:-}" ] || { echo "check-release-stem: no two free loopback ports" >&2; exit 2; }
 
 mkdir -p "$dir/units"
 cat > "$dir/units/stem-unit.toml" <<UNIT

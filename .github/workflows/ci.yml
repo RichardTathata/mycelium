@@ -1586,11 +1586,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Start Keycloak 26.8.2 (pinned by digest)
         run: |
-          docker run -d --name keycloak -p 127.0.0.1:18090:8080 \
+          docker run -d --name keycloak -p 127.0.0.1:14090:8080 \
             -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
             quay.io/keycloak/keycloak@sha256:723b1d6e254c0fc96d5cffec860c7e0744d6a3277822b865bb538cf891575e41 start-dev
           for i in $(seq 1 120); do
-            curl -sf http://127.0.0.1:18090/realms/master >/dev/null && exit 0
+            curl -sf http://127.0.0.1:14090/realms/master >/dev/null && exit 0
             sleep 2
           done
           docker logs keycloak; exit 1
@@ -1601,7 +1601,7 @@ jobs:
             | tee "$RUNNER_TEMP/oidc-live.log"
           grep -q '^test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/oidc-live.log"
         env:
-          MYCELIUM_KEYCLOAK_URL: http://127.0.0.1:18090
+          MYCELIUM_KEYCLOAK_URL: http://127.0.0.1:14090
           MYCELIUM_OIDC_EXCHANGE_SECRET: i5-live-gateway-secret
           MYCELIUM_OIDC_EXCHANGE_LIVE_REQUIRED: "1"
       - if: failure()

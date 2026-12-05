@@ -496,20 +496,59 @@ to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bi
 the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
 (`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
 
-**Never pick a port by binding `:0`, reading it and releasing the socket** — gated since #897 by
-`scripts/check-port-release.py` (in `make check` and CI's clippy job, with a `--self-test`). The number is in the
-ephemeral range, so the same outbound source ports can take it before the node binds it; it failed
-`tests/causal_closure.rs` in the v2.41.0 release gates, after this page had recorded the idiom as gone from `tests/`
-(below) — 42 sites had come back across tests, companions, examples and scripts. Where `test-util` is not enabled
-(the root crate's `tests/*.rs`, `examples/`, `examples/coop`), include `tests/support/ports.rs` by `#[path]`; it
-mirrors `alloc_port`. A port that must *refuse* connects is a free one below the ephemeral range
-(`mycelium-core/src/writer.rs::refusing_port`), not a released `:0` one that another test can turn live — and not a
-socket held bound and never listening, whose SYN macOS drops (the connect times out instead of being refused); a UDP
-node that must not answer is a socket held and never read (`swim.rs::dead_node`). A listener a test keeps (bind `:0`, serve on it) is fine. The mechanism,
-shown deterministically by planting the socket the kernel could hand the number to:
-`test_util::tests::a_port_released_by_a_bind_to_zero_is_lost_to_the_next_socket_given_it_and_alloc_port_is_below_that_range`
-(a listener; on macOS an outbound connection's source port does *not* block the node, whose listener sets
-`SO_REUSEADDR` and `SO_REUSEPORT` — on Linux it does, #893).
+**Never pick a port by binding `:0`, reading it and releasing the socket.** Since #897 this is gated by
+`scripts/check-port-release.py`, which runs in `make check` and in CI's clippy job and has a `--self-test`. The number
+is in the ephemeral range, which every other `bind(:0)` on the host is served from (and, on Linux, every outbound
+connection's source port). Another socket can take it before the node binds it. It failed `tests/causal_closure.rs`
+in the v2.41.0 release gates, after this page had recorded the idiom as gone from `tests/` (below). By then 42 sites
+had come back across tests, companions, examples and scripts.
+- **Where `test-util` is not enabled** (the root crate's `tests/*.rs`, `examples/`, `examples/coop`), include
+  `tests/support/ports.rs` by `#[path]`. It mirrors `alloc_port`.
+- **A socket held on purpose**, for example a busy port planted while the code under test tries it, is listed in
+  `scripts/port-release-baseline.txt` as `path:function` with its reason. A new site fails until it is listed there,
+  and a row that matches no site fails too.
+- **A listener a test keeps** (bind `:0` and serve on it) is fine.
+- **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file.
+- **The mechanism is pinned** by
+  `test_util::tests::a_port_another_socket_listens_on_fails_the_node_start_with_addr_in_use`.
+- **On macOS an outbound connection's source port does *not* block the node.** The node's listener sets
+  `SO_REUSEADDR` and `SO_REUSEPORT`, and those get past a connected socket there. On Linux it does block (#893).
+
+**The fixed bands below 16000.** Before taking a new number, grep for it.
+
+| Ports | Used by |
+|---|---|
+| 7101–9343 | CI's live suites |
+| 10100–11341 | `coordinator_comparison_runner.sh` |
+| 11500–13499 | `three_arm_runner.sh`, walked |
+| 14090 | CI's Keycloak |
+| 14434 | the community smoke's mock LLM |
+| 14461–14462 | `check-shipped-consent-refusal.sh` |
+| 15400–15502 | the AFN smoke |
+| **15700–15799** | **reserved for refusing ports** |
+
+11434 is avoided on purpose: a developer's Ollama may be listening there.
+
+**A port that must refuse connects** comes from the refusing band, through
+`mycelium-core/src/writer.rs::refusing_port` (bind-checked). Nothing listens there:
+- no allocator walks the band and no harness hard-codes a port in it;
+- it is below every ephemeral floor, so neither a `bind(:0)` nor a source port lands on it, and a dial there cannot
+  self-connect (#895).
+
+Two other ways to get a refusing port do not work:
+- **A released `:0` port:** another test can turn it live.
+- **A socket held bound and never listening:** macOS drops the SYN, so the connect times out instead of being
+  refused.
+
+A UDP node that must not answer is a socket held and never read (`swim.rs::dead_node`).
+
+**`alloc_port` is not exclusive across processes, and a collision there is silent.** Its 16000..32000 windows are
+seeded by pid, and two concurrent `cargo test` binaries (CI's parallel steps, or a local run beside another worktree's)
+can land on the same number. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
+(`src/agent/tasks.rs::new_listener`). So when two nodes in two processes bind one port, **both binds succeed** (seen on macOS;
+Linux allows it for the same user), **and incoming connections reach either node**. That is not `AddrInUse`: a test sees peers it never configured, or
+frames that go missing. The pid-seeded windows make this unlikely, not impossible. Suspect it when an unexplained
+membership or delivery failure only shows under concurrent runs.
 
 ## Replay — its own page
 

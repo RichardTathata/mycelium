@@ -26,7 +26,9 @@ echo "mode,n,decisions,considered,nones,mean_us,p50_us,p95_us,p99_us,mean_stalen
 echo "▶ Building release binary…"
 cargo build --release --example coordinator_comparison 2>/dev/null
 
-PORT_BASE=29100
+# Below 16000 (testing.md § Ports): each run uses PORT_BASE..PORT_BASE+N+1 and the next starts 200 up, so the
+# default N_VALUES walk 10100..11341.
+PORT_BASE=10100
 for n in $N_VALUES; do
     for mode in gossip broker; do
         CSV="$OUT_DIR/${mode}_n${n}.csv"

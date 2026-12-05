@@ -87,7 +87,7 @@ async fn main() {
     let load_update_rate_hz: u64 = std::env::var("LOAD_UPDATE_RATE_HZ")
         .unwrap_or_else(|_| "10".to_string()).parse().unwrap();
     let port_base: u16 = std::env::var("PORT_BASE")
-        .unwrap_or_else(|_| "29100".to_string()).parse().unwrap();
+        .unwrap_or_else(|_| "10100".to_string()).parse().unwrap();
     let warmup_secs: u64 = std::env::var("WARMUP_SECS")
         .unwrap_or_else(|_| "6".to_string()).parse().unwrap();
 

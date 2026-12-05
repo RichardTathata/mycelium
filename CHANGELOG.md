@@ -12,11 +12,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
-  OS ephemeral range, where any outbound connection can take it as its source port before the node binds it;
-  `tests/causal_closure.rs` failed so in the v2.41.0 release gates. 42 sites move to `test_util::alloc_port`, to
-  `tests/support/ports.rs` (the same allocator, for targets without `test-util`), or to a socket held for the test;
-  `scripts/check-port-release.py` (in `make check` and CI, with a `--self-test`) refuses the idiom from now on. Test-only;
-  no library change. *Check:* none.
+  OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so
+  in the v2.41.0 release gates.
+  - 42 sites now use `test_util::alloc_port`, `tests/support/ports.rs` (the same allocator, for targets without
+    `test-util`) or a socket held for the test.
+  - Eight harness ports hard-coded in 16000..32000 (`alloc_port`'s range) move below 16000: the community smoke's
+    mock LLM, the consent check, CI's Keycloak and the two experiment runners.
+  - `scripts/check-port-release.py` refuses both from now on. It runs in `make check` and CI, has a `--self-test`, and
+    lists deliberate holds in `scripts/port-release-baseline.txt`.
+
+  Test and harness only; no library change. *Check:* none.
 
 ### Documentation
 

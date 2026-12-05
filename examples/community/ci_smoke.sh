@@ -25,7 +25,8 @@ BIN="$REPO_ROOT/target/debug/skillrunner"
 # NOT 11434: a developer machine may have a real Ollama there, and the smoke
 # must be hermetic — a live model answering instead of the mock turns every
 # deterministic assertion into flake.
-MOCK_PORT="${MOCK_LLM_PORT:-18434}"
+# Below 16000 (testing.md § Ports): not in the OS ephemeral range nor alloc_port's 16000..32000.
+MOCK_PORT="${MOCK_LLM_PORT:-14434}"
 mkdir -p "$LOG_DIR"
 
 fail() { echo "✗ FAIL: $*" >&2; exit 1; }

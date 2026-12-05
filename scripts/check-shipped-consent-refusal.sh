@@ -13,7 +13,7 @@
 #      `422 consent_grade_oid_provisional`, before it reads a key (so the body's key and signature are filler).
 #   4. `dev consent` (I7's PR 3a): no consent key is created, no certificate enrolled and nothing signed — each verb
 #      refuses by name before it resolves a directory, and nothing is written under the home it was given.
-# The third starts a node on two loopback ports (CONSENT_CHECK_PORT, default 19461, and the next one up) and stops
+# The third starts a node on two loopback ports (CONSENT_CHECK_PORT, default 14461, and the next one up) and stops
 # it by its PID.
 #
 # USAGE: scripts/check-shipped-consent-refusal.sh <path to a mycelium binary built without provisional-consent-grade>
@@ -49,7 +49,7 @@ echo "check-shipped-consent-refusal: refused by name, exit 2, nothing written: $
 
 # 2. The consent principals table: `doctor` runs `start()`'s preflight and prints its refusal. The entry is a valid
 #    one (it names its grade, as `validate()` requires), so the refusal is the build's, not a malformed table's.
-port="${CONSENT_CHECK_PORT:-19461}"
+port="${CONSENT_CHECK_PORT:-14461}"  # below 16000 (testing.md § Ports)
 http=$((port + 1))
 printf 'bind_port = %s\nhttp_port = %s\n[[gateway_consent_principals]]\nname = "dev"\nscopes = ["grant:issue"]\nsigned_with = "tty"\n' "$port" "$http" > "$work/table.toml"
 set +e

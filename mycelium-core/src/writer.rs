@@ -970,24 +970,29 @@ mod tests {
 
     fn id(p: u16) -> NodeId { NodeId::new("127.0.0.1", p).unwrap() }
 
-    /// A port nothing listens on, so a connect to it is refused at once: free, below the OS ephemeral range
-    /// (16000..32000, as `mycelium::test_util::alloc_port`), and a different one for each caller in this process. Not a
-    /// listener bound to `:0` and dropped (#897): that number is in the ephemeral range, where another test's
-    /// `bind(:0)` can be handed it and turn the "dead" peer live, and where a dial on Linux can self-connect (#895). A
-    /// socket held bound and never listening is no substitute: macOS drops the SYN, so the connect times out instead
-    /// of being refused.
+    /// A port nothing listens on, so a connect to it is refused at once: one from **15700..15800, the band reserved for
+    /// refusing ports** (testing.md § Ports). Nothing binds there — no allocator walks it (`alloc_port` is
+    /// 16000..32000), no harness hard-codes a port in it, and it is below every OS ephemeral floor, so neither a
+    /// `bind(:0)` nor an outbound connection's source port can land on it and a dial to it cannot self-connect (#895).
+    /// Bind-checked, so a foreign listener there is skipped rather than dialled. Two tests sharing a number is harmless:
+    /// both only dial it.
+    ///
+    /// Not a listener bound to `:0` and dropped (#897): that number is in the ephemeral range, where another socket can
+    /// be handed it and turn the "dead" peer live. Not a socket held bound and never listening either: macOS drops the
+    /// SYN to it, so the connect times out instead of being refused.
     fn refusing_port() -> u16 {
         use std::sync::atomic::AtomicU32;
+        const LO: u32 = 15_700;
+        const SPAN: u32 = 100;
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let seed = (std::process::id().wrapping_mul(2_246_822_519) % 16_000) + 1;
-        let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
-        for _ in 0..16_000 {
-            let p = (16_000 + NEXT.fetch_add(1, Ordering::Relaxed) % 16_000) as u16;
+        let _ = NEXT.compare_exchange(0, std::process::id() % SPAN + 1, Ordering::Relaxed, Ordering::Relaxed);
+        for _ in 0..SPAN {
+            let p = (LO + NEXT.fetch_add(1, Ordering::Relaxed) % SPAN) as u16;
             if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
                 return p;
             }
         }
-        panic!("no free loopback port below the ephemeral range");
+        panic!("every port in the refusing band 15700..15800 is taken");
     }
 
     /// A LIVE entry (pending sentinel: `abort_handle == None` ⇒ `is_live()`), returning a receiver on
