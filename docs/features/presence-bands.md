@@ -46,8 +46,10 @@ provider goes is `the_stem_fleet_fills_a_presence_floor_and_reheals`, in
 
 - **Rules:** [`prov.presence_floor`](../reference/rule-catalogue.md#provpresence_floor) — `below_floor` starts an install
   here, `floor_met`, deferred `self_election_declined` or `capability_already_held`, or refused `already_hosted`,
-  `artifact_hosted_as`, `provenance_rejected`, `ineligible`, `no_loadable_candidate` or `rights_refused`, rev 4 (rev 3
-  let the floor start a second build of a name this host already held; earlier revisions chose the cheapest line before
+  `artifact_hosted_as`, `provenance_rejected`, `ineligible`, `no_loadable_candidate`, `rights_refused` or
+  `reserved_name` (a floor on a name ending `.shadow`, the [shadow lane's](shadow-acceptance.md)), rev 5 (rev 4 could
+  install a line named for the shadow lane; rev 3 let the floor start a second build of a name this host already held;
+  earlier revisions chose the cheapest line before
   checking it, so a cheaper line any member gossiped stalled the floor); [`prov.shed`](../reference/rule-catalogue.md#provshed) — `above_ceiling` withdraws the
   hosts ranked beyond it, rev 2 (rev 1 drew per host, and every host could withdraw at once).
 - **Not built:** a cardinality guarantee — a count sits outside the band while installs and withdrawals settle, and a

@@ -88,9 +88,13 @@ impl<D: EffectDestination + 'static> TupleConsumer<D> {
     /// this id and compares content, so a reused id would make new work with the same bytes
     /// `Replayed` (no write) and with other bytes `Conflict`. A WAL with history fences past every id
     /// it held; a space with no id history — transient, or a missing or empty WAL — starts from the
-    /// wall clock (`fresh_id_base`, ER3). **Its assumption:** two fresh starts of one namespace whose
-    /// clocks read within *N*/1024 ms of each other (*N* the ids the earlier one issued) can overlap —
-    /// a clock stepped back, or a device with no real-time clock booting at a repeatable time.
+    /// wall clock's ms × 1024 plus a discriminator drawn below 1 024 (`fresh_id_base`, ER3, ER3-F1).
+    /// **Its assumption:** two fresh starts of one namespace whose clocks read within *N*/1024 ms of
+    /// each other (*N* the ids the earlier one issued, plus up to 1 023 for the discriminators) can
+    /// overlap — a clock stepped back, or a device with no real-time clock booting at a repeatable
+    /// time. Two started in the same millisecond start at different ids (1 in 1 024 at the same one)
+    /// and overlap once either has issued as many ids as their discriminators are apart: the
+    /// discriminator narrows that case, it does not close it.
     pub fn operation_id(&self, stage: &str, id: u64) -> OperationId {
         OperationId::new(format!("tuple/{}/{}/{}", self.namespace, stage, id))
     }

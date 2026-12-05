@@ -295,8 +295,12 @@ impl AgentStateMachine {
 
     /// Current state — O(1) in-memory read.
     ///
-    /// The KV key `agent/{node}/state` is the durable, mesh-visible copy;
-    /// this field is always in sync with it after a successful `transition`.
+    /// This in-memory field is the authority. A successful `transition` also writes the mesh-visible copy,
+    /// `agent/{node}/state`, through `write_own`: applied here, handed to the WAL at the
+    /// buffered rung at most (`append_try` — a full queue drops the record and counts it; no sync is awaited),
+    /// then gossiped by try-send. So the key is not a durable copy, and it can differ from this field: the
+    /// store's live-entry cap can refuse the key's first write (nothing is then written or gossiped), a record
+    /// the WAL queue dropped is not there after a crash, and any member can write the key.
     pub fn state(&self) -> ExecutionState {
         self.current.lock().clone()
     }

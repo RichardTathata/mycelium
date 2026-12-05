@@ -68,7 +68,8 @@ Design: `docs/plans/mycelium-tuple-space.md`. Key facts:
   `Ack` for the newest id removes it from the mirror when it is live in the same chunk, and
   marks it acked in the mirror index so its replicated `Put` is refused. ER6-T's other forms
   (compaction drops `Ack`s, the state chunk carries no acked ids, the mirror index unseeded at
-  restart) are not built.
+  restart, and a replicated `Ack` lost to a running mirror with no restart — a re-drain fires
+  only on `mirror_gap`) are not built.
 - **Discovery-wait is symmetric across the API** (#162, Run 41's API finding): every pipeline
   op (`put`/`put_keyed`/`take`/`take_by_key`/`complete`/`complete_keyed`/`ack`) resolves the
   primary via the bounded blocking path (3× `cap_refresh`) — `BackpressureMode::Raise` means

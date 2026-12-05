@@ -73,7 +73,9 @@ each pulling from the deepest pending lane. CI runs it. That a secondary promote
   that item once on a restart (at-least-once). **Not built** (ER6-T's
   other forms, to be reproduced before they are ranked): a mirror away for an ack the primary then compacted away is
   never told of it; a transient primary's state chunk carries no acked ids; a restarted mirror's index is not seeded
-  from its WAL ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
+  from its WAL; and a replicated `Ack` lost in flight to a running mirror, with no restart, is never repaired — the
+  mirror re-drains the primary only after a record of its own was refused (`mirror_gap`), so it keeps the item queued
+  ([the ledger row](../operations/what-is-proven.md#board-failover-retires-acked)).
 - **Evidence:** the ledger row
   [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged),
   both companions' WALs included.
