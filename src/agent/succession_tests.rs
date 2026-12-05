@@ -1017,6 +1017,12 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
 /// judged under a roots generation no older than the one when it was taken. Seen failing first with the fold reading
 /// the ticket after its run instead of at its start ("answered with no fold started after the ticket"), and with the
 /// old waiter (a waiter not answered in 20 s).
+///
+/// The 20 s per ticket is also measured from outside the waiters. A waiter's own clock is read only between its calls to
+/// `refresh_answers`, so a waiter held inside one (the #835/#836 family, fixed by #848: a waiter kept folding for the
+/// continuous folder) used to surface only as the 120 s total, with nothing to say which waiter stalled or where. Now a
+/// waiter that answers no ticket for 20 s fails the test, and the message gives every waiter's ticket count. The outer
+/// bound is the same 20 s per-ticket contract the waiters already assert, not a new one; the 120 s total stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
@@ -1060,8 +1066,9 @@ async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
         }));
     }
     let (tx, rx) = std::sync::mpsc::channel::<Result<u64, String>>();
+    let progress: Arc<Vec<AtomicU64>> = Arc::new((0..6).map(|_| AtomicU64::new(0)).collect());
     for w in 0..6 {
-        let (c, sts, tt, tx) = (Arc::clone(&ctx), Arc::clone(&starts), Arc::clone(&t), tx.clone());
+        let (c, sts, tt, tx, pr) = (Arc::clone(&ctx), Arc::clone(&starts), Arc::clone(&t), tx.clone(), Arc::clone(&progress));
         std::thread::spawn(move || {
             let mut worst = 0u128;
             for i in 0..150 {
@@ -1077,6 +1084,7 @@ async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
                     std::thread::yield_now();
                 }
                 worst = worst.max(t0.elapsed().as_micros());
+                pr[w].fetch_add(1, SeqCst);
                 if sts.load(SeqCst) <= starts_before {
                     let _ = tx.send(Err(format!("waiter {w}, ticket {i}: answered with no fold started after the ticket")));
                     return;
@@ -1093,15 +1101,44 @@ async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
         });
     }
     drop(tx);
+    // Each waiter answers a ticket within 20 s of its last one, read from outside the waiter, and all finish within
+    // 120 s; a failure gives every waiter's ticket count.
+    let tickets = |p: &[AtomicU64]| p.iter().enumerate().map(|(i, n)| format!("w{i} {}", n.load(SeqCst))).collect::<Vec<_>>().join(", ");
+    let total = Instant::now();
     let mut outcome = Ok(0);
-    for _ in 0..6 {
-        match rx.recv_timeout(Duration::from_secs(120)) {
-            Ok(Ok(w)) => outcome = outcome.map(|m: u64| m.max(w)),
-            Ok(Err(e)) => outcome = Err(e),
-            Err(e) => outcome = Err(format!("a waiter did not finish in 120 s: {e:?}")),
+    let mut finished = 0;
+    let mut seen: Vec<(u64, Instant)> = (0..6).map(|_| (0, Instant::now())).collect();
+    while finished < 6 && outcome.is_ok() {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(Ok(w)) => {
+                finished += 1;
+                outcome = outcome.map(|m: u64| m.max(w));
+            }
+            Ok(Err(e)) => outcome = Err(format!("{e} (tickets per waiter: {})", tickets(&progress))),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                outcome = Err(format!("a waiter's thread ended without an answer (tickets per waiter: {})", tickets(&progress)))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
         if outcome.is_err() {
             break;
+        }
+        for (w, (last, at)) in seen.iter_mut().enumerate() {
+            let now = progress[w].load(SeqCst);
+            if now != *last || now == 150 {
+                (*last, *at) = (now, Instant::now());
+            } else if at.elapsed() > Duration::from_secs(20) {
+                outcome = Err(format!(
+                    "waiter {w}: no ticket answered in 20 s, at {now} of 150 ({} folds, {} changes of roots; tickets per waiter: {})",
+                    starts.load(SeqCst),
+                    changes.load(SeqCst),
+                    tickets(&progress)
+                ));
+                break;
+            }
+        }
+        if outcome.is_ok() && finished < 6 && total.elapsed() > Duration::from_secs(120) {
+            outcome = Err(format!("the waiters did not finish in 120 s (tickets per waiter: {})", tickets(&progress)));
         }
     }
     stop.store(true, SeqCst);
