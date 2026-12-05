@@ -71,6 +71,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closes signed and awards with `plan_award_verified`, quoted byte for byte from
   `mycelium-commitment/tests/guide_award.rs`, which compiles it, runs it against a forged offer, and fails when the
   chapter's block and the source part.
+- **`mycelium-reason`: the blob store's quota after a repair** (engineering review 2026-11-26, §9, R23). A repair — a
+  put over a damaged copy — that failed kept the growth it reserved, so the account charged bytes never written; and a
+  repair that does not grow usage was refused when the store stood past its quota (a smaller quota at reopen), leaving
+  the damage in place. A failed repair now gives its growth back, and a write that adds nothing is never refused; growth
+  past the quota is refused as before.
 
 ## [2.41.0] — 2026-12-05
 

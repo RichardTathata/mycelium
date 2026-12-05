@@ -52,6 +52,11 @@ mock engine. [`reason_node`](../../examples/README.md#the-capability-matrix) and
   calls are not seen; blobs above 8 MiB (one RPC frame) or a store past its quota (1 GiB by default; nothing evicts);
   read-your-writes across nodes — checkpoint metadata is gossip-eventual; a trace anchored into the audit chain, except
   under `compliance`.
+- **The blob store's quota counts what is on disk.** A put past the quota is refused (`507 quota_exceeded`); a repair of
+  a damaged copy costs only its growth, a repair that does not grow usage is admitted even past the quota, and a failed
+  repair gives back what it reserved (engineering review 2026-11-26, §9, R23).
+  `a_repair_releases_its_growth_on_failure_and_a_shrinking_repair_passes_at_quota`, in
+  [`mycelium-reason/src/blob.rs`](../../mycelium-reason/src/blob.rs).
 - **A cancelled call is final** ([§110](../guide/deprecations.md)): a provider's answer that the call was cancelled
   (`data.reason` `cancelled`, or `call_mandate_not_established` with `data.cause` `revoked`) ends the route with
   `RouteError::Cancelled` (`409` at the façades); no other provider is tried, since a retry would carry a new,
