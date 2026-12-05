@@ -1131,7 +1131,11 @@ pub async fn run_emergent_detectors(
                     let vc = compute_view_confidence(&ctx);
                     metrics::gauge!("mycelium_emergent_peers_heard").set(vc.peers_heard as f64);
                     metrics::gauge!("mycelium_emergent_peers_known").set(vc.peers_known as f64);
-                    metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+                    // Only an observation: with no peer heard the age is unknown, and `/metrics` leaves the sample
+                    // out (`metrics_handler`; deprecations §190).
+                    if vc.staleness_known() {
+                        metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+                    }
                     // Consensus/lock family: mirror the `/stats`-only tripwire scalars onto the
                     // Prometheus surface so consensus is alertable like every other pathology
                     // (the `_timeouts_total` counter is event-emitted from `consensus.rs`).

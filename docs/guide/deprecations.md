@@ -141,6 +141,7 @@ the notice.
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
 | 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats`, `FleetSnapshot` or `HealthReport` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held |
 | 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear |
+| 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7835,3 +7836,21 @@ before. A histogram aggregates across nodes (`sum by (le)`), which a summary's q
 - ***Check:*** `curl -s :<http_port>/metrics | grep gossip_rpc_latency_ms_bucket` after one RPC.
 - **Code:** `src/agent/http/mod.rs` (`prometheus_builder`). Test: `the_latency_metrics_are_exported_as_histograms`
   (`src/agent/http/http_tests.rs`).
+
+## 190. No staleness sample while no peer is heard (unreleased, engineering review 2026-11-26, §9, R25)
+
+**What changes.** `mycelium_emergent_max_staleness_ms` was exported as `0` when this node heard no peer inside the
+window — an isolated node looked the freshest in the fleet, and no staleness alert could fire for it. With no peer
+heard, staleness is unknown (`ViewConfidence::staleness_known()` is `false`), and `/metrics` now carries **no sample**
+of the gauge, nor its `# HELP`/`# TYPE` lines; the detector tick no longer sets it then. `/gateway/fleet` already said
+so (`staleness_known: false`).
+
+**Will the compiler tell me?** No: a change in what `/metrics` exports.
+
+**Migration.** An alert on high staleness keeps working; pair it with `mycelium_emergent_peers_heard == 0`, which is the
+isolated node. A panel shows a gap where it showed `0`.
+
+- ***Check:*** a node with no peers and `GOSSIP_EMERGENT_DETECTORS=1` exports `mycelium_emergent_peers_heard 0` and no
+  `mycelium_emergent_max_staleness_ms`.
+- **Code:** `src/agent/http/node.rs` (`metrics_handler`, `without_metric`), `src/agent/emergent.rs` (the detector
+  tick). Test: `an_isolated_node_exports_no_staleness_sample` (`src/lib_tests.rs`).

@@ -80,6 +80,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `RemoteResolver::observe` kept whichever sighting of a `(partner, observer)` arrived last, so one observed earlier
   but delivered late brought back an export the partner had withdrawn. The newer sighting is kept, by its own
   `observed_at`. The built-in client was not affected.
+- **No `mycelium_emergent_max_staleness_ms` sample while no peer is heard** (engineering review 2026-11-26, §9, R25;
+  `deprecations.md` §190). It was exported as `0`, so an isolated node looked the freshest in the fleet and no
+  staleness alert fired for it.
+
 
 ### Changed
 

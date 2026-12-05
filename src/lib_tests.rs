@@ -7727,6 +7727,46 @@ async fn the_connected_peer_gauge_counts_live_writers() {
     a.shutdown().await;
 }
 
+/// The engineering review of 2026-11-26, §9 (the staleness gauge): a node that has heard no peer exported
+/// `mycelium_emergent_max_staleness_ms 0` — an isolated node looked the freshest in the fleet, and no
+/// staleness alert could fire for it. With no peer heard, staleness is unknown (`staleness_known()` is
+/// `false`), and `/metrics` carries **no sample** of the gauge. Its neighbours from the same tick are there,
+/// so the tick ran. Seen failing first: the `0` sample was exported.
+#[cfg(all(feature = "gateway", feature = "metrics"))]
+#[tokio::test]
+async fn an_isolated_node_exports_no_staleness_sample() {
+    let port = alloc_port();
+    let http = alloc_port();
+    let mut c = GossipConfig::default();
+    c.bind_port = port;
+    c.http_port = Some(http);
+    c.emergent_detectors_enabled = true;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), c);
+    a.start().await.expect("a starts");
+    assert!(!a.fleet_snapshot().view_confidence.staleness_known(), "no peer heard: staleness is unknown");
+
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{http}/metrics");
+    let mut text = String::new();
+    for _ in 0..100 {
+        if let Ok(resp) = client.get(&url).send().await
+            && let Ok(t) = resp.text().await
+            && t.lines().any(|l| l.starts_with("mycelium_emergent_peers_heard"))
+        {
+            // The gauges are set in sequence in one tick: scrape once more so the whole tick is in.
+            text = client.get(&url).send().await.unwrap().text().await.unwrap();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(text.lines().any(|l| l.starts_with("mycelium_emergent_peers_heard")), "the detector tick ran:\n{text}");
+    assert!(
+        !text.lines().any(|l| l.contains("mycelium_emergent_max_staleness_ms")),
+        "no staleness sample, and no TYPE line for one, while no peer is heard:\n{text}"
+    );
+    a.shutdown().await;
+}
+
 /// Audit 2026-07-15 pass 4 (#21 Operational Readiness): `/ready` reflects STARTUP COMPLETION, not
 /// soft-state advertisement. A node that advertises no capability (a pure KV/signal node) is ready
 /// as soon as it has started — previously it returned 503 forever, so a k8s readiness gate never

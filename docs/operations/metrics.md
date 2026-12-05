@@ -102,7 +102,7 @@ extra labels.
 | `mycelium_emergent_capability_coverage_gaps` | gauge | demands (`req/…`) with no fresh provider visible from here | → [capability-coverage gap](diagnostics.md#capability-coverage-gap) |
 | `mycelium_emergent_role_concentration_pct` | gauge | **percent** of the fleet's live single-writer roles held by one node (`0` = too few roles/holders to say) | → [a coordinator by accretion](diagnostics.md#a-coordinator-by-accretion-p10) — a *percentage*, because a raw count fires on a small well-spread fleet |
 | `mycelium_emergent_opacity_oscillations` | gauge | node/kind pairs flipping in/out of overload (unstable back-pressure) | → [opacity oscillation](diagnostics.md#opacity-oscillation) |
-| `mycelium_emergent_max_staleness_ms` | gauge | oldest peer view this observer holds (ms) | high = this observer's inputs are stale; qualifies its diagnoses |
+| `mycelium_emergent_max_staleness_ms` | gauge | oldest peer view this observer holds (ms). **No sample while it hears no peer** — staleness is then unknown, not `0` ([deprecations §190](../guide/deprecations.md)) | high = this observer's inputs are stale; qualifies its diagnoses. Absent with `_peers_heard` at `0` = an isolated observer: alert on that |
 | `mycelium_emergent_peers_heard` | gauge | peers this observer is currently hearing | pair with `_peers_known` to qualify a partial view (RT1/RT2) |
 | `mycelium_emergent_peers_known` | gauge | peers this observer knows exist | `_peers_heard ≪ _peers_known` = partial view → cross-check from another node |
 

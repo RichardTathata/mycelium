@@ -311,7 +311,9 @@ Requires the `metrics` feature. Every series carries a `cluster` label when `clu
 so these generalise across environments. The `_peers_heard`/`_peers_known` gauges let you **qualify**
 an alert by the observer's own view health (the RT1/RT2 caveat, in PromQL form). In the JSON
 (`/stats`, `/gateway/fleet`) the same caveat is `view_confidence.staleness_known`: when `false`, no peer was
-heard inside the window and `max_staleness_ms` is a placeholder `0` — read it as *unknown*, never as fresh.
+heard inside the window and `max_staleness_ms` is a placeholder `0` — read it as *unknown*, never as fresh. On
+`/metrics` the same node exports **no** `mycelium_emergent_max_staleness_ms` sample at all
+([deprecations §190](../guide/deprecations.md)); `mycelium_emergent_peers_heard == 0` is the alert for it.
 
 ```yaml
 groups:
