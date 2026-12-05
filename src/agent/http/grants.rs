@@ -254,10 +254,88 @@ impl Drop for DecisionClaim<'_> {
     }
 }
 
-/// The sequence of the checkpoint written beside a grant, if one is (`…/checkpoint`).
-fn checkpoint_seq_held(ctx: &TaskCtx, key: &str) -> Option<u64> {
+/// The sequence of the checkpoint written beside a grant (`…/checkpoint`), if one is **and it is this node's for this
+/// request**: signed by a key of this node's identity, its authority this node, its scope `grant:{request}`
+/// (identity-and-lifecycle I7-S, PR 2; #819's review — before, `seq` was read unverified, so a member's forged
+/// sequence ≥ 2 blocked an issue as `already_revoked`). Anything else is absent, counted
+/// (`grant_decision_memory.checkpoints_unverified`): the owner-signed rule. A tombstone is absent and not counted; the
+/// answers this node gave are its spent-decision memory's, read before this.
+fn checkpoint_seq_held(ctx: &TaskCtx, key: &str, request: &str) -> Option<u64> {
     let bytes = mycelium_core::ops::kv_get(ctx, &format!("{key}/checkpoint"))?;
-    serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().map(|c| c.checkpoint.seq)
+    let this_node = gateway_caller::node_principal(&ctx.node_id);
+    let verified = serde_json::from_slice::<crate::mandate::authority::SignedRevocationCheckpoint>(&bytes).ok().filter(|c| {
+        c.checkpoint.authority.as_str() == this_node
+            && c.checkpoint.scope == format!("{GRANT_SCOPE_PREFIX}{request}")
+            && ctx.tls.get().is_some_and(|tls| own_keys(ctx, tls).iter().any(|k| mycelium_core::tls::verify_bytes(k, &c.checkpoint.canonical_bytes(), &c.signature)))
+    });
+    if verified.is_none() {
+        ctx.grant_decisions_spent.checkpoints_unverified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(key, "a grant's checkpoint is not this node's signature for this request: read as absent");
+    }
+    verified.map(|c| c.checkpoint.seq)
+}
+
+/// How long the spent-decision memory holds an answer (identity-and-lifecycle I7-S, PR 2): until the latest of the
+/// signed decision's admission span (its `t` plus the window behind, **plus one** — freshness admits `now == t +
+/// behind`, and the memory drops an answer at its bound: #886's review, finding 4) and each of `bounds` (the request's
+/// expiry as this node read it; an issued or revoked grant's `valid_until`). The memory caps the result at
+/// `grant_spent::HOLD_CAP_MS` after now.
+fn held_until(ctx: &TaskCtx, relayed: Option<&Relayed>, bounds: &[u64]) -> u64 {
+    let (behind, _) = gateway_caller::client_issue_time_window(ctx);
+    let span = relayed.map_or(0, |r| r.signed.t.saturating_add(behind).saturating_add(1));
+    bounds.iter().copied().fold(span, u64::max)
+}
+
+/// The signature is fresh **at the instant the memory is read**, under the claim (#886's review, finding 4): `verify`
+/// ran before the claim, and a decision it admitted at the edge of its window could reach the memory after the answer
+/// it would replay was dropped. Refused `403 stale`, as `verify` refuses it.
+fn fresh_under_claim(ctx: &TaskCtx, relayed: Option<&Relayed>, now_ms: u64) -> Result<(), GrantRefusal> {
+    match relayed {
+        Some(r) if !gateway_caller::client_issue_time_fresh(ctx, r.signed.t, now_ms) => {
+            let refusal = crate::agent::grant_decision::DecisionRefusal::Stale;
+            Err(GrantRefusal::door(refusal.status(), refusal.code(), refusal.detail()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether a failed answer write is known never to reach the disk, so its withdrawal may be journaled: the store
+/// refused it (`StoreFull`, `Rejected`) or nothing was written (`Conflict`). `DurabilityNotEstablished` may still be in
+/// the WAL and come back at a restart; `DeliveryUnknown` is unknown (#886's review, finding 3).
+fn write_absent(e: &ReceiptError) -> bool {
+    matches!(e, ReceiptError::StoreFull { .. } | ReceiptError::Rejected(_) | ReceiptError::Conflict { .. })
+}
+
+/// The start fence (identity-and-lifecycle I7-S, PR 2): a **signed issue** an earlier process could have admitted, at a
+/// node that cannot remember what that process answered (no journal that existed before this start, or an entry that
+/// did not decode), is refused `409 decision_predates_start`, counted. A bearer's unsigned decision carries no
+/// signature to replay; a refusal and a revocation are not fenced — replaying either is idempotent or on the denial
+/// side (#886's review, D-b).
+fn fence(ctx: &TaskCtx, relayed: Option<&Relayed>, key: &str) -> Result<(), GrantRefusal> {
+    let Some(r) = relayed else { return Ok(()) };
+    let (_, ahead) = gateway_caller::client_issue_time_window(ctx);
+    let Some(from) = ctx.grant_decisions_spent.fenced(r.signed.t, ahead) else { return Ok(()) };
+    ctx.grant_decisions_spent.count(crate::agent::grant_spent::Refusal::BeforeStart);
+    tracing::warn!(key, t = r.signed.t, from, "a signed grant decision an earlier process could have admitted was refused: this node cannot remember what it answered before it started");
+    Err(GrantRefusal::door(
+        StatusCode::CONFLICT,
+        "decision_predates_start",
+        if from == u64::MAX {
+            format!("the decision was signed at {}; this node's memory of its answers was never started, so it admits no signed issue", r.signed.t)
+        } else {
+            format!("the decision was signed at {} and could have been answered before this node started; it cannot vouch for the answers an earlier process gave (no [persistence], a journal created at this start, or an entry it could not read), so it admits only issues signed at or after {from} — sign it again then", r.signed.t)
+        },
+    ))
+}
+
+/// The memory holds `answer` at `key` while the KV holds no record of it: refused as answered all the same, and counted
+/// (identity-and-lifecycle I7-S, PR 2). The KV may lack it because a member tombstoned it, the collector removed it, or
+/// the node stopped between the journal's fsync and the KV write (answered, with no KV record, until the answer's
+/// bound) — the refusal does not say which.
+fn answered_off_record(ctx: &TaskCtx, key: &str, answer: crate::agent::grant_spent::Answer, code: &'static str) -> GrantRefusal {
+    ctx.grant_decisions_spent.count(crate::agent::grant_spent::Refusal::AnsweredOffRecord);
+    tracing::warn!(key, answer = answer.label(), "a grant decision for a request this node already answered, whose answer the KV no longer holds: refused from this node's own record");
+    GrantRefusal::door(StatusCode::CONFLICT, code, format!("{key} was already answered at this node ({}): its own record of the answer holds it, though the KV holds no record of it — removed (a member's tombstone, the collector), or never written (the node stopped between its journal and its KV write)", answer.label()))
 }
 
 /// The consent grade this gateway's `gateway_consent_principals` entry accepts for the consent principal `decider`
@@ -485,7 +563,16 @@ pub(crate) async fn decide_grant(
     }
     // An answer already written is said as such, before any expiry: an honest re-send after the window is told it
     // was answered, never that the agent refused the call (#820's review, M1).
-    if mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")).is_some() || mycelium_core::ops::kv_get(ctx, &format!("{key}/refused")).is_some() {
+    // This node's own record first (I7-S, PR 2): a request it answered stays answered whatever the KV now holds — read
+    // with the signature fresh at this instant.
+    fresh_under_claim(ctx, relayed, now_ms)?;
+    let on_record = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")).is_some() || mycelium_core::ops::kv_get(ctx, &format!("{key}/refused")).is_some();
+    if let Some(answer) = ctx.grant_decisions_spent.held(&key, now_ms)
+        && !on_record
+    {
+        return Err(answered_off_record(ctx, &key, answer, "already_answered"));
+    }
+    if on_record {
         return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_answered", format!("{key} was already issued or refused")));
     }
     if let Some(named) = named
@@ -495,6 +582,10 @@ pub(crate) async fn decide_grant(
     }
     if rec["expires_at_ms"].as_u64().is_none_or(|e| e <= now_ms) {
         return Err(GrantRefusal::door(StatusCode::GONE, "expired", format!("{key} expired; the agent has refused the call")));
+    }
+    let request_expires_ms = rec["expires_at_ms"].as_u64().unwrap_or(0);
+    if matches!(decision, GrantDecision::Issue { .. }) {
+        fence(ctx, relayed, &key)?;
     }
 
     // Issuing — and refusing, which stops an agent's work just as surely — is an action: the evaluator decides with
@@ -522,6 +613,13 @@ pub(crate) async fn decide_grant(
         GrantDecision::Refuse { reason } => {
             let mut record = json!({ "schema": "mycelium.grant-refusal/1", "request": request, "issuer": issuer, "reason": reason.unwrap_or_default(), "at_ms": now_ms });
             Relayed::mark(relayed, &mut record);
+            // On this node's own record before the KV's (I7-S, PR 2): an answer a member can tombstone is not the only
+            // memory of it.
+            let spent = &ctx.grant_decisions_spent;
+            if let Err(e) = spent.record(&key, crate::agent::grant_spent::Answer::Refused, held_until(ctx, relayed, &[request_expires_ms]), now_ms).await {
+                ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+                return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the refusal was not recorded in this node's decision journal, so no answer is written — the request is still pending; retry once the journal is repaired: {e}")));
+            }
             // On disk or `503 not_durable` (#713's review, round 2): a `200` carrying `local_durability: failed` is the
             // shape the revoke lost; an answer that is not on disk is not an answer the agent can be held to.
             let written = write_record_durable(ctx, format!("{key}/refused"), record.to_string().into_bytes()).await;
@@ -535,7 +633,10 @@ pub(crate) async fn decide_grant(
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
                 }
-                Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal was not recorded durably, so no answer stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
+                Err(e) => {
+                    spent.withdraw(&key, crate::agent::grant_spent::Answer::Refused, now_ms, write_absent(&e)).await;
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the refusal was not recorded durably, so no answer stands — the request is still pending; retry once the WAL writer is repaired: {e}")))
+                }
             }
         }
         GrantDecision::Issue { ttl_secs } => {
@@ -544,7 +645,7 @@ pub(crate) async fn decide_grant(
             // has run nothing: its execution is `None` (M1). Under the claim, and with revocation only at this node
             // after the grant is read, an issue reaching here finds none or its own earlier attempt's; this refuses the
             // impossible case rather than lowering it.
-            if checkpoint_seq_held(ctx, &key).is_some_and(|held| held > 1) {
+            if checkpoint_seq_held(ctx, &key, request).is_some_and(|held| held > 1) {
                 ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
                 return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_revoked", format!("{key} carries a later checkpoint than an issue writes")));
             }
@@ -592,6 +693,14 @@ pub(crate) async fn decide_grant(
                 signature: mycelium_core::tls::sign_bytes(&tls.signing_key(), &checkpoint.canonical_bytes()).to_vec(),
                 checkpoint,
             };
+            // On this node's own record before anything is offered or written (I7-S, PR 2), held while the grant
+            // stands too: a re-issue under it would lower a revocation's checkpoint.
+            let spent = &ctx.grant_decisions_spent;
+            let issued = crate::agent::grant_spent::Answer::Issued;
+            if let Err(e) = spent.record(&key, issued, held_until(ctx, relayed, &[request_expires_ms, grant.mandate.valid_until_ms]), now_ms).await {
+                ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
+                return Err(GrantRefusal::door(StatusCode::SERVICE_UNAVAILABLE, "not_durable", format!("the issue was not recorded in this node's decision journal, so no grant is issued: {e}")));
+            }
             if let Some(authority) = ctx.execution_authority.get() {
                 let _ = authority.offer_checkpoint(&signed_checkpoint, now_ms, &gateway_member_keys(ctx));
             }
@@ -600,12 +709,14 @@ pub(crate) async fn decide_grant(
             match serde_json::to_vec(&signed_checkpoint) {
                 Ok(cp) => {
                     if let Err(e) = write_record_durable(ctx, format!("{key}/checkpoint"), cp).await {
+                        spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
                         ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::Failed).await;
                         return Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant's checkpoint was not recorded durably, so no grant is issued: {e}")));
                     }
                 }
                 Err(e) => {
                     // Nothing written yet (the checkpoint was only offered in memory, as a grant never issued names).
+                    spent.withdraw(&key, issued, now_ms, true).await;
                     ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::None).await;
                     return Err(GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "serialise", e.to_string()));
                 }
@@ -613,7 +724,8 @@ pub(crate) async fn decide_grant(
             let bytes = match serde_json::to_vec(&grant) {
                 Ok(b) => b,
                 Err(e) => {
-                    // The checkpoint is on disk already, the grant is not: a partial write.
+                    // The checkpoint is on disk already, the grant is not: a partial write — no grant was written.
+                    spent.withdraw(&key, issued, now_ms, true).await;
                     ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::Failed).await;
                     return Err(GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "serialise", e.to_string()));
                 }
@@ -632,7 +744,10 @@ pub(crate) async fn decide_grant(
                     set_pending_gauge(ctx, now_ms);
                     Ok(GrantOutcome { receipt })
                 }
-                Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant was not recorded durably, so no grant stands — the request is still pending; retry once the WAL writer is repaired: {e}"))),
+                Err(e) => {
+                    spent.withdraw(&key, issued, now_ms, write_absent(&e)).await;
+                    Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("the grant was not recorded durably, so no grant stands — the request is still pending; retry once the WAL writer is repaired: {e}")))
+                }
             }
         }
     }
@@ -954,6 +1069,14 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     let key = format!("grant/{segment}/{request}");
     // Before the grant is read, held until the revocation is written (#754's review, finding 1).
     let _claim = DecisionClaim::take(ctx, &key)?;
+    // This node's own record (I7-S, PR 2). A revocation is on the denial side (#886's review, D-b): the memory never
+    // blocks one. A grant this node revoked whose `…/revoked` the KV no longer holds is revoked again — the
+    // revocation re-stated, counted (`revocations_restated`) — rather than refused, so a member's tombstone cannot
+    // leave the other nodes without the revocation.
+    let spent = &ctx.grant_decisions_spent;
+    let revoked = crate::agent::grant_spent::Answer::Revoked;
+    fresh_under_claim(ctx, relayed, ctx.hlc.decision_now_ms())?;
+    let revoked_before = spent.held(&key, ctx.hlc.decision_now_ms()) == Some(revoked);
     let Some(bytes) = mycelium_core::ops::kv_get(ctx, &format!("{key}/issued")) else {
         return Err(GrantRefusal::door(StatusCode::NOT_FOUND, "not_issued", format!("no grant was issued at {key}")));
     };
@@ -993,6 +1116,10 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
     }
     if mycelium_core::ops::kv_get(ctx, &format!("{key}/revoked")).is_some() {
         return Err(GrantRefusal::door(StatusCode::CONFLICT, "already_revoked", format!("{key} was already revoked")));
+    }
+    if revoked_before {
+        spent.restated.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(key, "a grant this node revoked has no `…/revoked` in the KV: the revocation is re-stated");
     }
     // The tool and the resource come from the **signed** grant — its one enumerated operation and its holder — not
     // from the request record, which any member can overwrite and which may be absent here (#678's review, finding 6).
@@ -1037,10 +1164,20 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
         // Work admitted under the grant and still running is stopped now, not at the next sweep.
         authority.sweep(now_ms);
     }
+    // On this node's own record, held while the grant stands (I7-S, PR 2) — **best-effort**, after the revocation is
+    // offered and swept (#886's confirm round, item 2). A revocation's promise is to reach the agent's node and the
+    // provider, through `…/checkpoint` and `…/revoked`; the memory adds almost nothing to it — a re-issue is already
+    // refused by the issue's own answer and by the verified sequence-2 checkpoint. So a journal that will not take it is
+    // counted (`revocation_journal_failures`) and the records are written all the same; the answer is the KV write's.
+    if let Err(e) = spent.record(&key, revoked, held_until(ctx, relayed, &[grant.mandate.valid_until_ms]), now_ms).await {
+        spent.revocation_journal_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(key, error = %e, "a revocation was not recorded in this node's decision journal; its records are written all the same");
+    }
     let cp = match serde_json::to_vec(&signed_checkpoint) {
         Ok(b) => b,
         Err(e) => {
             // The revocation already stands in this process (offered and swept above); its record is not written.
+            spent.withdraw(&key, revoked, now_ms, true).await;
             ae_record_execution(ctx, &preflight, super::action_evaluator::Execution::Failed).await;
             return Err(GrantRefusal::door(StatusCode::INTERNAL_SERVER_ERROR, "serialise", e.to_string()));
         }
@@ -1065,7 +1202,12 @@ pub(crate) async fn revoke_grant(ctx: &Arc<TaskCtx>, caller: Option<&ResolvedPri
             metrics::counter!("mycelium_grants_revoked_total").increment(1);
             Ok(GrantOutcome { receipt })
         }
-        Err(e) => Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}"))),
+        Err(e) => {
+            // Forgotten here, so the retry the supervisor owes is admitted (I7-S, PR 2); journaled only when the write
+            // cannot reach the disk.
+            spent.withdraw(&key, revoked, now_ms, write_absent(&e)).await;
+            Err(GrantRefusal::door(not_written(&e).0, not_written(&e).1, format!("revocation not recorded durably — it stands in this process only, and any restart before this revoke is retried re-arms the grant; retry once the WAL writer is repaired: {e}")))
+        }
     }
 }
 
@@ -1177,6 +1319,44 @@ mod consent_authority_tests {
         assert!(decider_holds_grant_issue(&none.task_ctx, "token:fleet/anyone"), "a service decider, in a build with no scope model");
         #[cfg(feature = "compliance")]
         assert!(!decider_holds_grant_issue(&listed.task_ctx, "token:fleet/richard"), "the consent table gives the service principal nothing");
+    }
+}
+
+/// **A signature at the edge of its window is held past it, and re-checked under the claim** (#886's review, finding
+/// 4; confirm round, item 4). Freshness admits `now == t + behind`; the memory drops an answer at its bound — so an
+/// answer is held until `t + behind + 1`, and a signature `verify` admitted is checked fresh again at the instant the
+/// memory is read: at `t = now − behind − 1` it is refused `403 stale`, at `t = now − behind` admitted. Seen failing
+/// first with the `+ 1` removed and with `fresh_under_claim` returning `Ok`.
+#[cfg(test)]
+mod freshness_edge_tests {
+    use super::{fresh_under_claim, held_until, Relayed};
+    use crate::config::GossipConfig;
+    use crate::test_util::alloc_port;
+    use crate::{GossipAgent, NodeId};
+
+    #[test]
+    fn a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim() {
+        let a = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), GossipConfig::default());
+        let ctx = &a.task_ctx;
+        let (behind, _) = crate::agent::gateway_caller::client_issue_time_window(ctx);
+        let now = 10_000_000_000u64;
+        let at = |t: u64| Relayed {
+            signed: crate::agent::grant_decision::SignedDecision::from_parts("token:fleet/treasurer", "n", "token:fleet/forecaster", "r1", t, "a2V5", "c2ln", Some("service")),
+            signed_with: crate::agent::grant_decision::SignedWith::service(),
+            relay: "relay".into(),
+            decision: "issue",
+            ttl_secs: None,
+            reason: None,
+        };
+        let past = at(now - behind - 1);
+        let edge = at(now - behind);
+        let refused = fresh_under_claim(ctx, Some(&past), now).err().map(|r| r.to_string());
+        assert!(refused.as_deref().is_some_and(|r| r.starts_with("stale")), "STALE under the claim: {refused:?}");
+        assert!(matches!(&fresh_under_claim(ctx, Some(&past), now), Err(super::GrantRefusal::Door { status, .. }) if status.as_u16() == 403));
+        assert!(fresh_under_claim(ctx, Some(&edge), now).is_ok(), "the edge itself is fresh");
+        let t = now - behind;
+        assert_eq!(held_until(ctx, Some(&edge), &[]), t + behind + 1, "HELD past the last instant freshness admits");
+        assert_eq!(held_until(ctx, None, &[5]), 5, "an unsigned decision is held for its bounds only");
     }
 }
 

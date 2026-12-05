@@ -1126,6 +1126,49 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The plan for the security-operations rows** ([`docs/plans/security-operations.md`](docs/plans/security-operations.md)):
   SO1 (SIEM export, planned for the wave 2 MINOR, decisions D1–D8), SO2 (the SDKs' dependency audits) and SO3.
 
+- **A grant decision is answered once at the node it is addressed to, whatever a member deletes; signed grant
+  decisions no longer block a release** (identity-and-lifecycle I7-S, PR 2 of 2; #813's review, F1, the replay half;
+  `deprecations.md` §186; [grants](docs/features/grants.md)). The node knew a request was answered only from
+  `grant/{agent}/{request}/issued`, `…/refused` and `…/revoked`, KV records any member can tombstone; with one gone,
+  the same signed decision was admitted again while its signature was fresh — up to 900 s of node time at the default
+  drift — two `grant.issue` records from one signature, or a second revocation. Now the addressed node keeps its own
+  record of the answers it gave: a journal under `[persistence]` (`grants/decisions.journal`, never gossiped), appended
+  and fsynced before the answer is written to the KV, folded back at start, and held for the signature's admission
+  span, the request's window and the grant's (capped at an hour, or at the admission span when the drift bound makes it longer). An issue or refusal of a request it answered is `409
+  already_answered` whatever the KV holds, counted on `/stats` `grant_decision_memory.answered_off_record` when the KV
+  no longer holds the answer (tombstoned, collected, or never written because the node stopped between its journal and
+  its KV write — answered, with no KV record, until the answer's bound). A revocation is never blocked by the memory:
+  one whose `…/revoked` was removed is written again (`revocations_restated`), and a revocation is journaled
+  best-effort — a journal that will not take it is counted (`revocation_journal_failures`) and its records are written
+  all the same. **A node that cannot vouch for an
+  earlier process's answers fences its start:** with no `[persistence]`, a decision journal created at this start (a
+  gateway's first start under `[persistence]`, or one deleted with the WAL kept), or a journal entry it cannot read,
+  it refuses every signed **issue** an earlier process could have admitted — `409 decision_predates_start` for up to
+  `max_clock_drift_ms` after it starts (300 s at the default) — and the decider signs again; refusals and revocations
+  are not fenced. An issue reads a grant's `…/checkpoint` only as this node's signature for that request (#819's
+  review: a member's forged sequence blocked it as `already_revoked`). **Not changed, stated:** v2.40.1's note that a
+  copy, garbage or a tombstone at `…/issued` denies a revoke of that request "until I7-S" — the journal does not close
+  it (the revoke route needs the grant's signed body, which the journal does not hold); the denial stands, and the
+  grant lapses at its `valid_until`.
+  `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is now `false`. Wire v12 unchanged; no API change.
+  **For released versions** (the maintainer's decision of 2026-11-20: no advisory; this entry is the note): a
+  **service** decider's signed decisions — `token:{issuer}/{name}`, reachable in every default build — were exposed to
+  the rewrite and to this replay in **v2.40.0 and v2.40.1** (since identity-and-lifecycle I3, #754); consent decisions
+  never shipped outside the provisional gate. Until you run the release that carries I7-S, keep `grant:relay` and
+  fleet membership to parties trusted not to rewrite or tombstone `grant/` records, and treat a second `grant.issue`
+  evidence record for one request as this replay. Then upgrade the gateways first, then the SDK deciders, with
+  `gateway_accept_unnamed_decisions` left unset (`deprecations.md` §123). Tests, each seen failing first:
+  `a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and_counted`,
+  `the_memory_survives_a_restart_and_the_start_fence_holds_where_it_cannot_remember`,
+  `an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request`,
+  `a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_holds`,
+  `an_answer_whose_durability_was_not_established_stays_on_the_journal_across_a_restart`,
+  `a_revocation_the_journal_will_not_take_is_written_all_the_same`, `a_gateways_first_start_fences_signed_issues`,
+  `a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim`,
+  `the_memory_is_bounded_and_pruned_past_its_window`, `the_start_fence_stands_only_where_the_memory_cannot_remember`.
+  The replay corpus `tests/replay-corpus/y2-schedule-run/` is re-recorded: every start now reads the clock once more,
+  for the fence's origin.
+
 - **A grant decision names what its decider saw, and a rewritten request record is no longer the one decided**
   (identity-and-lifecycle I7-S, PR 1 of 2; #813's review, F1, the rewrite half; `deprecations.md` §123;
   [grants](docs/features/grants.md)). A signed issue or refusal names the request record's tool, resource,
@@ -1142,8 +1185,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   string, so a request recorded under the pre-I3 form is approved. A decision with no block keeps its bytes, and
   every earlier signature and vector case stands. **Not in this change:** the replay half — a member who tombstones
   `…/issued` can still have the same signed body admitted again for the same request, inside its window (up to 900 s
-  of node time at the default drift); I7-S's second PR closes it, and until then
-  `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` stays `true` and blocks a release.
+  of node time at the default drift); I7-S's second PR closes it (above).
 
 - **A member can no longer re-arm a used grant** (critique plan row CR2, first PR; the owner-signed rule;
   `deprecations.md` §106). A grant admits one call at each enforcement point, and the only durable record of that

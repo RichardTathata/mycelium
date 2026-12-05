@@ -391,6 +391,13 @@ POST /gateway/grants/{agent}/{request}/revoke     grant:issue or grant:relay —
 GET  /gateway/grants/stream                       grant:read   — SSE: grant_request once each, grant_answered on issue · refuse · revoke, grant_expired on a lapse
 ```
 
+The node a decision is addressed to answers from **its own journal of the answers it gave** (identity-and-lifecycle
+I7-S), not only from the KV: an issue or refusal of a request it answered is `409 already_answered` whatever the KV
+holds; a signed **issue** at a node that cannot vouch for an earlier process's answers (no `[persistence]`, a journal
+created at this start, or one it could not read) is `409 decision_predates_start` until `max_clock_drift_ms` after its
+start; an answer the WAL or the journal will not take is `503 not_durable`. A revocation is never fenced, and one whose
+`…/revoked` was removed is written again ([grants](../features/grants.md)).
+
 `shown` is what the decider read of the request — its record's `tool`, `resource`, `arguments_digest` and
 `expires_at_ms` as `request_expires_at_ms` (identity-and-lifecycle I7-S): beside a bearer's body, or inside `signed`. The
 node refuses a decision whose block its record contradicts (`409 decision_names_another_request`) and, by default, one

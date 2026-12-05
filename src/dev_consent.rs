@@ -48,10 +48,9 @@
 //!   ([`PromptRecord::shown`], `grant_decision_message_shown`, a published format) — and the node it is addressed to
 //!   compares them with **its own** copy of the request record, refusing a difference by name
 //!   (`decision_names_another_request`). So a member who rewrites the record after the person typed `approve` no
-//!   longer moves the approval onto another tool, digest, resource or expiry. **Still open** (#813's review, F1):
-//!   the node remembers an answer only in the KV, so a member who tombstones it can have the same signed decision
-//!   admitted again within the freshness window — for the same request now, not another. Closed by I7-S's second PR
-//!   (a spent-decision memory); `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` blocks the release until then.
+//!   longer moves the approval onto another tool, digest, resource or expiry. And since I7-S's second PR the node
+//!   remembers its answer in its own journal, not only in the KV, so a member who tombstones the answer cannot have
+//!   the same signed decision admitted again (#813's review, F1, the replay half).
 //! - **That the decision was admitted.** `dev` reports that it signed and sent, and quotes the gateway's answer as
 //!   the gateway's ([`Answer::Signed`]).
 //!

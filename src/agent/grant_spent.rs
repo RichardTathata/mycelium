@@ -1,0 +1,462 @@
+//! **The spent-decision memory** (identity-and-lifecycle I7-S, PR 2; #813's review, F1, the replay half): the
+//! addressed node's own record of the answers it gave to grant requests — issued, refused, revoked — kept where no
+//! member can delete it.
+//!
+//! Before it, the decision routes knew a request was answered only from `grant/{agent}/{request}/issued`,
+//! `…/refused` and `…/revoked`: KV records any admitted member can tombstone. With the answer gone, the same signed
+//! decision body was admitted again while its signature was fresh — up to 900 s of node time at the default drift —
+//! two `grant.issue` records from one signature. The answer now rests on this memory first:
+//!
+//! - **The journal** ([`SpentDecisions`], stream `grant/decisions`, `grants/decisions.journal` under `[persistence]`,
+//!   never gossiped). An answer is appended and fsynced **before** its KV record is written; a restart folds it back;
+//!   a member's KV write cannot touch it. An answer whose KV write then fails is withdrawn in this process, so a retry
+//!   can be made — and from the journal only when the write cannot have reached the disk. A crash between the fsync and
+//!   the KV write leaves the request answered with no KV record, until the answer's bound.
+//! - **The fold in memory**, read under the route's per-request claim (`DecisionClaim`, `http/grants.rs`), with the
+//!   signature checked fresh again at that instant: an issue or refusal of a request this node answered is `409
+//!   already_answered` **whatever the KV holds** — a refusal the KV did not explain is counted (`answered_off_record`).
+//!   A revocation is on the denial side and is never blocked: one whose `…/revoked` the KV lost is written again
+//!   (`restated`).
+//! - **The start fence, where it cannot remember** — no journal (no `[persistence]`), a journal that did not exist
+//!   before this start (a first start, or one deleted with the WAL kept), or one that held an entry that did not
+//!   decode. Such a node cannot know what an earlier process answered, so it refuses every **signed issue** the earlier
+//!   process could have admitted: one whose signed time `t` is earlier than this start plus the drift bound ahead (`409
+//!   decision_predates_start`, counted `before_start`). A decider re-signs once the fence has passed — at most the drift
+//!   bound ahead after the start, 300 s at the default. Refusals and revocations (idempotent, or on the denial side) and
+//!   a bearer's unsigned decision (no signature to replay) are not fenced. A memory whose start was never marked
+//!   fences every signed issue.
+//!
+//! **How long an answer is kept** (the row's window: the signature's admission span, bounded further by the signed
+//! expiry). Until the latest of: the decision's admission span (`t` plus `CALLER_CONTEXT_MAX_AGE_MS` plus the drift
+//! behind, plus one — after it the signature is `stale`); the request's expiry as this node read it (after it an issue
+//! or a refusal is `expired`, from the signed block too); and, for an issue or a revocation, the grant's `valid_until`
+//! (while the grant stands, a re-issue would lower its revocation checkpoint). The result is capped at
+//! [`SpentDecisions::hold_cap_ms`] after the answer — an hour, or the admission span if longer (the request's expiry
+//! is a member-writable record's), so the memory holds at most the answers of that last stretch; it is pruned when it has doubled since its last prune, and the journal compacted to
+//! what is held then.
+//!
+//! **Not built, stated:** two gateways answering one request each remember only their own answer (as the claim
+//! serialises only one node's decisions); a journal entry corrupted inside a complete frame is skipped and counted, and
+//! raises the start fence.
+
+use super::journal::{Journal, KeepRecord, RewriteOutcome};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+
+/// The journal's stream identity (one per destination).
+const STREAM: &str = "grant/decisions";
+
+/// The smallest size at which the memory is pruned.
+const PRUNE_FLOOR: u64 = 1_024;
+
+/// The longest an answer is held after it is recorded, at least: the grant window's cap. Every bound an answer is held
+/// for is inside it but two — the request's expiry, which the record states and a member can rewrite, and the
+/// signature's admission span, which grows with `max_clock_drift_ms` — so the bound is capped at the larger of this and
+/// the span ([`SpentDecisions::hold_cap_ms`]), whatever the caller passes (#886's review, finding 5; confirm round,
+/// item 5: past about 1 650 s of drift the span exceeds the hour).
+pub(crate) const HOLD_CAP_MS: u64 = crate::mandate::grant::GRANT_TTL_CAP_SECS * 1_000;
+
+/// An answer this node gave to a grant request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Answer {
+    Issued,
+    Refused,
+    /// A revocation of the grant this node issued: it implies the issue.
+    Revoked,
+}
+
+impl Answer {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Answer::Issued => "issued",
+            Answer::Refused => "refused",
+            Answer::Revoked => "revoked",
+        }
+    }
+}
+
+/// One request's answer, as the memory holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    answer: Answer,
+    /// Node time after which nothing this answer guards can be admitted any more.
+    until_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "e", rename_all = "lowercase")]
+enum Entry {
+    /// `key` (`grant/{holder}/{request}`) was answered `answer`, held until `until_ms`.
+    Answered { key: String, answer: Answer, until_ms: u64, at_ms: u64 },
+    /// The answer `answer` at `key` was not written to the KV after all: forgotten, so a retry can be made.
+    Withdrawn { key: String, answer: Answer, at_ms: u64 },
+}
+
+/// Why the memory refused a decision; each a counter on `GET /stats` (`grant_decision_memory`) and a label of
+/// `mycelium_grant_decision_memory_refusals_total{reason}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// The memory holds the answer and the KV does not: tombstoned, or not yet arrived — a replay's shape.
+    AnsweredOffRecord,
+    /// A signed decision an earlier process could have admitted, at a node that cannot remember what it answered.
+    BeforeStart,
+}
+
+impl Refusal {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Refusal::AnsweredOffRecord => "answered_off_record",
+            Refusal::BeforeStart => "before_start",
+        }
+    }
+}
+
+/// This node's record of the answers it gave to grant requests: the journal, and its fold in memory.
+#[derive(Default)]
+pub(crate) struct SpentDecisions {
+    journal: arc_swap::ArcSwapOption<Journal>,
+    /// Lock-order row 85: each answered request's newest answer, from the journal. Leaf; never held across an
+    /// `await` (the journal append and its compaction are awaited with it released).
+    held: Mutex<HashMap<String, Held>>,
+    /// The map's size after its last prune, doubled: the next size at which it is pruned.
+    prune_at: AtomicU64,
+    /// When this process began answering decisions, in node time (`GossipAgent::start`).
+    started_ms: AtomicU64,
+    /// The signature's whole admission span (behind plus ahead, plus one), set with the start: an answer is held at
+    /// least this long whatever the cap.
+    span_ms: AtomicU64,
+    /// Whether the memory holds every answer an earlier process gave: a journal **that existed before this start** is
+    /// open and every entry decoded.
+    remembers: AtomicBool,
+    pub(crate) answered_off_record: AtomicU64,
+    pub(crate) before_start: AtomicU64,
+    /// Copies of `…/checkpoint` an issue read and treated as absent: not this node's signature, or another grant's.
+    pub(crate) checkpoints_unverified: AtomicU64,
+    /// Journal entries that did not decode at open; skipped (each raises the start fence).
+    pub(crate) undecoded: AtomicU64,
+    /// Compactions of the journal that failed.
+    pub(crate) compactions_failed: AtomicU64,
+    /// Revocations of a grant this node had revoked, whose `…/revoked` the KV no longer held: re-stated, never refused
+    /// (a revocation is on the denial side; #886's review, D-b).
+    pub(crate) restated: AtomicU64,
+    /// Revocations the journal did not take: journaled best-effort, so the revocation's records were written all the
+    /// same (#886's confirm round, item 2). `GET /stats` `grant_decision_memory.revocation_journal_failures`.
+    pub(crate) revocation_journal_failures: AtomicU64,
+}
+
+impl std::fmt::Debug for SpentDecisions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpentDecisions").finish_non_exhaustive()
+    }
+}
+
+/// Fold one answer into `held`: a revocation outranks the issue it revokes; the bound is the later of the two.
+fn merge(held: &mut HashMap<String, Held>, key: String, answer: Answer, until_ms: u64) {
+    let e = held.entry(key).or_insert(Held { answer, until_ms });
+    if answer == Answer::Revoked || e.answer != Answer::Revoked {
+        e.answer = answer;
+    }
+    e.until_ms = e.until_ms.max(until_ms);
+}
+
+/// Undo one answer in `held`: a withdrawn revocation leaves the issue it would have revoked; a withdrawn issue or
+/// refusal leaves nothing. An answer the map does not hold now is left alone.
+fn withdraw(held: &mut HashMap<String, Held>, key: &str, answer: Answer) {
+    match held.get_mut(key) {
+        Some(h) if h.answer == answer && answer == Answer::Revoked => h.answer = Answer::Issued,
+        Some(h) if h.answer == answer => {
+            held.remove(key);
+        }
+        _ => {}
+    }
+}
+
+impl SpentDecisions {
+    /// Mark this process's start, in node time: the fence's origin. Run by `GossipAgent::start` before any route
+    /// serves.
+    pub(crate) fn mark_started(&self, now_ms: u64, span_ms: u64) {
+        self.span_ms.store(span_ms, Ordering::Release);
+        self.started_ms.store(now_ms, Ordering::Release);
+    }
+
+    /// The longest an answer is held after it is recorded: the larger of [`HOLD_CAP_MS`] and the signature's admission
+    /// span.
+    pub(crate) fn hold_cap_ms(&self) -> u64 {
+        HOLD_CAP_MS.max(self.span_ms.load(Ordering::Acquire))
+    }
+
+    /// Fold the journal at `path` and open it for appends. Run once at start, before any route serves. Answers whose
+    /// bound has passed are not kept.
+    ///
+    /// **A journal that does not exist remembers nothing** (#886's review, finding 1): it may have been deleted with
+    /// the WAL kept, so the KV comes back with answers this node no longer knows it gave. The memory then remembers
+    /// only from this start on, and the start fence stands — so a node's **first** start under `[persistence]` pays one
+    /// fence window too. From the next start on the file exists.
+    pub(crate) fn open_journal(&self, path: &std::path::Path, now_ms: u64) -> std::io::Result<()> {
+        let existed = path.exists();
+        let existing = if existed { super::journal::read_journal(path)? } else { Vec::new() };
+        let mut undecoded = 0;
+        {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            for bytes in existing {
+                match serde_json::from_slice::<Entry>(&bytes) {
+                    Ok(Entry::Answered { key, answer, until_ms, at_ms }) => merge(&mut held, key, answer, until_ms.min(at_ms.saturating_add(self.hold_cap_ms()))),
+                    Ok(Entry::Withdrawn { key, answer, .. }) => withdraw(&mut held, &key, answer),
+                    Err(_) => {
+                        undecoded += 1;
+                        tracing::warn!(journal = %path.display(), "grant-decision journal: an entry did not decode; skipped — the start fence stands for this process");
+                    }
+                }
+            }
+            held.retain(|_, h| h.until_ms > now_ms);
+            self.prune_at.store((held.len() as u64).saturating_mul(2).max(PRUNE_FLOOR), Ordering::Relaxed);
+        }
+        self.undecoded.fetch_add(undecoded, Ordering::Relaxed);
+        self.journal.store(Some(Journal::open(path, STREAM)?));
+        self.remembers.store(existed && undecoded == 0, Ordering::Release);
+        Ok(())
+    }
+
+    /// Test seam: a journal whose writer accepts nothing, so every append ends `DeliveryUnknown` (its one caller,
+    /// `grant_spent_tests.rs`, is under `compliance`).
+    #[cfg(all(test, feature = "compliance"))]
+    pub(crate) fn stall_journal_for_test(&self) {
+        self.journal.store(Some(Journal::stalled(STREAM)));
+    }
+
+    /// Release the journal (shutdown): its ownership lock goes with the last handle.
+    pub(crate) fn close_journal(&self) {
+        self.journal.store(None);
+        self.remembers.store(false, Ordering::Release);
+    }
+
+    /// Whether this node remembers every answer an earlier process gave (a journal that existed is open, every entry
+    /// decoded).
+    pub(crate) fn remembers(&self) -> bool {
+        self.remembers.load(Ordering::Acquire)
+    }
+
+    /// The answer this node gave at `key`, if it still holds one at `now_ms`.
+    pub(crate) fn held(&self, key: &str, now_ms: u64) -> Option<Answer> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).get(key).filter(|h| h.until_ms > now_ms).map(|h| h.answer)
+    }
+
+    /// How many answers the memory holds now (`/stats`, tests).
+    pub(crate) fn len(&self) -> usize {
+        self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// **The start fence:** `Some(from)` when a decision signed at `t` could have been admitted by an earlier process
+    /// and this node cannot remember what that process answered — `from` the earliest signed time admitted. `ahead` is
+    /// how far ahead of this node's clock a signed time is admitted (`client_issue_time_window`).
+    ///
+    /// **A memory whose start was never marked fences everything** (`from` = `u64::MAX`): a door that reaches it
+    /// without `GossipAgent::start` cannot reopen the replay by omission.
+    pub(crate) fn fenced(&self, t: u64, ahead: u64) -> Option<u64> {
+        if self.remembers() {
+            return None;
+        }
+        let started = self.started_ms.load(Ordering::Acquire);
+        if started == 0 {
+            return Some(u64::MAX);
+        }
+        let from = started.saturating_add(ahead);
+        (t < from).then_some(from)
+    }
+
+    /// Count one refusal.
+    pub(crate) fn count(&self, why: Refusal) {
+        match why {
+            Refusal::AnsweredOffRecord => &self.answered_off_record,
+            Refusal::BeforeStart => &self.before_start,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+        tracing::debug!(reason = why.label(), "grant-decision memory: a decision refused");
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_grant_decision_memory_refusals_total", "reason" => why.label()).increment(1);
+    }
+
+    async fn append(&self, entry: &Entry) -> Result<(), String> {
+        let Some(j) = self.journal.load_full() else { return Ok(()) };
+        let bytes = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
+        j.append(bytes).await.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Record that this node answers `key` with `answer`, held until `until_ms`: **on disk, fsynced, before this
+    /// returns** on a node with a journal, then in memory. `Err` names why it is not on disk; nothing is remembered
+    /// then, and the caller writes no answer. Run under the route's claim on `key`, before the answer's KV write.
+    pub(crate) async fn record(&self, key: &str, answer: Answer, until_ms: u64, now_ms: u64) -> Result<(), String> {
+        let until_ms = until_ms.min(now_ms.saturating_add(self.hold_cap_ms()));
+        self.append(&Entry::Answered { key: key.to_string(), answer, until_ms, at_ms: now_ms }).await?;
+        let pruned = {
+            let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+            merge(&mut held, key.to_string(), answer, until_ms);
+            let due = held.len() as u64 >= self.prune_at.load(Ordering::Relaxed).max(PRUNE_FLOOR);
+            if due {
+                held.retain(|_, h| h.until_ms > now_ms);
+                self.prune_at.store((held.len() as u64).saturating_mul(2).max(PRUNE_FLOOR), Ordering::Relaxed);
+            }
+            due
+        };
+        if pruned {
+            self.compact(now_ms).await;
+        }
+        Ok(())
+    }
+
+    /// Forget the answer `answer` at `key`: its KV write failed, so no answer stands in this process and a retry must
+    /// be admitted. In memory always. **Journaled only when `absent`** — the write is known never to reach the disk (the
+    /// store refused it, or it was never attempted): a write whose durability was not established may still be in the
+    /// WAL and come back at a restart (`ReceiptError::DurabilityNotEstablished`), so its answer stays on the journal and
+    /// a restart remembers it (#886's review, finding 3). A journal that does not take the withdrawal leaves the answer
+    /// on disk too — the safe side.
+    pub(crate) async fn withdraw(&self, key: &str, answer: Answer, now_ms: u64, absent: bool) {
+        withdraw(&mut self.held.lock().unwrap_or_else(|e| e.into_inner()), key, answer);
+        if !absent {
+            return;
+        }
+        if let Err(e) = self.append(&Entry::Withdrawn { key: key.to_string(), answer, at_ms: now_ms }).await {
+            tracing::warn!(key, error = %e, "grant-decision journal: a withdrawal was not journaled; after a restart this answer is remembered though its record was not written");
+        }
+    }
+
+    /// Rewrite the journal to the answers still held at `now_ms`: each entry carries its own bound, so the rewrite
+    /// needs nothing else. A failure before the rename leaves the journal as it was; one after it poisons the writer,
+    /// and every later answer is refused `not_durable` until a restart reopens the journal — the safe side.
+    async fn compact(&self, now_ms: u64) {
+        let Some(j) = self.journal.load_full() else { return };
+        let cap = self.hold_cap_ms();
+        let keep: KeepRecord = Box::new(move |bytes: &[u8]| match serde_json::from_slice::<Entry>(bytes) {
+            Ok(Entry::Answered { until_ms, .. }) => until_ms > now_ms,
+            // A withdrawal is kept while an answer it undoes may be: it is no larger than the answer it names.
+            Ok(Entry::Withdrawn { at_ms, .. }) => at_ms.saturating_add(2 * cap) > now_ms,
+            // An entry that does not decode is kept: it raises the fence at every start until it is understood.
+            Err(_) => true,
+        });
+        match j.rewrite(keep).await {
+            Ok(RewriteOutcome::Done(_)) => {}
+            Ok(RewriteOutcome::Unchanged(why)) => {
+                self.compactions_failed.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(error = %why, "grant-decision journal: a compaction failed before its rename; the journal is as it was");
+            }
+            Err(e) => {
+                self.compactions_failed.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(error = %e, "grant-decision journal: a compaction failed after its rename; answers are refused not_durable until a restart");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("i7s-spent-{tag}-{}", crate::test_util::alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// **The memory is bounded and pruned past its window** (I7-S, PR 2). An answer is held until its bound and not
+    /// after; a revocation outranks its issue and keeps the later bound; a withdrawn revocation leaves the issue. Past
+    /// the doubling threshold the memory is pruned to what is held, and the journal compacted to the same: a reopen
+    /// folds only the answers still held, and the file holds no more entries than that. Seen failing first with the
+    /// prune's `retain` removed (the memory and the file kept every expired answer). An answer's bound is capped at
+    /// `HOLD_CAP_MS` after it is recorded, whatever the caller passes (#886's review, finding 5) — seen failing with
+    /// the cap removed.
+    #[tokio::test]
+    async fn the_memory_is_bounded_and_pruned_past_its_window() {
+        let dir = scratch("prune");
+        let path = dir.join("grants").join("decisions.journal");
+        let m = SpentDecisions::default();
+        m.open_journal(&path, 1_000).unwrap();
+        assert!(!m.remembers(), "a journal that did not exist remembers nothing of an earlier process");
+        m.record("grant/a/r1", Answer::Issued, 5_000, 1_000).await.unwrap();
+        assert_eq!(m.held("grant/a/r1", 4_999), Some(Answer::Issued));
+        assert_eq!(m.held("grant/a/r1", 5_000), None, "BOUNDED: not held at its bound");
+        m.record("grant/a/far", Answer::Refused, u64::MAX, 1_000).await.unwrap();
+        assert_eq!((m.held("grant/a/far", HOLD_CAP_MS), m.held("grant/a/far", 1_000 + HOLD_CAP_MS)), (Some(Answer::Refused), None), "CAPPED");
+        m.withdraw("grant/a/far", Answer::Refused, 1_000, true).await;
+        // A drift bound past ~1 650 s makes the admission span longer than the hour: the cap is the span then.
+        let wide = SpentDecisions::default();
+        let span = 2 * HOLD_CAP_MS;
+        wide.mark_started(1_000, span);
+        wide.record("grant/a/wide", Answer::Issued, 1_000 + span, 1_000).await.unwrap();
+        assert_eq!((wide.hold_cap_ms(), wide.held("grant/a/wide", 1_000 + HOLD_CAP_MS)), (span, Some(Answer::Issued)), "CAP: never below the admission span");
+        m.record("grant/a/r1", Answer::Revoked, 3_000, 1_000).await.unwrap();
+        assert_eq!(m.held("grant/a/r1", 4_999), Some(Answer::Revoked), "a revocation outranks the issue, the later bound kept");
+        m.withdraw("grant/a/r1", Answer::Revoked, 1_000, true).await;
+        assert_eq!(m.held("grant/a/r1", 4_999), Some(Answer::Issued), "a withdrawn revocation leaves the issue");
+        m.withdraw("grant/a/r1", Answer::Issued, 1_000, true).await;
+        assert_eq!(m.held("grant/a/r1", 1_000), None, "a withdrawn issue leaves nothing");
+
+        // 1 100 answers held until 10 000 and one held for an hour; recorded past the first's bound, the prune keeps
+        // the hour's only and the journal is compacted.
+        for i in 0..1_100 {
+            m.record(&format!("grant/a/old{i}"), Answer::Refused, 10_000, 2_000).await.unwrap();
+        }
+        assert!(m.len() >= 1_024, "{}", m.len());
+        m.record("grant/a/kept", Answer::Issued, 3_600_000, 20_000).await.unwrap();
+        // The prune ran at the 1 024th: entries recorded after it are pruned at the next doubling. Push past it.
+        let mut n = 0;
+        while m.len() > 1 && n < 4_096 {
+            m.record(&format!("grant/a/late{n}"), Answer::Refused, 15_000, 20_000).await.unwrap();
+            n += 1;
+        }
+        assert_eq!(m.len(), 1, "PRUNED: only the answer still held");
+        assert_eq!(m.held("grant/a/kept", 20_000), Some(Answer::Issued));
+        m.close_journal();
+        let on_disk = super::super::journal::read_journal(&path).unwrap();
+        let reopened = SpentDecisions::default();
+        reopened.open_journal(&path, 20_000).unwrap();
+        let remembers = reopened.remembers();
+        reopened.close_journal();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(reopened.len(), 1, "a reopen folds only what is held");
+        assert!(remembers, "a journal that existed remembers");
+        assert!(on_disk.len() < 64, "COMPACTED: the journal holds {} entries", on_disk.len());
+    }
+
+    /// **The start fence** (I7-S, PR 2): with no journal, a decision signed before this start plus the drift bound
+    /// ahead is fenced, and one signed at or after it is not; a memory whose start was never marked fences everything
+    /// (#886's review, D-a); a journal that did not exist before this start remembers nothing (#886's review, finding
+    /// 1), one that did, every entry of which decoded, fences nothing; with an entry that did not decode, the fence
+    /// stands. Seen failing first with `fenced` returning `None`, and with the unmarked and the not-existed cases planted
+    /// out.
+    #[tokio::test]
+    async fn the_start_fence_stands_only_where_the_memory_cannot_remember() {
+        let m = SpentDecisions::default();
+        assert_eq!(m.fenced(u64::MAX - 1, 300_000), Some(u64::MAX), "UNMARKED: a memory never started fences everything");
+        m.mark_started(100_000, 0);
+        assert_eq!(m.fenced(399_999, 300_000), Some(400_000), "FENCED: an earlier process could have admitted it");
+        assert_eq!(m.fenced(400_000, 300_000), None, "signed after the fence");
+        let dir = scratch("fence");
+        let path = dir.join("decisions.journal");
+        let j = SpentDecisions::default();
+        j.mark_started(100_000, 0);
+        j.open_journal(&path, 100_000).unwrap();
+        assert_eq!(j.fenced(1, 300_000), Some(400_000), "NOT EXISTED: a journal created now remembers no earlier process");
+        j.close_journal();
+        drop(j);
+        let e = SpentDecisions::default();
+        e.mark_started(100_000, 0);
+        e.open_journal(&path, 100_000).unwrap();
+        assert_eq!(e.fenced(1, 300_000), None, "a journal that existed remembers");
+        e.close_journal();
+        drop(e);
+        // A frame that is not an entry.
+        let raw = Journal::open(&path, STREAM).unwrap();
+        raw.append(b"not an entry".to_vec()).await.unwrap();
+        drop(raw);
+        let k = SpentDecisions::default();
+        k.mark_started(100_000, 0);
+        k.open_journal(&path, 100_000).unwrap();
+        let fenced = k.fenced(1, 300_000);
+        k.close_journal();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((fenced, k.undecoded.load(Ordering::Relaxed)), (Some(400_000), 1), "an undecoded entry raises the fence");
+    }
+}

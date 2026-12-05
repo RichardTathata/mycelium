@@ -460,6 +460,14 @@ impl GossipAgent {
         // The lifecycle boundary (plan G13): every attachment is in and the configuration is what it
         // is. Resolve every registered guarantee against this node and say so, once, before traffic.
         self.task_ctx.started.store(true, std::sync::atomic::Ordering::Release);
+        // Identity-and-lifecycle I7-S, PR 2: the start fence's origin — a node that cannot remember what an earlier
+        // process answered refuses the signed issues that process could have admitted. Marked on every start (a memory
+        // never marked fences every signed issue: fail closed); the replay corpus records this clock read.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        {
+            let (behind, ahead) = super::gateway_caller::client_issue_time_window(&self.task_ctx);
+            self.task_ctx.grant_decisions_spent.mark_started(self.task_ctx.hlc.decision_now_ms(), behind.saturating_add(ahead).saturating_add(1));
+        }
         let report = super::guarantee::report(&self.task_ctx);
         super::guarantee::log_report(&report);
         // Plan G5 (`profile_check`, shared with `mycelium doctor`): a refusal here un-marks the boundary.
@@ -601,6 +609,16 @@ impl GossipAgent {
                         return Err(GossipError::InvalidField {
                             field: "persistence",
                             reason: format!("the grant-use journal {} cannot be opened: {e}", path.display()),
+                        });
+                    }
+                    // Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests, read back before
+                    // any decision route serves — a request it answered before the restart stays answered whatever the
+                    // gossip KV now holds at its answer's key.
+                    let path = pcfg.base_path.join(self.node_id.to_string()).join("grants").join("decisions.journal");
+                    if let Err(e) = self.task_ctx.grant_decisions_spent.open_journal(&path, self.task_ctx.hlc.decision_now_ms()) {
+                        return Err(GossipError::InvalidField {
+                            field: "persistence",
+                            reason: format!("the grant-decision journal {} cannot be opened: {e}", path.display()),
                         });
                     }
                 }
@@ -1583,6 +1601,9 @@ impl GossipAgent {
         // Critique plan row CR2: and the grant-use journal.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         self.task_ctx.grant_uses.close_journal();
+        // Identity-and-lifecycle I7-S, PR 2: and the grant-decision journal.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        self.task_ctx.grant_decisions_spent.close_journal();
     }
 
     /// Signals all background tasks to stop and waits for them to exit.

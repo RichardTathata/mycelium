@@ -585,8 +585,13 @@ export class MyceliumAgent {
    *   alone, 403 `decision_unsigned`;
    * - the policy: 403 with the evaluator's reason (the actor — the decider of a signed decision — is not permitted),
    *   or 403 `no_evaluator`;
-   * - the answer: 403 `no_identity` (the node cannot sign a grant); 409 `already_revoked` (a later checkpoint stands
-   *   beside the request); 503 `not_durable` (not on disk; the request is still pending — retry); 500 `serialise`.
+   * - the node's memory of its answers (I7-S): 409 `already_answered` also when the node's own journal holds the
+   *   answer and the KV no longer does; 409 `decision_predates_start` (a signed issue, at a node that cannot vouch for
+   *   an earlier process's answers — no `[persistence]`, a journal created at this start, or one it could not read —
+   *   signed before its start plus `max_clock_drift_ms`: sign again then);
+   * - the answer: 403 `no_identity` (the node cannot sign a grant); 409 `already_revoked` (a later checkpoint of this
+   *   node's stands beside the request); 503 `not_durable` (not on disk — the WAL or the node's decision journal; the
+   *   request is still pending — retry); 500 `serialise`.
    */
   async grantDecide(record: PendingGrant | GrantEvent, decision: "issue" | "refuse", options?: GrantDecideOptions): Promise<GrantAnswer>;
   /**
@@ -651,8 +656,11 @@ export class MyceliumAgent {
    *   being answered at that node — retry, and it answers `already_revoked` once that one is written;
    * - a signed revocation: the signed-decision refusals {@link grantDecide} lists;
    * - the policy: 403 with the evaluator's reason, or 403 `no_evaluator`;
-   * - the answer: 403 `no_identity` (the node cannot sign the revoking checkpoint); 503 `not_durable` (the revocation
-   *   stands in this process only — retry); 500 `serialise`.
+   * - the answer: 403 `no_identity` (the node cannot sign the revoking checkpoint); 503 `not_durable` (the WAL did not
+   *   take it; the revocation stands in this process only — retry; the node's decision journal is written best-effort
+   *   and never refuses a revocation); 500 `serialise`.
+   *   A revocation is never fenced at a node's start, and one whose `…/revoked` was removed from the KV is written
+   *   again (I7-S).
    */
   async grantRevoke(agent: string, request: string, options: { reason?: string; signer?: ClientSigner; node?: string } = {}): Promise<GrantAnswer> {
     const signed = options.signer

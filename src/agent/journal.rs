@@ -390,8 +390,9 @@ impl Journal {
     ///
     /// **Only for a journal its consumer folds as a set.** Sequence numbers restart at the kept count, as a restart
     /// would number them, so a journal whose records are cited by position or chained by hash (the evidence journal)
-    /// must never be rewritten; this is `pub(crate)` and the identity journal is its one caller.
-    #[cfg_attr(not(feature = "tls"), allow(dead_code))] // its one caller, the identity ledger, is under `tls`
+    /// must never be rewritten; this is `pub(crate)`, and its callers are the identity journal and the grant-decision
+    /// journal (`grant_spent`, identity-and-lifecycle I7-S), both folded as sets.
+    #[cfg_attr(not(feature = "tls"), allow(dead_code))] // both callers, the identity ledger and the decision memory, are under `tls`
     pub(crate) async fn rewrite(&self, keep: KeepRecord) -> Result<RewriteOutcome, JournalError> {
         let (ack_tx, ack_rx) = oneshot::channel();
         match mycelium_core::sim_seam::chan_try_send(self.stream, &self.tx, Msg::Rewrite { keep, ack: ack_tx }) {
