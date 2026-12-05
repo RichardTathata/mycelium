@@ -44,12 +44,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The `u64` store hash went through `r.json()` and lost its low digits past 2^53; the page now keeps every integer
   literal no JavaScript number holds as its decimal string. `scripts/ops-console-render.sh` gains `values-fleet` and
   `values-stub` (a fixed-answer node, `scripts/ops-console-stub-node.py`): the render job checks values, not only that
-  panels render. The gauge `mycelium_emergent_max_staleness_ms`, exported as `0` when no peer is heard, is the Rust
-  half of this row and is not changed here.
+  panels render. The Rust half of this row is not changed here: the gauge `mycelium_emergent_max_staleness_ms`, exported
+  as `0` when no peer is heard, and the Diagnose caveat (`src/agent/emergent.rs`), which tells an isolated node's
+  reader "stalest 0 ms" (shown as it is on the console's Diagnose tab) — both for the Rust low-batch PR.
 - **The `governed-call-py` template reads its gateway port from `node.toml`** (the engineering review of 2026-11-26,
   §9's low batch, R25). `main.py` carried `PORT = 8300` beside the configuration's `http_port = 8300`; moving the port
   in `node.toml` left the program polling the old one for a minute and reporting that the node never became healthy.
-  `mycelium-py/tests/test_template_governed_call_py.py` runs the template against a stand-in node on a moved port.
+  `GOSSIP_HTTP_PORT`, which the node takes over `http_port`, comes first, as it does for the node, and a configuration
+  with neither is refused by name rather than with a `TypeError`. `mycelium-py/tests/test_template_governed_call_py.py`
+  runs the template against a stand-in node on a moved port, under the variable, and with no port at all.
 - **`scatter_gather`'s docstring names what it returns** (`mycelium-py`; R26): each reply is
   `{"sender": …, "result": bytes}`, decoded — not `result_b64`, which the docstring said.
 - **`call_typed` returns the first span that parses as a JSON object** (`mycelium-py` 0.2.17; R25). The scanner

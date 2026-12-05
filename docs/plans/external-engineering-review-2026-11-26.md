@@ -1418,11 +1418,12 @@ Several are wider than filed; the siblings below were found by reading and are n
 
 **State of the non-Rust half (branch `low-batch-non-rust`):** delivered, unreleased — the Ops Console's three (the
 `staleness_known` reading, the member count from `view_confidence.peers_known`, every digit of the store hash; the
-render job's `values-fleet` and `values-stub` cases), the four Python items (the template reads `http_port` from
-`node.toml`; the docstring says `result`; the first span that parses; `dict[str, str]`) and chapter 24 (quoted from
+render job's `values-fleet` and `values-stub` cases), the four Python items (the template reads `GOSSIP_HTTP_PORT`, else
+`http_port` from `node.toml`, and refuses a configuration with neither; the docstring says `result`; the first span that parses; `dict[str, str]`) and chapter 24 (quoted from
 `mycelium-commitment/tests/guide_award.rs`, which compiles and runs it). Each failed first; the commits say how.
-**Not built here:** the gauge `mycelium_emergent_max_staleness_ms` at `0` with no peer heard (Rust), and the metrics,
-quota and federation bullets.
+**Not built here:** the gauge `mycelium_emergent_max_staleness_ms` at `0` with no peer heard, and the Diagnose caveat's
+"stalest 0 ms" for an isolated node (`src/agent/emergent.rs`, shown on the console's Diagnose tab; found in #898's
+review) — both Rust, for the Rust low-batch PR — and the metrics, quota and federation bullets.
 
 ### Not defects
 The HLC sharing a peer's stamp at the top of its 16-bit counter is the documented boundary (`hlc.rs:44-47`). A quorum
