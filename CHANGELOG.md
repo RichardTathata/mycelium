@@ -47,6 +47,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   returned the first balanced `{…}`, so a skill whose prose carried a `{name}` placeholder or a set `{a, b}` before
   its answer failed validation on that span every attempt. Each `{` is now tried with the JSON decoder in turn
   (`mycelium-py/tests/test_typed_extract.py`, node-free).
+- **`call_typed`'s `context` is typed `dict[str, str]`** (`mycelium-py` 0.2.17; R25), as `PromptSkillClient.call`'s
+  is: the gateway reads the context as `HashMap<String, String>` (`LlmCallBody`) and refuses a body carrying any
+  other value, which `dict[str, Any]` invited.
 
 ## [2.41.0] — 2026-12-05
 

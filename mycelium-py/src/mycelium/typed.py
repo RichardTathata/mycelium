@@ -38,7 +38,7 @@ Example::
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -88,7 +88,7 @@ async def call_typed(
     input: str,
     model: "type[BaseModel]",
     *,
-    context: Optional[dict[str, Any]] = None,
+    context: Optional[dict[str, str]] = None,
     retries: int = 2,
     timeout_ms: int = 30_000,
 ) -> "BaseModel":
@@ -106,7 +106,9 @@ async def call_typed(
     :param name:       Capability name (e.g. the model id).
     :param input:      The ``{{input}}`` value rendered into the template.
     :param model:      pydantic model class the output must validate against.
-    :param context:    Optional extra ``{{variable}}`` substitutions.
+    :param context:    Optional extra ``{{variable}}`` substitutions, string to
+                       string: the gateway reads the context as a string map
+                       and refuses a body with any other value.
     :param retries:    Additional attempts after the first failure.
     :param timeout_ms: Per-call RPC timeout in milliseconds.
     :raises TypedCallError: After ``1 + retries`` failed attempts, carrying the
@@ -121,7 +123,7 @@ async def call_typed(
             "call_typed requires pydantic; install it with: pip install 'mycelium-py[typed]'"
         ) from e
 
-    attempt_context: dict[str, Any] = dict(context or {})
+    attempt_context: dict[str, str] = dict(context or {})
     last_output = ""
     last_error = ""
     for _attempt in range(1 + retries):

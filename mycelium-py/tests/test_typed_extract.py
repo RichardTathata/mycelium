@@ -4,6 +4,9 @@
   ``{name}`` placeholder, a set written ``{a, b}``. The scanner returned the first balanced ``{…}``, so a model that
   said "fill in {name}" before its answer failed validation on ``{name}`` every attempt. It now returns the first
   ``{…}`` span that parses as a JSON object.
+* **The context is strings.** The gateway reads ``context`` as ``HashMap<String, String>``
+  (``src/agent/http/llm_bridge.rs``, ``LlmCallBody``): a non-string value is refused. ``call_typed`` said
+  ``dict[str, Any]``; it says ``dict[str, str]``, as ``PromptSkillClient.call`` does.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import asyncio
 import pytest
 
 from mycelium import call_typed
+from mycelium.prompt_skill import PromptSkillClient
 from mycelium.typed import _extract_json_object
 
 
@@ -51,3 +55,7 @@ def test_call_typed_validates_the_object_after_a_placeholder() -> None:
     lot = asyncio.run(call_typed(_Client(), "llm", "m", "x", Lot, retries=0))
     assert (lot.produce, lot.kilos) == ("pears", 4)
 
+def test_call_typed_context_is_typed_as_the_gateway_reads_it() -> None:
+    # Both verbs that send a skill context say what the gateway accepts: string values.
+    assert call_typed.__annotations__["context"] == "Optional[dict[str, str]]"
+    assert PromptSkillClient.call.__annotations__["context"] == "Optional[dict[str, str]]"
