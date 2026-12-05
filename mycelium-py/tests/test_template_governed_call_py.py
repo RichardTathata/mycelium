@@ -101,3 +101,18 @@ def test_a_node_toml_without_http_port_is_refused_by_name(tmp_path: Path) -> Non
                        capture_output=True, text=True, timeout=30)
     assert r.returncode != 0
     assert "http_port" in r.stderr and "Traceback" not in r.stderr, r.stderr
+
+
+def test_an_empty_gossip_http_port_is_unset(tmp_path: Path) -> None:
+    port = _free_port()
+    work, fake = _template(tmp_path, port)
+    hit, out = _run_until_health(work, fake, {"GOSSIP_HTTP_PORT": ""})
+    assert hit, f"an empty GOSSIP_HTTP_PORT did not fall back to node.toml's http_port ({port}):\n{out}"
+
+
+def test_a_non_numeric_gossip_http_port_is_refused_by_name(tmp_path: Path) -> None:
+    work, _fake = _template(tmp_path, _free_port())
+    r = subprocess.run([sys.executable, "main.py"], cwd=work, env={"PATH": "/usr/bin:/bin", "GOSSIP_HTTP_PORT": "eighty"},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0
+    assert "GOSSIP_HTTP_PORT" in r.stderr and "eighty" in r.stderr and "Traceback" not in r.stderr, r.stderr
