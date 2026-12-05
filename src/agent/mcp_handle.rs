@@ -11,7 +11,7 @@ use super::mcp::{McpToolHandle, run_mcp_tool_task};
 #[cfg(feature = "gateway")]
 use {
     serde_json::json,
-    super::mcp::{McpError, McpClientHandle, run_mcp_client_task},
+    super::mcp::{BridgeTransport, Bridged, McpError, McpClientHandle, run_mcp_client_task},
 };
 use crate::signal::signal_kind;
 
@@ -195,7 +195,24 @@ impl McpHandle {
         &self,
         server_url: impl Into<String>,
     ) -> Result<McpClientHandle, McpError> {
-        let server_url  = server_url.into();
+        // Every redirect re-checked against the same policy (realignment repairs R3): the gate in `connect_bridged`
+        // covers the first URL, and a redirect is a destination too.
+        let transport = BridgeTransport::plain(crate::agent::egress_client::build_or_none(
+            crate::agent::egress_client::with_policy(&self.ctx.config.egress),
+        ));
+        self.connect_bridged(server_url.into(), transport, None).await.map(|b| b.handle)
+    }
+
+    /// What `connect_mcp_server` does, over `transport`, with each handshake and list request bounded by `timeout`
+    /// (none: unbounded, as `connect_mcp_server` has always been) — shared with a declared bridge (`[[mcp_bridge]]`,
+    /// `mcp_declared`), which adds its credential through the transport. One bridging path, not two.
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn connect_bridged(
+        &self,
+        server_url: String,
+        transport: BridgeTransport,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Bridged, McpError> {
         // WS3 egress gate: a node-local allowlist may constrain outbound reach.
         // Enforced here at the canonical "twin reaches an external tool server"
         // boundary. Empty allowlist (default) permits all.
@@ -204,11 +221,6 @@ impl McpHandle {
                 "egress denied by policy: {server_url}"
             )));
         }
-        // Every redirect re-checked against the same policy (realignment repairs R3): the gate
-        // above covers the first URL, and a redirect is a destination too.
-        let http_client = crate::agent::egress_client::build_or_none(
-            crate::agent::egress_client::with_policy(&self.ctx.config.egress),
-        );
 
         // ── Handshake ─────────────────────────────────────────────────────────
         let init_req = json!({
@@ -219,29 +231,11 @@ impl McpHandle {
                 "clientInfo": {"name": "mycelium", "version": env!("CARGO_PKG_VERSION")},
             },
         });
-        http_client
-            .post(&server_url)
-            .json(&init_req)
-            .send()
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?;
+        transport.post(&server_url, &init_req, timeout).await.map_err(McpError::Transport)?;
 
         // ── Tool discovery ────────────────────────────────────────────────────
-        let list_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
-        let list_resp: serde_json::Value = http_client
-            .post(&server_url)
-            .json(&list_req)
-            .send()
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| McpError::SerdeJson(e.to_string()))?;
-
-        let tools = list_resp["result"]["tools"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let listed = super::mcp::list_tools(&transport, &server_url, timeout).await?;
+        let tools = listed.clone().unwrap_or_default();
 
         // ── Register tool KV entries ──────────────────────────────────────────
         let node_id = self.ctx.node_id.clone();
@@ -288,10 +282,10 @@ impl McpHandle {
             tool_names,
             rx,
             server_url,
-            http_client,
+            transport,
         ));
 
-        Ok(McpClientHandle { _cancel: cancel_tx })
+        Ok(Bridged { handle: McpClientHandle { _cancel: cancel_tx }, tools: listed })
     }
 }
 

@@ -288,6 +288,85 @@ fn refuse_bridged(
     rpc_respond_ctx(ctx, req, Bytes::from(refusal.jsonrpc_body(&rpc_req["id"])));
 }
 
+/// How a bridge reaches its server: the node's egress-policed client (the allow-list on the URL and every redirect
+/// hop), or — when the bridge names a credential binding (`[[mcp_bridge]]`'s `credential`) — the egress gate, which
+/// attaches the binding's value in place of its placeholder on a request the binding authorises, refuses it anywhere
+/// else, and checks the allow-list on every hop itself. Every request a bridge sends goes through here: the handshake,
+/// the tool list, each forward, each cancel notice.
+#[cfg(feature = "gateway")]
+#[derive(Clone)]
+pub(crate) struct BridgeTransport {
+    client: reqwest::Client,
+    gated: Option<(Arc<super::egress_credentials::EgressCredentials>, Arc<str>)>,
+}
+
+#[cfg(feature = "gateway")]
+impl BridgeTransport {
+    /// No credential: the client, built under the node's egress policy.
+    pub(crate) fn plain(client: reqwest::Client) -> Self {
+        Self { client, gated: None }
+    }
+
+    /// The binding `binding`'s value attached by `gate` on every request.
+    pub(crate) fn gated(client: reqwest::Client, gate: Arc<super::egress_credentials::EgressCredentials>, binding: &str) -> Self {
+        Self { client, gated: Some((gate, Arc::from(binding))) }
+    }
+
+    /// POST `body` to `url`. The error is text that carries no credential value (`CredentialError` never holds one).
+    pub(crate) async fn post(&self, url: &str, body: &serde_json::Value, timeout: Option<std::time::Duration>) -> Result<reqwest::Response, String> {
+        let mut rb = self.client.post(url).json(body);
+        if let Some(t) = timeout {
+            rb = rb.timeout(t);
+        }
+        let Some((gate, binding)) = &self.gated else {
+            return rb.send().await.map_err(|e| e.to_string());
+        };
+        let req = rb
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", crate::config::credential_placeholder(binding)))
+            .build()
+            .map_err(|e| e.to_string())?;
+        gate.send(req).await.map_err(|e| match e {
+            super::egress_credentials::CredentialError::EgressDenied { url } => format!("egress denied by policy: {url}"),
+            super::egress_credentials::CredentialError::Redirect(why) => format!("egress denied: redirect refused: {why}"),
+            super::egress_credentials::CredentialError::Http(e) => e.to_string(),
+            other => other.to_string(),
+        })
+    }
+
+    /// The answer's JSON — read with the credential's value masked first, so whatever the server echoes of it reaches
+    /// neither a `tools/` value (gossiped) nor a caller. The value is matched as the bytes the server wrote; an echo it
+    /// transformed (escaped, encoded) is not masked.
+    pub(crate) async fn json(&self, resp: reqwest::Response) -> Result<serde_json::Value, String> {
+        let mut bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        if let Some((gate, binding)) = &self.gated {
+            gate.redactor(&[binding.to_string()]).mask(&mut bytes);
+        }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    }
+}
+
+/// Ask the server for its tools: `Ok(Some(tools))`, `Ok(None)` for a JSON answer with no `result.tools` array, `Err`
+/// when there is no JSON answer.
+#[cfg(feature = "gateway")]
+pub(crate) async fn list_tools(
+    transport: &BridgeTransport,
+    url: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<Option<Vec<serde_json::Value>>, McpError> {
+    let list_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+    let resp = transport.post(url, &list_req, timeout).await.map_err(McpError::Transport)?;
+    let list_resp = transport.json(resp).await.map_err(McpError::SerdeJson)?;
+    Ok(list_resp["result"]["tools"].as_array().cloned())
+}
+
+/// A bridge just connected ([`McpHandle::connect_bridged`](super::mcp_handle::McpHandle)): its handle and the tool
+/// list it registered (`None` when the server's answer carried no tool array — then it registered none).
+#[cfg(feature = "gateway")]
+pub(crate) struct Bridged {
+    pub(crate) handle: McpClientHandle,
+    pub(crate) tools: Option<Vec<serde_json::Value>>,
+}
+
 /// How long the node waits on the bridged server to take its `notifications/cancelled` (identity-and-lifecycle I4, PR
 /// 3b). It is sent on a task of its own, so the loop never waits on it; nothing is read from the answer.
 #[cfg(feature = "gateway")]
@@ -326,7 +405,7 @@ pub(crate) fn bridge_token(node: &str, token: u64) -> String {
 #[allow(clippy::too_many_arguments)]
 async fn forward_bridged(
     ctx: &Arc<TaskCtx>,
-    http_client: &reqwest::Client,
+    transport: &BridgeTransport,
     server_url: &str,
     req: &RpcRequest,
     rpc_req: &serde_json::Value,
@@ -340,14 +419,14 @@ async fn forward_bridged(
         "params": {"name": rpc_req["params"]["name"], "arguments": decided_arguments(rpc_req)},
     });
     let forward = async {
-        match http_client.post(server_url).json(&call_req).send().await {
-            Ok(resp) => match resp.json().await {
+        match transport.post(server_url, &call_req, None).await {
+            Ok(resp) => match transport.json(resp).await {
                 Ok(v) => v,
                 Err(e) => json!({"jsonrpc":"2.0","id":rpc_req["id"],
-                                 "error":{"code":-32603,"message":e.to_string()}}),
+                                 "error":{"code":-32603,"message":e}}),
             },
             Err(e) => json!({"jsonrpc":"2.0","id":rpc_req["id"],
-                             "error":{"code":-32000,"message":e.to_string()}}),
+                             "error":{"code":-32000,"message":e}}),
         }
     };
     let response: serde_json::Value = tokio::select! { biased;
@@ -366,9 +445,9 @@ async fn forward_bridged(
                 "requestId": forward_id,
                 "reason": "the call's authority lapsed",
             }});
-            let (client, url) = (http_client.clone(), server_url.to_string());
+            let (transport, url) = (transport.clone(), server_url.to_string());
             ctx.spawn_task(async move {
-                let _ = client.post(url).timeout(BRIDGED_CANCEL_NOTIFY_TIMEOUT).json(&notice).send().await;
+                let _ = transport.post(&url, &notice, Some(BRIDGED_CANCEL_NOTIFY_TIMEOUT)).await;
             });
             return;
         }
@@ -433,7 +512,7 @@ pub(super) async fn run_mcp_client_task(
     tool_names:      Vec<Arc<str>>,
     mut rx:          mpsc::Receiver<Signal>,
     server_url:      String,
-    http_client:     reqwest::Client,
+    transport:       BridgeTransport,
 ) {
     // As at the native tool loop: a provider check settling a seat claim runs beside this loop, bounded, and is
     // answered when the loop ends (#642's review, round 3, finding 1); forwarding stays one call at a time.
@@ -453,7 +532,7 @@ pub(super) async fn run_mcp_client_task(
                 _ = await_shutdown(&mut shutdown_rx) => break,
                 Some(((req, rpc_req), checked)) = pending.next(), if !pending.is_empty() => {
                     match checked {
-                        Ok(admission) => forward_bridged(&ctx, &http_client, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), admission.stop_asked()).await,
+                        Ok(admission) => forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), admission.stop_asked()).await,
                         Err(refusal) => refuse_bridged(&ctx, &req, &rpc_req, &refusal),
                     }
                     continue;
@@ -513,13 +592,13 @@ pub(super) async fn run_mcp_client_task(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         match super::provider_enforcement::check(&ctx, &req, true, super::provider_enforcement::Door::BridgedMcp).await {
             super::provider_enforcement::Checked::Done(Ok(admission)) => {
-                forward_bridged(&ctx, &http_client, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), admission.stop_asked()).await
+                forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), admission.stop_asked()).await
             }
             super::provider_enforcement::Checked::Done(Err(refusal)) => refuse_bridged(&ctx, &req, &rpc_req, &refusal),
             super::provider_enforcement::Checked::Waiting(waiting) => pending.spawn(waiting, (req, rpc_req)),
         }
         #[cfg(not(all(feature = "gateway", feature = "tls")))]
-        forward_bridged(&ctx, &http_client, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), std::future::pending::<()>()).await;
+        forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards), std::future::pending::<()>()).await;
     }
 
     // Calls still settling a claim when the loop ends are answered, never left to time out.

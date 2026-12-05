@@ -2945,6 +2945,9 @@ impl GossipConfig {
         // Credential bindings (post-360 plan row L): each well-formed, names unique, every bound host
         // permitted by the allow-list. The values are not read here — `start()` reads them.
         validate_credential_bindings(&self.egress_credentials, &self.egress)?;
+        // Declared MCP bridges: each URL http(s), credential-free and permitted by the allow-list; each named credential a
+        // binding that would attach to it.
+        validate_mcp_bridges(&self.mcp_bridge, &self.egress, &self.egress_credentials)?;
         for t in &self.gateway_scoped_tokens { blank("gateway_scoped_tokens", &t.token)?; }
         for t in &self.gateway_named_tokens  { blank("gateway_named_tokens",  &t.token)?; }
         #[cfg(feature = "compliance")]

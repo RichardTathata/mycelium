@@ -346,6 +346,8 @@ fn spawn_handler_with(
         federation_clients: std::sync::OnceLock::new(),
         #[cfg(feature = "gateway")]
         egress_credentials: std::sync::OnceLock::new(),
+        #[cfg(feature = "gateway")]
+        mcp_bridges: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
         audit_sink: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
@@ -5115,6 +5117,8 @@ async fn test_subscribe_notified_via_gossip() {
         federation_clients: std::sync::OnceLock::new(),
         #[cfg(feature = "gateway")]
         egress_credentials: std::sync::OnceLock::new(),
+        #[cfg(feature = "gateway")]
+        mcp_bridges: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]
             audit_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]
