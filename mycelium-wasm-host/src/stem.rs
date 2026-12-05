@@ -917,7 +917,7 @@ mod tests {
         assert!(e.contains("data/pack") && e.contains("allow-list does not permit other.example"), "{e}");
 
         // A proxy that cannot start: its activation's refusal, not the stem's.
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); // port-release: kept — held while the proxy tries it
         let map = start_egress_proxies_on(&unstarted, &units("hosts = [\"https://api.example.com\"]\n"), taken.local_addr().unwrap()).expect("not a start refusal");
         assert!(matches!(map.get(&0), Some(Err(why)) if why.contains("data/pack") && why.contains("could not start")), "{map:?}");
         drop(taken);

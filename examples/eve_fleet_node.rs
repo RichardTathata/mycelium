@@ -50,7 +50,7 @@ async fn main() {
 /// Generate the fleet CA into `dir` (`ca-cert.pem`, `ca-key.pem`), by starting a node against it once.
 async fn ca_init(dir: &str) {
     let mut cfg = GossipConfig::default();
-    cfg.bind_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    cfg.bind_port = ports::alloc_port();
     cfg.tls = Some({
         let mut tls = TlsConfig::default();
         tls.auto_cert_dir = dir.into();
@@ -177,3 +177,6 @@ async fn node() {
     println!("ready {name} gossip={port} http={}", env("HTTP_PORT"));
     std::future::pending::<()>().await;
 }
+
+#[path = "../tests/support/ports.rs"]
+mod ports;

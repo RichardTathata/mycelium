@@ -248,6 +248,10 @@ jobs:
       - run: ./scripts/check-sim-seams.sh
       - run: python3 scripts/check-causal-doors.py
       - run: python3 scripts/check-causal-doors.py --self-test
+      # No port picked by binding :0 and releasing it (#897): the port is in the OS ephemeral range, and any outbound
+      # connection can take it before the node binds it. The self-test plants each shape the gate names.
+      - run: python3 scripts/check-port-release.py
+      - run: python3 scripts/check-port-release.py --self-test
       # …and the check recognises every timer-alias spelling (planted files; #602's re-review).
       - run: ./scripts/test-check-sim-seams.sh
       # Verification policy rule 3, checked positively: every test requirement in the repository — each

@@ -62,10 +62,22 @@ trap cleanup EXIT
 
 # The page's two origins on ports free now (a console someone already serves on :8099 must not stand in for
 # this one): the listed origin, which the fleet names, and an unlisted one.
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
-listed_port="$(free_port)"
-unlisted_port="$(free_port)"
-[[ "$listed_port" != "$unlisted_port" ]] || unlisted_port="$(free_port)"
+# <n> distinct loopback ports, free now, below the OS ephemeral range (16000..32000, as `test_util::alloc_port`). Not
+# bind `:0` then close: that port is in the ephemeral range, where any outbound connection on the host can take it as
+# its source port before the node binds it (#897).
+free_ports() {
+  python3 -c 'import os,socket,sys
+n,out=int(sys.argv[1]),[]
+for i in range(16000):
+    p=16000+(os.getpid()+i)%16000; s=socket.socket()
+    try: s.bind(("127.0.0.1",p)); out.append(p)
+    except OSError: pass
+    finally: s.close()
+    if len(out)==n: break
+print(*out)' "$1"
+}
+read -r listed_port unlisted_port < <(free_ports 2)
+[[ -n "$unlisted_port" ]] || { echo "ops-console-render: no two free loopback ports" >&2; exit 1; }
 listed="http://127.0.0.1:$listed_port"
 token="ops-console-ci"
 OBSERVED_FLEET_CORS="$listed" OBSERVED_FLEET_TOKEN="$token" target/debug/examples/observed_fleet >"$work/fleet.log" 2>&1 &

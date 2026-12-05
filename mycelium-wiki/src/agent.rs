@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        mycelium::test_util::alloc_port()
     }
 
     /// Canary for the 2026-07-03 resource finding: the curator's background loops hold `Arc<Self>`, so

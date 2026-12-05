@@ -13,7 +13,7 @@ description  = "Tests that run against `mycelium` built with `gateway` and witho
 # one invocation with a crate that enables `tls`, the features unify again; the first test says so.
 
 [dev-dependencies]
-mycelium = { path = "..", default-features = false, features = ["gateway"] }
+mycelium = { path = "..", default-features = false, features = ["gateway", "test-util"] }  # test-util: alloc_port (#897)
 tokio    = { version = "1.53.3", features = ["full"] }
 
 [lints.clippy]

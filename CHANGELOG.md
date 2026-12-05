@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
+  OS ephemeral range, where any outbound connection can take it as its source port before the node binds it;
+  `tests/causal_closure.rs` failed so in the v2.41.0 release gates. 42 sites move to `test_util::alloc_port`, to
+  `tests/support/ports.rs` (the same allocator, for targets without `test-util`), or to a socket held for the test;
+  `scripts/check-port-release.py` (in `make check` and CI, with a `--self-test`) refuses the idiom from now on. Test-only;
+  no library change. *Check:* none.
+
 ### Documentation
 
 - **Released docs corrected against the code at 2.41.0** (a docs audit). The WASM host's artifact publish answers a

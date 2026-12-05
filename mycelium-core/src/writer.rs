@@ -970,6 +970,26 @@ mod tests {
 
     fn id(p: u16) -> NodeId { NodeId::new("127.0.0.1", p).unwrap() }
 
+    /// A port nothing listens on, so a connect to it is refused at once: free, below the OS ephemeral range
+    /// (16000..32000, as `mycelium::test_util::alloc_port`), and a different one for each caller in this process. Not a
+    /// listener bound to `:0` and dropped (#897): that number is in the ephemeral range, where another test's
+    /// `bind(:0)` can be handed it and turn the "dead" peer live, and where a dial on Linux can self-connect (#895). A
+    /// socket held bound and never listening is no substitute: macOS drops the SYN, so the connect times out instead
+    /// of being refused.
+    fn refusing_port() -> u16 {
+        use std::sync::atomic::AtomicU32;
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let seed = (std::process::id().wrapping_mul(2_246_822_519) % 16_000) + 1;
+        let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
+        for _ in 0..16_000 {
+            let p = (16_000 + NEXT.fetch_add(1, Ordering::Relaxed) % 16_000) as u16;
+            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+                return p;
+            }
+        }
+        panic!("no free loopback port below the ephemeral range");
+    }
+
     /// A LIVE entry (pending sentinel: `abort_handle == None` ⇒ `is_live()`), returning a receiver on
     /// its `peer_shutdown` so a test can assert whether the entry's task was told to exit.
     fn live_entry() -> (WriterEntry, watch::Receiver<bool>) {
@@ -1002,12 +1022,7 @@ mod tests {
     async fn the_reconnect_backoff_drops_frames_while_it_runs_and_stops_once_it_expires() {
         // A port nothing listens on, so `connect` is refused at once and the test is decided by the
         // backoff rather than by a network timeout.
-        let port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let p = l.local_addr().unwrap().port();
-            drop(l);
-            p
-        };
+        let port = refusing_port();
 
         let (tx, rx) = mpsc::channel::<Bytes>(8);
         let unsent = crate::outbound::Unsent::default();
@@ -1441,10 +1456,7 @@ mod tests {
     /// refusal, 1.0 s after the frame.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_connect_refused_past_the_idle_timeout_keeps_the_writer_for_its_backoff() {
-        let port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = refusing_port();
         let peer = id(port);
         let pause = Duration::from_millis(1_000);
         TEST_CONNECT_PAUSE_MS.pin().insert(peer.to_string(), pause.as_millis() as u64);
@@ -1726,10 +1738,7 @@ mod tests {
     /// failing first without the check after the first `select!`: on evict 0.
     #[tokio::test]
     async fn an_evicted_writer_in_its_backoff_counts_its_queue_on_the_eviction_door() {
-        let port = {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
+        let port = refusing_port();
         let (tx, rx, unsent) = queue(8);
         let c = Counts::default();
         let (handle, _sd, psd) = c.spawn(id(port), rx, c.timing(Duration::ZERO, Duration::from_secs(5), Duration::from_secs(60)));

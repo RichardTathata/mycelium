@@ -388,12 +388,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-fn free_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let p = l.local_addr().expect("bound").port();
-    drop(l);
-    p
-}
+#[path = "../tests/support/ports.rs"]
+mod ports;
+use ports::alloc_port as free_port;
 
 /// Minimal HTTP server — the `/state`-JSON + polling-canvas pattern `conway` established.
 async fn serve_http(state: Arc<Mutex<VizState>>, gw_port: u16) {

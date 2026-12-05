@@ -123,3 +123,38 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
     let _ = std::fs::remove_file(kv_dir.join("snapshot.tmp"));
     std::fs::rename(kv_dir.join("snapshot.keep"), kv_dir.join("snapshot.bin")).unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::alloc_port;
+    use crate::{GossipAgent, GossipConfig, NodeId};
+
+    /// **#897: a port picked by binding `:0` and releasing it is anyone's until the node binds it.** The idiom reads a
+    /// number from the OS ephemeral range and frees it. That range is the one every other `bind(:0)` on the host is
+    /// served from — a parallel test binary's stub server, another node's listener — and on Linux every outbound
+    /// connection's source port too (#893). The kernel's choice cannot be scheduled from a test, so the test makes the
+    /// one it could make: another socket listening on the released number. The node meant to have the port cannot
+    /// start (`causal_closure` failed so in the v2.41.0 release gates, `Io(Os { code: 48, kind: AddrInUse })`). Then:
+    /// every number `alloc_port` hands out is below the one `bind(:0)` returned, so it is never in that range.
+    ///
+    /// Seen failing first: with the plant made by an *outbound connection* holding the number as its source port, the
+    /// start succeeds on macOS (the node's listener sets `SO_REUSEADDR` and `SO_REUSEPORT`, which pass a connected
+    /// socket there); with no plant it succeeds everywhere. So the refusal below is the planted listener's.
+    #[tokio::test]
+    async fn a_port_released_by_a_bind_to_zero_is_lost_to_the_next_socket_given_it_and_alloc_port_is_below_that_range() {
+        let released = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(); // port-release: kept — the idiom under test
+        let _other = std::net::TcpListener::bind(("127.0.0.1", released)).expect("the released number is free to anyone");
+
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = released;
+        let node = GossipAgent::new(NodeId::new("127.0.0.1", released).unwrap(), cfg);
+        let e = node.start().await.expect_err("a port another socket listens on cannot be bound");
+        assert!(format!("{e:?}").contains("AddrInUse"), "the start failed for another reason: {e:?}");
+        node.shutdown().await;
+
+        for _ in 0..256 {
+            let p = alloc_port();
+            assert!((16_000..32_000).contains(&p) && p < released, "alloc_port gave {p}; bind(:0) gave {released}");
+        }
+    }
+}

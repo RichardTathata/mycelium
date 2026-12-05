@@ -496,6 +496,21 @@ to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bi
 the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
 (`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
 
+**Never pick a port by binding `:0`, reading it and releasing the socket** — gated since #897 by
+`scripts/check-port-release.py` (in `make check` and CI's clippy job, with a `--self-test`). The number is in the
+ephemeral range, so the same outbound source ports can take it before the node binds it; it failed
+`tests/causal_closure.rs` in the v2.41.0 release gates, after this page had recorded the idiom as gone from `tests/`
+(below) — 42 sites had come back across tests, companions, examples and scripts. Where `test-util` is not enabled
+(the root crate's `tests/*.rs`, `examples/`, `examples/coop`), include `tests/support/ports.rs` by `#[path]`; it
+mirrors `alloc_port`. A port that must *refuse* connects is a free one below the ephemeral range
+(`mycelium-core/src/writer.rs::refusing_port`), not a released `:0` one that another test can turn live — and not a
+socket held bound and never listening, whose SYN macOS drops (the connect times out instead of being refused); a UDP
+node that must not answer is a socket held and never read (`swim.rs::dead_node`). A listener a test keeps (bind `:0`, serve on it) is fine. The mechanism,
+shown deterministically by planting the socket the kernel could hand the number to:
+`test_util::tests::a_port_released_by_a_bind_to_zero_is_lost_to_the_next_socket_given_it_and_alloc_port_is_below_that_range`
+(a listener; on macOS an outbound connection's source port does *not* block the node, whose listener sets
+`SO_REUSEADDR` and `SO_REUSEPORT` — on Linux it does, #893).
+
 ## Replay — its own page
 
 Determinism, the nondeterminism inventory, the seams, scenarios A/B/C, the checked-in corpus and
@@ -731,9 +746,9 @@ prevention Run 37 asked for: a wall-clock flake can no longer red main *or* hide
 Companion integration tests now reach the same allocator: `alloc_port` is exposed under the
 core's `test-util` cargo feature (Run-39 floor fix), and every companion with a real-agent
 `tests/` suite pulls `mycelium = { path = "..", features = ["test-util"] }` as a **dev-dependency**
-and calls `mycelium::test_util::alloc_port()` in place of its old `free_port()`. That is the
-class-level prevention — the bind-`:0`-read-drop idiom is gone from the `tests/` surface, so no
-companion re-opens the TOCTOU window (only the `examples/` `free_port` remain, a follow-up).
+and calls `mycelium::test_util::alloc_port()` in place of its old `free_port()`. That was meant as the
+class-level prevention, but nothing enforced it and the idiom came back in later files (#897); the
+gate that now enforces it is `scripts/check-port-release.py` (§Ports).
 
 The bind retry stays as defense-in-depth for the residual case — an agent under test binds a port
 `alloc_port` returned but a foreign process grabbed it first: **retry the bind, never bare-`unwrap`

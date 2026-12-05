@@ -13,7 +13,7 @@ description  = "Tests that run against `mycelium` built without the `gateway` fe
 # enables `gateway`, the features unify again; the first test says so rather than passing.
 
 [dev-dependencies]
-mycelium = { path = "..", default-features = false }
+mycelium = { path = "..", default-features = false, features = ["test-util"] }  # test-util: alloc_port (#897); no gateway
 tokio    = { version = "1.53.3", features = ["full"] }
 
 [lints.clippy]

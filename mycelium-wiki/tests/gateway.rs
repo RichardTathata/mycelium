@@ -18,8 +18,8 @@ async fn gateway_propose_apply_read_query_lifecycle() {
     // attempt; a failed attempt's wiki is shut down to reclaim its tasks (the Run-32 lesson).
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
 
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
@@ -138,8 +138,8 @@ async fn gateway_ingest_submits_a_reference_and_returns_the_summary() {
 
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
         cfg.http_port = Some(http_port);

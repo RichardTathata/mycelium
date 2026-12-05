@@ -24,8 +24,8 @@ async fn gateway_blob_roundtrip_and_trace_endpoint() {
     // parallel test binaries (the AddrInUse CI flake class, 2026-07-07).
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
 
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
@@ -127,8 +127,8 @@ async fn gateway_route_endpoint_routes_and_reports_no_provider() {
     // Same bind-race hardening as the blob test.
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
 
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
@@ -215,8 +215,8 @@ async fn start_gateway_node_with(
 ) -> (Arc<GossipAgent>, u16, u16) {
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
         cfg.http_port = Some(http_port);
@@ -549,7 +549,7 @@ async fn facade_requests_share_one_router_and_spread_across_providers() {
     // Peer B joins A's mesh (no gateway needed on B).
     let mut peer = None;
     for _ in 0..16 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", base_a).unwrap()];
@@ -1007,8 +1007,8 @@ async fn start_classified_pair_with(
     let evaluator: Arc<dyn mycelium::ActionEvaluator> = Arc::new(evaluator);
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
         cfg.http_port = Some(http_port);
@@ -1037,7 +1037,7 @@ async fn start_classified_pair_with(
     }
     let mut peer = None;
     for _ in 0..16 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
         cfg.bootstrap_peers = vec![NodeId::new("127.0.0.1", base).unwrap()];
@@ -1612,8 +1612,8 @@ async fn guide_20_routing_policy() {
     let dir = tempfile::tempdir().unwrap();
     let mut started = None;
     for _ in 0..16 {
-        let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let base = mycelium::test_util::alloc_port();
+        let http_port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = base;
         cfg.http_port = Some(http_port);
@@ -1660,8 +1660,8 @@ async fn a_classifying_router_routes_nothing_without_an_evaluator() {
     let (agent, http_port) = {
         let mut started = None;
         for _ in 0..16 {
-            let base = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let http_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let base = mycelium::test_util::alloc_port();
+            let http_port = mycelium::test_util::alloc_port();
             let mut cfg = GossipConfig::default();
             cfg.bind_port = base;
             cfg.http_port = Some(http_port);
@@ -1857,7 +1857,7 @@ async fn a_transient_listener_does_not_end_a_client_serve_stream() {
 async fn a_client_route_passes_over_a_provider_whose_marker_is_not_held() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(FsBlobStore::open(dir.path()).unwrap());
-    let port = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let port = || mycelium::test_util::alloc_port();
     let (g_port, http_port, p_port) = (port(), port(), port());
     let mut cfg = GossipConfig::default();
     cfg.bind_port = g_port;

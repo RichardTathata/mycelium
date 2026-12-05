@@ -198,6 +198,8 @@ check:
 	cargo check --all-targets --no-default-features                          # an example missing required-features
 	./scripts/check-hlc-current.sh                                           # every Hlc::current() read classified
 	./scripts/check-sim-seams.sh                                # no new nondeterminism outside the seams
+	python3 scripts/check-port-release.py                       # no port picked by binding :0 and releasing it (#897)
+	python3 scripts/check-port-release.py --self-test           # …and it names each planted shape
 	./scripts/check-release-blockers.sh                         # a release blocker the tree states (warns; --release fails, RELEASING.md § 2)
 	./scripts/check-release-blockers.sh --self-test             # …and it refuses a planted blocker, passes a clear one
 	./scripts/with-pyyaml.sh scripts/check-release-workflow.py  # the release workflow verifies each attestation before it uploads or moves latest; actions pinned (SO3)
