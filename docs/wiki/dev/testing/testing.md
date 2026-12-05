@@ -505,8 +505,11 @@ had come back across tests, companions, examples and scripts.
 - **Where `test-util` is not enabled** (the root crate's `tests/*.rs`, `examples/`, `examples/coop`), include
   `tests/support/ports.rs` by `#[path]`. It mirrors `alloc_port`.
 - **A socket held on purpose**, for example a busy port planted while the code under test tries it, is listed in
-  `scripts/port-release-baseline.txt` as `path:function` with its reason. A new site fails until it is listed there,
-  and a row that matches no site fails too.
+  `scripts/port-release-baseline.txt` as `path:function:rule xN` with its reason. A new site fails until it is listed
+  there. So does a count that changes (a second site inside a listed function is new) and a row that matches no site.
+  A site the gate cannot place inside a function (top level, a `static`'s initialiser) cannot be listed; fix it.
+- **Not scanned:** Python `socket.create_server((h, 0))`, TypeScript `listen({ port: 0 })`, a bind whose zero address
+  is a variable, and port literals in `.rs` files (#904 lists the ones in 16000..32000).
 - **A listener a test keeps** (bind `:0` and serve on it) is fine.
 - **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file.
 - **The mechanism is pinned** by
@@ -519,7 +522,7 @@ had come back across tests, companions, examples and scripts.
 | Ports | Used by |
 |---|---|
 | 7101–9343 | CI's live suites |
-| 10100–11341 | `coordinator_comparison_runner.sh` |
+| 10100–11499 | `coordinator_comparison_runner.sh` (the default sweep uses 10100–11141; a sweep past 11499 is refused) |
 | 11500–13499 | `three_arm_runner.sh`, walked |
 | 14090 | CI's Keycloak |
 | 14434 | the community smoke's mock LLM |

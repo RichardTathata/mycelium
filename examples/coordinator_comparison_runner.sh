@@ -26,11 +26,26 @@ echo "mode,n,decisions,considered,nones,mean_us,p50_us,p95_us,p99_us,mean_stalen
 echo "▶ Building release binary…"
 cargo build --release --example coordinator_comparison 2>/dev/null
 
-# Below 16000 (testing.md § Ports): each run uses PORT_BASE..PORT_BASE+N+1 and the next starts 200 up, so the
-# default N_VALUES walk 10100..11341.
-PORT_BASE=10100
+# Ports: the band 10100..11499, below 16000 and below the three-arm runner's 11500 (testing.md § Ports). Run k uses
+# PORT_BASE..PORT_BASE+N+1 with PORT_BASE = 10100 + 200k, taken before the run starts, so a failed run's ports are
+# never reused by the next. The default N_VALUES use 10100..11141. A sweep that would leave the band is refused.
+PORT_FIRST=10100
+PORT_STEP=200
+PORT_LAST=11499
+runs=0
+for n in $N_VALUES; do
+    [ "$n" -le $((PORT_STEP - 2)) ] || { echo "coordinator_comparison_runner: N=$n needs more than $PORT_STEP ports per run" >&2; exit 2; }
+    for _ in gossip broker; do
+        top=$((PORT_FIRST + runs * PORT_STEP + n + 1))
+        [ "$top" -le "$PORT_LAST" ] || { echo "coordinator_comparison_runner: N_VALUES=\"$N_VALUES\" walks to port $top, past the band's $PORT_LAST" >&2; exit 2; }
+        runs=$((runs + 1))
+    done
+done
+next_base=$PORT_FIRST
 for n in $N_VALUES; do
     for mode in gossip broker; do
+        PORT_BASE=$next_base
+        next_base=$((next_base + PORT_STEP))
         CSV="$OUT_DIR/${mode}_n${n}.csv"
         echo ""
         echo "▶ mode=$mode N=$n duration=${DURATION_SECS}s rate=${DECISION_RATE_HZ}Hz"
@@ -56,9 +71,6 @@ for n in $N_VALUES; do
 
         echo "$mode,$n,$decisions,$considered,$nones,$mean_us,$p50_us,$p95_us,$p99_us,$mean_staleness,$misroute_rate" \
             >> "$SUMMARY_FILE"
-
-        # Cycle ports so successive runs don't collide on TIME_WAIT.
-        PORT_BASE=$(( PORT_BASE + 200 ))
 
         # Brief inter-run pause to let kernel reclaim sockets.
         sleep 2

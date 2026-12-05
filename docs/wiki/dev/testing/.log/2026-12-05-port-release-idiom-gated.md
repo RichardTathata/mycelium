@@ -47,12 +47,16 @@ Listeners a test keeps and serves on were left alone.
 - It names temporaries, named sockets dropped or used as a tail expression, `.map(|l| l.local_addr())`, Python
   `bind((h, 0))` + `getsockname` (a closed listener included), JS `listen(0)` + `close`, and port literals in
   16000..32000 in scripts and workflows.
-- Deliberate holds are listed by `path:function` in `scripts/port-release-baseline.txt`, not by an inline marker.
+- Deliberate holds are listed as `path:function:rule xN` in `scripts/port-release-baseline.txt`, not by an inline
+  marker. A count that rises fails, and a site outside any function cannot be listed.
+- #901's second review added the hand-written `free_port` (port copied out, socket dropped at the function's end),
+  the one-line block, compose `"NNNNN:8080"` mappings and attribution by brace containment. The `.rs` port
+  literals in 16000..32000 are #904.
 
 **Evidence:**
 - Run on origin/main, the gate names 53 lines: the 42 sites, the 3 holds and the 8 port lines. On the branch it
   names none new and counts 3 baselined.
-- The gate's `--self-test` plants 25 shapes. Of #901's review's 18 shapes, 17 passed the first version of the gate
+- The gate's `--self-test` plants 30 shapes and checks 4 attributions. Of #901's review's 18 shapes, 17 passed the first version of the gate
   (bc28b38b); the block-tail form was the one it already caught.
 - The mechanism test plants a listener on an `alloc_port` number and the node's start fails with `AddrInUse`.
 - The unforced race was not reproduced.
