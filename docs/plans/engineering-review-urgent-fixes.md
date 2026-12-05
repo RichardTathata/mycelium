@@ -2,9 +2,14 @@
 
 **Status:** **rev 0.4, 2026-11-30 — built and merged, released in v2.41.0**, ER5 PR 2 included (#871, merged after 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
 ER9 #841, ER3 #842, ER5 PR 1 #843, ER2 #844, ER7 #845, ER4 #846, ER6 PR A and B with ER6-T's fence #847 (2026-11-28);
-the follow-ups found while building in #848 (SF-1), #855 (E1: ER4-F1, ER4-F2, ER5-F1–F3, ER10-F3) and #857 (E2:
-ER8-F1, ER9-F2, ER9-F3, ER10-F1, SF-F1, ER3-F1). Each PR was reviewed independently until its finder confirmed the
-fixes; the closures, promise by promise (rule 2), are in the PRs and not yet copied to the rows here, except ER5 PR 2's (§7); the rows' *not built* items are marked in place (ER2's clock step, ER4's D4a, ER9's PR 2). The release owner's decision for v2.41.0 (2026-12-05, §5b): the closures in the PRs are accepted for this tag, provided every *not built* item is marked in place; copying the closures into the rows is a follow-up after the release. §14's *Nothing was built or run* is the
+the follow-ups found while building in #848 (SF-1), #855 (E1: ER4-F1, ER4-F2, ER5-F1–F3, ER10-F3, ER25-F1) and #857 (E2:
+ER8-F1, ER9-F2, ER9-F3, ER10-F1's gate half, SF-F1, ER3-F1). Each PR was reviewed independently until its finder confirmed the
+fixes. **The closures, promise by promise (rule 2), are in the rows** (2026-12-05): each row's *closed on evidence*
+table, at the end of its section, quotes the row's promises beside the code or test at `main` `d8d1e3cf` that
+delivers them, with *not built* written where nothing does; E1's and E2's are in §14. That was the follow-up the
+release owner's decision for v2.41.0 (2026-12-05, §5b) asked for: the closures in the PRs were accepted for the tag,
+provided every *not built* item was marked in place, and copied into the rows after the release. Each row's *State
+now* line names its *not built* items. §14's *Nothing was built or run* is the
 state at rev 0.3. FL-3 and the soak's bound 1 (§14) are recorded below; the soak's was root-caused and fixed in
 #859. Earlier: **rev 0.3, 2026-11-27 — decisions taken by delegation** (the maintainer delegated §13's decisions, to
 be taken as recommended where consistent with the architectural objectives and a Promise approach; all are taken;
@@ -155,10 +160,50 @@ delete. No new lock, no clock read.
 (`mycelium-py/src/mycelium/agent.py:1651`); `deprecations.md`. Run `scripts/check-kv-namespaces.sh`; it keys on
 the prefix head and should not change.
 
-**Size S–M, one PR, two commits. Depends on nothing. State: buildable (D9).**
+**Size S–M, one PR, two commits. Depends on nothing. State: buildable (D9).** **State now: delivered (#840), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* refusing a `/` in a mailbox kind at deliver (D9′'s follow-up).
 **Risks:** the non-terminating drain if the filter is placed after the emptiness check; `hlc_ts == 0` on old
 readers. **Determined in review (2026-11-27):** a `NodeId`'s display form cannot hold `/` and is never empty — it
 is a canonical `SocketAddr` display (`mycelium-core/src/node_id.rs:37`, `:105`, `:111`).
+
+**ER1, closed on evidence (2026-12-05; PR #840, merged `3921f792`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** The two commits are `c6dc34bc` (R7-01) and `54d89f01` (R7-03) on `main`. The PR body cites them by their pre-rebase hashes, `e5e22c9f` and `782f066e`. `src/agent/mailbox.rs` is unchanged since the merge.
+
+| Promise | Delivered by |
+|---|---|
+| *Key: `mailbox/{target}/{kind}/{hlc:016x}/{sender}`, the log route's shape* | `src/agent/mailbox.rs:201` `mailbox_key`; the only writer, `deliver_event_at` (`:375`), builds its key at `:383`. Test `deliver_event_in_writes_the_salted_key` (`mailbox.rs:750`). |
+| *`mailbox_prefix(node, kind)` and `mailbox_key(...)` replace the three literals* | `mailbox.rs:194` `mailbox_prefix`, used by `open_mailbox_ctx` (`:408`) and `open_mailbox_acked` (`:431`); `mailbox_key` is used at `:383`. |
+| *`deliver_event_at(ctx, self_node_id, target, kind, payload, ts)` is the body; `deliver_event_ctx` calls it with `ctx.hlc.tick()` (the test seam)* | `mailbox.rs:364-373` `deliver_event_ctx` → `deliver_event_at` (`:375`). All three callers reach it: `ServiceHandle::deliver_event` (`src/agent/service_handle.rs:308`), `deliver_event_in` through `deliver_event` (`src/agent/door.rs:385`), and the gateway (`src/agent/http/mesh.rs:1040`). |
+| *A strict suffix parse that accepts both shapes, sixteen hex digits exactly, no further `/`* | `mailbox.rs:212` `parse_suffix`. **Deviation (review nits 1 and 4):** the hex must be lowercase, and the sender segment must parse as a `NodeId`. Without that check, a 2.40 key of kind `a/{16 hex}` would read as the salted shape. Tests `the_suffix_parse_accepts_exactly_the_two_shapes` (`:863`) and `an_old_shape_entry_of_a_hex_named_subkind_is_left_alone` (`:838`). |
+| *The drain drops an entry of neither shape in the same pass as the in-flight filter, before the emptiness check: not delivered, not tombstoned* | `mailbox.rs:269-284` (in-flight `filter`, then a `filter_map` over `parse_suffix`, which traces each skip at `debug`), before `if entries.is_empty()` at `:285`. The pass is an iterator chain, not a `retain`; the effect is the same. Test `a_suffix_that_is_neither_shape_is_left_alone_and_the_drain_ends` (`:684`): it calls `drain_prefix` directly under a 2 s timeout. |
+| *Sort by `(hlc, key)`; at one stamp an old-shape key sorts before a salted one* | `mailbox.rs:288`. Control test `old_and_new_shapes_at_one_stamp_are_delivered_in_key_order` (`:734`). |
+| *`MeshEvent` is unchanged; `hlc_ts` is the first segment* | `MeshEvent` is built at `mailbox.rs:296` with `hlc_ts` from `parse_suffix`. Test `a_new_shape_entry_carries_its_stamp` (`:666`). |
+| *R7-03: in `tombstone`, after `apply_and_notify`, hand the delete to the WAL with `append_try`; the rung is queued, not synced* | `mailbox.rs:226-241` `tombstone`: applied at `:230`, appended at `:232`; the doc comment at `:221-225` states the rung. Planned test `a_consumed_event_does_not_return_after_an_abrupt_exit` (`:774`, `#[cfg(unix)]`); the PR says it was seen failing first. |
+| *R7-03 rides as its own commit, mailbox only; the other writers stay with ER11* | `54d89f01` touches only the mailbox. The other writers went to ER11 (deprecations §151). |
+| Test *`two_senders_at_one_stamp_are_both_delivered`* | `mailbox.rs:577`, same name. |
+| Test *`two_nodes_delivering_in_one_millisecond_lose_nothing`* | `mailbox.rs:597`, same name. It samples both nodes' HLCs until they agree, then delivers at that stamp through the seam. |
+| Test *the same through `open_mailbox_acked`* | `two_senders_at_one_stamp_through_the_acked_mailbox` (`mailbox.rs:642`). |
+| Test *`a_new_shape_entry_carries_its_stamp`* | `mailbox.rs:666`. |
+| Test *`a_suffix_that_is_neither_shape_is_left_alone_and_the_drain_ends`* | `mailbox.rs:684`. |
+| Controls *`an_old_shape_entry_is_drained_with_its_stamp`*; *`old_and_new_shapes_at_one_stamp_are_delivered_in_key_order`* | `mailbox.rs:718` and `:734`. |
+| Test *gateway: two gateways deliver to one target* | `two_gateways_delivering_at_one_stamp_both_arrive` (`src/agent/http/remainder_tests.rs:163`). |
+| Test *door: `deliver_event_in` writes the salted key* | `deliver_event_in_writes_the_salted_key` (`mailbox.rs:750`). |
+| Test *`a_consumed_event_does_not_return_after_an_abrupt_exit`* | `mailbox.rs:774`. The crash is modelled by copying the snapshot and WAL while the node runs, behind an `OnDisk` receipt that serves as the barrier. |
+| *Compatibility: wire v12, WAL and snapshot unchanged; no public signature changes* | Only key strings change. `deliver_event`'s signature is unchanged (`service_handle.rs:302`). |
+| *New writer, old reader: delivered, in order, right sender, `hlc_ts == 0`* | **By reading, no test:** the old reader sorted by key and parsed with `unwrap_or(0)` (`git show 3921f792^1:src/agent/mailbox.rs`, lines 223-233). Stated in deprecations §129 (`docs/guide/deprecations.md:5879`), `mailbox.md:16-18` and the module doc (`mailbox.rs:39-42`). |
+| *A `deprecations.md` entry with "upgrade receivers before or with senders"* | §129, `docs/guide/deprecations.md:5879`; table row `:83`. |
+| *Invariants: Layer I untouched, apply-then-WAL for the delete, no new lock, no clock read* | The PR's diff (`git show 3921f792 --stat`) touches no `mycelium-core/` file and not `scripts/sim-seams-baseline.txt`. Apply-then-WAL is at `mailbox.rs:230-233`. |
+| *Documents: `src/lib.rs:128`* | `src/lib.rs:128`. |
+| *Documents: the module doc (`:4`, `:19-21`, `:32`)* | `mailbox.rs:4`, `:18-21`, `:22-26` (the WAL rung) and `:37-42` (the key and the mixed-fleet note). |
+| *Documents: `service_handle.rs:296`* | `src/agent/service_handle.rs:298-300`. |
+| *Documents: `docs/features/mailbox.md` (the key, the mixed-fleet note, the delete's rung)* | `docs/features/mailbox.md:6-9` and `:13-18`; *Not built* at `:49-52`; evidence at `:55`. The registry entry is unchanged and the PR says why (no new id). |
+| *Documents: the Python docstring (`agent.py:1651`)* | `mycelium-py/src/mycelium/agent.py:1659`. |
+| *Run `scripts/check-kv-namespaces.sh`; it should not change* | The script is not in the diff. The PR's gate table reports it passed. Not re-run here. |
+| D9: *the old shape read with no removal date* | `parse_suffix`'s no-sender branch (`mailbox.rs:213-216`). §129 says "with no removal date". |
+| D9: *the sender stays unauthenticated, as the page's* Not built *says* | `docs/features/mailbox.md:49-50`; `docs/wiki/dev/owner-signed-records.md:251`. |
+| D9′: *a `/` in a mailbox kind is refused at `deliver` in a follow-up* | ***Not built.*** Neither `deliver_event_at` nor `gw_mailbox_deliver` refuses a `/` in a kind. It is stated as a cleanliness follow-up in the PR's *Not built*, in §129 and in the bounds of `what-is-proven.md:100`. |
+| D9′: *the delete's rung is said as it is: queued, not synced* | `mailbox.rs:221-225`, `mailbox.md:8-9` and `:51-52`, §129, `what-is-proven.md:100`. |
+| §14: *whether a `NodeId` can hold `/`* | Determined: it cannot (§3). The reviewer round-tripped every display form; the parse relies on it (`mailbox.rs:205-210`). |
+| §14: *whether the bare `{hlc:016x}` grant request id at `state_machine.rs:602` can collide across nodes* | ***Not determined.*** Still listed as open in `docs/wiki/dev/architecture/runtime-invariants.md:892-893`. |
+| Not promised, delivered: a `what-is-proven` row, a wiki section and a log | `docs/operations/what-is-proven.md:100` (`#mailbox-sender-keyed`); `runtime-invariants.md:885-903`; `docs/wiki/dev/.log/2026-11-27-er1-mailbox-sender.md`; `docs/design/contracts-receipts.md:27`. |
 
 ## 4 · ER2 — a schedule's declaration can change *(R6-02, with R6-05)*
 
@@ -205,7 +250,7 @@ the first slot of a new declaration); the period and phase in the key (a key-sha
 entries); an operator clear route; the reader believing the node's own entry (silences the schedule until the
 clock reaches it).
 
-**Compatibility.** No wire, key or value change; no public API. In a mixed fleet an old node still poisons its
+**Compatibility.** No wire, key or value change; no public API *(built: one additive function, `mycelium_core::ops::kv_set_reporting`, §133)*. In a mixed fleet an old node still poisons its
 own entry and new nodes ignore it as today. One `deprecations.md` note: "never lowered" becomes *never lowered
 within one declaration; an entry no reader counts is replaced*.
 
@@ -225,17 +270,60 @@ lowered" (`src/rules.rs:174`, `:188`), so the rule text changes (D14b).
 | `shortening_a_period_records_fresh_slots` | control | passes |
 | gateway (`src/agent/http/schedule_run_tests.rs`): a client stream over a poisoned scoped entry | one key per slot | duplicates |
 | `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so` | the new sentence | says "not retried" |
-| `tests/schedule_replay.rs` | green with no re-record | — |
+| `tests/schedule_replay.rs` | green with no re-record | — *(built: re-recorded for the two rule revisions only; see Determined when built)* |
 
 **Documents.** The module doc (`:28-39`, `:53-54`); `docs/features/recurring-work.md` (never lowered, the
 period-change bullet, the failed-late sentence); `src/lib.rs:144`; `src/rules.rs:174`, `:188` and the generated
 rule catalogue; `deprecations.md`.
 
-**Size S–M in code, M with tests. One PR. Depends on nothing. State: buildable (D14 and D14b).**
+**Size S–M in code, M with tests. One PR. Depends on nothing. State: buildable (D14 and D14b).** **State now: delivered (#844), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* the clock-step-back re-run (D14b amended; ER2-F1 a stated limit, not yet ranked in `what-is-proven.md`).
 **Risk:** a hidden reliance on monotonic own entries — `a_run_recorded_ahead_of_this_clock…`
 (`schedule_tests.rs:345-363`) must stay green. **Determined when built:** the replay corpus pins `rule_revision`;
 the bump to 2 needs a re-record, which changes only the six `rule_revision` fields (choices and witness
 byte-identical).
+
+**ER2, closed on evidence (2026-12-05; PR #844, merged `5f081b26`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** The design is as amended by D14b by delegation (§14, ER2's review of 2026-11-28) and by ER2-F1 (a stated limit, §14). The PR's title and body name the findings "R6-04, R6-05"; the row's findings are R6-02 and R6-05, and R6-04 is ER30's. Later commits touched `src/schedule.rs` and the corpus (ER10's re-record #849, `de2548e3`, ER14 `662bea73`, #890); `mycelium-core/src/ops.rs` was touched by ER43 (`bd583c18`). The citations below are what is at `main`.
+
+| Promise | Delivered by |
+|---|---|
+| *`parse_last(v) -> Option<(slot, period_ms, phase_ms)>`* | `src/schedule.rs:380` `parse_last`. Test `parse_last_reads_the_three_numbers_and_refuses_anything_else` (`src/schedule_tests.rs:531`). |
+| *`counted(s, e, now_slot)`: `Some(slot)` iff same period and phase and `slot <= now_slot + MAX_AHEAD_SLOTS`* | `schedule.rs:388` `counted`. |
+| *`recorded(s, mine, slot, now_slot)` = `mine.and_then(counted).map_or(slot, max)`* | `schedule.rs:399` `recorded`; its body matches the design. |
+| *`fleet_last` uses `parse_last` and `counted`* | `schedule.rs:362-376`. |
+| *The success arm writes `recorded(&s, mine, slot, tick.slot)`* | `schedule.rs:739-748`: the own entry is read with `parse_last` and the value written is `recorded(&s, mine, slot, tick.slot)`. |
+| *`tick.slot`, not a new `wall_now_ms()`: no new seam draw* | `schedule.rs:737-740`. The write goes through `kv_set_reporting`, which awaits nothing and draws nothing (`mycelium-core/src/ops.rs:517-522`). |
+| *GET `/gateway/schedules/last` reads through the same parse* | `src/agent/http/schedules.rs:307` calls `crate::schedule::parse_last`. As `recurring-work.md:44-45` says, the route applies neither `counted` rule. |
+| *Poisoned entries heal themselves (D14); no operator route* | Through `recorded`. No clearing route exists (module doc `schedule.rs:37-38`). Test `a_poisoned_entry_is_replaced_by_the_next_run` (`schedule_tests.rs:587`). |
+| D14: *a node corrects only its own record; another node's poisoned entry is ignored, not overwritten* | The success arm writes only `last_prefix + self.me` (`schedule.rs:746`). `fleet_last` counts what it leaves out (`:366-373`). Test `a_run_recorded_too_far_ahead_is_left_out_said_once_and_the_schedule_runs` (`schedule_tests.rs:372`) predates ER2 and covers it. |
+| *The same rule fixes the phase-change slot skip* | Delivered **for slot numbers only**: a run's key `sched/{id}/{slot}` names no phase, so a deduplicating destination still sees one key (CHANGELOG 2.41.0, §133, `recurring-work.md:86-88`). Tests `recorded_after_a_phase_change_is_the_slot_run` (`schedule_tests.rs:525`) and `a_phase_change_does_not_skip_a_slot` (`:647`). |
+| *The clock-step-back re-run of §1* | ***Not built*** (D14b amended, §14; ER2-F1 is a stated limit until the Layer I far-future-stamp work). Pinned as it is by `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up` (`schedule_tests.rs:681`) and `a_replacement_that_loses_to_a_newer_stamp_is_traced_superseded_not_replaced` (`:758`). |
+| *Shortening is unchanged in result* | Control `shortening_a_period_records_fresh_slots` (`schedule_tests.rs:783`). |
+| *A same-declaration entry within the bound is still never lowered* | `recorded_under_the_same_declaration_is_never_lowered` (`schedule_tests.rs:511`) and `recorded_under_the_same_declaration_ahead_within_the_bound_is_kept` (`:517`). |
+| *The trace: a clause on the effect text when an entry is replaced; no new reason* | `schedule.rs:750-763`: *replacing "…", which no reader counts*, under reason `ran`. **Beyond the design (review round 1):** the arms *superseded by a newer stamp*, with or without *the entry stays uncounted*, and *refused by the store*. They read the new `kv_set_reporting`'s local-application rung. Test `a_replacement_that_loses_to_a_newer_stamp_is_traced_superseded_not_replaced` (`:758`). |
+| *R6-05: the sentence becomes "the runs after it go on; the slot is run again only if no later run of this tick completes"; same in the module doc and the feature page* | `schedule.rs:771`; module doc `schedule.rs:58-59`; `docs/features/recurring-work.md:99-100`. The loop is unchanged. |
+| Test *`recorded_*`, five pure cases* | `recorded_after_a_lengthened_period_is_the_slot_run` (`:499`), `recorded_over_a_poisoned_entry_is_the_slot_run` (`:505`), `recorded_under_the_same_declaration_is_never_lowered` (`:511`), `recorded_under_the_same_declaration_ahead_within_the_bound_is_kept` (`:517`, which also asserts "one past it: replaced"), and `recorded_after_a_phase_change_is_the_slot_run` (`:525`). |
+| Test *`lengthening_a_period_runs_each_slot_once`* | `schedule_tests.rs:570`, same name. |
+| Test *`a_poisoned_entry_is_replaced_by_the_next_run`* | `schedule_tests.rs:587`, same name. |
+| Test *`stopping_and_restarting_with_a_longer_period_…`* | `stopping_and_restarting_with_a_longer_period_runs_each_slot_once` (`schedule_tests.rs:607`). |
+| Test *`a_phase_change_does_not_skip_a_slot`* | `schedule_tests.rs:647`, same name. |
+| Test *`a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up`* (replaces the planned test; D14b amended) | `schedule_tests.rs:681`, same name. It pins silence through persistence and a restart, not a fix. |
+| Test *`shortening_a_period_records_fresh_slots`* | `schedule_tests.rs:783`, same name. |
+| Test *gateway: a client stream over a poisoned scoped entry, one key per slot* | `a_clients_schedule_over_a_poisoned_entry_is_handed_one_run_per_slot` (`src/agent/http/schedule_run_tests.rs:186`). |
+| Test *`a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so`* | `schedule_tests.rs:458`, same name. |
+| Test *`tests/schedule_replay.rs`: green with no re-record* | **Deviation, stated:** `tests/replay-corpus/y2-schedule-run/decisions.jsonl` was re-recorded for `sched.run` and `sched.missed` revision 2 only (the row's *Determined when built*; CHANGELOG 2.41.0). At `main` it holds six `"rule_revision":2` records and has been re-recorded since by #849, `de2548e3` and #890. `tests/schedule_replay.rs` exists. The replay was not run here. |
+| Risk: *`a_run_recorded_ahead_of_this_clock…` must stay green* | `a_run_recorded_ahead_of_this_clock_is_said_and_runs_nothing_until_reached` (`schedule_tests.rs:347`) is present. It was not run here. |
+| *Compatibility: no wire, key or value change; no public API* | No key or value format changes. **Deviation:** one additive public function, `mycelium_core::ops::kv_set_reporting` (`mycelium-core/src/ops.rs:524`, `#[must_use]`), which `kv_set` now delegates to (`:513-515`). Test `kv_set_reporting_answers_applied_superseded_and_oversized` (`src/agent/kv_handle_tests.rs:40`). Its `Refused` arm comes from ER43 (`bd583c18`), not ER2. |
+| *One `deprecations.md` note: "never lowered" becomes "never lowered within one declaration; an entry no reader counts is replaced"* | §133, `docs/guide/deprecations.md:6051`; table row `:87`. |
+| *Invariants: no new clock or timer read, no lock, Layer I untouched* | The success arm makes no new draw (above). The only core change is the additive `kv_set_reporting`, a reporting wrapper on `kv_set`'s path that adds no write guard. |
+| D14b (amended): *`sched.run` goes to revision 2*; the clock-step case is **not** named as fixed | `src/rules.rs:170` (revision 2; input text `:174`). The CHANGELOG 2.41.0 ER2 entry names the clock case under **Not fixed — a clock since corrected**, so nothing promised is unkept. |
+| §14 deviation: *`sched.missed` also moves to revision 2* | `src/rules.rs:185` (revision 2; input text `:188`). |
+| *Documents: the module doc (`:28-39`, `:53-54`)* | `schedule.rs:28-38` (one rule, never lowered within one declaration, superseded) and `:40-43` (the rollout); `:58-59` (R6-05). |
+| *Documents: `docs/features/recurring-work.md` (never lowered, the period-change bullet, the failed-late sentence)* | `recurring-work.md:83-95`, `:96-98` and `:99-100`; tests listed at `:63-65`. The registry entry is unchanged and the PR says why. |
+| *Documents: `src/lib.rs:144`* | `src/lib.rs:144`. |
+| *Documents: `src/rules.rs:174`, `:188` and the generated rule catalogue* | `rules.rs:174` and `:188`; `docs/reference/rule-catalogue.json:1809-1810` and `:1874-1875` (revision 2); `docs/reference/rule-catalogue.md:550` and `:569` ("rev 2"). |
+| Not promised, delivered | `docs/reference/unit-file.md:309-316` (the rollout note); `what-is-proven.md:75` (the claim widened, with the clock limit under *Not covered*); `docs/wiki/dev/.log/2026-11-27-er2-schedule-declaration.md`; a `runtime-invariants.md` section. |
+| §14: *whether the replay corpus pins `sched.run`'s revision* | Determined when built: it does (the row's *Determined when built*). |
+| ER2-F1: *to be checked against `what-is-proven.md` and ranked* | ***Not done.*** `what-is-proven.md` has no row for a clock stepped back in place, with no restart: it covers only the restart-corrected path (`:75`, *Not covered*). The in-place silence is stated only on `recurring-work.md:89-91`. |
 
 ## 5 · ER3 — a transient tuple space does not recycle effect ids *(R4-01)*
 
@@ -352,8 +440,38 @@ assumption; `deprecations.md`.
 - No SDK or example derives an idempotency key from an id; the SDKs type ids as `number` and `int`. The one doc
   that says ids start at 0 is `docs/plans/mycelium-tuple-space.md:585-586`.
 
-**Size S–M, one PR. Depends on nothing; ER6 requires it (rev 0.3). State: buildable (D3a).**
+**Size S–M, one PR. Depends on nothing; ER6 requires it (rev 0.3). State: buildable (D3a).** **State now: delivered (#842; the base changed by ER3-F1, E2 #857), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).**
 **Risk:** the in-process bump puts bases slightly ahead of the clock when many stores are created in one process.
+
+**ER3, closed on evidence (2026-12-05; PR #842, merged `9e98a68b`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** E2 (#857, merge `9eba8464`, ER3-F1) later changed the fresh id base: it adds a discriminator drawn below 1 024 through `sim_seam::rng_u64_below`, keeps the in-process mark per simulation kernel, and refuses any id whose next id would reach 2^53 (`id_after`, `checked_add`). The citations below are to the code at main, which includes E2's changes. Where E2 changed a promise, the row says so.
+
+| Promise | Delivered by |
+|---|---|
+| *A fresh id space never starts at zero*: `fresh_id_base`, wall-clock ms << 10, strictly increasing in-process through one static `AtomicU64` CAS loop | `mycelium-tuple-space/src/store.rs:1151` `fresh_id_base` and `:1168` `fresh_id_base_after` (CAS loop `:1173-1179`), static `LAST_FRESH_BASE` `:1107`. **Changed by E2:** the base is `(wall_now_ms << 10) + rng_u64_below("tuple/fresh-id", 1024)` (`:1171`), and under a sim kernel the mark is a per-epoch `thread_local` (`KERNEL_FRESH_BASE`, `:1113`). |
+| *The same helper in `mycelium-blackboard/src/store.rs`* | `mycelium-blackboard/src/store.rs:75` `fresh_id_base`, `:92` `fresh_id_base_after`, static `:31`. The stream is `board/fresh-id` (`:95`). Each copy has a keep-in-sync note (`:72`, tuple `:1148`), so the rule is copied, not shared. |
+| *Used at `store.rs:171`* (transient) | Tuple `TupleStore::transient`, `store.rs:208`. Board `with_wal`, `store.rs:245`; every board constructor goes through it. |
+| *And at `:189` only when the WAL holds no id* | Tuple `persistent`, `store.rs:231`: `max_id.map_or_else(fresh_id_base, \|m\| id_after(m)…)`. Board `persistent`, `store.rs:216-221`: the fence overwrites the fresh base only `if let Some(m) = max_id`. **E2 change:** the fence is `id_after(m)`, a `checked_add` capped below 2^53, and no longer `m + 1`. |
+| *A WAL with history is untouched; a redelivery after a restart still dedupes as `Replayed`* | Test `a_wal_with_history_keeps_its_fence` (tuple `store.rs:2848`, board `store.rs:1059`): the next id is exactly `last + 1`. Test `a_retained_wal_redelivery_is_still_replayed` (`mycelium-effects/tests/tuple_restart.rs:158`): the same id, `Replayed`, one row. |
+| *Ids stay below 2^53 (about 2248)* | Test `ids_stay_below_two_to_the_53` (tuple `store.rs:2915`, board `store.rs:1131`). Since E2 the limit is also enforced: `ID_LIMIT` (tuple `store.rs:1118`, board `:42`) and `id_after` (tuple `:1126`, board `:50`). |
+| *The doc at `tuple_consumer.rs:83-85` states the rule and its assumption* | `mycelium-effects/src/tuple_consumer.rs:87-93`, on `operation_id`. It does not name E2's same-millisecond limit (see Findings). |
+| *The limit, said on the feature page and in `what-is-proven.md`* | `docs/features/tuple-space.md:58-68`, `docs/features/blackboard.md:60-67` and `docs/operations/what-is-proven.md:42` (anchor `fresh-id-space-not-reissued`) state it with E2's discriminator and two-primaries limit. `docs/features/destination-commit.md:52-58` states the pre-E2 form. |
+| Compatibility: *wire, RPC and WAL unchanged; no public API change* | ER3 itself changed no API, as the merged diff shows (only `store.rs` internals and tests). **E2 later added public items:** `TupleError::IdSpaceExhausted`, `BlackboardError::IdSpaceExhausted` and `mirror_refused_ids` (deprecations §164). |
+| Compatibility: *a behaviour change — a `deprecations.md` entry* | `docs/guide/deprecations.md` §131, table row `:85`, section `:5970`. It is marked 2.41.0. E2's amendment is §164 (`:118`, `:6937`). |
+| Compatibility: *no test asserts a literal id of 0; none in the SDKs or examples; the PR confirms it* | The PR rewrote six tests to assert relative ids (next row). Its reviewer covered the SDKs. A grep at main of `mycelium-ts` tests, `mycelium-py/tests` and `examples` for an id compared with 0 finds nothing. |
+| Invariants: *no new lock — one static atomic; the clock through `sim_seam`* | No `Mutex` or `RwLock` is added. The base is a static atomic, plus E2's `thread_local` `Cell` under sim. `mycelium::sim_seam::wall_now_ms` is called at tuple `store.rs:1171` and board `:95`. The board's correction (rev 0.3) is delivered: it reads the clock through the seam. |
+| Test *`new_work_after_a_transient_restart_is_fresh_not_replayed`* | `mycelium-effects/tests/tuple_restart.rs:96`: `Fresh`, two business rows. |
+| Test *`changed_work_after_a_transient_restart_is_not_a_conflict`* | `tuple_restart.rs:115`: committed, two rows, nothing left in flight. |
+| Test *`a_deleted_wal_does_not_recycle_effect_ids`* | `tuple_restart.rs:137`: `persist: true` with the WAL removed, and the result is `Fresh`. |
+| Test *`a_retained_wal_redelivery_is_still_replayed`* (control) | `tuple_restart.rs:158`. |
+| Tests *`fresh_id_spaces_do_not_overlap`; `a_wal_with_history_keeps_its_fence`; `ids_stay_below_two_to_the_53`* | All three are in both crates: tuple `store.rs:2828`, `:2848`, `:2915`; board `store.rs:1039`, `:1059`, `:1131`. The tuple copy of the first also covers a WAL with no history. |
+| Test *`a_restarted_transient_primary_is_not_refused_by_a_mirror_that_saw_its_old_ids_acked`*, tuple and board | Tuple `lib.rs:1900`, through `apply_records`: the old live item and both new items are mirrored. Board `lib.rs:1382`, through `apply_replicated`, per the rev 0.3 correction. Since ER6 the board's refusal is the store's acked-id memory, not `MirrorIndex::admit`, as the test's doc says. |
+| Test *a stale in-flight key of a previous life is not cleared by a new item's ack* | The plan names no test. The actual test is `a_stale_inflight_key_of_a_previous_life_is_not_cleared_by_a_new_items_ack` (`mycelium-tuple-space/src/lib.rs:1938`): the old key stays. |
+| Added in review (the clock half) | `a_fresh_store_starts_at_or_above_the_wall_clock` and `a_new_process_starts_above_the_old_stores_ids` (tuple `store.rs:2925`, `:2936`; board `:1140`, `:1151`). |
+| Correction: *four (built: six) existing tests rewritten to assert relative to the first id* | Each now asserts relative to its first id: `a_restart_never_reuses_an_acked_id` (tuple `store.rs:2803`, board `:1016`); `the_high_water_mark_survives_two_compactions_and_a_restart` (tuple `:3185`, board `:1375`); the plan's "`fresh > 41`" test is `wal_replay` (tuple `:2374`, asserts `fresh > ids.last()` at `:2391`); the board's "`fresh >= 2`" is `posted_facts_survive_wal_replay` (board `:865`, `fresh >= first + 2` at `:879`). |
+| Correction: *the in-process bump widens the named limit, and the page says so* | Stated on `tuple-space.md:63-65`, `blackboard.md:63-64`, `destination-commit.md:57-58`, `what-is-proven.md:42` and in the `fresh_id_base` doc (`store.rs:1143-1145`). |
+| Correction: *the one doc that says ids start at 0* | `docs/plans/mycelium-tuple-space.md:586-587` is corrected. |
+| Documents: `contracts-receipts.md:263` | `docs/design/contracts-receipts.md:263` states the rule since ER3, with a link to the ledger row. |
+| ER3-F1 (§14, decided §14 "on resume"): *`checked_add` on a wire id; a random per-process discriminator* | Delivered by E2, not #842. `id_after` (tuple `store.rs:1126`, board `:50`); `admits_id` (tuple `:734`); tests `a_record_naming_the_last_u64_is_refused_not_wrapped` (tuple `:2866`, board `:1077`), `a_fence_at_the_limit_lets_no_local_put_pass_it` (tuple `:2885`) / `…_post_pass_it` (board `:1097`), `two_fresh_starts_in_one_millisecond_start_apart` (tuple `:2900`, board `:1117`). *The overlap after about 340 ids stays a stated limit* (§14): stated on both pages and the ledger row. *Under `sim`, the static reset per kernel*: `KERNEL_FRESH_BASE` plus `sim_seam::kernel_epoch` (deprecations §164). |
 
 ## 6 · ER4 — one capability, one running build *(R12-01)*
 
@@ -435,9 +553,55 @@ now (`provisioner.rs:220-222`).
 no upgrade is built, under *Not built*, unless the retire PR lands); a line each on `presence-bands.md` and
 `shadow-acceptance.md`; the rule catalogue; lock-order row 21; `docs/analysis/ratings.md:67-70`.
 
-**Size M, one PR; the retire PR S–M. After ER5 PR 1, before ER20. State: buildable (D4a and D4b).** *Not built:* the retire-then-replace PR (D4a) (`demand-provisioning.md` *Not built*).
+**Size M, one PR; the retire PR S–M. After ER5 PR 1, before ER20. State: buildable (D4a and D4b).** **State now: delivered (#846), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* the retire-then-replace PR (D4a) (`demand-provisioning.md` *Not built*); aliasing (D4b, later).
 **Risk:** a long blob install holds its name for the pull's duration, so a failing first line delays its sibling
 until it fails.
+
+**ER4, closed on evidence (2026-12-05; PR #846, merged `e5ebd920`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** In this block `prov.rs` is
+`mycelium-wasm-host/src/provisioner.rs`.
+The entry points, re-run at main (`grep -n -E 'is_hosted|hosted\(\)|name_held|hosted_as|try_start_install_as|self\.withdraw\(|release_reservation'
+mycelium-wasm-host/src/provisioner.rs`): start callers are the demand shadow (`prov.rs:1353`), demand live (`:1384`) and presence
+(`:1510`), all through `try_start_install_as` (`:927`). Writers of the map: the reservation (`:956-978`), the completion
+hold (`:1068-1093`), `release_reservation` (`:90-97`, from the deadline path `:1046`, the failed path `:1120` and the
+task guard's drop, `InstallTaskGuard` `:113-118`), `withdraw` (`:854-868`), `shutdown` (`:819-836`). E1 (#855, `b872b853`) later added the
+install deadline (ER4-F1), the panicking-task guard and the `.shadow` name refusal (ER4-F2), and moved activation into
+the completion hold (ER5-F1); the citations below are to that code.
+
+| Promise | Delivered by |
+|---|---|
+| Item 1: *`HostedState::Installing` gains `serves: (Arc<str>, Arc<str>)` — the name as advertised, so a shadow carries `{name}.shadow`* | `prov.rs:63` (`Installing { .., serves }`); the shadow rename is applied before `serves` is built (`:929`, `:973`). `HostedState::serves` (`:72-77`) reads it, or `LiveHosted.provides` for a live entry |
+| Item 2: *a helper called with the lock held: `name_holder(map, ns, name) -> Option<ArtifactId>`* | `prov.rs:84-86` `name_holder`; `name_held` (`:894-896`) is the round-level wrapper |
+| Item 3: *in `try_start_install_as`, inside the one critical section, after the artifact check: a held name returns `StartOutcome::NameHeld`* | `prov.rs:956-978`: one hold checks `closed` (`:960`), the artifact (`:964`), the name (`:970-972`), then inserts. `StartOutcome::NameHeld(ArtifactId)` `:359`. A pre-check before rights admission (`:947-949`) answers first so a refused start ticks no rights counter; the comment at `:967-969` says no test reaches the in-hold arm while rounds take `&mut self` — the in-hold check is unexercised by any test |
+| Item 4a: *the demand pass replaces `started_caps` with `name_held(ns, name)`, recorded as a deferral `capability_already_held`*, no draw spent | `prov.rs:1300-1308`, before eligibility (`:1371`) and the self-election draw (`:1378`); `started_caps` is gone (`grep -n started_caps` finds only a test comment, `:3661`). Test `the_trace_names_the_holder_when_a_name_is_held` (`prov.rs:3857`): a `Deferral` naming the holder's artifact |
+| Item 4b: *the presence pass treats name held by any hosted state as answering the floor* | `prov.rs:1442-1455`: `already_hosted` when the holder is one of the floor's candidates, `capability_already_held` (with the holder) when not. A deviation stated in the PR: the plan named only *answering the floor*; the two reasons split it |
+| Item 5: *release needs no new code: the name frees where the entry leaves the map — `withdraw`, a shed or a probe failure, an install failure, and ER5's teardown* | No release code: `withdraw` (`prov.rs:854`) from the probe pass (`:1226`), promotion (`:1250`) and the shed (`:1608`); the failed-install removal, token-ours only (`release_reservation` `:90-97`, called `:1120`); `shutdown` takes the map (`:819-836`). Since E1 also the deadline (`:1046`) and the task guard's drop (`InstallTaskGuard`, `:106-118`) |
+| Item 6: *the comment at `:1004-1008` and `docs/analysis/ratings.md:67-70` are corrected, with a dated note that the earlier fix held for one round only* | `prov.rs:1263-1270` (*corrected 2026-11-28 — the per-round set the audit added held for one round only*); `docs/analysis/ratings.md:71-74` (*Corrected 2026-11-28 (engineering review R12-01, ER4)*) |
+| Upgrades (D4a): *retire-then-replace, in a separate PR* | ***Not built.*** Stated in the row and in the PR's *Not built*; `docs/features/demand-provisioning.md:103-105` (*Not built: … an upgrade … retire-then-replace is a separate change, D4a*). A live build stays live while a replacement line waits |
+| With ER20 / D4b: *name the conflict now — a reason `artifact_hosted_as` with the other capability, and drop such candidates before the `any` so another digest for the name is tried* | Demand pass `prov.rs:1281-1295` (`artifact_hosted_as` with *hosted as {ns}/{name}*; a line hosted as its own shadow reads `already_hosted`); presence pass `:1457-1488` (drops the candidate, tries another digest, `artifact_hosted_as` when none is left). Tests `the_demand_pass_names_an_artifact_hosted_as_another_capability` (`prov.rs:3973`), `a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability` (`:3923`), and from review N1 `a_floor_reads_its_candidates_own_shadow_as_already_hosted` (`:3950`) |
+| D4b: *aliasing one placed file under two names … is a later decision* | ***Not built*** (by design). `demand-provisioning.md:101-103`, `presence-bands.md:60` |
+| Compatibility: *no KV key, wire, unit-file or public API change* | The diff touches `provisioner.rs`, `rules.rs` and one comment in `runtime.rs`; `StartOutcome`, `name_holder`, `name_held` and `hosted_as` are private |
+| Compatibility: *one new trace reason on `prov.demand_response` and `prov.presence_floor`: the outcome lists, their revisions* | `rules.rs:50-51`, `:71-72` list `capability_already_held` and `artifact_hosted_as`. ER4 set `prov.demand_response` to rev 2 (replacing `already_started_this_round`) and `prov.presence_floor` to rev 4; main has rev 4 (`rules.rs:45`) and rev 5 (`:66`) after ER20 and ER4-F2 in the same release. A deviation: two reasons, not one (D4b's `artifact_hosted_as` with it) |
+| Compatibility: *the rule catalogue and the `tests/rule_catalogue.rs` pin* | `docs/reference/rule-catalogue.md:294-301`, `:396-397`; `.json:898`, `:905`, `:1264`, `:1271`; the pin is `the_checked_in_catalogue_is_current` and `the_catalogue_is_structurally_sound_and_every_named_test_exists` (`mycelium-wasm-host/tests/rule_catalogue.rs:60`, `:33`), unchanged; the descriptors name the ER4 tests (`rules.rs:59-60`, `:79-80`) |
+| Compatibility: *a `deprecations.md` entry: a node that ran two builds of one name now runs one, and the second catalogue line is deferred* | `docs/guide/deprecations.md` §135 (`:6136`; table row `:89`) |
+| Invariants: *one lock per function — the scan is inside the existing acquisition* | `name_holder` is called inside the reservation's one hold (`prov.rs:970`); `name_held`/`hosted_as` each take row 21 once (`:894-905`) |
+| Invariants: *lock-order row 21's text changes; no new row* | `docs/wiki/dev/concurrency/lock-order.md:36` (*ER4, 2026-11-28: the capability name … held in the same map*; the reservation's sites list *the `closed` check, the artifact check and the name check — `name_holder` — then the insert, in one hold*) |
+| Invariants: *trace records after the lock is released* | `record_start` (`prov.rs:1155-1175`) runs after `try_start_install_as` returns; the pass records (`:1303-1306`, `:1446-1453`) follow a `name_held` call that has released the lock |
+| §14, *For ER4 (from ER5's review)*: *check `closed` inside the reservation hold beside `NameHeld`, not only through `provision_round`'s early return* | `prov.rs:960-962` (`StartOutcome::Closed`, `:361`). Test `a_start_after_shutdown_reserves_nothing` (`prov.rs:3905`), seen failing on `e3b984bf` |
+| §14: *keep the failed-install removal (token-ours only) releasing the name* | `release_reservation` (`prov.rs:90-97`), called on `Err` (`:1120`). Test `a_failed_install_releases_the_name_and_the_sibling_then_starts` |
+| §14: *`NameHeld` is per provisioner and does not close ER5-F1 — say so on `demand-provisioning.md`* | Said by ER4 (its *Not built* text on the stem-restart path); E1 then closed ER5-F1 by gated activation (`Installed::activate`, `runtime.rs:263`, called in the completion hold `prov.rs:1078`) and rewrote the page: per-provisioner scope at `demand-provisioning.md:105-106`, ER5-F1 at `:110-113` and `hosted-components.md:82-88` |
+| §14: *add the name check to lock-order row 21's sites; no await in the hold* | `lock-order.md:36` (`name_held`, `name_holder`); the hold's comment `prov.rs:957-958` (*No await here*); the hold contains no `.await` |
+| Test `a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs` | `prov.rs:3663`: asserts `(0, 1, 1)` — round 2 starts nothing, one build live, one execution of one call. Seen failing on `e3b984bf` as `(1, 2, 2)` |
+| Test `a_presence_started_install_blocks_a_demand_sibling_next_round`, *and its reverse* | `prov.rs:3704`; the reverse is `a_demand_started_install_blocks_a_presence_sibling` (`:3727`). Each asserts `(0, 1)`: no start, one build |
+| Test `two_proposals_for_one_name_load_one_shadow` | `prov.rs:3758`: `(1, 0, 1)` — round 1 starts one, round 2 none, one shadow live |
+| Test `a_failed_install_releases_the_name_and_the_sibling_then_starts` | `prov.rs:3781`: the sibling waits while the first installs; after the failure the map is empty and the sibling starts and goes live |
+| Test `a_withdrawn_build_releases_the_name` (*after a shed or a probe failure the sibling installs*) | `prov.rs:3823`: calls `withdraw` directly and the sibling installs. The shed and the probe failure reach the same `withdraw` (`:1608`, `:1226`) but are not themselves driven by this test |
+| Test `the_trace_names_the_holder_when_a_name_is_held` | `prov.rs:3857`: every `capability_already_held` record is a `Deferral` whose inputs name the holder's artifact |
+| Test `two_names_from_two_artifacts_both_install` (control) | `prov.rs:3884`: one round starts two, both go live |
+| Tests added beyond the table | `a_start_after_shutdown_reserves_nothing` (`:3905`), `a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability` (`:3923`), `the_demand_pass_names_an_artifact_hosted_as_another_capability` (`:3973`), `a_floor_reads_its_candidates_own_shadow_as_already_hosted` (`:3950`, review N1) |
+| Documents: `demand-provisioning.md` (*one live build per name per node; a second line waits; no upgrade is built, under Not built*) | `docs/features/demand-provisioning.md:61-69` (one live build per name, per provisioner); *Not built* `:101-106` |
+| Documents: *a line each on `presence-bands.md` and `shadow-acceptance.md`* | `presence-bands.md:57-64`; `shadow-acceptance.md:49-50`. Also `stem.md:99-103`, `hosted-components.md:77-81` (not promised). `presence-bands.md:47-49` names a stale revision, see the findings |
+| Documents: *the rule catalogue; lock-order row 21; `docs/analysis/ratings.md:67-70`* | As above: `rule-catalogue.{md,json}`, `lock-order.md:36`, `ratings.md:71-74`. Wiki log `docs/wiki/dev/.log/2026-11-28-er4-one-build-per-name.md` |
+| Risk: *a long blob install holds its name for the pull's duration* | Became ER4-F1 (a pull that never resolves held the name until restart); E1 bounded it: `DEFAULT_INSTALL_DEADLINE`, an hour (`prov.rs:47`), the `select!` at `:1037-1048` releases the name. Test `an_install_past_its_deadline_fails_and_frees_its_name` (`prov.rs:4460`). A failing first line still delays its sibling until it fails or reaches the deadline (`demand-provisioning.md:68-69`) |
 
 ## 7 · ER5 — a replaced or dropped stem stops what it started *(R14-01, with R14-02, R13-07)*
 
@@ -536,8 +700,50 @@ cancel-safe (`runtime.rs:505-508`); returning from the loop drops it, which is t
 21; the `mesh_source.rs` doc.
 
 **Size M, two PRs: PR 1 is items 1–4 and the ticker, the urgent half; PR 2 is items 5–7. PR 1 before ER4.
-State: buildable (D5a–D5c).** **Not determined:** the mirror task's lifetime; whether an embedder relies on a
+State: buildable (D5a–D5c).** **State now: delivered (PR 1 #843; PR 2 #871, closed below it), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* install tasks are not aborted (D5a), so a late blob install on a stopped stem still runs its activation command. *(Rev 0.3; both answered in PR 2's closure:)* **Not determined:** the mirror task's lifetime; whether an embedder relies on a
 dropped `Provisioner` leaving its installs serving.
+
+**ER5 PR 1, closed on evidence (2026-12-05; PR #843, merged `840aa922`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+PR 1 is items 1–4 and the ticker; items 5–7 are PR 2, closed below. Here `prov.rs` is
+`mycelium-wasm-host/src/provisioner.rs` and `runtime.rs` is `mycelium-wasm-host/src/runtime.rs`. E1 (#855, `b872b853`) later moved start-of-serving
+out of `install` into a defaulted `Installed::activate` called in the completion hold (ER5-F1, `runtime.rs:263`,
+`prov.rs:1078`), so a stale install no longer serves even for a moment; the citations are to that code.
+
+| Promise | Delivered by |
+|---|---|
+| Item 1: *`WasmInstalled` holds a `oneshot::Sender<()>`; `serve_loop` selects on its receiver, `biased`, ahead of `rx.recv()` — in the gateway variant inside the same `select!` as the pinned `recv`* | `WasmInstalled._retire` (`runtime.rs:854`), made with the loop at `:810-812`; `serve_loop` (`:563`) selects `biased` on `retired` first in the non-gateway loop (`:575-579`) and in the gateway loop beside the pinned `recv` (`:594-598`) |
+| Item 1: *when it resolves, by a send or because the sender dropped, the loop returns and its receiver drops* | `_ = &mut retired => return` (`runtime.rs:578`, `:597`); the sender is never sent on — dropping it is the signal (doc `:853`) |
+| Item 1: *`uninstall` sets `gone` and drops self; no `abort()`* | `WasmInstalled::uninstall` is a drop (`runtime.rs:878`); `gone` is set in `Drop for WasmInstalled` (`:881-887`), so every way out sets it — a deviation in place, same effect. No `abort()` in `runtime.rs` or `provisioner.rs` (grep) |
+| Item 1: *a call in flight is awaited inline in `serve_one`, so it finishes and is answered, bounded by the host's call deadline* | `serve_one` (`runtime.rs:499`) is awaited inside the loop; the retire arm is checked only between requests. Test `a_call_in_flight_when_its_install_retires_is_answered` (`prov.rs:4612`): a 600 ms deadline, the withdraw lands once the call has begun (a call counter, not a sleep), the caller gets *deadline exceeded*. It drives `withdraw` (`uninstall`); `retire` takes the same drop path for a WASM install |
+| Item 2: *`Installed` gains a defaulted `fn retire(self: Box<Self>) {}`; `uninstall` stays stop and remove placed bytes; the doc says a dropped `Installed` must stop serving* | `runtime.rs:247-255` (`retire`, defaulted; *A dropped `Installed` must stop serving*); `uninstall` `:243-245` |
+| Item 2: *`BlobInstalled::retire` keeps the file, which the reuse branch relies on* | `runtime.rs:1225-1227`; the reuse branch is `dest.exists()` at `:1122`. Test `a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it` (`stem.rs:1442`) |
+| Item 3: *the map's value becomes `Mutex<Hosted>` with `struct Hosted { closed: bool, map }` — the same lock* | `struct Hosted` `prov.rs:163-169`; `hosted: Arc<Mutex<Hosted>>` `:317` |
+| Item 3: *`pub fn shutdown(&mut self)` and `impl Drop for Provisioner` both: under the lock, set `closed` and take the map; release; then outside the lock drop each `_cap` and call `installed.retire()`* | `shutdown` `prov.rs:819-836` (lock, `closed = true`, `mem::take` at `:820-824`; then `drop(cap)` and `retire()` at `:826-830`); `Drop for Provisioner` `:1776-1780` calls it. Added by the review (finding 1): an in-flight entry's loading tier is stopped too (`:832`) |
+| Item 3: *all synchronous — a mutex, a oneshot drop, a KV tombstone — and so safe in an aborted task's drop* | `shutdown` is a plain `fn` (`prov.rs:819`); its doc says the tombstone is written by the advertisement's task shortly after (`:816-818`). Test `a_dropped_stem_stops_serving_its_installs` (`stem.rs:1424`) is the aborted-task case |
+| Item 4: *a late install: under the lock, if `closed` or the token is not ours, do not advertise; otherwise advertise and insert* | One hold `prov.rs:1068-1093`: `closed` → `Landed::Closed` (`:1072-1073`), ours → activate, advertise, `Live` (`:1074-1086`), else `Landed::Withdrawn` (`:1088`). Test `an_install_that_finishes_after_shutdown_is_not_advertised_or_served` (`prov.rs:3596`): `superseded`, no reply, no `cap/` entry |
+| Item 4: *`uninstall()` when withdrawn, as now, and `retire()` when closed, so a stop does not delete a blob it has just pulled* | `prov.rs:1097-1103` (`uninstall`), `:1105-1112` (`retire`), outside the lock. Test `a_blob_pulling_at_shutdown_stops_its_loading_tier_and_keeps_its_file` (`prov.rs:4037`, from review finding 1) |
+| Item 4: *install tasks are not aborted* (D5a) | No abort on the install task: it is watched by `watch_install_task` (`prov.rs:123-136`), which only records a panic. `stem.md:81-90` states it, and the PR's *Not built*: a late, closed blob install still runs its activation command |
+| The ticker: *the stem's ticker ends in `prov.shutdown()`* | `stem.rs:551-553`; `Stem::stop` awaits the ticker (`:701-711`) |
+| What a stop keeps: *advertisement withdrawn, serve loop stopped, placed bytes kept on a stop or a replace, removed only on a withdraw, a shed or a probe failure* | `shutdown` retires (`prov.rs:829`); `withdraw` uninstalls (`:858`). Test `a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it` (`stem.rs:1442`) |
+| D5c: *calls queued behind it at the retiring receiver are dropped unanswered … `DeliveryUnknown`, never a negative. It goes on the feature page* | Stated in three ways (the PR's refinement of D5c): a deferred-provider-check request is refused `authority_not_established` by `Drop for RpcRequestRx` (`src/agent/rpc.rs:328`); a bridged MCP call gets *the component is no longer served* (`runtime.rs:833`); a queued mesh request times out. The `serve_loop` doc `runtime.rs:544-554`; `hosted-components.md:67-76`, `stem.md:76-80`. No test drives the queued case |
+| Compatibility: *`Installed::retire` (defaulted) and `Provisioner::shutdown` are additive* | `runtime.rs:255`; `prov.rs:819` (`pub`) |
+| Compatibility: *a behaviour change for an embedder … with a `deprecations.md` note. No KV, wire or unit-file change* | `docs/guide/deprecations.md` §132 (`:6005`; table row `:86`) |
+| Invariants: *row 21's type text changes; still one acquisition per function, never across an await, teardown outside the lock* | `lock-order.md:36` (`Arc<Mutex<Hosted>>`, *ER5, 2026-11-27*; `shutdown` and `Drop` listed; *Teardown … runs outside the lock*); row 22 rewritten for the loading tier (`:37`, review finding 1) |
+| Invariants: *no direct tokio sleep is added: the baseline counts for `activation.rs`, `runtime.rs`, `serve.rs` and `stem.rs` must not rise* | `scripts/sim-seams-baseline.txt:25`, `:33-35` (6, 6, 1, 1); #843 did not touch the baseline, and no commit since `01bb75b2` changed those four lines (`git log -- scripts/sim-seams-baseline.txt`) |
+| Test `a_restarted_stem_dispatches_only_to_the_current_build` | `stem.rs:1390`: the current build answers, the retired build's receipt key is unchanged |
+| Test `a_dropped_stem_stops_serving_its_installs` | `stem.rs:1424`: an implicit drop; the advertisement goes and the call fails |
+| Test `a_dropped_provisioner_stops_its_serve_loops` | `prov.rs:3554`: a drop, then a `shutdown`; neither serves after; a round after the shutdown starts nothing (`(0, 0, 0)`) |
+| Test `an_install_that_finishes_after_shutdown_is_not_advertised_or_served` | `prov.rs:3596`, as above |
+| Test `a_stopped_stem_keeps_its_placed_blob_and_a_withdraw_removes_it` (a pin) | `stem.rs:1442`, as above |
+| Test `a_call_in_flight_when_its_install_retires_is_answered` | `prov.rs:4612`, as above |
+| Test `withdraw_during_install_tears_down_the_stale_result` (existing, still passes) | `prov.rs:3476`, unchanged in name |
+| *Run under `--features gateway` and without* | CI runs the crate's tests bare (`.github/workflows/ci.yml:425`) and with `stem,gateway,llm,compliance` (`:432`); `stem` and `provisioner` are not feature-gated (`lib.rs:49`, `:52`), so both variants of `serve_loop` are exercised |
+| Documents: `docs/features/stem.md` (*what a stop and a drop do, placed bytes kept, calls in flight*) | `stem.md:64-90` |
+| Documents: `hosted-components.md` (*retirement*) | `hosted-components.md:67-76` |
+| Documents: lock-order row 21 | `lock-order.md:36`, and row 22 `:37`. Wiki log `docs/wiki/dev/.log/2026-11-27-er5-provisioner-teardown.md`; `CHANGELOG.md:1620-1629` |
+| Documents: `declared-activation.md`, the `mesh_source.rs` doc | PR 2's (closed below) |
+| Not built, stated by the PR: *ER5-F1, ER5-F2, ER5-F3* (pre-existing) | Recorded in §14; all three later fixed by E1 (`runtime.rs:263` `activate`; `BlobInstalled.placements`/owner check `runtime.rs:1217-1223`; loading-tier register-then-drop `prov.rs:1027`) |
+| Not built, stated: *a late, closed blob install still runs its activation command* (D5a) | Still true at main: `stem.md:88-90`, `demand-provisioning.md:110-112` |
 
 **ER5 PR 2, closed on evidence (2026-12-01, branch `er5-pr2-stem-tasks`; rule 2, each promise beside what delivers it).**
 The enumeration, re-run at `cc0d1fb5`: `grep -n -E 'tokio::spawn|spawn_blocking|JoinHandle|JoinSet|abort\(\)|impl Drop|AbortOnDrop'
@@ -716,10 +922,83 @@ does not (`lib.rs:948-957`). A primary that issued 0, 1, 2, acked 1 and 2 and co
 mirrored with `next_id = 1`; after a promotion the mirror reissues id 1 — the tuple space's twin of R11-04. The
 cheap fix: fence on every record id in `apply_records`, and end `state_chunk` with a lone `Ack { next_id - 1 }`.
 ER3 masks it only when the mirror's fresh base is above the primary's ids. **The fence half is urgent and is built
-with ER6-T's first PR; the rest of ER6-T is still reproduced before it is ranked (D6e).**
+with ER6-T's first PR** *(built inside ER6's PR, #847)*; the rest of ER6-T is still reproduced before it is ranked (D6e).**
 
-**Size: PR A M, PR B M; ER6-T M as its own row. After ER3; A before B. State: buildable (D6a–D6d, amended).**
+**Size: PR A M, PR B M; ER6-T M as its own row. After ER3; A before B. State: buildable (D6a–D6d, amended).** **State now: delivered (PR A and PR B, and ER6-T's fence half, #847), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* a replication sequence on the wire (replaced by §14's consecutive-mismatch rule); ER6-F1; the rest of ER6-T, all four forms (D6e).
 **Risks:** the tombstone bound, and the WAL floor the kept lone `Ack`s add (13 bytes each).
+
+**ER6, PR A and PR B, closed on evidence (2026-12-05; PR #847, merged `be43523a`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+*PR A: R11-01 and R11-04*
+
+| Promise | Delivered by |
+|---|---|
+| *One acked set, in the store* (correction 1, amending item 1): one set in `BoardInner`, replacing `MirrorIndex.acked` | `mycelium-blackboard/src/store.rs:132` `BoardInner::tombstones` (type `Tombstones`, `wal.rs:46-102`). `MirrorIndex` and the `mirrored` lock are gone: no match for `MirrorIndex` under `mycelium-blackboard/src`. |
+| The set is bounded, *capped as the mirror's is* | `wal.rs:36` `TOMBSTONE_MEMORY = 100_000`; `Tombstones::insert` evicts the oldest first (`wal.rs:53-64`). |
+| Recorded in `ack`, under the lock it already holds (with correction 8's restructure) | `store.rs:455-472` `ack`: the guard is now a block, and `g.tombstones.insert(id)` runs under it (`:463`), before the WAL append. |
+| Recorded in `discard` *whether or not the fact was present* | `store.rs:599-614` `discard`. Test `tombstones_survive_reopen_and_compaction` (`store.rs:1500`): `discard(foreign)` returns `false` and the id is still remembered. |
+| Rebuilt at open: `fold_wal` returns the acked ids, lone `Ack`s included | `wal.rs:582-622` `fold_wal` (every `Ack` is inserted at `:608-614`; a later `Post` forgets the id at `:602`); `store.rs:224` installs the set at open. Tests `the_fold_returns_every_acked_id` (`wal.rs:727`) and `tombstones_survive_reopen_and_compaction` (`store.rs:1500`, through a reopen and then a compaction). |
+| Compaction keeps a lone `Ack` for the newest K, with K = 16 384 (D6b) | `wal.rs:41` `COMPACTION_TOMBSTONES = 16_384`; `wal.rs:459-463` `compact_locked`. Test `compaction_keeps_exactly_the_newest_tombstones` (`store.rs:1622`): K kept, the older ones forgotten at reopen. |
+| Correction 3: *kept tombstones must not kill a live fact*, written before the `Post`s or dropped for live ids, and the newest K taken from the log's order under the WAL lock alone | Both are done. `wal.rs:459-471` writes the `Ack`s first. The fold forgets an id that a later `Post` re-made live (`wal.rs:602`), so no tombstone is written for a live id. `newest` is taken from the fold of the log (`:462`), never from `BoardInner`. Test `a_re_posted_id_stays_live_through_compaction` (`store.rs:1532`). |
+| Correction 3: *`post_with_id` clears an id's tombstone* | ***Not built**, by design.* This clause contradicts correction 1 (*`post_with_id` refuse an id in it*), and the code follows correction 1 (next row). The only path that clears a tombstone is the fold (`wal.rs:602`), for an older WAL that re-posts an id after its `Ack`. |
+| Correction 1: `post_with_id` refuses an id in the set, counted | `store.rs:310-358` `post_with_id` → `apply_with_id`: the id is refused under the lock that checks it (`:326-333`), counted in `refused_acked` (`:411`), and `Ok` is returned. The PR added `PostOutcome::{Applied, Held, Refused}` (`store.rs:137-144`), which the plan did not name. Tests `tombstones_survive_reopen_and_compaction` (`refused_acked() == 1`) and `a_third_node_does_not_silently_refuse_a_new_fact` (`lib.rs:1544`). |
+| Correction 1: the mirror index's seeding at `become_secondary` is removed, and the re-post of a restored fact is fixed | Delivered as amended. There is no index left to seed: a restored store's own tombstones (`store.rs:224`) refuse a re-post (`:328`), and a held id is `Held` (`:334-336`). Tests `a_re_delivered_post_is_applied_once` (`store.rs:1593`) and `a_returning_mirror_retires_facts_completed_during_its_absence` (below). |
+| *No format change*; an older build folds the kept records as no-ops | `wal.rs:27` `WAL_VERSION = 1`; the record kinds are unchanged (`wal.rs:104-107`). The pre-ER6 fold (`git show 5c75e7b6:mycelium-blackboard/src/wal.rs`, `fold_wal` at `:508-524`) counts a lone `Ack` or `Claim` only toward the high-water mark. No test opens a new WAL with an older build; this is shown by reading only. |
+| Item 2: a trailer on the snapshot, `[u8 ext=1][u64 next_id][u32 n] n × ([u64 start][u32 len])` | `rpc.rs:191-192` `SNAP_EXT_FENCE`; `rpc.rs:246-256` `snapshot_to_bytes`; `store.rs:552-558` `mirror_snapshot` reads the facts, the runs (`Tombstones::ranges`, `wal.rs:90-101`) and `next_id` under one lock. Test `tombstone_ranges_compress_runs` (`wal.rs:736`). |
+| Correction 7: the trailer goes on `snapshot` only, and `read` is unchanged | The `snapshot` handler calls `snapshot_to_bytes` (`rpc.rs:431`). The `read` handler still calls `facts_to_bytes` (`rpc.rs:382`), and `dec_facts_resp` (`rpc.rs:169-171`) reads no trailer. |
+| Item 3: the mirror adds the facts, discards each tombstoned id while counting the removals, then calls `fence_past(next_id)` | `lib.rs:877-934` `apply_snapshot` / `apply_snapshot_counted`: it discards every id the trailer names (`:889-905`, counted in `mirror_retired`, `lib.rs:474`), adds the facts (`:907-917`), then fences (`:919-922`). *Deviation (correction 1):* there is no `note_mirror_ack`, because `discard` records the tombstone in the store. Test `a_snapshot_retires_what_the_primary_names_acked` (`lib.rs:1415`). |
+| Item 4: `BoardStore::fence_past(n)` is a `fetch_max` and is persisted, when it moves, as a lone `Claim { n - 1 }` | `store.rs:368-381` `fence_past`. Since ER3-F1 it also refuses `n >= ID_LIMIT`, counted (`:369-372`). Test `fence_past_persists_as_a_claim_not_a_tombstone` (`store.rs:1560`), which also covers §14's request to test `n` below the board's own base (`fence_past(1)`, no move, nothing logged). |
+| Correction 2 / D6d: *the fence must not become a tombstone*; compaction keeps the high-water id as a `Claim` unless it is a known acked id | `wal.rs:473-484`. Test `fence_past_persists_as_a_claim_not_a_tombstone` (`store.rs:1560`), through a reopen and a compaction. |
+| A `Claim` never changes liveness, in either record order | `wal.rs:616`. Test `a_lone_claim_fences_without_killing_a_live_fact` (`wal.rs:712`), which runs both orders. |
+| Item 5: the doc of `post_with_id` says *an issued id is never reissued, live or acked* | `store.rs:301-303`. |
+| Correction 6: *a tombstone is logged only on its first insertion* | `store.rs:600-609`: the `Ack` is appended only when the fact was removed or the id is new to the memory. Test `a_known_tombstone_is_logged_once` (`store.rs:1606`). |
+| Correction 9: the change to the public `discard` is stated in the changelog | `CHANGELOG.md` 2.41.0, the ER6 entry (*Behaviour change*, "`discard` remembers an id it did not hold"); `docs/guide/deprecations.md` §136 (`:6184`) and its table row (`:90`). |
+| Correction 10: ER6 requires ER3 | #847 was stacked on #842 (ER3), which merged first. `fresh_id_base` is at `store.rs:75-87`. |
+| §14, review round 1: the trailer is bounded (summed run lengths ≤ `TOMBSTONE_MEMORY`, `next_id` < 2^53) | `rpc.rs:272-274` and `:282-289`. Tests `a_trailer_naming_more_than_the_memory_is_refused` (`rpc.rs:585`) and `a_trailer_next_id_beyond_two_to_the_53_is_refused` (`rpc.rs:598`). *Deviation:* the decoder refuses `next_id > 2^53`, so it admits exactly 2^53, not `< 2^53` as §14 says. Since ER3-F1, `fence_past` refuses that value and counts it (`store.rs:369`). |
+| Invariants: *no new lock*; the mirror takes the index and then the store, never nested | ***Deviation.*** Two `Mutex` fields were added to `Blackboard`: `refused_live` (`lib.rs:357`, from review I1) and `unvouched` (`lib.rs:360`). The `mirrored` field was removed, so the row goes from 6 fields to 7. Lock-order row 29 (`docs/wiki/dev/concurrency/lock-order.md:44`) records them as never nested: each is cloned and released before `live_digest` takes row 27 (`lib.rs:859-861`), or set in one statement (`lib.rs:918`, `:931`). |
+| Apply-then-WAL kept for `discard` and `fence_past` | `discard`: memory at `store.rs:600-604`, then the WAL at `:605-609`. `fence_past`: the atomic at `:373`, then the WAL at `:377-379`. |
+| No ack rung changes; *exactly-once is not built* stays true | `docs/features/blackboard.md:57` still says it is not built. `BoardStats` is unchanged (`store.rs:165-174`). |
+| Test `a_returning_mirror_retires_facts_completed_during_its_absence` (`board_failover.rs`) | `mycelium-blackboard/tests/board_failover.rs:348`: after the promotion the completed fact is not claimable (`:376-377`), and the fact posted during the absence survives. The ledger says it was seen failing on ER3's head (`what-is-proven.md:43`); not re-run here. |
+| Test `a_new_mirror_preserves_the_highest_allocated_fact_id_on_promotion` | `board_failover.rs:390`. Following §14, the mirror's store is created first and the assertion is relative (`next > last`, `:418`); it also holds after a reopen (`:432-433`). Seen failing per the ledger; not re-run here. |
+| Test `tombstones_survive_reopen_and_compaction` (planned in `wal.rs` and `store.rs`) | `store.rs:1500`. The `wal.rs` half is `the_fold_returns_every_acked_id` (`wal.rs:727`). |
+| Test `a_lone_claim_fences_without_killing_a_live_fact` | `wal.rs:712`. |
+| Tests `an_old_snapshot_without_a_trailer_still_applies` and `an_old_mirror_ignores_the_trailer` | `rpc.rs:570` and `rpc.rs:554`: both directions of a mixed pair. |
+| Test `a_snapshot_racing_a_post_never_discards_it` (control) | `lib.rs:1437`. |
+| Test `an_unacked_fact_the_primary_never_held_is_not_discarded` (control) | `lib.rs:1455`: the only copy is kept, and `mirror_retired == 0`. |
+| Compatibility: an old mirror ignores the trailer; a new mirror facing an old primary only adds | The decoder returns `trailer: None` when no extension byte follows (`rpc.rs:263-265`), and `apply_snapshot_counted` then only adds (`lib.rs:889`, `:919`). Shown by the two mixed-pair tests above. |
+| Compatibility: `replicate` is unchanged | The encodings `REP_POST`/`REP_ACK` are unchanged by #847; only the mirror's handler changed (`rpc.rs:480-507`). |
+| Compatibility: additive methods on `BoardStore` and `Blackboard` | `BoardStore::{fence_past, remembers_acked, acked_memory_len, refused_acked}` (`store.rs:368`, `:400`, `:405`, `:411`); `Blackboard::{mirror_retired, mirror_unvouched, mirror_digest_resyncs, mirror_refused_acked}` (`lib.rs:474`, `:480`, `:486`, `:497`). |
+| Documents: `docs/features/blackboard.md` (what a failover promises, and the three *not built* items) | `docs/features/blackboard.md:68-97`. It names an ack older than the memory, an ack lost within the last probe interval, unvouched facts kept, and ER6-F1 (`:82-85`). |
+| Documents: `docs/operations/companions.md`, a `what-is-proven.md` row, `docs/plans/mycelium-blackboard.md` | `companions.md:93-102`; `what-is-proven.md:43` (`#board-failover-retires-acked`, marked 2.41.0); `mycelium-blackboard.md:96-101`. |
+| Correction 11: the wiki's `blackboard.md` and `tuple-space.md`, `admission-control.md:33`, and lock-order row 27 | `docs/wiki/dev/companions/blackboard.md:29-50`; `docs/wiki/dev/companions/tuple-space.md:63-71`; `docs/operations/admission-control.md:34` (the plan's `:33`); lock-order row 27 (`lock-order.md:42`) now names `tombstones`, `mirror_snapshot` and `live_digest`; the wiki log `docs/wiki/dev/.log/2026-11-28-er6-board-failover.md`. |
+
+*PR B: the lost ack and the third node*
+
+| Promise | Delivered by |
+|---|---|
+| The mirror's loop probes every few `cap_refresh` with a `snapshot` request whose body is `[1]` | `lib.rs:302` `DIGEST_PROBE_TICKS = 3`; the loop is at `lib.rs:629-684`; `probe_primary` (`lib.rs:830-847`) sends `rpc::SNAP_REQ_DIGEST` (`rpc.rs:201`) on the existing `snapshot` kind, so no new RPC kind (as the plan rejected one). |
+| A new primary answers no facts, the trailer, and `[u64 live_count][u64 xor-mix of live ids]` | `rpc.rs:424-430` (handler) and `rpc.rs:221-227` `digest_to_bytes`; `store.rs:562-573` `live_digest`; `store.rs:108-113` `digest_mix`. *Deviation:* the digest has an extension tag, `[u8 3]` (`rpc.rs:195-198`), and the empty trailer comes first. Test `a_digest_answer_round_trips` (`rpc.rs:610`). |
+| *An old primary ignores the body … and returns a full snapshot, which is still correct* | `lib.rs:842-845`: with no digest the answer is applied as a sync (`Probe::Legacy`), and the probe then drops to 1 in 10 (`lib.rs:318`, `:677-681`). The code delivers this, but no test runs a pre-PR-B primary. |
+| *Every probe carries `next_id`, so the fence is refreshed with no restart* | `lib.rs:852-858` `compare_digest` calls `fence_past(n)` on every digest answer. |
+| Correction 5: *the digest is over vouched ids only* | `lib.rs:859-861`: the unvouched set is excluded through `live_digest(&unvouched)`. Test `an_unvouched_fact_is_kept_counted_and_out_of_the_digest` (`lib.rs:1571`). |
+| *A mismatch held for two probes runs a full `sync_from`*; correction 5's comparison *with a replication sequence the primary sends* | Amended by §14 (review round 1): K consecutive mismatches start a sync whatever the write rate, and there is no replication sequence on the wire. K = 4 (`lib.rs:309`). A sync that repaired nothing doubles K, up to 32 (`lib.rs:314`, `:656-671`, `digest_resync` at `:821-825`), and a repair resets it. Tests `a_lost_ack_under_steady_writes_is_repaired_within_the_bound` (`lib.rs:1626`) and `steady_writes_with_no_loss_back_the_probe_off` (`lib.rs:1657`). ***The replication sequence: not built**, by the §14 decision.* |
+| §14: *a refused-and-live id is folded into the mirror's digest so it cannot drive a resync loop* | `lib.rs:906-918` records the refused ids of the last full sync; `lib.rs:864-867` folds them into the digest; a replicated `Ack` forgets them (`rpc.rs:497`, `lib.rs:491-493`). Test `a_refused_live_id_does_not_resync_for_ever` (`lib.rs:1593`). |
+| Correction 4: *a refused `admit` gets its own counter, not `mirror_gap`* | The refusal is counted in `BoardStore::refused_acked` (`store.rs:328-333`) and surfaced as `Blackboard::mirror_refused_acked` (`lib.rs:497`). `post_with_id` returns `Ok` on a refusal, so `note_mirror_gap` is not reached (`rpc.rs:488-490`, `lib.rs:910-912`). Test `a_third_node_does_not_silently_refuse_a_new_fact` (`lib.rs:1544`). |
+| D6c: *facts the primary cannot vouch for stay, counted (`mirror_unvouched`)* | `lib.rs:919-932` keeps and counts them; the accessor is `lib.rs:480`. Tests `an_unvouched_fact_is_kept_counted_and_out_of_the_digest` (`lib.rs:1571`) and `an_unacked_fact_the_primary_never_held_is_not_discarded` (`lib.rs:1455`). |
+| *The counters are accessors on `Blackboard`, not fields of `BoardStats`* | `lib.rs:474-499`; `BoardStats` is unchanged (`store.rs:165-174`). |
+| Test `a_lost_replicated_ack_is_reconciled_without_a_restart` (planned in `board_failover.rs`; *one probe cycle retires it*) | `mycelium-blackboard/src/lib.rs:1512` (a unit test in `lib.rs`, not in `board_failover.rs`). Under the §14 amendment the fact is retired within the threshold of 4 probes, not one cycle; the test asserts `mirror_digest_resyncs() >= 1`. The ledger says it was seen failing without the probe. |
+| Test `a_lost_replicated_post_is_refetched` | `lib.rs:1531` (in `lib.rs`, not `board_failover.rs`). |
+| Test `a_third_node_does_not_silently_refuse_a_new_fact` (*no reuse; the counter if one is forced*) | `lib.rs:1544`: `fresh > x` after `fence_past`, and a forced reuse counts `mirror_refused_acked == 1`. |
+| ER6-F1, from §14: cost under a mixed workload | ***Not built** (a follow-up).* It is stated on `docs/features/blackboard.md:82-85` and in §14. |
+
+**ER6-T, the fence half, closed on evidence (2026-12-05; PR #847, merged `be43523a`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *Fence on every record id in `apply_records`* | `mycelium-tuple-space/src/lib.rs:950-966`: `Take`, `Ack` and a `Complete`'s `old_id` are fenced through `TupleStore::fence_past` (`store.rs:712-725`), which is persisted as a lone `Take { n - 1 }` and changes no liveness; a `Put` is fenced by `put_with_id` (`store.rs:757-770`). Since ER3-F1, `fence_past` also refuses `n >= ID_LIMIT`. Tests `a_mirror_fences_past_every_id_a_compacted_primary_names` (`lib.rs:1967`; the mirror is created first, per §14) and `fence_past_persists_without_touching_liveness` (`store.rs:2644`, which also covers `fence_past(1)` below the base). |
+| *End `state_chunk` with a lone `Ack { next_id - 1 }`* | ***Deviation:*** it ends with a lone `Take { next_id - 1 }` instead (`store.rs:1012-1031`). An `Ack` would remove a live newest item from the mirror and make the mirror refuse its later `Put`. Test `a_mirror_fences_past_a_transient_primarys_last_issued_id` (`lib.rs:1995`), which also asserts the in-flight item is still mirrored, once. A pin moved in the open: `state_chunk_paginates_without_loss_or_duplication` (`store.rs:3616`, assertion at `:3659-3662`): an exhausted cursor now yields one `Take`. |
+| Documents (rule 5) | `docs/features/tuple-space.md:69-76`; `docs/wiki/dev/companions/tuple-space.md:63-71`; `CHANGELOG.md` 2.41.0 (the ER6-T entry); `what-is-proven.md:43`. |
+| The rest of ER6-T: reproduce before ranking (D6e) | ***Not built.*** All four forms are still present at main, and none was fixed incidentally (the only later commits to `mycelium-tuple-space/src` are ER3-F1's `e1e4709b` and `ee4e2273`): (1) compaction keeps only the high-water `Ack` and drops every other one (`store.rs:1688-1704`); (2) `state_chunk` carries live `Put`s and one `Take`, with no acked ids (`store.rs:977-1031`); (3) a restarted mirror's index is not seeded: `MirrorIndex::default()` at `lib.rs:343`, `init_store` at `lib.rs:385-415` seeds nothing, so a replicated `Ack` for a restored item finds no stage (`lib.rs:979-984`) and a backfilled `Put` for a restored id is admitted and pushed again (`lib.rs:970-977`; `put_with_id` does not dedupe, `store.rs:757-791`); (4) a lost ack with no restart: re-drain fires only on `mirror_gap` (`lib.rs:419-426`, `:713-722`). |
 
 ## 9 · ER7 — keyed outputs do not share a slot *(R11-03, with R11-10)*
 
@@ -820,8 +1099,49 @@ defines `taken`; `deprecations.md`.
 - `tests/exposure_doors.rs:118-124` puts key `"k"` twice per fill; check its drain under a queue. There is no
   gateway route for `complete_keyed`, so that test uses the Rust API.
 
-**Size S–M, one PR. Depends on nothing. State: buildable (D7a).**
+**Size S–M, one PR. Depends on nothing. State: buildable (D7a).** **State now: delivered (#845), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).**
 **Risk:** dead waiters accumulating on a hot key, bounded by the prune.
+
+**ER7, closed on evidence (2026-12-05; PR #845, merged `5c75e7b6`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** The PR merged after #842 and touches the same `store.rs`. All line numbers are at main. No later PR changed ER7's code paths (the later commits to `store.rs` are ER3-F1 and ER6).
+
+| Promise | Delivered by |
+|---|---|
+| *`keyed_entries` becomes a map to a `VecDeque<(u64, Bytes, Instant)>`* | `mycelium-tuple-space/src/store.rs:58`; the doc is at `:53-57`. |
+| *Pushed at the back in `dispatch_keyed` and in replay* | `dispatch_keyed` `:459`, `push_back` at `:486`; replay in `persistent` at `:248`. |
+| *Popped at the front in `take_by_key`; the map entry removed when its queue empties* | `take_by_key` `:540`, `pop_front` and remove-if-empty at `:550-558`. |
+| *`remove_queued` and `state_chunk` adapted* | `remove_queued` `:798`, which searches each key's queue and removes the key when its queue is empty (`:803-818`). `state_chunk` `:977` iterates every queue (`:995-1001`). |
+| *`keyed_waiters` a map to a `VecDeque` of senders; `dispatch_keyed` the same loop as `dispatch`* | `keyed_waiters` `:62`. `dispatch_keyed` `:459-516` follows the same loop as `dispatch` `:312-366`: pop a waiter, register in flight, send; on failure undo and try the next; otherwise store. |
+| *Dead senders pruned on registration with `retain(\|tx\| !tx.is_closed())`; the removal at `:491` goes* | `prune_keyed_waiters` `:522-534` is called on registration at `:576`. The timeout no longer removes whichever waiter is present: it closes its own receiver, and the `KeyedWait` guard prunes only closed senders. Test `a_timed_out_keyed_waiter_does_not_remove_another` (`store.rs:2153`). |
+| Correction: *a cold key must not leak — on a timeout `rx.close()`, `try_recv()`, `retain` under the stage lock, remove the entry if empty* | Delivered as a drop guard, broader than planned: it also covers a dropped future, a finding from review round 1. `KeyedWait` and its `Drop` are at `store.rs:151-167`; the timeout's close and drain are at `:593-605`. Tests: `depth_returns_to_zero_after_keyed_collisions` (`:2169`), whose cold-key part checks no entry and `waiters_count` 0, and `a_dropped_keyed_take_on_a_cold_key_leaves_nothing` (`:2189`). |
+| Correction: *the plain take gets the same close* | `take`'s timeout arm calls `rx.close()` before `try_recv()` (`store.rs:405-417`). No test plants the race. |
+| *Counting: `take_total` incremented once, where an item enters in flight; the five producer-side and four woken-taker increments go* | `take_total.fetch_add` remains at four sites only: `dispatch` `:350` and `dispatch_keyed` `:500`, both on a successful send; the buffered pops in `take` `:395` and `take_by_key` `:572`, both after the `Take` append. None remains in the put, complete or woken-taker paths. |
+| *A requeue handed to a parked waiter is then counted, and `hot_total <= take_total` holds* | The `"r"` stage of `metrics_accounting_identity` (`store.rs:3304`) asserts `(put, take) = (1, 2)` and `hot_total <= take_total`. Review round 2 added `Release` on each `hot_total` increment (`:302`, `:449`, `:659`, `:695`, `:790`) and an `Acquire` load in the snapshot (`:899`). |
+| *Docs at `lib.rs:1343-1347` and `store.rs:48-55`: same-key items queue in arrival order; same-key waiters served in arrival order* | `mycelium-tuple-space/src/lib.rs:1379-1383` (`put_keyed`) and `:1406-1408` (`take_by_key`); `store.rs:53-62`. The `TupleDepth.waiters` doc is at `lib.rs:264`. |
+| Correction: *a requeued keyed item goes to the back of its key's queue; said in the doc* | `requeue_expired` `:842` goes through `dispatch_keyed` (`:858-863`). The doc is at `store.rs:53`, `lib.rs:1380-1381` and `tuple-space.md:10-11`. Test `a_requeued_keyed_item_does_not_displace_a_newer_one` (`store.rs:2112`). |
+| Correction: *`v2-wsg-coordination.md:41` — this row makes the depth figure count keyed waiters, or corrects that line; the PR says which* | Both. `take_by_key` counts in `waiters_count` (`store.rs:579`), and the line is annotated at `docs/plans/v2-wsg-coordination.md:42`. Test `a_parked_keyed_worker_counts_as_a_waiter` (`store.rs:2205`); it is not in the plan's table. Deprecations §134 calls this a behaviour change. |
+| Correction: *`taken <= admitted` is not an invariant — the docs say so* | `docs/operations/admission-control.md:16` and `docs/plans/mycelium-tuple-space.md:646`, `:668-669`. |
+| Correction: *`take_total` and `hot_total` are also published to KV* | No change was needed: they are published at `lib.rs:602` (the plan cited `:590-591`). The meaning change is covered by deprecations §134. |
+| Correction: *`guide/14-patterns-and-pitfalls.md:140-148` promises several items and waiters per key* | Now kept by the queue, and the guide is unchanged. |
+| Correction: *`tests/exposure_doors.rs:118-124` puts key `"k"` twice per fill; check its drain* | `fill` (`tests/exposure_doors.rs:119-125`) is unchanged. The PR ran `--test exposure_doors --features tls`, 10/10. This is its evidence and was not re-run here. |
+| §14 ER7 review round 2: *front-on-undo kept; concurrent undone hand-offs may come back reversed, stated as a limit* | `dispatch` `store.rs:324-330` and `dispatch_keyed` `:482-486` (`push_front` when `undone`). The limit is stated in those comments, in `tuple-space.md:13-15` and in deprecations §134. |
+| Compatibility: *RPC and WAL unchanged; a WAL holding two live same-key records recovers both, in id order* | No record kind changed. Test `a_reopened_wal_with_two_same_key_items_serves_both` (`mycelium-tuple-space/tests/keyed_join.rs:198`). |
+| Compatibility: *an old mirror of a new primary keeps the overwrite* | Stated in deprecations §134, "Mixed fleets". |
+| Compatibility: *no public API, gateway or SDK change* | Holds. The PR changed only doc strings in `mycelium-py/src/mycelium/tuple.py` and `mycelium-ts/src/tuple.ts` ("claims the oldest item"). |
+| Compatibility: *one `deprecations.md` entry for three behaviour changes* | `docs/guide/deprecations.md` §134, table row `:88`, section `:6104`, marked 2.41.0. It also names a fourth change, keyed waiters counted in `waiters`. |
+| Invariants: *no new lock; stage-then-in-flight order kept; no I/O under the stage lock* | No new `Mutex` field. In both dispatch loops the stage guard is dropped before the send and the WAL append (`:341`, `:496`). The `KeyedWait` drop takes only the stage lock. |
+| Test *`two_outputs_under_one_key_are_both_claimable`* | `keyed_join.rs:160`, through `put_keyed` and through `complete_keyed`: in order, depth 0, and a watermark-2 stage accepts two more. The file-level `gateway` gate moved onto the one gateway test (`:17`, `:23`), so this runs in every build. |
+| Test *`a_reopened_wal_with_two_same_key_items_serves_both`* | `keyed_join.rs:198`. |
+| Test *`direct_handoff_counts_each_item_once`* | `keyed_join.rs:229`: `(admitted, taken)` is `(1, 1)` and then `(2, 2)`, plain and keyed. |
+| Test *`metrics_accounting_identity`, extended* | `store.rs:3304`: parked takers on stages `"p"` (plain) and `"k"` (keyed), and a requeue handed to a parked waiter on `"r"`. |
+| Test *`a_requeued_keyed_item_does_not_displace_a_newer_one`* | `store.rs:2112`: both remain, the requeued one at the back. |
+| Test *`a_mirror_keeps_two_same_key_records`* | `store.rs:2125`, through `put_with_id`. |
+| Test *`two_waiters_on_one_key_are_both_served`* | `store.rs:2135`, served in arrival order. |
+| Test *`a_timed_out_keyed_waiter_does_not_remove_another`* | `store.rs:2153`. |
+| Test *`depth_returns_to_zero_after_keyed_collisions`* | `store.rs:2169`. |
+| Documents: *`docs/features/tuple-space.md` (one sentence on same-key ordering)* | `docs/features/tuple-space.md:10-15`: ordering, waiters, id order after a restart, and the undo limit. |
+| Documents: *`docs/guide/07-pipelines.md` and `docs/operations/companions.md` (checked in the PR)* | Neither file changed, and the PR body does not say it checked them. At main neither mentions keyed takes, `take_by_key` or `taken` (grep), so nothing in them is made false. |
+| Documents: *`admission-control.md` if it defines `taken`* | It does, and was changed: `docs/operations/admission-control.md:16`. |
+| Documents: `deprecations.md` | §134 (above). |
 
 ## 10 · ER8 — a live log subscription delivers every entry once *(R8-01, with R8-09)*
 
@@ -907,8 +1227,41 @@ remaining limit); `docs/guide/04-consensus.md` and `10-language-bridges.md`; the
 (`agent.ts:1359-1362`, `agent.py:1839`); `deprecations.md`.
 
 **Size M, one PR for core and gateway, which share `LiveCursor`. Depends on nothing; ER17 of the parent plan
-would cut the rescans a re-applied tombstone causes. State: buildable (D10 and D10a–D10c).**
+would cut the rescans a re-applied tombstone causes. State: buildable (D10 and D10a–D10c).** **State now: delivered (#839), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built,* by D10b: an SSE `id`, a cap on the delivered set, evicting a closed sender.
 **Risks:** memory on a very large uncompacted stream; a consumer that assumed stamps only rise.
+
+**ER8, closed on evidence (2026-12-05; PR #839, merged `47b8783a`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The contract* (D10): every live entry at or after `since` delivered once per subscription; backlog and each batch in `(hlc, key)` order; a late entry when it arrives, so arrival order across batches; `since` a floor, not a resume token | `mycelium-core/src/log_cursor.rs:121-136` (the type's doc) and `mycelium-core/src/kv_handle.rs:515-527` (`subscribe_log`'s doc); tests below. |
+| A new type `LiveCursor { since, delivered: HashSet<Arc<str>> }` with `new`, `pending` (live rows at or after `since` not yet handed on, in `(hlc, key)` order, forgetting suffixes no longer live) and `mark` | `mycelium-core/src/log_cursor.rs:137-165`; `pending` reuses `rows_after` and `LogRow.suffix` (`:150-160`), and no `LogPosition` is kept, as the row says. |
+| Both loops send what is pending and mark each row after its send succeeds | core `kv_handle.rs:538-546` (`subscribe_log`, `:528`); gateway `src/agent/http/overlay.rs:683-697` (`gw_overlay_log_subscribe`, `:665`). `mark` follows the `select!` on `tx.send`. |
+| Then select on `tx.closed()` (R8-09), the watcher and the node's shutdown (`ctx.shutdown_tx.subscribe()` in core, `HttpCtx::shutdown_rx` at the gateway) | `kv_handle.rs:547-551` and `:534`; `overlay.rs:698-702` and `:675`. The send's `select!` also ends on shutdown (`kv_handle.rs:542`, `overlay.rs:694`). |
+| No timer, so nothing added to the sim-seams baseline | Neither loop sleeps; `scripts/sim-seams-baseline.txt` has no entry for `kv_handle.rs`, `log_cursor.rs` or `overlay.rs`. Row E's 100 ms sleep was not copied. |
+| Memory bounded by the live entries at or after `since`, one suffix each; `compact_log` shrinks it | `log_cursor.rs:155-158` (`retain` over the live suffixes); test `the_delivered_set_forgets_compacted_entries` (`log_cursor.rs:226`). No cap, as D10b decided. |
+| Comparisons only: a crafted `ffff…` stamp cannot overflow, and the gateway's `saturating_add` goes | `overlay.rs:677-680` (comment) — no `saturating_add` remains in `overlay.rs`; `LiveCursor::pending` filters `r.hlc >= self.since` only. |
+| Test `a_live_subscription_delivers_a_same_stamp_sibling_that_arrives_later` | `src/agent/kv_handle_tests.rs:487`. |
+| Test `a_live_subscription_delivers_a_late_append_with_a_lower_stamp` | `src/agent/kv_handle_tests.rs:502`. |
+| Controls `each_entry_is_delivered_once_across_rescans`; `since_is_a_floor` | `src/agent/kv_handle_tests.rs:516`, `:532`. |
+| Test `the_delivered_set_forgets_compacted_entries` (`log_cursor.rs`) | `mycelium-core/src/log_cursor.rs:226`; also covers a late sibling, a late lower stamp, the inclusive floor and a crafted `u64::MAX` stamp. |
+| Test `dropping_an_idle_log_receiver_ends_its_task` | `src/agent/kv_handle_tests.rs:564`. |
+| Test `a_log_subscription_ends_at_shutdown` (`src/lib_tests.rs`) | `src/lib_tests.rs:704`: `recv` answers `None` after `shutdown`. |
+| A two-node test with sampled stamps: first, second and sentinel all arrive | `a_running_log_subscription_receives_a_same_stamp_append_from_a_peer`, `src/agent/kv_handle_tests.rs:580` (in `kv_handle_tests.rs`, not `lib_tests.rs`). |
+| Gateway: the sibling and late-lower cases over SSE | one test for both, `the_live_log_stream_delivers_a_late_sibling_and_a_late_lower_stamp`, `src/agent/http/remainder_tests.rs:605`. |
+| Gateway: `a_disconnected_idle_log_stream_releases_its_watcher` | `src/agent/http/remainder_tests.rs:642`. |
+| A crafted `log/s/ffffffffffffffff/x` entry does not reset or stall the stream | gateway `a_crafted_max_stamp_entry_does_not_reset_or_stall_the_live_log_stream` (`remainder_tests.rs:626`); core `a_crafted_max_stamp_entry_does_not_end_or_reset_a_live_subscription` (`kv_handle_tests.rs:549`), added beyond the plan: the core used to leave such an entry out (`scan_log`'s exclusive `u64::MAX` bound). |
+| The SDKs' live suites stay green (`gateway.test.ts:221`, `test_gateway.py:301`) | *Unverified* by reading: no SDK code changed (docstrings only); the record is CI's live job, not re-run here. |
+| §14's open question: whether the check-then-subscribe window at `kv_handle.rs:401-403` is reachable | Answered: reachable; closed in `7b46d6be` by `mycelium_core::store::subscribe_prefix_watch` (`mycelium-core/src/store.rs:704`, a `ptr_eq` confirm in a `compute`), which `KvHandle::subscribe_prefix` (`kv_handle.rs:404`), `ops::kv_subscribe_prefix` (`ops.rs:459`) and the gateway's `subscribe_prefix_on_kv` (`src/agent/capability_ops.rs:453`) now share; test `a_prefix_subscriber_racing_an_eviction_is_still_notified` (`store.rs:1218`), which forces the interleaving. Beyond the row's design. The per-key form is ER8-F1, done in E2 (#857), and does not change this code. |
+| Compatibility: no wire, key or signature change; the SSE payload unchanged | The SSE event still carries `stream`, `hlc`, `value_b64` (`overlay.rs:687-691`; the diff changes only `entry` to `row`). `LiveCursor` is a new public type, an addition. |
+| A `deprecations.md` entry (a subscriber may see a lower stamp) and the SDKs' resume advice (`entry.hlc`, inclusive) | `docs/guide/deprecations.md` §128 (`:5843`); `mycelium-py/src/mycelium/agent.py:1855-1861`, `mycelium-ts/src/agent.ts:1369-1376`, `mycelium-ts/src/types.ts:13`. |
+| Invariants: no new lock (the set is task-local), no papaya `compute`, no clock, Layer I untouched | No `Mutex`/`RwLock` in `log_cursor.rs`; the set lives in the spawned task. *Deviation:* the review's fix adds a papaya `compute` to `subscribe_prefix_watch` (`store.rs:711-714`), recorded in `docs/wiki/dev/concurrency/lock-free-and-atomics.md:44`; `apply_and_notify` gains no guard. |
+| Documents: a feature page (D10a) and registry entry | `docs/features/log-overlay.md`; `docs/features/registry.toml:166-170`; `docs/features/README.md:169`; `docs/capabilities.md:12`. |
+| Documents: the doc at `kv_handle.rs:550-554`; the false comment at `overlay.rs:688`; `log_cursor.rs` | `kv_handle.rs:515-527`; `overlay.rs:660-663`, `:677-679`; `log_cursor.rs:17` (module doc) and `:121-136`. |
+| Documents: `runtime-invariants.md` (the live contract, and the group consumer's remaining limit) | `docs/wiki/dev/architecture/runtime-invariants.md:640-651`. |
+| Documents: `docs/guide/04-consensus.md` and `10-language-bridges.md` | `04-consensus.md:833-841`; `10-language-bridges.md:385`. |
+| D10b: no cap on the delivered set, the bound documented; an SSE `id` with the SDKs later; the closed sender not evicted in this PR | The bound is on the page and §128; *Not built* (by decision): no SSE `id:` or `Last-Event-ID`, stated on `log-overlay.md` (*Not built*). |
+| D10c: the group consumer's late-row loss gets a `what-is-proven.md` row | `docs/operations/what-is-proven.md:124` (`#log-group-skips-a-late-row`): *not built — a known limit*. |
 
 ## 11 · ER9 — a governed group's `gcap/` follows its membership *(R10-01)*
 
@@ -1007,7 +1360,38 @@ corpus includes a governed group was not determined, and is checked before merge
 *Not built*); `capability-discovery.md` where it describes groups; `docs/guide/02-capabilities.md:366-378`;
 `owner-signed-records.md` rows `:215`, `:240`; `src/lib.rs:92-95`; `deprecations.md`.
 
-**Size M, one PR; the readers' check S–M. Independent of every other row. State: buildable (D9a–D9c).** *Not built:* the second PR (D9b): `wiring_snapshot`/`demand_snapshot` do not check a `gcap/` contributor against `grp/`; `a_projection_from_a_non_member_is_not_a_group_provider` is not written; ER9-F1 waits on it.
+**Size M, one PR; the readers' check S–M. Independent of every other row. State: buildable (D9a–D9c).** **State now: delivered (#841), released in v2.41.0; closed on evidence at the end of this section (2026-12-05).** *Not built:* the second PR (D9b): `wiring_snapshot`/`demand_snapshot` do not check a `gcap/` contributor against `grp/`; `a_projection_from_a_non_member_is_not_a_group_provider` is not written; ER9-F1 waits on it; `capability-discovery.md`, which the row's *Documents* names, was not changed.
+
+**ER9, closed on evidence (2026-12-05; PR #841, merged `c8862e18`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it). PR 1 only; PR 2 (D9b) is *not built*. E2 (#857) has since changed ER9's code for ER9-F2 and ER9-F3; the lines below are main's.**
+
+| Promise | Delivered by |
+|---|---|
+| 1. `member` is *`grp/{g}/{self}` is live in the store*, the LWW truth | `live_member_ts`, `src/agent/emergent_groups.rs:186-189` (an entry with `data.is_some()`). Since E2 (ER9-F3) it returns the entry's stamp, not a bool. |
+| 2. `want_projected` = emergent wanted ∪ governed groups where the node is a member and the filter matches its own caps | `reconcile_emergent_groups` (`:215`), loop at `:278-309`: a group whose filter no own cap matches is skipped (`:279`); a governed group is projected only when `member` (`:284-287`). |
+| 3. Emergent groups keep their branches; a governed group wanted and not joined spawns the projection only, no `emit_membership`; joined and not wanted is removed only, whose task tombstones `gcap/` and clears opacity; a changed definition rebuilds | Governed groups never reach `to_join` (`:284-287`, `:310`); spawn at `:323-336`; drop at `:367-377`, which writes no departure for a governed group (`:374`); the task's withdrawal at `:557-559`; rebuild at `:345-358`. Test `a_changed_governed_definition_rebuilds_a_members_projection` (`src/lib_tests.rs:1385`), added in review. Since E2 the `gcap/` and opacity keys are `HeldKey` registrations (`:401-405`, ER9-F2). |
+| *Amended by §14's delegated decision (a):* an emergent group's projection is gated on `grp/{g}/{self}` too, and a group seen left is not rejoined | The task-local `left` set (`:128`, `:271`, `:288-306`): an emergent group seen not live while projected is dropped and put in `left`, re-checking `is_governed` first (`:300-304`); it leaves the set when the node is a member again or the filter or definition goes. Tests `an_emergent_group_left_by_hand_is_not_rejoined` (`lib_tests.rs:1323`), `a_node_removed_through_the_govern_route_stops_projecting` (`lib_tests.rs:1354`). |
+| 4. Evaporation: a task-local `was_governed` set; for a group that left the governed set and matches, `emit_membership(join)` when not live, even if already in `joined`; restricted to the transition | `was_governed` (`:124`, `:378`); `evaporated` at `:289`, into `to_join` at `:308`, written at `:310-319`; restricted by `was_governed.contains(..)`. Unit test `an_evaporation_rejoin_of_a_projected_group_refreshes_its_stamp` (`emergent_groups.rs:622`, E2). |
+| 5. Wake sources: a predicate subscription on `grp/` for keys ending `/{self}`, and one on the intents' prefix, into the debounce loop; no new timer | `start_capability_group_watcher`, `src/agent/lifecycle.rs:1023-1039` (`:1027-1031`); `WatcherWakes` (`emergent_groups.rs:94-105`); the loop selects on both (`:133-155`). No timer in PR 1. *At main:* E2 (ER9-F2) added one seam sleep, `sim_seam::sleep_ms("emergent/own-age-out", …)` (`:137-139`), armed only while a projection exists. |
+| 6. Eligibility (D9a): a governed projection requires the filter match | `:279` before `:284`; test `a_governed_member_that_does_not_match_the_filter_does_not_project` (`lib_tests.rs:1288`); its first half (joined by hand while ineligible) cannot fail first, as its doc says. |
+| 7. One shared function for "governed" in place of the two of §1 (D9c); module doc and comments corrected | `membership_governor::governed_groups` / `is_governed` with `GovernedFor::{Fleet, Node}` (`src/agent/membership_governor.rs:82-131`); `governor_owned_groups` removed (no match at main); `is_governed_group` delegates with `Fleet` (`src/agent/http/govern.rs:470-473`). Module doc `emergent_groups.rs:25-42`. Three other readers keep their own reading (ER9-F1, below). |
+| Siblings: the `requires` opacity tracked for a governed joiner and cleared for a governed leaver | Same task as the projection (`run_group_membership_task`, `:436`). Tests `a_governed_joiner_goes_opaque_on_an_unmet_group_requirement` (`lib_tests.rs:1187`), `a_drained_member_clears_its_group_requirement_opacity` (`:1167`). |
+| Siblings: electorate groups project `provides` | `governed_groups` adds every electorate view (`membership_governor.rs:122-124`); test `an_electorate_group_member_projects_its_provides` (`lib_tests.rs:1240`). |
+| Siblings: the other doors (govern routes, `join_group`/`leave_group`, a peer's write) move the projection | The `grp/` wake plus the liveness read cover any writer. Route: `a_node_joined_through_the_govern_route_projects` (`lib_tests.rs:1205`, join and leave). `join_group`: `a_governed_member_that_does_not_match_the_filter_does_not_project` and `an_emergent_group_left_by_hand_is_not_rejoined`. *A peer's write has no test of its own*; it reaches the same read through the same wake. |
+| Test `a_governed_groups_projection_follows_a_drain_and_a_join` | `src/lib_tests.rs:1133`: south's `gcap/` gone and `Unwired`; north's present, `Emitted` and received. |
+| Test `after_an_intent_evaporates_a_projecting_node_is_back_in_the_roster` | `src/lib_tests.rs:1262`. |
+| Control `an_emergent_group_left_by_hand_is_not_rejoined` | `src/lib_tests.rs:1323`; it now also asserts the projection stops (decision (a)), so it failed first rather than passing as a control. |
+| Existing `test_membership_governor_converges_to_min` and `test_membership_intent_governs_against_emergent_autojoin` | `src/lib_tests.rs:982`, `:1030`. |
+| Test `a_projection_from_a_non_member_is_not_a_group_provider` (PR 2) | *Not built.* No match at main. |
+| PR 2 (D9b): `wiring_snapshot` and `demand_snapshot` ignore a `gcap/` contributor that is not a live member | *Not built.* `src/agent/wiring.rs` and `src/agent/demand.rs` read no `grp/` outside tests; stated on `governed-membership.md:82` and in the row. |
+| Owner-signed records: the forged `grp/` join and forged drain added to the `grp/` and `cap-group`/`gcap/` rows; status unchanged | `docs/wiki/dev/owner-signed-records.md:215-218` and `:246` (the plan's `:240`), both still *Does not hold*. |
+| Compatibility: a `deprecations.md` entry (a governed member projects and tracks opacity; a drained member stops; an ineligible member does not project); the mixed-fleet note | `docs/guide/deprecations.md` §130 (`:5911`), with *Mixed fleets*. |
+| Invariants: no lock (both sets task-local); Layer I untouched; the pass keeps its single `now_ms()` read | No `Mutex`/`RwLock` in `emergent_groups.rs`; `was_governed` and `left` are task-local (`:124`, `:128`); one `now_ms()` per pass (`:250`), the `is_governed` re-check reusing it (`:300-302`). |
+| Whether a recorded corpus includes a governed group, checked before merge | The PR's gate table: `schedule_replay` and `faults_recovery_replay` replay with no re-record. *Unverified* here (not re-run). |
+| Documents: `docs/features/governed-membership.md` (*Guarantees* and *Not built*) | `governed-membership.md:50-66` and `:82-84`. |
+| Documents: `capability-discovery.md` where it describes groups | *Not built.* Not touched by #841 or since; its one group sentence (`:67-70`) still speaks of "an emergent group's `requires` opacity" only, and the PR does not say why it was left. |
+| Documents: `docs/guide/02-capabilities.md:366-378` | `02-capabilities.md:363-371`. |
+| Documents: `src/lib.rs:92-95` | `src/lib.rs:95` (the `group-req` row names the governed member). |
+| Beyond the plan | `docs/wiki/dev/architecture/runtime-invariants.md:216`; `docs/design/consensus-electorate.md`; the decision (b) on opacity and consensus, on `governed-membership.md:63-66` and §130; test `an_electorate_member_with_an_unmet_requirement_is_opaque_and_still_votes` (`lib_tests.rs:1406`). At shutdown, "governed" is read again (`emergent_groups.rs:160-181`). |
 
 ## 12 · What every reviewer checks
 
@@ -1069,7 +1453,7 @@ critique plan's work, not this row's.
 - **ER3, ER6 and ER7 were designed without a shell and re-checked with one** (rev 0.3): the citations held; the
   corrections are in each row's *Corrections* paragraph. ER6's are design changes, and ER6 now follows ER3.
 - **ER6-T is confirmed by reading in four forms, and the tuple space's id fence is refuted by reading**; no one has
-  reproduced either.
+  reproduced either. *(2026-12-05: the fence half was reproduced and fixed in #847; the four forms are still unreproduced.)*
 - *(rev 0.3; superseded by the status line)* **Nothing was built or run.** Every failing-first claim in the tables above is a prediction from reading.
 - **Not determined by reading**, by row: ER1 — (whether a `NodeId` can hold `/` is now determined: it cannot, §3) whether the bare
   `{hlc:016x}` grant request id at `state_machine.rs:602` can collide across nodes; ER2 — whether the replay
@@ -1208,7 +1592,8 @@ critique plan's work, not this row's.
   retracts before it redeclares, which ER10 now makes safe to reverse; `wire-check` could flag two editions.
 - **ER5-F3, likely softened by ER10 (untested):** since ER10, the loading tier's withdrawal of its previous step
   writes nothing over a newer registration, so a stopped tier probably no longer masks a sibling's
-  `cap/{node}/{ns}/loading`; add a test before closing. Stale comment at `provisioner.rs:946` ("tombstone the
+  `cap/{node}/{ns}/loading`; add a test before closing *(E1 added the pin `a_stopped_loading_tier_does_not_mask_a_live_siblings`; it passes on
+  the old code too)*. Stale comment at `provisioner.rs:946` ("tombstone the
   previous step first") to fix with ER5's next PR.
 - **ER10 broke main's `schedule_replay` (2026-11-28), found after merge:** registering at call time moved the
   persist task's first tick two wall reads earlier, so the y2 corpus diverged at seq 111; decisions unchanged.
@@ -1231,11 +1616,57 @@ critique plan's work, not this row's.
   limit** until the Layer I far-future-stamp work (`#far-future-stamp-holds-its-key`): a Layer I write guard is
   prevention, against *detection, not prevention*.
 - **Decisions by delegation on resume (2026-11-28):** R10-06 (ER33's draw counter) is built and the seed-recorded
-  corpora re-recorded in the open — the plan already said a fix changes every seeded draw; re-recording stops if a
+  corpora re-recorded in the open *(reversed 2026-11-29, `ace5e286`: with the counter moved, CI's co-op `--faults replay`
+  step diverged on timer order, so R10-06 was taken out of #854 and is not built; `deprecations.md` §155)* — the plan already said a fix changes every seeded draw; re-recording stops if a
   decision, not only a draw, changes. Bucket A's F1: a node clears its own opacity marks at start and its watcher
   re-derives them — it states only what it observes now (another node's marks are never touched). ER3-F1's
   overlap after ~340 ids stays a stated limit (no stride): it needs two primaries of one namespace started in one
-  millisecond and a healed split-brain. ER10-F1's gate half ships from E2 (`933f9d23`); bucket A drops its copy.
+  millisecond and a healed split-brain. ER10-F1's gate half ships from E2 (`c7c0f760` on `main`); bucket A drops its copy.
+
+### The follow-ups E1 and E2, closed on evidence (2026-12-05)
+
+**E1, closed on evidence (2026-12-05; PR #855, merged `b872b853`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).** The merge also carries bucket C (#852's stack); E1's own commits are `5e89e18b`..`cf4caf5a`.
+
+| Promise | Delivered by |
+|---|---|
+| ER4-F1: *a bounded install deadline through `sim_seam`, failing the install and freeing the name* | `mycelium-wasm-host/src/provisioner.rs:1034-1046` (install task): `tokio::select!` (biased) of `runtime.install` against `mycelium::sim_seam::sleep_ms(INSTALL_DEADLINE_STREAM, …)` (`:50`, `"wasm_host.install_deadline"`); at the deadline `release_reservation` (`:91`, token-ours only) frees `{ns}/{name}`, `prov.install` rev 2 records `deadline` (`rules.rs:146`), `installs_failed_total{stage="deadline"}`. Test `an_install_past_its_deadline_fails_and_frees_its_name` (`provisioner.rs:4460`), fail-first per `5e89e18b`. |
+| ER4-F1 (as built): the deadline is configurable and `0` refused | `DEFAULT_INSTALL_DEADLINE` 3 600 s (`provisioner.rs:47`), `Provisioner::set_install_deadline` (`:433`, floored at 1 ms); `[hosts].install_deadline_secs` (`src/capability_config.rs:1137`), `0` refused at load (`:1335-1336`), test at `:2065`; read by the stem (`stem.rs:449-450`). |
+| ER4-F1's cause: *the HTTP source's client has no timeout* (`http_source.rs:192` at the time) | `HttpLibrarySource::client_for` (`mycelium-wasm-host/src/http_source.rs:201-206`): `connect_timeout` 10 s (`DEFAULT_HTTP_CONNECT_TIMEOUT`, `:156`), `read_timeout` 30 s per read (`DEFAULT_HTTP_READ_TIMEOUT`, `:162`; `with_read_timeout`, `:220`). Per read, not total. Test `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs:1062`). |
+| ER4-F1 (as built): an abandoned blob pull leaves no temporary file | `pull_to_temp`'s `abandoned` check between pieces (`runtime.rs:1008-1050`), the `Abandon` drop flag (`:1114-1120`). Test `a_blob_pull_past_its_deadline_leaves_no_temporary_file` (`provisioner.rs:4494`). |
+| ER4-F1 (review, `f1674c98`): an entry activation that finishes past the deadline is refused | The activation hook's thread checks `abandoned` after the hook returns and clears the health flag (`runtime.rs:1172-1183`). Test `an_activation_that_finishes_past_its_deadline_is_refused` (`provisioner.rs:4545`). What the command loaded stays loaded (stated, `docs/features/demand-provisioning.md:91-95`). |
+| ER4-F1: the bullet's case, *a pull that never completes … holds `{ns}/{name}` until restart* | **Deviation, stated.** No in-tree source pulls inside an install; a stem's remote pull is its staging step (`try_stage`), which the deadline does not bound — a hung staging pull stalls that stem's provision round. *Not built* (PR #855 "Not built"; CHANGELOG 2.41.0 ER4-F1 entry; `demand-provisioning.md:110`). Also *not built*: work already handed to a blocking thread (a compile, a source read blocked inside one call) is not stopped at the deadline, only its result discarded (`demand-provisioning.md:106-108`). |
+| ER4-F2: *refuse catalogue names ending `.shadow`* | `catalog::names_the_shadow_lane` / `SHADOW_SUFFIX` (`mycelium-wasm-host/src/catalog.rs:620-627`); refused at `InstallableCatalog::from_kv` (`:657-665`, counted `catalog_lines_refused_total{reason="shadow_name"}`), in `provision_round`'s demand pass (`provisioner.rs:1275-1280`, `prov.demand_response` rev 4 `reserved_name`) and presence floor (`:1399-1403`, `prov.presence_floor` rev 5). Test `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name` (`provisioner.rs:4113`). |
+| ER4-F2: *a panicking install task releases its entry* | `InstallTaskGuard` (`provisioner.rs:106-118`): on drop stops the loading tier and runs `release_reservation` (token-ours). Test `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs:4168`). Row 21 read through a poison (`Provisioner::hosted()`; lock-order row 21). |
+| ER4-F2 (review ADV-1): a panic is recorded only when tokio reports one | `watch_install_task` (`provisioner.rs:123-135`, called at `:1125`) records `prov.install` `panicked` / `installs_failed_total{stage="panicked"}` only on `JoinError::is_panic()`. Test `adv_runtime_shutdown_with_an_install_in_flight_is_not_a_panic` (`provisioner.rs:4999`). |
+| ER5-F2: *a stale completion's `uninstall` removes only the file its own reservation placed* | `BlobRuntime::placements` (`runtime.rs:908-919`, `claim_placement`); `BlobInstalled::uninstall` (`runtime.rs:1217-1223`) checks ownership and removes in one hold. Lock-order row 84 (`docs/wiki/dev/concurrency/lock-order.md:99`). Test `a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed` (`provisioner.rs:4233`). *Not built, stated* (`da30a587`): ownership is per `BlobRuntime` instance — two stems on one placement directory do not share it. |
+| ER5-F1's remainder: *a defaulted `Installed::activate` that the completion hold calls, so a stale install never serves* | `Installed::activate` defaulted no-op (`runtime.rs:263`); the completion hold calls it only when the reservation is the install's own and the provisioner open (`provisioner.rs:1070-1078`), then advertises in the same hold; the WASM install builds a `PendingServe` (`runtime.rs:764-797`) and starts serving in `WasmInstalled::activate` (`:871`). Test `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs:4320`). Lock-order row 21 names `activate` under the hold (`lock-order.md:36`). |
+| ER5-F1 for a blob install | *Not built, stated* (PR #855, `e70f110b`; `demand-provisioning.md:110-112`): a stale blob install still runs its activation command before it is retired; the blob runtime keeps the default `activate`. The decision's wording (*a stale install never serves*) holds for a WASM install. |
+| ER5-F3: *a test* (and, from `:1209-1212`, *add a test before closing*) | **The test exists:** `a_stopped_loading_tier_does_not_mask_a_live_siblings` (`provisioner.rs:4387`), two names in one namespace and a withdraw-then-re-reserve. It is a pin, not fail-first: it passes on the pre-fix ordering too (`3a14bf89`), as `:1209` expected from ER10. The step change now registers before dropping (`provisioner.rs:1022-1027`, `Option::replace`). |
+| ER5-F3: *stale comment at `provisioner.rs:946` ("tombstone the previous step first") to fix* | The quoted phrase is gone, but the block comment above the callback still says the opposite of the code: `provisioner.rs:1003-1004` *"Each step tombstones-then-re-advertises (that order makes the advertise the LWW winner)"*, while `:1022-1027` registers the new step first. *Partly done.* |
+| ER25-F1 (no plan text; from `6282f226`): `serve_artifacts` reads its source off the executor, all three arms | `off_executor` (`mycelium-wasm-host/src/mesh_source.rs:102-105`, `spawn_blocking`), used by the `fetch`, `size` and `fetch_range` arms (`:107-125`). Test `serving_reads_the_source_off_the_executor` (`mesh_source.rs:411`). |
+| ER10-F3 (no plan text; from `a286088c`): two `[[serve]]` sections of one name with different settings are refused at the declaring doors | `NodeCapabilityConfig::serve_settings_conflict` (`src/capability_config.rs:1208`); `Stem::start` refuses before declaring (`mycelium-wasm-host/src/stem.rs:318-320`). Tests `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs:1801`), `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs:1135`; not run fail-first, per `a286088c`). *Not built, stated:* compared per unit only — two stems on one node, or `register_prompt_skill`, not compared; the loader and `wire-check` still accept the file. |
+| Documents: CHANGELOG, deprecations, rule catalogue, feature pages, wiki | CHANGELOG 2.41.0, one entry per item (ER4-F1, ER4-F2, ER5-F1, ER5-F2, ER25-F1 sibling, ER10-F3 sibling); `docs/guide/deprecations.md` §156–§160 (table `:110-114`, sections `:6735-6885`); rule catalogue regenerated (`prov.demand_response` rev 4, `prov.presence_floor` rev 5, `prov.install` rev 2; `rules.rs:45,66,146`); `docs/features/demand-provisioning.md`, `hosted-components.md`, `stem.md`, `model-serving.md`, `shadow-acceptance.md`, `docs/reference/unit-file.md`; wiki logs `docs/wiki/dev/.log/2026-11-28-er4-f1-…`, `-er4-f2-…`, `-er5-f1-…`, `-er5-f2-…`, `-er5-f3-…`, `-serve-artifacts-off-executor`, `-serve-settings-conflict`. ER5-F3 has no deprecations entry (no behaviour change; none needed). |
+
+**E2, closed on evidence (2026-12-05; PR #857, merged `9eba8464`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| ER8-F1: *per-key subscribe: `Arc`-wrapped senders and the `ptr_eq` confirm in `compute`* | `KvSubscriptions` holds `Arc<watch::Sender<…>>` (`mycelium-core/src/store.rs:56`); one subscriber, `store::subscribe_key_watch` (`store.rs:654-692`), re-inserts the same `Arc` in a `compute` that succeeds only under `Arc::ptr_eq` and loops otherwise; `KvHandle::subscribe` (`kv_handle.rs:437`) and `ops::kv_subscribe` (`ops.rs:454`) both call it. Test `a_key_subscriber_racing_an_eviction_is_still_notified` (`store.rs:1298`). |
+| ER8-F1 (found while building): a new sender's first value is re-read once registered | `send_if_modified` re-read under the channel's lock (`store.rs:681-687`). Test `a_write_before_a_new_key_sender_is_registered_is_its_value` (`store.rs:1325`). Deprecations §161. |
+| ER9-F2: *route `gcap/` through `HeldKey`* | `spawn_group_membership` registers one `HeldKey` per `gcap/{group}/{ns}/{name}/{self}` and per `sys/load/{self}/group-req/{group}/{idx}` when the projection is made (`src/agent/emergent_groups.rs:399-405`); exit withdraws them (`:551-556`), writing nothing under a rebuild's newer registration. `HeldKey::reassert` / `clear` added (`mycelium-core/src/kv_persist.rs:276`, `:295`). Test `a_definition_rebuild_keeps_the_new_tasks_projection_and_opacity` (`src/lib_tests.rs:21621`). Opacity keys included — beyond §14's text, as `85e67a64` explains. |
+| ER9-F2: *the debounce loop selects on cancel* | `emergent_groups.rs:530-538`: the debounce `select!` breaks on `cancel_rx` and shutdown. Covered by the rebuild test above. |
+| ER9-F2 (from `:1109-1112`): an own capability that ages out sends a wake; `grp/` liveness agrees | Age-out timer `sim_seam::sleep_ms("emergent/own-age-out", …)` (`emergent_groups.rs:136-138`); test `an_own_capability_that_ages_out_ends_its_projection` (`lib_tests.rs:21655`). Governor `group_members` (`membership_governor.rs:211`) and `emergent::membership_snapshot` (`emergent.rs:376`) count a live empty value; test `an_empty_valued_membership_counts_as_a_member` (`membership_governor.rs:524`). Deprecations §162. *Not built, stated:* a requirement never opaque leaves a tombstone when its projection ends. |
+| ER9-F3: *no fresh departure for a membership already gone* | `GroupProjection::member_ts` (`emergent_groups.rs:85`); `leave_if_ours` (`:193-197`) writes a departure only while `grp/{group}/{self}` carries that stamp, at a mismatch (`:375`) and at exit (`:178`). Tests `no_departure_is_written_over_a_membership_already_gone` (`lib_tests.rs:21680`), `a_join_by_hand_in_the_same_window_is_not_undone` (`lib_tests.rs:21702`), review probe `an_evaporation_rejoin_of_a_projected_group_refreshes_its_stamp` (`emergent_groups.rs:622`). Deprecations §163. *Not built, stated:* `leave_if_ours`' own read-then-write window. |
+| ER10-F1: *MCP registration through the soft-state gate* | `HeldKey::register_written` registers, applies, WAL-appends and gossips inside `ctx.soft_state_gate.write` (`kv_persist.rs:226-245`); with the gate closed it registers nothing. Test `an_mcp_tool_registered_after_the_gate_closes_writes_nothing` (`src/agent/registration_tests.rs:389`). |
+| ER10-F1: *`tools/` successor writes and tombstones to the WAL* | **Not in E2 — delivered by ER11, #854 (merge `89bb13ca`)**: `apply_withdrawal` (`mycelium-core/src/kv_persist.rs:363`); test `a_tools_withdrawals_reach_the_wal` (`src/agent/mcp.rs:1066`). The *Decisions by delegation* bullet (`:1238`) cites the gate half as `933f9d23`, a pre-rebase sha not on `main`; the commit on `main` is `c7c0f760`. |
+| SF-F1's executor block: *`gw_identity_revoke` off the tokio worker* | `gw_identity_revoke` (`src/agent/http/compliance.rs:131`) runs `revoke_key` in `spawn_blocking` (`:148`); so does `rotate_identity_on_compromise` (`src/agent/mod.rs:3146`, a panic resumed, a cancellation `GossipError::Shutdown`, `:3150`). `revoke_identity_key` stays sync and says it blocks (`mod.rs:3106-3108`). Test `a_revocation_waits_for_its_fold_off_the_executor` (`src/agent/http/http_tests.rs:2919`). |
+| SF-F1 (from `:1191-1194`, beyond §14's executor block): `refresh_once`'s last `return false` neither answers nor asks again | Built in review (`117abfa5`): `ledger.fold.ask_again()` before the last return (`src/agent/revocation.rs:1621-1626`). No dedicated test named. *Not built, stated:* a panicking pass loses a pending request (still documented, `src/agent/single_flight.rs:39`); background folds run CPU-bound passes on a worker. |
+| ER3-F1: *`checked_add` on a wire id* | `id_after` = `checked_add(1)` under the 2^53 limit (`mycelium-tuple-space/src/store.rs:1126`, `mycelium-blackboard/src/store.rs:50`; `ID_LIMIT` `:1118` / `:42`), used by `fence_past` (tuple `:712-716`, board `:368`), `put_with_id` (tuple `:766`), `apply_with_id` (board `:321`) and WAL replay (tuple `:231`, board `:220-227`). Test `a_record_naming_the_last_u64_is_refused_not_wrapped` (tuple `store.rs:2866`, board `store.rs:1077`). Refusals counted: `mirror_refused_ids` (`mycelium-tuple-space/src/lib.rs:457`, `mycelium-blackboard/src/lib.rs:504`). |
+| ER3-F1 (review, beyond §14): no id at or past 2^53 is issued | Local issue through `fetch_update(id_after)` answering `IdSpaceExhausted` (tuple `store.rs:730`, board `store.rs:279-280`; variants `mycelium-blackboard/src/lib.rs:185`, `TupleError` likewise). Tests `a_fence_at_the_limit_lets_no_local_put_pass_it` (tuple `store.rs:2885`), `a_fence_at_the_limit_lets_no_local_post_pass_it` (board `store.rs:1097`). *Not built, stated:* over RPC the refusal is the generic error status (gateway 502); one forged replicate at 2^53−2 exhausts a namespace once that mirror is promoted, recovery undocumented. |
+| ER3-F1: *a random per-process discriminator in a fresh id base* | `fresh_id_base_after` adds `sim_seam::rng_u64_below("tuple/fresh-id", 1 << 10)` (`mycelium-tuple-space/src/store.rs:1171`; board `"board/fresh-id"`, `store.rs:95`). Test `two_fresh_starts_in_one_millisecond_start_apart` (tuple `store.rs:2900`, board `store.rs:1117`). |
+| ER3-F1 (from `:1123-1126`): under `sim`, the static is reset per kernel | `sim_seam::kernel_epoch` (`mycelium-core/src/sim_seam.rs:542`/`:549`), read by `fresh_id_base` (tuple `store.rs:1152`, board `store.rs:76`). Test `each_kernel_install_has_its_own_epoch` (`sim_seam.rs:2091`, `--features sim`). |
+| ER3-F1: overlap after ~340 ids *stays a stated limit (no stride)* (`:1236-1238`) | Stated, not built by decision: `docs/features/tuple-space.md:62-63`, `docs/features/blackboard.md:63`, `docs/operations/what-is-proven.md:42`, deprecations §164. |
+| Documents | CHANGELOG 2.41.0 entries for all six items; deprecations §161–§164 (table `:115-118`, sections `:6886-6950`); `docs/features/tuple-space.md`, `blackboard.md`, `governed-membership.md:59-62`; `what-is-proven.md:42`; wiki `lock-free-and-atomics.md`, `owner-signed-records.md` (`grp/` row), six `docs/wiki/dev/.log/2026-11-28-*` files. No feature page changed for ER8-F1 (`gossip-kv.md`), ER10-F1 (`mcp-tools.md`) or SF-F1 (`node-identity.md`), and the PR states no rule-5 exception; by grep, none of the three pages says anything the change contradicts. |
 
 ### FL-3 (found 2026-11-29, bucket C): a reason gateway test fails locally, passes in CI
 `mycelium-reason/tests/gateway.rs:1913` `a_client_route_passes_over_a_provider_whose_marker_is_not_held` fails 4/4 on

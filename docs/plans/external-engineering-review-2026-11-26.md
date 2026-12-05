@@ -3,7 +3,12 @@
 **Status:** **rev 0.4, 2026-11-30 — tier 1, tier 2's four buckets and bucket W merged; released in v2.41.0 with buckets T and K.** Tier 1 (ER1–ER9,
 ER6-T) #839–#847, with ER5 PR 2 #871 ([`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md));
 ER10 #849; tier 2 (§8) D #851, C #852, B #853, A #854, with the follow-ups E1 #855 and E2 #857; rounds 23–28 (§9)
-bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45) #863. Open: §9's low batch, tier 3, ER19, ER26, D1. Earlier:
+bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45) #863. **The closures are in the rows**
+(2026-12-05, rule 2, read at `main` `d8d1e3cf`, the follow-up the release owner's §5b decision asked for): tier 1's in
+the urgent-fixes file, beside each row's design; ER10–ER33 under each row of §4 below; bucket W below its rows in §9;
+buckets K and T, already in the rows, checked and given their files. Each row's *State now* line names what is *not
+built*, and ER33 is only partly delivered (R10-06 was taken out of #854). Open: §9's low batch, tier 3, ER19, ER26,
+D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
 thirteen are taken, D1 is open, and the rows are *buildable* accordingly — **the triage and the designs are still
@@ -319,7 +324,7 @@ Two senders whose `hlc.tick()` agree write one key, `mailbox/{target}/{kind}/{hl
 (`src/agent/mailbox.rs:309-311`), and one message replaces the other. The gateway's `mailbox/deliver` route and
 `deliver_event_in` share the function. The fix is the one the log route took: salt the key with the sender's node
 id. `drain_prefix` parses the whole key suffix as hex (`:232-233`), so the parse changes with it, and a fleet of
-mixed versions must drain both shapes. **Size S–M. State: buildable (D9).** **State now: delivered (#840), released in v2.41.0; closure in #840 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §3.**
+mixed versions must drain both shapes. **Size S–M. State: buildable (D9).** **State now: delivered (#840), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §3 (2026-12-05).** *Not built:* refusing a `/` in a mailbox kind at deliver (D9′'s follow-up).
 
 #### ER2 · A schedule's period can be lengthened *(R6-02; with R6-05)*
 
@@ -330,7 +335,7 @@ shortening is safe. **A phase change is not** (rev 0.2): after a phase increase 
 under the new phase and that slot is never run; and a wall clock stepped back by more than 64 slots re-runs every
 due slot with no period change at all. One rule fixes all three — the writer never keeps an entry the reader would
 leave out — and with it an entry already written is replaced by the next run, so no route is needed to clear one. R6-05 rides with it: a late slot whose runs all fail is retried, and the trace line at `:720`
-says it is not; correct the line. **Size M. State: buildable (D14).** **State now: delivered (#844), released in v2.41.0; closure in #844 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §4.** *Not built:* the clock-step-back re-run (D14b amended; ER2-F1 a stated limit).
+says it is not; correct the line. **Size M. State: buildable (D14).** **State now: delivered (#844), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §4 (2026-12-05).** *Not built:* the clock-step-back re-run (D14b amended; ER2-F1 a stated limit).
 
 #### ER3 · A transient tuple space does not recycle effect ids *(R4-01)*
 
@@ -341,7 +346,7 @@ happened, against the ack-rung rule. The same holds with `persist: true` and a d
 The destination does compare content: a reused id with a changed payload is a `Conflict` left in flight for good,
 and only a reused id with the same bytes is acked `Replayed`. The designed shape (rev 0.2): a fresh id space starts
 at `wall_ms << 10`, never at zero, in the tuple space and the blackboard, with the clock assumption named; a
-lineage in the operation id is exact and a week or more. **Size S–M. State: buildable (D3a of the implementation plan).** **State now: delivered (#842), released in v2.41.0; closure in #842 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §5.**
+lineage in the operation id is exact and a week or more. **Size S–M. State: buildable (D3a of the implementation plan).** **State now: delivered (#842; its id base changed by ER3-F1, E2 #857), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §5 (2026-12-05).**
 
 #### ER4 · One capability, one running build *(R12-01)*
 
@@ -350,7 +355,7 @@ keyed by artifact (`:712`), so a sibling build of the same name starts on the ne
 `deliver_to_handlers` fans the call out to both (`mycelium-core/src/signal.rs:392`). Two versions of one name
 coexist in a catalogue during any upgrade. Sibling: an install started by the presence pass does not stop the
 demand pass starting another on the next round. ER20's fix (choose the matching entry) must not add a second
-install, or it recreates this. **Size M. State: buildable; do before ER20.** **State now: delivered (#846), released in v2.41.0; closure in #846 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §6.** *Not built:* the retire-then-replace PR (D4a).
+install, or it recreates this. **Size M. State: buildable; do before ER20.** **State now: delivered (#846), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §6 (2026-12-05).** *Not built:* the retire-then-replace PR (D4a); aliasing one placed file under two names (D4b, a later decision).
 
 #### ER5 · A replaced or dropped stem stops what it started *(R14-01; with R14-02, R13-07)*
 
@@ -359,7 +364,7 @@ A replaced provisioner is dropped with no `uninstall` (`mycelium-wasm-host/src/s
 same belief — that dropping a handle stops its task — is in `Drop for Stem` (`stem.rs:694-703`, which aborts only
 the ticker), in the re-probe round's detached tasks (`activation.rs:475`), and in the mesh source's doc
 (`mesh_source.rs:86-87`). One row: every task a stem or provisioner spawns is stopped when its owner goes.
-**Size M. State: buildable.** **State now: delivered (PR 1 #843, PR 2 #871), released in v2.41.0; closure in #843 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §7 (PR 2's).**
+**Size M. State: buildable.** **State now: delivered (PR 1 #843, PR 2 #871), released in v2.41.0; both PRs closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §7.** *Not built:* install tasks are not aborted (D5a), so a late blob install on a stopped stem still runs its activation command; a kill path for a probe already in `spawn_blocking`.
 
 #### ER6 · A promoted blackboard does not bring back, or reuse, what was completed *(R11-01, R11-04)*
 
@@ -371,7 +376,7 @@ would refuse a new fact that carries a reused id a third node saw acked. The fea
 processing is not built (`docs/features/blackboard.md:52`); that covers a re-queued claim, not an acked fact
 returning. **The fix is not *retire what the snapshot lacks*** (rev 0.2): absence is not proof of an ack, and that
 rule destroys an unacked fact in three cases. The primary keeps a bounded memory of acked ids and sends it with the
-snapshot. **Size M–L, two PRs. State: buildable (D6a–D6d of the implementation plan).** **State now: delivered (PR A and B, #847), released in v2.41.0; closure in #847 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §8.**
+snapshot. **Size M–L, two PRs. State: buildable (D6a–D6d of the implementation plan).** **State now: delivered (PR A and B, #847), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §8 (2026-12-05).** *Not built:* a replication sequence on the wire (replaced by the probe's consecutive-mismatch rule, §14 of that file); ER6-F1's cost under a mixed post/ack load.
 
 #### ER6-T · The tuple space's failover twin *(found by ER6's design, 2026-11-27; by reading, not reproduced)*
 
@@ -379,7 +384,7 @@ Three forms of ER6's flaw in `mycelium-tuple-space`: compaction drops `Ack` reco
 mirror that was away for an ack is never told; a transient primary's `state_chunk` is live `Put`s only
 (`:789-833`); and a restarted mirror's index is unseeded (`lib.rs:338`), so a replicated `Ack` for a restored item
 is not applied and a backfilled `Put` for a restored id is pushed twice. Its id fence is sound. **Size M. State:
-reproduce first (D6e), then rank.** **State now: delivered (the fence half only, with ER6, #847), released in v2.41.0; closure in #847 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §8.** *Not built:* the rest of the row, still to be reproduced before it is ranked (D6e).
+reproduce first (D6e), then rank.** **State now: delivered (the fence half only, inside ER6's PR #847), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §8 (2026-12-05).** *Not built:* the rest of the row — the three forms above and a fourth, a lost ack with no restart — still to be reproduced before it is ranked (D6e).
 
 #### ER7 · Keyed outputs do not share a slot *(R11-03; with R11-10)*
 
@@ -389,7 +394,7 @@ rides with it: a direct hand-off is counted by the producer and again by the wok
 `:477`; `put_with_id` at `:615-618` the same), and the in-crate identity test never parks a successful taker. Two
 more paths overwrite a keyed slot (rev 0.2): a lease-expiry requeue (`:678`) and WAL replay (`:201`); and the keyed
 waiters have the same one-slot fault. The designed rule is a queue per key, for entries and for waiters.
-**Size S–M. State: buildable (D7a of the implementation plan).** **State now: delivered (#845), released in v2.41.0; closure in #845 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §9.**
+**Size S–M. State: buildable (D7a of the implementation plan).** **State now: delivered (#845), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §9 (2026-12-05).**
 
 #### ER8 · A live log subscription misses nothing it should deliver *(R8-01; with R8-09)*
 
@@ -397,7 +402,7 @@ waiters have the same one-slot fault. The designed rule is a queue per key, for 
 `(hlc, key)`, so an append with an equal stamp, or a late remote append with a lower one, is skipped. The gateway's
 SSE log route has the same cursor (`src/agent/http/overlay.rs:692`, `:701`). R8-09 rides with it: both loops await
 only a change, so a disconnected client on a quiet stream leaves a task and a prefix watcher. The ticket's
-criterion, *arrival order, exactly once*, cannot be met by an `(hlc, key)` cursor. **Size M. State: buildable (D10)** **State now: delivered (#839), released in v2.41.0; closure in #839 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §10.**
+criterion, *arrival order, exactly once*, cannot be met by an `(hlc, key)` cursor. **Size M. State: buildable (D10)** **State now: delivered (#839), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §10 (2026-12-05).** *Not built,* by decision D10b: an SSE `id`, a cap on the delivered set, evicting a closed sender.
 (which contract the subscription promises).
 
 #### ER9 · A governed group's `gcap/` follows its membership *(R10-01)*
@@ -406,7 +411,7 @@ The watcher excludes governed groups from both join and leave (`src/agent/emerge
 governor writes only `grp/` (`membership_governor.rs:345`), and wiring reads only `gcap/` (`wiring.rs:135`). After
 a drain and a join, dispatch selects the old, empty group and reports a send. Siblings in the same task: the
 `requires` opacity tracking is skipped the same way, and electorate groups never project `provides`.
-**Size M. State: buildable.** **State now: delivered (#841), released in v2.41.0; closure in #841 and [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §11.** *Not built:* the second PR (D9b), the readers' check of a `gcap/` contributor against `grp/`.
+**Size M. State: buildable.** **State now: delivered (#841), released in v2.41.0; closed on evidence in [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) §11 (2026-12-05).** *Not built:* the second PR (D9b), the readers' check of a `gcap/` contributor against `grp/`; ER9-F1's three other readers of "governed".
 
 ### Tier 2 · Medium: real defects, contained or with a narrow trigger
 
@@ -419,7 +424,42 @@ form (`src/agent/capability_handle.rs:105`, `:289`, `:423`), the gateway's clien
 (`src/agent/mcp.rs:213-227`) and bridged MCP servers (`:538-550`). The guard belongs at the node — a per-name
 generation or count — not at Layer I and not on a KV read. R21's variant also needs a `req/` key that tells two
 filters apart, or a refusal at load as `[[activation]]` has (`src/capability_config.rs:1306`).
-**Size M–L, two PRs. State: buildable; tier 1 by D3, after ER4 and ER5.** **State now: delivered (#849), released in v2.41.0; closure in #849.**
+**Size M–L, two PRs. State: buildable; tier 1 by D3, after ER4 and ER5.** **State now: delivered (#849), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* a second ER10 PR (its follow-ups landed in E1 #855, E2 #857, ER11 #854 and ER13 #853); ER10-F2's remainder — `cap-group/{g}` across nodes, the `422` for two editions across unit files and doors, `wire-check` flagging two editions.
+
+**ER10, closed on evidence (2026-12-05; PR #849, merged `9ea5a6d1`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+The row's text names the mechanism and its callers; #849's "The fix", "Compatibility" and "Not built" state the design built; §14 of `engineering-review-urgent-fixes.md` adds the "smallest fix" suggestion, the review round and ER10-F1/F2. Follow-ups that changed ER10's code: E1 #855 (ER10-F3, `a286088c`), E2 #857 (ER10-F1 gate half, `c7c0f760`), ER11 #854 (ER10-F1 WAL half, `31c3c76d`), ER13 #853 (ER10-F2's `declare.rs` order), #850 (the `schedule_replay` re-record ER10 forced).
+
+| Promise | Delivered by |
+|---|---|
+| *The guard belongs at the node — a per-name generation or count — not at Layer I and not on a KV read.* | `mycelium-core/src/kv_persist.rs:98` `Registrations<V>`: per key, this node's live registrations, newest last; `register` `:133`, `update` `:143`, `holds` `:158`, `withdraw` `:169` → `Withdrawal::{NotHolder, Successor, Last}` `:116`. Node-local, no KV read; #849 does not touch `store.rs`/`apply_and_notify`. Deviation, stated in #849: a newest-last list rather than a generation or count (a count "cannot say which value the key should carry"). |
+| §14 "smallest fix": `register_tool` keeps its write's HLC; `run_mcp_tool_task` tombstones at exit only if the key still carries that stamp. | *Not built, by design* — #849 rejects compare-and-tombstone by HLC: "it misses the drop order where the newest handle goes first". The `Registrations` table covers the same stem path (next row). |
+| The key carries the newest registration's value; an older one stands by; withdrawing writes nothing under a newer one, the next newest's value at once if it held the key, a tombstone only when last. | `kv_persist.rs:320` `HeldKey::take_withdrawal` (maps `Withdrawal` to nothing / successor value / tombstone); `:342` `withdraw`, `:375` `Drop`. Tests `the_newest_holds_and_only_the_last_withdraws_the_key` (`kv_persist.rs:532`), `keys_are_independent` (`:552`). |
+| Every decision is stamped under the table's lock, so LWW agrees with the table; apply, sign and send after release. | `kv_persist.rs:234-236` (`register_written` stamps in `then`), `:312` (`refresh`), `:326` (`take_withdrawal`); apply/WAL/send after: `:363` `apply_withdrawal`, `:342`, `:375`. Lock-order row 83 (`docs/wiki/dev/concurrency/lock-order.md:98`) states it. |
+| `HeldKey` withdraws on `Drop`, including an aborted task or a future never polled; `run_kv_persist_task` is an eager `fn` that registers when called. | `kv_persist.rs:375` `impl Drop for HeldKey`; `:398` `run_kv_persist_task` calls `HeldKey::register` (`:208`) before returning the future. Test `a_refresher_dropped_unpolled_hands_the_key_back` (`src/agent/registration_tests.rs:144`): count 2 when built, 1 after the unpolled future drops. |
+| A standby refresher writes nothing and runs no `on_tick`. | `kv_persist.rs:437-452` `persist_loop` (`held.holds()` gates `on_tick`; `held.refresh` returns `None` for a non-holder). |
+| Caller: `advertise_capability` (R6-06's sibling, `cap/`). | `src/agent/capability_handle.rs:106` (in `advertise_capability`, `:69`) through `run_kv_persist_task`. Test `a_capability_advertised_twice_is_withdrawn_by_its_last_handle` (`registration_tests.rs:125`). |
+| Caller: `declare_requirement` (R6-06). | `capability_handle.rs:302` (in `declare_requirement`, `:276`). Test `a_remaining_requirement_keeps_its_name_declared_until_it_drops` (`registration_tests.rs:49`); opacity: `a_remaining_requirement_stays_opaque_until_it_drops` (`:82`). |
+| Caller: the group form (`cap-group/`). | `capability_handle.rs:456` (in `define_capability_group`, `:432`). No dedicated test found; covered only through the shared `run_kv_persist_task`. Within one node only (ER10-F2, below). |
+| Caller: the gateway's client advertisement. | `src/agent/http/caps.rs:139` (`run_kv_persist_task`). No dedicated test of two registrations through this door found. |
+| Caller: `advertise_persistent` (`svc/`). | `mycelium-core/src/mesh_handle.rs:244` (in `advertise_persistent`, `:220`). No dedicated test found; shared mechanism. |
+| Caller: the prompt handle (R10-03) — the backend follows its registrations; the `Arc::ptr_eq` removal is gone. | `src/agent/llm_handle.rs:62` registers in `TaskCtx::llm_skill_holders` (`src/agent/mod.rs:1009`); `:93` withdraws via `Withdrawal` (successor's backend re-inserted, last removes). Tests `a_replacement_prompt_skill_survives_the_older_registrations_drop` (`registration_tests.rs:274`), `dropping_the_newest_prompt_registration_restores_the_older_backend` (`:304`). |
+| Caller: native MCP tools (R22); only the newest registration's loop serves the name. | `src/agent/mcp_handle.rs:167` `HeldKey::register_written` in `register_tool` (`:142`); `src/agent/mcp.rs:163` skips a request unless `held.holds()`. Tests `a_replacement_mcp_tool_survives_the_older_ones_retirement` (`registration_tests.rs:193`), `dropping_the_replacement_restores_the_original_tool` (`:221`). |
+| Caller: bridged MCP servers. | `mcp_handle.rs:267` (`register_written` per tool in `connect_mcp_server`, `:194`); `mcp.rs:485` serves only a name whose `HeldKey` holds. No dedicated two-registration test of a bridged tool found. |
+| §14: ER5-F1's stem path — a late install's retirement no longer tombstones the new stem's `tools/{name}/{node}`. | Test `a_second_install_of_a_tool_survives_the_first_ones_retirement` (`mycelium-wasm-host/src/runtime.rs:1368`); `a_late_install_retiring_leaves_the_live_tool_discoverable` (`registration_tests.rs:242`). |
+| The opacity watcher tracks the newest live entry per key (the filter the `req/` record carries) and keeps tracking a live one when another of the name drops. | `src/agent/capability_ops.rs:529` `adopt_newest`; `:593` successor hand-over in the scan of `run_consolidated_opacity_watcher` (`:506`). Test `opacity_follows_the_filter_the_record_carries` (`registration_tests.rs:335`). |
+| A write refused for size registers nothing, so the old registration keeps serving (review round 1). | `kv_persist.rs:227-231` (id 0, `withdrawn: true`). Test `an_unwritable_replacement_does_not_take_the_name` (`registration_tests.rs:367`). |
+| R21: *a `req/` key that tells two filters apart, or a refusal at load as `[[activation]]` has.* | Refusal chosen: `src/capability_config.rs:1186` `requirement_filters_conflict`; refused at `mycelium-wasm-host/src/stem.rs:313` (`Stem::start`) and `src/agent/http/caps.rs:259` (422 `requirement declared twice`). Deviation, stated in #849: refused at the declaring doors, **not at load** — the loader and `wire-check` still read the file. Tests `two_editions_of_one_requirement_are_named_for_the_declaring_doors` (`capability_config.rs:1783`), `two_editions_of_one_requirement_are_refused_by_a_stem` (`stem.rs:1113`), the 422 in `test_gateway_units_declare_one_handle_for_a_whole_unit` (`src/agent/http/http_tests.rs:416`, asserts at `:470-479`). Opacity for R21's newest-filter case: row above. |
+| Nothing added to `apply_and_notify`; a peer's write to the key is not looked at. | #849's diff has no change to `mycelium-core/src/store.rs`; `kv_persist.rs:91-92` doc. |
+| **Two PRs** (row size line). | *Not built as a second ER10 PR.* #849 is the only ER10 PR. The follow-ups were carried elsewhere: ER10-F1 gate half by E2 #857 (`kv_persist.rs:220-233` `register_written` inside `soft_state_gate.write`; test `an_mcp_tool_registered_after_the_gate_closes_writes_nothing`, `registration_tests.rs:389`); ER10-F1 WAL half by ER11 #854 (`kv_persist.rs:363` `apply_withdrawal` appends a successor or tombstone to the WAL; test `a_tools_withdrawals_reach_the_wal`, `src/agent/mcp.rs:1066`); ER10-F3 by E1 #855 (`capability_config.rs:1208` `serve_settings_conflict`, `stem.rs:318`; tests `two_serve_sections_of_one_name_with_different_settings_are_named`, `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` at `stem.rs:1135`); ER10-F2's `declare.rs` order by ER13 #853; ER10-F2's `gcap/` by E2 (ER9-F2, `src/agent/emergent_groups.rs:401-404`). |
+| ER10-F2 remainder: `cap-group/{g}` across nodes; the two-editions 422 across unit files and doors; `wire-check` flagging two editions. | *Not built* (stated in #849 and #857's "Not built"; `docs/guide/deprecations.md` §137 "What did not change"; `docs/reference/unit-file.md:108-114`). |
+| The moment of replacement: a call may be served by the outgoing registration or by neither. | *Not built*, a stated limit: `docs/features/mcp-tools.md:59-61`; §137. |
+| Review: 8×200 register/drop stress test, 12-way opacity churn, shutdown at 20 ms refresh. | Reviewer's probes, not committed: no such test in `registration_tests.rs` or `kv_persist.rs` at main. |
+| Documents: feature pages `capability-discovery`, `mcp-tools`, `llm-prompt-skills`, `declare`, `stem`, `unit-files-and-wire-check`. | `docs/features/capability-discovery.md:51`, `mcp-tools.md:32-35`, `llm-prompt-skills.md:24-29`, `declare.md:78-80`, `stem.md:109-112`, `unit-files-and-wire-check.md:76-78`. Registry unchanged (no new ids), as #849 states. |
+| Documents: `docs/reference/unit-file.md`; the `semantic_coordination/agent-b.toml` comment. | `docs/reference/unit-file.md:108`; `examples/units/semantic_coordination/agent-b.toml:4-5`. |
+| Documents: lock-order rows 21, 22, 83; `runtime-invariants.md`; wiki log. | `lock-order.md:36` (row 21), `:37` (row 22), `:98` (row 83); `docs/wiki/dev/architecture/runtime-invariants.md:569` "A handle withdraws only its own registration of a name"; `docs/wiki/dev/.log/2026-11-28-er10-two-registrations.md`. |
+| Compatibility: `deprecations.md` §137; `CoreCtx` gains `soft_state_holders`; `run_kv_persist_task` registers when called; new public `Registrations`, `HeldKey`, `Withdrawal`. | `docs/guide/deprecations.md:91` (table row) and `:6223` (§137); `mycelium-core/src/context.rs:247`; `kv_persist.rs:398`, `:98`, `:198`, `:116`. CHANGELOG 2.41.0 entry `CHANGELOG.md:1593-1606` (the entry beginning "Two registrations of one name on a node no longer withdraw each other"). |
+| §14: `schedule_replay` broken by ER10's earlier first tick, re-recorded in the open. | #850 (`fix-schedule-replay-er10`, merge `83c74919`). |
 
 #### ER11 · The agent's own records go to the WAL *(R7-03; with R12-03, R8-04)*
 
@@ -428,13 +468,51 @@ acked message returns after an abrupt restart, against the *apply, then WAL* inv
 counter and policy writers have the same shape (`state_machine.rs:744`, `:799`, `:820`; `write_owned_kv` at
 `:959-963` does append). About forty non-test sites in `src/` apply and gossip with no WAL call, many of them soft
 state by design, so the row starts with the enumeration (rule 1) and says which are meant. R8-04 rides with it: a
-policy whose map keys cannot be serialised is silently not published (`:823`). **Size M. State: buildable.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+policy whose map keys cannot be serialised is silently not published (`:823`). **Size M. State: buildable.** **State now: delivered (tier 2 bucket A, #854; ER10-F1's gate half in E2 #857), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* F1's peer path; F2 (by decision); the state key read back after a restart (the field starts `Idle`); §9's check of `state_machine.rs`'s doc line, which still calls the key durable.
+
+**ER11, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; follow-ups E2 PR #857, merged `9eba8464`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The row starts with the enumeration (rule 1) and says which are meant* (the "about forty" apply-and-gossip sites) | The enumeration is in `docs/wiki/dev/.log/2026-11-28-er11-own-records-wal.md` (and commit `31c3c76d`): grep `apply_and_notify\(_reporting\)\?(` with no WAL call within twelve lines, 20 sites in `src/`, 9 in `mycelium-core/src/`; the plan's "forty" also counted the 25 `local_kv_wire_msg`/`make_kv_wire_msg` sites, each inside one of those functions. Each site is classed *should persist* (WAL'd), *soft state* (left, with reason) or *not a gap*. Only in a `.log/` entry; no wiki page carries the table. |
+| *R7-03: `tombstone` applies and gossips and never hands the delete to the WAL* (`mailbox.rs:183-195`) | Delivered earlier by ER1 (PR #840, commit `54d89f01`), not redone here: `src/agent/mailbox.rs:226` `tombstone`, `append_try` at `:232`; test `a_consumed_event_does_not_return_after_an_abrupt_exit` (`src/agent/mailbox.rs:774`). |
+| *The state machine's state, counter and policy writers have the same shape* (R12-03: a completed task's state reverts after an abrupt restart) | `src/agent/state_machine.rs:778` `write_own` (apply, `append_try` at `:784-785`, then gossip), called by `write_kv_and_signal` (`:796`), `write_counter_kv` (`:836`) and `write_policy_kv` (`:847`). Test `the_state_machines_records_survive_an_abrupt_exit` (`state_machine.rs:1278`): after a copied-disk restart the state, both counters and the policy replay. At main `write_own` also returns early on a store refusal (`:781`), added later by ER43. |
+| *R8-04: a policy whose map keys cannot be serialised is silently not published* | `state_machine.rs:97` `mod state_timeout_keys` (each key written as `ExecutionState::to_kv_str`, read back by `from_kv_str`), applied by `#[serde(with = "state_timeout_keys")]` at `:141`; an encode failure that remains is logged at `:852` (`tracing::warn!`, key and error) and the previous value is kept. Test `a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back` (`state_machine.rs:1251`): `Invoking`, `Custom` and `Planning` keys publish and round-trip, deny list included; a unit state's key is spelt as before. |
+| Enumeration's other *should persist* sites: the gateway's overlay doors (`overlay/log/append`, `overlay/log/compact`, `overlay/consistent/set`) | `src/agent/http/overlay.rs:553` `write_and_persist` (apply, `append_try`, gossip), called at `:251` (`gw_overlay_consistent_set`, `:220`), `:594` (`gw_overlay_log_append`, `:572`) and `:647` (`gw_overlay_log_compact`, `:635`). Test `the_log_doors_writes_survive_an_abrupt_exit` (`src/agent/http/log_read_tests.rs:460`) covers append and compact. **The consistent-set door has no test of its WAL hand-off**; it shares `write_and_persist`. |
+| Enumeration's other *should persist* site: a registration's withdrawal (`HeldKey::withdraw` / `Drop`, a successor's value or the tombstone; ER10-F1's WAL half) | `mycelium-core/src/kv_persist.rs:363` `apply_withdrawal` (apply, then `append_try` at `:369-370`), called by `withdraw` (`:342`, `:346`) and `Drop` (`:375`, `:380`). Test `a_tools_withdrawals_reach_the_wal` (`src/agent/mcp.rs:1066`). |
+| ER10-F1's gate half, *ships from E2; bucket A drops its copy* (urgent plan §14) | Delivered by E2 (#857, commit `c7c0f760`): `HeldKey::register_written` (`kv_persist.rs:226`) writes inside `ctx.soft_state_gate.write` (`:233`). Not in #854's diff, as decided. |
+| The sites classed soft state are left, by design (opacity marks, `gcap/` re-asserts, emergent `grp/`, the persist loop's tick) | Stated in the enumeration and on `docs/features/persistence.md:54-57` (*Soft state refreshed on a timer and aged at read … is not appended by design*). `HeldKey::reassert` and `clear` say they write nothing to the WAL (`kv_persist.rs:274-275`, `:293-294`; E2's doc lines). |
+| Bucket A's **F1** (urgent plan §14): *a node clears its own opacity marks at start and its watcher re-derives them — it states only what it observes now (another node's marks are never touched)* | `src/agent/opacity.rs:243` `clear_own_replayed_marks` (tombstones every live `sys/load/{self}/…`), called at `src/agent/lifecycle.rs:598` after replay and before the startup snapshot (inside the `[persistence]` branch). Test `a_restarted_node_does_not_inherit_its_own_opacity_marks` (`opacity.rs:750`), control: another node's mark survives. The requirement watcher reconciles every pass, `match (want, live)` at `src/agent/capability_ops.rs:620`, woken by changes under `sys/load/{self}/req/` (`:522`); test `a_requirement_declared_before_start_keeps_its_mark` (`opacity.rs:717`). **Re-derivation by the opacity governor and by group requirements after the clear: *unverified*** — no test restarts either; the claim rests on their writers deriving from current observation. |
+| F1's peer path (a mark no watcher on this node holds, repaired back by anti-entropy) | ***Not built*** (stated in #854 and on `docs/features/opacity.md:53-56`): needs one reconciler over every own-mark writer. |
+| F3 (found by the enumeration; the snapshot carried its own raised `sys/load/{self}/persistence`) | `mycelium-core/src/persistence.rs:1860` (`snapshot_body` filters `own_mark` out of the scan). Test `a_snapshot_does_not_carry_its_own_raised_mark` (`persistence.rs:3235`). |
+| F2 (a stale emergent `grp/{g}/{self}` can replay) | ***Not built*** by decision (bounded waste: admission is local); recorded in the `…-er11-findings-fixed.md` log only. |
+| Standing requirement (§4): *a row that changes what an ack means changes a `floor_*` pin in the open (ER11, …)* | No pin moved for ER11: the writers it changed return no receipt (`write_own`, `write_and_persist`, `apply_withdrawal` return `()`/`bool`), and the rung given is the buffered one (`append_try`) that every ordinary write gives. Neither the PR nor `CHANGELOG.md` says so explicitly; it is a reading, not a stated decision. |
+| §9: *R27's agent-lifecycle ticket is fixed by ER11 — check its `state_machine.rs` doc line no longer calls the state key "durable"* | ***Not done.*** `src/agent/state_machine.rs:298-299` at main still reads *"The KV key `agent/{node}/state` is the durable, mesh-visible copy; this field is always in sync with it after a successful `transition`."* #854 did not touch it (the line dates from `b0728e1f`). The key reaches the WAL at the buffered rung only, and after a restart the field starts at `Idle` (`:260`) while the key holds the pre-crash state (#854's own *Not built*), so both halves overstate. |
+| Restart behaviour of the state key (R12-03, the mirror record) | ***Not built*** (stated in #854): a restarted node advertises its pre-crash `agent/{id}/state` until its machine next writes. |
+| Documents (rule 5) | `docs/features/persistence.md:54-64` (what reaches the WAL, F3, F1), `docs/features/log-overlay.md:56-58`, `docs/features/mcp-tools.md:61`, `docs/features/opacity.md:48-56` (F1 and its *Not built*). |
+| Compatibility | `docs/guide/deprecations.md` §151 (`:6625`); `CHANGELOG.md` 2.41.0 at `:1417-1428` (ER11), `:1376` (F1), `:1385` (F3), index line `:156`. No signature change. |
 
 #### ER12 · The WASM-host gateway's publish answer names its rung *(R15-01)*
 
 `gateway.rs:94-95` reports `kv.set`'s `false` as *not written*; `false` includes *applied locally, queue full*
 (`mycelium-core/src/kv_handle.rs:64-73`). Use the receipt path the core gateway's KV route uses
-(`src/agent/http/kv.rs:84-97`). **Size S. State: buildable.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+(`src/agent/http/kv.rs:84-97`). **Size S. State: buildable.** **State now: delivered (tier 2 bucket C, #852; the full-store answer changed to `507 store_full` by ER43, #863), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER12, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *`gateway.rs:94-95` reports `kv.set`'s `false` as not written*: stop reading the bool | `mycelium-wasm-host/src/gateway.rs:69` `gw_publish` no longer calls `kv.set`; the write is `set_with_receipt` at `:101`. |
+| *Use the receipt path the core gateway's KV route uses (`src/agent/http/kv.rs:84-97`)* | `gateway.rs:99-101`: `OperationId::generate` + `KvHandle::set_with_receipt`, as `POST /gateway/kv`. |
+| The answer names the rung the write reached, and nothing above it (row title; PR) | `gateway.rs:120-133`: a `200` carries `operation_id`, `application` (`applied`/`already_current`), `local_durability` (+ `local_durability_error`) and `queued_for_gossip`. Test `an_applied_line_is_answered_with_its_receipt_not_as_unwritten` (`gateway.rs:154`): three applied writes on a stopped node answer `200` with `queued_for_gossip: false`; seen failing first (`503 not written`), plant made deterministic in `31d5fc70`. |
+| Added in review round 1: a line a newer value holds is `409 superseded`, not `503` | `gateway.rs:111-113`; test `a_line_a_newer_value_holds_is_answered_superseded` (`gateway.rs:189`), seen failing first. |
+| PR: `503 not written` kept for a write rejected before anything was applied, or the store at its entry cap | Partly superseded at main. Rejected before apply: `gateway.rs:105` (`503 not written`). The store at its cap is **`507 store_full`** since ER43 (bucket K, #863): `gateway.rs:104` (`ReceiptError::StoreFull`) and `:115-117` (`LocalApplication::Refused`); test `a_line_the_full_store_refuses_is_answered_store_full` (`gateway.rs:212`). |
+| A row that changes what an ack means changes a `floor_*` pin in the open (§4 standing requirement; ER12 named) | *Not built as worded.* No `floor_*` test covers this route (`git grep "fn floor_"` finds only `src/lib_tests.rs` and `mycelium-reason/src/classify.rs`); none changed. The route's new answer is pinned by the three tests above instead. The PR does not state the deviation. |
+| SDKs (rule 5, review round 2): document the receipt and the new refusals | `mycelium-ts/src/artifacts.ts:12-35` (`PublishReceipt` fields, optional since `6576cf41`); `mycelium-py/src/mycelium/artifacts.py:10-21`, `:86-87`. Tests (stubbed): `mycelium-ts/tests/artifacts.test.ts:35-59`, `mycelium-py/tests/test_artifacts.py:81`. Neither names `507 store_full` (see Findings). |
+| Documents: feature page | `docs/features/artifact-library.md:33-39` (receipt, `503`, `409 superseded`); its `503`-for-the-cap clause is stale at main (Findings). |
+| Compatibility: `deprecations.md` §141 | `docs/guide/deprecations.md:95` (table) and `:6371` (§141, *Check:* the first test). §141's cap clause is superseded by §175 (`:7322-7323`). |
+| CHANGELOG | `CHANGELOG.md:1320` (ER12 entry); `:1133` (ER43 entry, which extends it). |
+| Wiki ingest | `docs/wiki/dev/.log/2026-11-28-er12-publish-receipt.md`. |
 
 #### ER13 · The declare watcher keeps track of what it declared *(R10-02, R10-05; with R10-12)*
 
@@ -442,33 +520,104 @@ A PUT error returns before the skill is recorded, a DELETE's result is discarded
 (`src/declare.rs:256-273`); a 5xx is classed `Rejected` and never retried (`:63`, `:239-241`). Worse paths the
 tickets miss: an edit deletes the old handle first, so a 5xx on the new declare leaves a healthy unit undeclared;
 `Watch::retract` handles units only, so Ctrl-C leaves every template; and a restarted watch does not know what its
-predecessor declared. R10-12 rides with it (the `{{ input }}` warning, `:259`). **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closure in #853.**
+predecessor declared. R10-12 rides with it (the `{{ input }}` warning, `:259`). **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* a restarted watch knowing what its predecessor declared.
+
+**ER13, closed on evidence (2026-12-05; PR #853, merged `8fb854b4`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| R10-02: *a PUT error returns before the skill is recorded* | `src/declare.rs:362-373` (in `Watch::tick`, `:250`): a skill PUT that succeeds is recorded in `skills` (`:117`) whatever the rest of the tick does; a failure is collected in `pending`, not returned early. Test `a_skill_written_in_a_failed_tick_is_still_tracked` (`src/declare.rs`, `llm` feature). |
+| R10-02: *a DELETE's result is discarded* | `declare.rs:376-385`: a template is removed from `skills` only on a confirmed DELETE; a failure goes to `pending`. Test `a_skill_delete_the_gateway_fails_is_retried`. |
+| R10-02: *`seen` is set regardless* | `declare.rs:389-395`: with anything pending the tick returns `Err` before `self.seen = now`, so the next tick retries with no file changed. Covered by the two tests above. Deviation by design: a unit handle whose retraction failed does not hold the tree unseen; it goes to `retiring` (`:122`) and is retried every tick by `retry_retiring` (`:180`) (review round 2). Test `a_persistent_delete_failure_does_not_churn`. |
+| R10-05: *a 5xx is classed `Rejected` and never retried* | `GatewayError::is_transient` (`declare.rs:80`: 5xx, 408, 429); `:332` returns `Err` for it, nothing marked seen. Test `a_5xx_on_a_unit_declare_is_retried_at_the_next_tick`. |
+| *An edit deletes the old handle first, so a 5xx on the new declare leaves a healthy unit undeclared* | `declare.rs:313-321`: declare first, then `retire_handle` the previous handle (safe since ER10). Test `an_edit_the_gateway_fails_leaves_the_previous_declaration_standing`. |
+| *`Watch::retract` handles units only, so Ctrl-C leaves every template* | `Watch::retract` (`declare.rs:438`) deletes every recorded template (`:454-460`) and the `retiring` handles (`:448`); `Retraction` gains `skills_deleted`, `skills_failed` (`:478-480`); `run_with` exits 1 unless `all_confirmed` (`:662`, `:465`). Test `retract_deletes_the_skill_templates_too`; JSON shape in `every_event_has_a_json_line_and_the_text_is_unchanged` and the goldens `tests/fixtures/cli/declare-watch-retracted.json`, `declare-watch-retract-failed.json` (read by `tests/cli_json.rs:386`, `:496`). |
+| *A restarted watch does not know what its predecessor declared* | ***Not built.*** Stated in the PR's *Not built*, the module doc (`declare.rs:15-19`), §147 *The limit* and `docs/features/declare.md`: the predecessor's units lapse with their lease (or at node restart when declared once); a template whose file was removed while no watch ran stays at the gateway. |
+| R10-12: *the `{{ input }}` warning* (`:259`) | `placeholder_warning` (`declare.rs:87`) trims the placeholder name as `render_template` does, and words the context-variables-only case separately; called at `:357`. Test `the_placeholder_warning_reads_the_template_as_the_renderer_does`. |
+| Review round 1: a refused unit does not hold back the rest of the tree | `declare.rs:335-338` records the first rejection and continues; `Tick::Rejected` is returned only after the rest (`:396-397`). Test `a_rejected_unit_does_not_hold_back_the_rest_of_the_tree`. |
+| Review round 1: a failed retraction of a gone or superseded handle is kept and retried; 404 counts as done | `retire_handle` (`declare.rs:216`), `retiring` (`:122`), `retry_retiring` (`:180`, run at the top of every tick, `:257`). Tests `a_gone_units_failed_retraction_is_tried_again`, `a_persistent_delete_failure_does_not_churn`. |
+| Review round 1: a heartbeat forgets a handle only on a 404 | `Watch::heartbeat` (`declare.rs:406`; 404 at `:417`, any other failure kept). Tests `a_503_heartbeat_keeps_the_live_handle`; the 404 path `a_lost_handle_is_declared_again_at_the_next_tick` (`:811`). |
+| Review round 1: `Tick::Rejected` carries `not_enforced` and `warnings` | `declare.rs:61`, filled at `:397`; JSON at `:531`. The event's key set is pinned by `every_event_has_a_json_line_and_the_text_is_unchanged` (empty vectors only). That a rejected tick carries the tick's actual values is by reading: no test asserts non-empty values. |
+| Review round 1: a skill PUT answered 502/504 is recorded as possibly landed | `declare.rs:367-371`. ***Unverified by test:*** no test exercises a 502 or 504 (grep for `502`/`504` in the tests finds none). |
+| Compatibility | `deprecations.md` §147 (table row `:101`, which states the source break for a pattern naming every field of `declare::Tick::Rejected`; entry `:6500`); CHANGELOG 2.41.0 `:1249`. Stated *not built* (PR body): the first tick still exits 1 on a transient failure (`declare.rs:648`); no backoff while a DELETE keeps failing; a unit declare answered 504 that did land has no recorded handle (pre-existing). |
+| Documents (rule 5) | `docs/features/declare.md` (behaviour, the limit, the new tests), `docs/reference/cli-json.md:105-122`, `docs/guide/00-concepts.md` (declaration-watch row). They agree with the code. |
 
 #### ER14 · Provider ranking is a total order *(R10-11; with R7-07)*
 
 `cmp_optional_capvalues` maps *incomparable* to `Equal` (`src/agent/wiring.rs:205-223`), against the type's doc
 that such values sort to the end (`src/capability.rs:57-60`), and `Integer` against `Float` is incomparable
 (`:324`). R7-07 rides with it: `Ne` matches across types (`:340`), against "type-cross constraints always fail".
-**Size S–M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closure in #853.**
+**Size S–M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER14, closed on evidence (2026-12-05; PR #853, merged `8fb854b4`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *`cmp_optional_capvalues` maps incomparable to `Equal`* (R10-11): the ranking becomes a total order | `src/agent/wiring.rs:262` `cmp_optional_capvalues` now calls `rank_cmp` (`:242`), which orders by `rank_class` (`:202`) then `cmp_within_class` (`:229`); no pair reads as `Equal` unless it is a tie. Test `the_ranking_comparator_is_a_total_order_on_a_wide_mix` (`src/agent/wiring.rs:573`) checks antisymmetry and transitivity over a 14-value mix in both directions. |
+| Keep the type's doc: *such values sort to the end* (`src/capability.rs:57-60`) | NaN is its own class after every comparable value, a missing attribute after that (`wiring.rs:202-211`, `:269-271`). Test `a_nan_sorts_after_every_comparable_value_in_either_order` (`wiring.rs:549`). The doc on `CapRanking` (`src/capability.rs:57-65`) is rewritten to the total order. |
+| *`Integer` against `Float` is incomparable* (`:324`): the wider case | `cmp_int_float` (`wiring.rs:214`) compares an `i64` with an `f64` exactly, not through a cast. Tests `an_integer_and_a_float_rank_by_value` (`:538`, includes 2^53+1 against the float 2^53) and `the_ranking_order_holds_at_the_numeric_extremes` (`:649`, review round 1: ±0, NaN of either sign, subnormals, 2^53±1, i64::MIN/MAX against ±2^63, ±inf). |
+| Values of other types rank in a fixed order (design note in the commit) | `rank_class`: numbers, versions, text, booleans, NaN; the direction reverses within a class only (`wiring.rs:242-252`). Test `mixed_types_rank_by_a_fixed_type_order_and_missing_is_last` (`:557`). |
+| Every reader of the comparator (commit's enumeration: `rank_node_matches`, `wiring_snapshot`'s sort, the per-group `better_value`) | `rank_node_matches` (`wiring.rs:175`) sorts by `cmp_optional_capvalues`; `better_value` (`:187`) uses `rank_cmp`, called from the group scan at `:151`. Test `a_group_s_best_value_is_not_held_by_a_nan` (`:636`). |
+| §7's open question: *whether `sort_by` panics on R10-11's comparator* | Answered by test `a_large_mixed_ranking_comes_back_sorted` (`wiring.rs:609`): 400 mixed values, both directions, no panic, sorted; on the old comparator it failed on order, not on a panic (commit `662bea73`). |
+| R7-07: *`Ne` matches across types* (`:340`), against "type-cross constraints always fail" | `src/capability.rs:348-349`, `CapConstraint::matches`: `Ne` requires the same variant. Test `a_ne_across_types_fails_like_every_type_cross_constraint` (`src/capability.rs:702`), including the `CapFilter` door. |
+| Rule catalogue | `cap.match` is revision 4 (`src/rules.rs:66`, summary at `:73`); `docs/reference/rule-catalogue.md:12` and `.json` (`"revision": 4`) agree. |
+| Compatibility | `docs/guide/deprecations.md` §146 (table row `:100`, entry `:6468`); CHANGELOG 2.41.0 `:1261`. Stated *not built*: a constraint still treats `Integer` and `Float` as different types; only the ranking compares them by value (§146, PR body). |
+| Documents (rule 5) | `docs/features/capability-discovery.md` gains a **Ranking** bullet citing both tests; `docs/reference/unit-file.md` `attrs`/`ranking` rows. Both agree with the code. |
 
 #### ER15 · A standing watch learns of an expiry *(R10-07)*
 
 The watch loops wake only on a key change (`src/agent/capability_handle.rs:214-216`, `:488-492`) and expiry is a
 judgement made at read, so a watcher hears of it only when another provider writes. The feature page says the
 watch discards stale advertisements (`docs/features/capability-discovery.md:8-9`). The fix needs a timer, through
-`sim_seam`. **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closure in #853.**
+`sim_seam`. **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER15, closed on evidence (2026-12-05; PR #853, merged `8fb854b4`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The watch loops wake only on a key change* (`capability_handle.rs:214-216`, `:488-492`): each loop also wakes when an entry it reads changes freshness | `watch_capabilities` (`src/agent/capability_handle.rs:194`, timer `:238`), `watch_requirement` (`:330`, `:371`), `watch_wiring` (`:508`, `:536`), `watch_demand` (`:598`, `:633`); each recomputes `wake_at` after every re-read (`:265`, `:387`, `:555`, `:650`). Boundary: `freshness_change_ms` (`src/agent/capability_ops.rs:114`) and `next_freshness_change_ms` (`:137`). Test `a_quiet_replica_publishes_provider_expiry_to_existing_watchers` (`src/agent/watch_expiry_tests.rs:48`): all four watches report the expiry with nothing written. |
+| A refresh moves the boundary (nothing reported for a provider that keeps refreshing) | Same recompute. Test `a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires` (`watch_expiry_tests.rs:83`), covering `watch_demand`'s `req/` side too. |
+| The boundary agrees with `is_fresh`, including an entry stamped ahead | Tests `the_freshness_boundary_agrees_with_is_fresh` (`:130`) and `the_freshness_boundary_agrees_with_is_fresh_on_a_grid` (`:228`). The future-stamp case is pinned at the helper only, not end to end. |
+| *The fix needs a timer, through `sim_seam`* (and §4's standing requirement) | Every wake is `mycelium_core::sim_seam::sleep_ms` on streams `capabilities/`, `requirement/`, `wiring/`, `demand/watch-expiry`, `requirement/opacity-expiry` (`capability_ops.rs:583`), `group/requires-expiry` (`emergent_groups.rs:523`); `now_ms` is `sim_seam::wall_now_ms` (`capability_ops.rs:643-645`). Bounded 10 ms to one day by `expiry_sleep_ms` (`:166`), pinned in `the_freshness_boundary_agrees_with_is_fresh`. The PR's gates name `check-sim-seams.sh` OK; no new baseline entry. |
+| A timer wake publishes only a change | `send_if_modified` on a timer wake (`capability_handle.rs:384`, `:553`, `:648`); `watch_capabilities` emits a diff. The *no further event* assertion in `a_quiet_replica_publishes_provider_expiry_to_existing_watchers`. |
+| Review round 1: the wake also comes at the filter's `max_age` where the loop applies it | `max_age_change_ms` (`capability_ops.rs:127`); passed by `watch_requirement` (`capability_handle.rs:351-353`) and the requirement opacity watcher (`capability_ops.rs:568-573`). Tests `a_requirement_watch_follows_its_filters_max_age` (`:197`), `a_requirements_opacity_follows_its_filters_max_age` (`:213`). `watch_capabilities`, `watch_wiring`, `watch_demand` and a group's `requires` do not apply `max_age` at all; stated as ER35 (R10-04) in the PR's *Not built*. |
+| Sibling (found in the PR): a requirement's and a group's opacity turn opaque when the last provider expires | `run_consolidated_opacity_watcher` (`capability_ops.rs:506`, wake `:568-583`); the group requirement loop (`emergent_groups.rs:499-548`). Tests `a_requirements_opacity_follows_its_last_providers_expiry` (`:155`), `a_groups_requirement_opacity_follows_its_providers_expiry` (`:171`). |
+| The feature page's claim (`capability-discovery.md:8-9`) becomes true | `docs/features/capability-discovery.md` lines 7-10 (the watch discards a stale advertisement) now hold; the new ER15 bullet cites the tests. |
+| Compatibility | `deprecations.md` §148 (table row `:102`, entry `:6545`); CHANGELOG 2.41.0 `:1239`. `RequirementStatus` gains `PartialEq` (`src/capability.rs:180`). |
+| Lock-order table | No `Mutex`/`RwLock` added (grep of the PR's diff). |
 
 #### ER16 · A prefix scan sees every key under its prefix *(R8-02)*
 
 A slash-less prefix that equals a first segment reads only that bucket (`mycelium-core/src/store.rs:927-939`).
 Internal callers pass slash-terminated prefixes; application callers and `GET /gateway/kv/keys` do not have to.
-**Size S. State: buildable.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+**Size S. State: buildable.** **State now: delivered (tier 2 bucket A, #854), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER16, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *A slash-less prefix that equals a first segment reads only that bucket* (`store.rs:927-939`): a prefix scan sees every key under its prefix | `mycelium-core/src/store.rs:264` `indexed_segment` (`Some(first segment)` only when the prefix has a `/`, else `None`); `scan_kv_prefix_unordered` (`:1150`, `:1153`) reads the bucket only for `Some`, otherwise walks the store. Test `a_slashless_prefix_scan_sees_every_key_under_it` (`store.rs:1245`): `"grp"` sees `grp`, `grp/a`, `grpx/b`, `grpz`; `"grp/"`, `""` and `"/"` controls. |
+| *Application callers and `GET /gateway/kv/keys` do not have to* pass a slash-terminated prefix | The door goes through `scan_kv_prefix`. Test `kv_keys_with_a_slashless_prefix_lists_every_key_under_it` (`src/agent/http/kv_read_tests.rs:196`): `prefix=orders` lists `orders`, `orders/42`, `ordersx/1`. |
+| Enumeration (rule 1): every reader of the prefix index | Stated in `…-er16-slashless-prefix-scan.md` (`grep -rn "prefix_index" src mycelium-core/src`). Re-grepped at main: the second caller-prefix scan, `src/agent/capability_ops.rs:229` `scan_prefix_kv_with_ts_unordered`, uses `indexed_segment` (`:233`) — fixed, no direct test; the remaining readers use constant `/`-bearing prefixes (`src/agent/opacity.rs:189`, `:277`, `:302` on `sys/load/`; `src/agent/tasks.rs:407` on `grp/`; `mycelium-core/src/mesh_handle.rs:345` on `sys/quorum/`) and are correct. |
+| Documents (rule 5) | `docs/features/gossip-kv.md:65-68` (a slash-less or empty prefix is a store scan, O(store)). |
+| Compatibility | `CHANGELOG.md` 2.41.0 `:1438`. **No `deprecations.md` entry** (the bucket's §150–§155 skip ER16); the result set of a slash-less prefix grows, which is a behaviour change the CHANGELOG states but the deprecations file does not. |
 
 #### ER17 · An identical tombstone is not a new change *(R8-06)*
 
 `lww_wins` is true for an equal-stamp tombstone, an identical one included (`store.rs:591-595`), and anti-entropy
 re-sends a divergent bucket's tombstones (`connection.rs:771-782`), so held tombstones wake prefix watchers every
-round. The fix stays in the LWW comparison and changes an ack's meaning. **Size S–M. State: buildable.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+round. The fix stays in the LWW comparison and changes an ack's meaning. **Size S–M. State: buildable.** **State now: delivered (tier 2 bucket A, #854), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER17, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *`lww_wins` is true for an equal-stamp tombstone, an identical one included* (`store.rs:591-595`); *the fix stays in the LWW comparison* | `mycelium-core/src/store.rs:614` `lww_wins`: at equal stamps an incoming tombstone wins only over live data (`if incoming_tombstone { return curr.data.is_some(); }`, `:618`). The loser is classed `AlreadyCurrent` by the existing `lost_to_newer` (`:942`) and returns before any count, hash, roster or notify work (`:951-952`). |
+| Anti-entropy's re-send of held tombstones no longer wakes prefix watchers every round (`connection.rs:771-782`) | Test `an_identical_tombstone_is_already_current_and_wakes_no_watcher` (`store.rs:1269`): the identical tombstone is `AlreadyCurrent` and `has_changed()` stays false; controls: equal-stamp tombstone over live data `Applied`, equal-stamp data over the tombstone `Superseded`, newer tombstone `Applied`, and `lww_wins` itself (`:1291`). The re-send itself is unchanged (not in scope). The live-count, hash and `grp_generation` effects follow from the early return; no test asserts them separately. |
+| Every entry point of `lww_wins` | `apply_and_notify_inner` (`store.rs:892`, call `:934`), `apply_to_store` (`:740`, call `:753`) and `persistence::sync_entry_wins` (`mycelium-core/src/persistence.rs:1725`, call `:1731`; the snapshot's WAL-tail merge and replay). The tripwire `counts_as_foreign_write` (`mycelium-core/src/connection.rs:88`) counts only `Applied` (`:96`), so a relayed identical `sys/` delete is no longer counted. |
+| *Changes an ack's meaning, so a `floor_*` pin changes in the open* (§4 standing requirement) | Deviation in name only: no existing `floor_*` test asserted `Applied` for an identical tombstone, so a new floor row was added rather than an old pin moved: `docs/design/contracts-receipts.md:284` (§8) names `an_identical_tombstone_is_already_current_and_wakes_no_watcher`, *moved in the open*. The golden on-disk fixtures do not change (replay ends in the same state). |
+| Documents (rule 5) | `docs/features/gossip-kv.md:62-64`. |
+| Compatibility | `docs/guide/deprecations.md` §150 (`:6605`); `CHANGELOG.md` 2.41.0 `:1429-1437`, index `:155`. Wire, WAL and snapshot unchanged. |
 
 #### ER18 · The librarian's manifest handling *(R13-01, R13-02, R13-03; with R13-05)*
 
@@ -477,7 +626,23 @@ Three defects on one path. The mirror task reads the library store's manifest wh
 publisher's catalogue (`catalog.rs:449`, and `object_store_source.rs:190`); the rule that fits *detection, not
 prevention* is: manifest absent and the KV holds our rows, skip the pass and count it. A cancelled stage leaves its
 `.part` file (`http_source.rs:444-450`); the realistic trigger is a shutdown mid-mirror, so a drop guard is not
-enough and the row adds a sweep at open. R13-05 rides with it. **Size M. State: buildable.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+enough and the row adds a sweep at open. R13-05 rides with it. **Size M. State: buildable.** **State now: delivered (tier 2 bucket C, #852), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built* (stated in #852): an end-to-end test of the stem binary's mirror wiring; two processes on one stage directory.
+
+**ER18, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The mirror task reads the library store's manifest while reconciliation reads `--manifest-source`* (R13-01): one source for both | `mycelium-wasm-host/src/bin/mycelium-stem.rs:216-222`: `manifest_store` is built from `--manifest-source`, else the library URL. The mirror clones it (`:222`, read at `:228`) and `spawn_librarian` gets the same `Arc` (`:241`). **No test.** This is binary wiring, and the PR states that an end-to-end test of the stem's mirror is *not built*. |
+| *A missing manifest loads as an empty one and tombstones the publisher's catalogue … manifest absent and the KV holds our rows, skip the pass and count it* (R13-02, the file source) | `mycelium-wasm-host/src/catalog.rs:452` `Manifest::load_present` (NotFound → `None`). `mycelium-wasm-host/src/librarian.rs:115` `sync_once` loads present (`:117-118`). On `Ok(None)` (`:125-138`) it counts this publisher's rows, and if there are any it increments `mycelium_artifact_librarian_manifest_absent_total` (`:131`), warns and returns, tombstoning nothing. Test `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws` (`mycelium-wasm-host/src/librarian.rs:291`): an absent file keeps the row, and an existing empty manifest withdraws it (the control). The test does not assert the counter. |
+| The same for the object store (*`object_store_source.rs:190`*) | `mycelium-wasm-host/src/object_store_source.rs:197` `read_manifest_present` (`StoreError::NotFound` → `None`), wired through `impl ManifestSource for ObjectStoreFetcher` `load_manifest_present` (`:291`). The trait default at `mycelium-wasm-host/src/librarian.rs:69` reports a manifest present. **No test exercises an absent store manifest through the librarian.** It is delivered in code only. |
+| *A cancelled stage leaves its `.part` file … a drop guard is not enough and the row adds a sweep at open* (R13-03) | `mycelium-wasm-host/src/http_source.rs:388` `sweep_parts`, called from `DiskStagedSource::open` (`:441`, `:443`). It removes every `.part-{hex}-{run}-{seq}` whose run is not this process's `boot_nonce` (`:380`, drawn through `sim_seam::rng_u64_from`) and counts `mycelium_artifact_stage_parts_swept_total` (`:405`). Parts are named with the nonce at `:513-518`. Tests: `opening_a_stage_sweeps_an_earlier_processs_half_written_files` (`:857`) and `review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept` (`:877`). **Deviation, adopted in review round 1:** the sweep is keyed by a boot nonce, not by pid as first built (`41148207`), so a restart that reuses the pid still sweeps. No drop guard was added, as the row says. |
+| *R13-05 rides with it*: a repeated manifest key no longer republishes every pass | `mycelium-wasm-host/src/catalog.rs:535` `Manifest::diff` reads a repeated key as its last line (`new_by_key` with first-seen order). Test `a_repeated_manifest_key_is_read_as_its_last_line_and_settles` (`mycelium-wasm-host/src/catalog.rs:1027`): the first pass makes one write, of the last line, and the next pass makes none. |
+| (Added in review rounds 1–2; not in the row) One stage directory belongs to one process, so the default stages are per node | Librarian over a store: `$TMPDIR/mycelium-librarian-stage-<node>` (`mycelium-wasm-host/src/bin/mycelium-stem.rs:210-213`, `--help` at `:37-38`). This one has no test; it is binary wiring. Mesh- or store-sourced stem: `mycelium-wasm-host/src/stem.rs:777` `default_stage_dir`, used at `:384` and `:396`. Test `two_stems_on_one_placement_root_stage_apart` (`mycelium-wasm-host/src/stem.rs:791`). The one-process rule is stated on `StemOptions::stage_dir` (`mycelium-wasm-host/src/stem.rs:81-86`) and `DiskStagedSource::open` (`mycelium-wasm-host/src/http_source.rs:434-440`). |
+| Detection, not prevention: no write guard, a counter instead | Both are counters, documented at `docs/operations/metrics.md:217-218`. Nothing in Layer I changed. |
+| The sim-seam gate: the sweep's `read_dir` and `remove_file` | `scripts/sim-seams-baseline.txt:30` (`http_source.rs` = 6) and `docs/design/replay-nondeterminism-inventory.md:210` (the ER18 entry). The nonce uses the RNG seam, so it adds no direct RNG site. |
+| Compatibility: an upgrade note | `docs/guide/deprecations.md:99` (table) and `:6442` §145. It covers the absent manifest, the `.part` name change and the per-node default stages, including the old `<placement_root>/stage`. Its **Check:** line names the three tests above. All three exist at main. |
+| Documents (rule 5) | `docs/operations/artifacts.md:326-336` ("What the librarian does with its manifest"); the feature page `docs/features/artifact-library.md:60-63`; `CHANGELOG.md:1281-1289`; `docs/reference/unit-file.md` (`placement_root`), `docs/operations/capability-lifecycle.md` and `docs/guide/13-cluster-topology.md` for the stage default (`0b932945`). |
+| *Not built* (stated in the PR) | An end-to-end test of the stem binary's mirror wiring. Two live processes sharing one stage directory, which the docs state is unsupported. |
 
 #### ER19 · Staging does not hold the stem's ticker *(R14-03; with critique row CR7)*
 
@@ -490,7 +655,23 @@ not. Built with CR7's *provenance before staging*. **Size M. State: after CR7's 
 The demand pass builds a name-only filter (`provisioner.rs:1031-1033`), so the first catalogue line wins and blocks
 the matching one; the presence path is already attribute-aware (`:1122`). Hosted state is keyed by digest alone
 (`:712`, `:1140-1143`), so a second signed name for the same bytes is reported `already_hosted` and never served.
-**Size M. State: after ER4.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+**Size M. State: after ER4.** **State now: delivered (tier 2 bucket C, #852; with ER4 #846 and E1 #855), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* one artifact served under two names (aliasing, D4b's later decision); two editions of one name live on one node.
+
+**ER20, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The demand pass builds a name-only filter … so the first catalogue line wins and blocks the matching one* (R12-02): choose by what was asked for, as the presence path already does | `mycelium-wasm-host/src/provisioner.rs:1310-1324`: `asked` holds the fresh requirement filters of the line's name that the line's `provides` satisfies (`f.matches(&entry.provides)`). A line is unmet when any of them has no provider (`:1362`). Test `the_demand_pass_installs_the_edition_that_was_asked_for` (`mycelium-wasm-host/src/provisioner.rs:2368`): of two lines (edition 1, then 2) and a requirement for edition 2, edition 2 is installed, nothing else is, and the next round starts nothing. |
+| A line nobody asks for is answered by name | `no_matching_demand` NoAction at `mycelium-wasm-host/src/provisioner.rs:1325-1330`. Rule `prov.demand_response` at `mycelium-wasm-host/src/rules.rs:45` (**rev 4 at main**: ER20 made it rev 3, and E1's `reserved_name` made it rev 4), reasons at `:52`. Catalogue at `docs/reference/rule-catalogue.md:296` and `.json:916`. **No test asserts the `no_matching_demand` record.** The test above checks only the install. |
+| Requirement filters readable by the wasm host with the same freshness and legacy decoding as demand | `src/agent/demand.rs:20` `requirement_filters`, public as `CapabilitiesHandle::requirement_filters` (`src/agent/capability_handle.rs:593`). This is an additive public method. **It has no unit test of its own.** Freshness and legacy decoding are exercised only through the provisioner test. |
+| Urgent plan §6 *With ER20*: *ER20 chooses the matching entry and calls the same door; `NameHeld` guarantees a mistaken second start is refused* | Every demand start goes through `try_start_install_as` (`mycelium-wasm-host/src/provisioner.rs:927`; callers `:1353` shadow and `:1384` live), which returns `NameHeld` at `:948` and `:971`. The round's pre-check is `capability_already_held` (`:1302-1308`). ER4's tests cover it, for example `a_sibling_build_does_not_start_on_the_next_round_while_the_first_installs` (`:3663`). |
+| *ER20 must not reintroduce a per-round set* | No start-guard set in `provision_round` (`mycelium-wasm-host/src/provisioner.rs:1197`–): the only sets are the shed pass's `marked` and `can_shed` (`:1524-1525`). `started_caps` appears only in a test's doc comment (`:3661`). |
+| R17-01 (urgent plan §6 and D4b): *name the conflict now — a reason `artifact_hosted_as` with the other capability* | **Delivered by ER4 (#846), not by this PR.** The demand pass is at `mycelium-wasm-host/src/provisioner.rs:1281-1293` (`artifact_hosted_as`, the holder in an input; `already_hosted` only when the artifact is hosted as this line's own name or shadow). Test `the_demand_pass_names_an_artifact_hosted_as_another_capability` (`:3973`). |
+| *drop such candidates before the `any` at :1141 so another digest for the name is tried* | **Delivered by ER4 (#846).** The presence pass is at `mycelium-wasm-host/src/provisioner.rs:1462-1487` (own shadow → `already_hosted`; otherwise `retain` drops candidates hosted as another capability, and `artifact_hosted_as` applies when none is left). Test `a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability` (`:3923`). |
+| D4b: *aliasing later* — one artifact served under two names | ***Not built*** (a later decision). It is stated in `docs/features/demand-provisioning.md:102-103`, `docs/guide/deprecations.md` §144 and the PR's *Not built* list. Hosted state is still keyed by digest. |
+| Two editions of one name live on one node | ***Not built*** (ER4's one build per name). It is stated in `docs/features/demand-provisioning.md:75-76` and `:103`, where a second edition waits `capability_already_held`. **No test pins that wait for two requested editions.** |
+| *State: after ER4* | ER4 (#846) merged before #852. |
+| Compatibility and documents | `docs/guide/deprecations.md:98` (table) and `:6426` §144; its **Check:** test exists at main. The feature page is `docs/features/demand-provisioning.md:70-76`. Also `CHANGELOG.md:1291-1296` and `docs/wiki/dev/.log/2026-11-28-er20-demand-by-filter.md`. No lock was added: `requirement_filters` reads the KV state, so the lock-order table needs no row. |
 
 #### ER21 · The artifact tools *(R19 publish retry, R19 description verification, R20 damaged blob; with R19 list keys)*
 
@@ -499,13 +680,40 @@ keep the acceptance only for byte-identical signed content, re-verified. `verify
 row for a capability (`tools.rs:305`), so it fails after the first version bump. A republish returns success over a
 damaged blob because `path.exists()` is the whole check (`artifact.rs:270`). The `list` renderer writes keys and
 values with Rust `{:?}`, which is not TOML escaping. **The blob-reuse gap of §1 belongs here if D4 confirms it.**
-**Size M, two PRs. State: buildable; the reuse gap waits on D4.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+**Size M, two PRs. State: buildable; the reuse gap waits on D4.** **State now: delivered (tier 2 bucket C, #852, as one PR), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* the blob-reuse gap — D4's reproduction has not been done.
+
+**ER21, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *Re-running a publish replaces an accepted row with an un-accepted one … keep the acceptance only for byte-identical signed content, re-verified* (R19 publish retry) | `mycelium-wasm-host/src/catalog.rs:506` `Manifest::upsert_republished`. It carries the old acceptance only when the old row's encoding without the acceptance equals the new entry's, and only if `verify_acceptance` then passes over the new entry (`:517`). Used by the directory publish (`mycelium-wasm-host/src/tools.rs:178`) and the store publish (`mycelium-wasm-host/src/object_store_source.rs:310`). The test is the republish step of `a_proposed_description_publishes_a_proposal_that_accept_promotes_and_verify_checks` (`mycelium-wasm-host/src/tools.rs:649-659`): the same content keeps the review, and changed bytes give a new row with no acceptance. **The store path has no test.** Re-verification checks the reviewer's signature against the key the acceptance names. Whether that reviewer is trusted is still decided by the host's reviewer list at load. |
+| *`verify --descriptions` reads the oldest row for a capability, so it fails after the first version bump* (R19 description verification) | `mycelium-wasm-host/src/tools.rs:354` (`entries().iter().rev().find(…)`): the newest row is the manifest's last. Review round 1 made `upsert_republished` move a republished row to the end (`mycelium-wasm-host/src/catalog.rs:522-525`) so that a rollback reads as newest. Tests: `verify_reads_the_newest_row_for_a_capability` (`mycelium-wasm-host/src/tools.rs:511`) and `review_verify_after_a_rollback_republish` (`:531`). The directory form only: against a store, `--descriptions` is refused by name (`mycelium-wasm-host/src/bin/mycelium-artifact.rs:279-280`). |
+| *A republish returns success over a damaged blob because `path.exists()` is the whole check* (R20 damaged blob) | `mycelium-wasm-host/src/artifact.rs:273` `FsLibrarySource::store`. It keeps an existing blob only if `holds_intact` (`:295`, size and then a SHA-256 streamed in 4 MiB pieces) passes. Otherwise it warns and replaces the blob complete-or-absent (temp file and rename). Test `a_republish_replaces_a_damaged_blob` (`mycelium-wasm-host/src/tools.rs:550`): a truncated blob and an altered blob of the same length are both replaced. The store publish always re-PUTs (`mycelium-wasm-host/src/object_store_source.rs:306`), so it has no such gap. |
+| *The `list` renderer writes keys and values with Rust `{:?}`, which is not TOML escaping* (R19 list keys) | `mycelium-wasm-host/src/tools.rs:193` `toml_string`, `:214` `toml_key` (bare only when `A-Za-z0-9_-`), `:222` `toml_value` (`inf`/`nan`), used by `render_entry` (`:236`). The directory and store lists share `render_entry` (`mycelium-wasm-host/src/object_store_source.rs:360`). Test `list_escapes_keys_and_strings_as_toml` (`mycelium-wasm-host/src/tools.rs:497`): a quoted name, a spaced key, control characters and non-ASCII text, and an infinite float all parse back to the same capability. |
+| *The blob-reuse gap of §1 belongs here if D4 confirms it … the reuse gap waits on D4* | ***Not built.*** D4's reproduction has not been done. Plan §7 (`external-engineering-review-2026-11-26.md:703`) still lists the gap as reproduced by no one. The code at main still reuses a placed blob on `dest.exists()` without re-hashing (`mycelium-wasm-host/src/runtime.rs:1122-1124`), and the default probe is `path.exists()` (`:947`). It is stated in the PR, in `docs/features/artifact-library.md:64` and in `CHANGELOG.md:1279`. |
+| *Size M, two PRs* | **Deviation.** ER21 shipped as one row commit (`dd8116f2`) plus one review fix (`a112348d`) inside bucket C's single PR #852, per §8's bucketing (*may split ER18/ER21 out if large*, which was not taken). The second PR was presumably meant for the reuse gap, and it is the *not built* item above. |
+| Documents (rule 5) | `docs/operations/artifacts.md:220-231` (the retained review, the damaged-blob check, TOML list, newest row and rollback). `docs/features/artifact-library.md:64` (*Not built* only). `CHANGELOG.md:1272-1279`. `docs/wiki/dev/.log/2026-11-28-er21-artifact-tools.md`. The row promised no `deprecations.md` entry, and none exists. See Findings (d). |
 
 #### ER22 · The store backends the tools advertise *(R19 store backends)*
 
 `object_store` is built with `aws` and `gcp` only (`mycelium-wasm-host/Cargo.toml:75`); the CLI help, the module
 doc, `docs/operations/artifacts.md:281-283` and `what-is-proven.md:163` name HTTPS and Azure. **Size S.
-State: buildable (D8: the documents and the help are corrected).** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+State: buildable (D8: the documents and the help are corrected).** **State now: delivered (tier 2 bucket C, #852), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER22, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| D8: *stop advertising* the HTTPS and Azure stores; no code change | Commit `f71c0937`: documents and help only. `mycelium-wasm-host/Cargo.toml:88` still builds `object_store` with `["aws", "gcp"]` (the plan's `:75`). |
+| *The CLI help* | `mycelium-wasm-host/src/bin/mycelium-artifact.rs:19` (module doc) and `:39-40` (usage text): "Azure and plain HTTPS stores are not built". |
+| *The module doc* | `mycelium-wasm-host/src/object_store_source.rs:21-25` (built with `aws` and `gcp` only; Azure and plain HTTPS refused when opened), `:72-73`. |
+| *`docs/operations/artifacts.md:281-283`* | `docs/operations/artifacts.md:287-289` (an `https://` URL only where read as S3) and `:301-305` ("Azure and plain HTTPS stores are not built", ER22, D8). |
+| *`what-is-proven.md:163`* | `docs/operations/what-is-proven.md:168` ("Azure and plain HTTPS are not built (ER22)"). |
+| Siblings found by the PR's grep: README, threat model, crown jewel, feature pages | `mycelium-wasm-host/README.md:60`; `docs/threat-model.md:159-160`; `docs/operations/crown-jewel.md:112`; `docs/features/artifact-library.md:67-68`; `docs/features/egress-allow-list.md:45`. |
+| A test that pins the build's features (not fail-first: no code changed) | Test `azure_and_plain_https_stores_are_refused_when_opened` (`object_store_source.rs:619`): `az://`, `*.core.windows.net` and a plain `https://` host are refused `not enabled`; an S3 `https://` host opens. |
+| Building the stores | *Not built*, by decision D8 (PR #852's Not-built list). |
+| Compatibility | No `deprecations.md` entry: nothing that worked stops working (an Azure or plain HTTPS URL was already refused). |
+| CHANGELOG / wiki | `CHANGELOG.md:1330`; `docs/wiki/dev/.log/2026-11-28-er22-store-backends.md`. |
 
 #### ER23 · A hosted tool's schema and result *(R22 MCP discovery schema; with R12-04)*
 
@@ -513,19 +721,63 @@ The host registers a `{description, inputSchema}` envelope as the schema (`runti
 wraps it again (`src/agent/http/mcp_bridge.rs:72`), against `src/lib.rs:130`. Flattening at the host also fixes an
 old gateway in a mixed fleet; it changes a value shape the project's own test pins (`provisioner.rs:2387`). R12-04
 rides with it: a reply is classed an error by its first bytes (`runtime.rs:703-705`). **Size S–M. State:
-buildable.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+buildable.** **State now: delivered (tier 2 bucket C, #852), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* an end-to-end reproduction of R12-04.
+
+**ER23, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The host registers a `{description, inputSchema}` envelope as the schema (`runtime.rs:673-686`)*: flatten it at the host | `mycelium-wasm-host/src/runtime.rs:406` `tool_schema`, called at `:758`: the value is the component's `inputSchema`, the tool's description at its top level. Test `a_tools_registration_is_its_arguments_schema` (`runtime.rs:1455`), a unit pin (not fail-first). |
+| Review round 1: a component schema's own top-level `description` is kept | `runtime.rs:411-415`; the second case of `a_tools_registration_is_its_arguments_schema` (`runtime.rs:1462-1465`), seen failing first. |
+| *Flattening at the host also fixes an old gateway in a mixed fleet*; the gateway also reads an older host's envelope | Host side as above. Gateway side: `src/agent/http/mcp_bridge.rs:72-78` lists what an `inputSchema` object wraps. Test `test_mcp_tools_list_unwraps_an_older_hosts_envelope` (`src/agent/http/http_tests.rs:1172`), seen failing first. |
+| *It changes a value shape the project's own test pins (`provisioner.rs:2387`)*, in the open | Test `a_tool_component_publishes_its_own_schema` (`mycelium-wasm-host/src/provisioner.rs:2739`), pin at `:2766-2770` now `schema["properties"]`, was `schema["inputSchema"]["properties"]`; seen failing first on the pre-ER23 runtime. |
+| Other readers of the envelope (PR's enumeration) | `examples/coop/src/bin/stem_driver.rs:349`; `examples/llm_agent.rs:246`, `:455-456`; `examples/three_node_demo.rs:368`, `:853-854` (write the flat shape, read either). Built, not tested (commit `22941e74`). |
+| *R12-04: a reply is classed an error by its first bytes (`runtime.rs:703-705`)*: class by outcome | `runtime.rs:424` `bridged_result` (used at `:838`) and `Asked::answer` (`:472-481`): the bridge gets `Ok` only when the call completed. Test `a_completed_output_is_a_result_whatever_it_begins_with` (`runtime.rs:1475`), a unit pin (not fail-first). |
+| R12-04 end-to-end reproduction | *Not built* (PR #852's Not-built list: no shipped fixture returns non-JSON text). |
+| The mesh `cap.invoke` answer keeps its prefixes | `runtime.rs:345-352` still writes `component-error:`/`host-error:` bytes for the mesh; stated in §142. |
+| Sibling in the bucket: a bridged MCP server's tool keeps the server's description | `src/agent/mcp_handle.rs:258-264`; test `a_bridged_servers_tool_keeps_its_description` (`src/agent/mcp.rs:802`), seen failing first. |
+| Documents: feature page and reference | `docs/features/mcp-tools.md:36-41`; `docs/reference/unit-file.md:721-724`. |
+| Compatibility: `deprecations.md` §142 | `docs/guide/deprecations.md:96` (table) and `:6389` (§142). |
+| CHANGELOG / wiki | `CHANGELOG.md:1307` and `:1268` (the sibling); `docs/wiki/dev/.log/2026-11-28-er23-tool-schema.md`, `2026-11-28-er23-bridged-description.md`. |
 
 #### ER24 · The LLM bridge does not invent an answer *(R20 missing completion; with R14-04)*
 
 A reply with no content becomes an empty string and `Ok` (`src/agent/llm.rs:187-190`; the SSE path at
 `llm_bridge.rs:404`), against the bridge's own rule at `:393`; `src/bin/skillrunner/llm.rs:243` already returns
 `NoChoices`. R14-04 rides with it: two `[[serve]]` entries for one name are held by index and registered by name.
-**Size S–M, two PRs. State: buildable (D7).** **State now: delivered (PR 1 only, tier 2 bucket C, #852), released in v2.41.0; closure in #852.** *Not built:* PR 2 (R14-04, two `[[serve]]` entries for one name).
+**Size S–M, two PRs. State: buildable (D7).** **State now: delivered (PR 1, tier 2 bucket C, #852), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* PR 2, D7's second PR (a provider's refusal relayed in its own field). R14-04 is closed by ER10's per-registration withdrawal (#849), pinned in #852 (`serve.rs`), and two `[[serve]]` sections with different settings are refused at `Stem::start` since E1's ER10-F3 (not at load).
+
+**ER24, closed on evidence for its first PR (2026-12-05; PR #852, merged `9e43351d`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *A reply with no content becomes an empty string and `Ok` (`src/agent/llm.rs:187-190`)*: D7, *no choice is an error now* | `src/agent/llm.rs:187-198` (`OpenAiBackend::complete`): no choice is `LlmError::Api("no choices in LLM response")`; a first choice with no `content` is `LlmError::Api` naming `finish_reason`; the provider's own `""` is still its answer. Test `a_completion_with_no_content_is_an_error_not_an_empty_answer` (`llm.rs:626`), seen failing first; covers no choice, no `choices` field and null content (a refusal). |
+| *The SSE path at `llm_bridge.rs:404`* | `src/agent/http/llm_bridge.rs:437-440`: no `output` is the `no_output` error event, not `done` with `""`. |
+| `/gateway/llm/call` (same rule, found by the PR's grep) | `llm_bridge.rs:258-263`: `502 {"error": "no_output"}`, was `200 {"output": null}`. Test `neither_llm_door_invents_an_output_the_provider_did_not_give` (`llm.rs:649`), seen failing first. |
+| *`src/bin/skillrunner/llm.rs:243` already returns `NoChoices`*; review round 1: its null-`content` final choice was `Ok("")` | `src/bin/skillrunner/llm.rs:247` (`NoChoices`, unchanged) and `:292-294` (`LlmError::NoContent { finish_reason }`, new at `:52`). Test `a_final_choice_with_no_content_is_an_error` (`skillrunner/llm.rs:363`), seen failing first. |
+| Review round 1: `mycelium-reason`'s router did not invent an empty completion; round 2: only its own no-output failure is answered `no_output` | `mycelium-reason/src/route.rs:335` `NO_OUTPUT_FAILURE`, set at `:859-862` (a failed attempt; the next provider is tried); `mycelium-reason/src/http.rs:305-311` `exhausted_code` (equality, not prefix). Tests `a_reply_with_no_output_is_not_an_empty_completion` (`mycelium-reason/tests/gateway.rs:1936`) and `a_provider_error_named_like_no_output_is_exhausted_not_no_output` (`:1977`), each seen failing first. |
+| §9: *R24's two LLM tickets* are fixed by ER24 (#852) | *Unverified.* The tickets' text is not in the repository (§9 says the triage notes were not kept). The two sibling paths fixed in review round 1 (skillrunner null content; the reason router's missing `output`) are the likely match, both delivered above, but the mapping cannot be checked by reading. |
+| *R14-04 rides with it: two `[[serve]]` entries for one name are held by index and registered by name* | Delivered by ER10 (#849), not by a change here: `mycelium-wasm-host/src/serve.rs:28` still holds by index; ER10's per-registration withdrawal keeps the name while either holds it. Pin `two_serve_sections_for_one_name_keep_the_skill_while_either_is_live` (`serve.rs:98`), passing on the base, not reproduced on pre-ER10 code (commit `e3ae9754`). Beside it E1's ER10-F3 refuses two sections of one name with different settings (`src/capability_config.rs:1208` `serve_settings_conflict`, §160). |
+| D7's second PR: *a refusal is relayed as the provider gave it, in a field beside the content* | *Not built* (PR #852's Not-built list; `docs/features/llm-prompt-skills.md:64-65`). No code reads a `refusal` field (`grep '"refusal"'` finds only test bodies). |
+| Documents: feature pages | `docs/features/llm-prompt-skills.md:56-61`; `docs/features/reason-router.md:34-36`. |
+| Compatibility: `deprecations.md` §143; companion | `docs/guide/deprecations.md:97` (table), `:6407` (§143); `mycelium-reason/CHANGELOG.md:16-19` (released as `mycelium-reason` 0.12.0, `CHANGELOG.md:43`). |
+| CHANGELOG / wiki | `CHANGELOG.md:1298`; `docs/wiki/dev/.log/2026-11-28-er24-no-invented-answer.md`. |
 
 #### ER25 · Activation work runs off the executor *(R21 activation callback; with R12-06)*
 
 The path-only hook runs inline (`runtime.rs:965-967`) where the entry hook uses `spawn_blocking`; the component
-source's read and verify run inline too (`:595-598`). **Size S. State: buildable.** **State now: delivered (tier 2 bucket C, #852; follow-ups E1 #855), released in v2.41.0; closure in #852.**
+source's read and verify run inline too (`:595-598`). **Size S. State: buildable.** **State now: delivered (tier 2 bucket C, #852; ER25-F1 in E1 #855), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER25, closed on evidence (2026-12-05; PR #852, merged `9e43351d`; follow-up E1 PR #855, merged `b872b853`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *The path-only hook runs inline (`runtime.rs:965-967`) where the entry hook uses `spawn_blocking`* | `mycelium-wasm-host/src/runtime.rs:1159-1166` (`BlobRuntime::install`): the `with_activation` hook runs under `spawn_blocking`. Test `the_path_only_activation_hook_runs_off_the_executor` (`runtime.rs:1434`, current-thread runtime), seen failing first. |
+| *The component source's read and verify run inline too (`:595-598`)* (R12-06) | `runtime.rs:681-694` (`WasmComponentRuntime::install`): `source.fetch` and `verify_artifact` under `spawn_blocking`. Test `a_component_sources_read_runs_off_the_executor` (`runtime.rs:1496`), seen failing first. |
+| Sibling reported by the PR, fixed in E1 (ER25-F1): `serve_artifacts` read its source inline | `mycelium-wasm-host/src/mesh_source.rs:102-104` `off_executor`, used by all three arms at `:112`, `:118`, `:126`. Test `serving_reads_the_source_off_the_executor` (`mesh_source.rs:411`), seen failing first. |
+| `host.rs` `provision_with_fuel` (the PR's enumeration) | Left by design: a synchronous API that runs on its caller's thread (commit `b7b407ff`). |
+| Documents | No feature page changed (the behaviour a reader sees is unchanged). `CHANGELOG.md:1314` and `:1342` (E1); `docs/wiki/dev/.log/2026-11-28-er25-activation-off-executor.md`, `2026-11-28-serve-artifacts-off-executor.md`. |
+| Compatibility | No `deprecations.md` entry: no API or answer changes. |
 
 #### ER26 · A2A's three readings of a cancelled task *(R9-01 remainder; with R9-02)*
 
@@ -538,7 +790,27 @@ A void tool's result is `undefined` and the `text` field is dropped (`mycelium-t
 interrupted `declareEveAgent` loses the unit handle (`:757-773`); the error should carry the handle, and prompts
 must not be removed on failure. `shardFor` and the companion clients (`blackboard.ts`, `tuple.ts`, `wiki.ts`) call
 `fetch` with no signal; the SSE reader does not check an already-aborted signal (`sse.ts:51`, `:83-85`).
-**Size M. State: buildable.** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closure in #851.**
+**Size M. State: buildable.** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER27, closed on evidence (2026-12-05; PR #851, merged `88b8866e`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *A void tool's result is `undefined` and the `text` field is dropped* (R22 Eve void result): a void tool answers `text: ""` | `mycelium-ts/src/eve.ts:715-725` `answer` (text is `JSON.stringify(...) ?? ""`; no `structuredContent` for empty text); test `a void tool's result is a text block that has its text` (`mycelium-ts/tests/eve.test.ts:532`) asserts `[{type:"text",text:""}]`. |
+| (PR, review round 1) a BigInt result is a decimal string, not a failure | `eve.ts:668` `bigintAsString`, `:715-718`; test `a tool returning a BigInt answers it as a decimal string, not as a failure` (`eve.test.ts:495`). |
+| (PR, review round 2) a `toJSON` answering `undefined` is a void result | `eve.ts:725`; test `a result whose toJSON returns undefined is answered as a void result, not a failure` (`eve.test.ts:517`). |
+| *An interrupted `declareEveAgent` loses the unit handle; the error should carry the handle* (R22 Eve partial unit) | `eve.ts:764` `class EveDeclareError` (`unit`, `skills`, `failedSkill`, `cause`), thrown at `eve.ts:815` in `declareEveAgent` (`:798`); test `an interrupted declareEveAgent's error carries the unit handle and the skills written; no prompt is removed` (`eve.test.ts:463`). |
+| *Prompts must not be removed on failure* | `eve.ts:811-816`: the catch throws without dropping the unit or deleting a prompt; the same test (`eve.test.ts:463`) asserts the call log is `["declare","put instructions","put forecast"]`, no `delete`. |
+| *`shardFor` … call[s] `fetch` with no signal* (R8-05) | `mycelium-ts/src/agent.ts:1437-1441` `shardFor` sends `AbortSignal.timeout(this.timeout)`; tests `MyceliumAgent.shardFor sends its request with an AbortSignal` (`tests/request_signals.test.ts:66`, `test.each`) and `shardFor against a gateway that never answers rejects at the agent's timeout` (`:73`). |
+| *The companion clients (`blackboard.ts`, `tuple.ts`, `wiki.ts`) call `fetch` with no signal*: each request carries `ClientOptions.timeoutMs`, default 30 s | `mycelium-ts/src/auth.ts:65` `DEFAULT_TIMEOUT_MS = 30_000`, `:68` `ClientOptions`; every fetch in `blackboard.ts` (`:69,81,98,111,123,132`), `tuple.ts` (`:122,172,229,243,255`; `take`/`takeByKey` keep `timeoutSecs`+5 s, `:150,200`) and `wiki.ts` (`:80,92,108`; `ingest` `timeoutSecs`+15 s, `:125`); test `%s sends its request with an AbortSignal` over 16 verbs (`request_signals.test.ts:66`), and `a companion client's timeout is its option, 30 s by default` (`:80`) for the option. The 30 s default itself is not asserted by a test. |
+| (PR, review round 1) `PromptSkillClient` has a deadline (the door `declareEveAgent` writes through) | `mycelium-ts/src/prompt_skill.ts:245` (`rest.signal ?? AbortSignal.timeout(this.defaultTimeoutMs)`, default 30 s at `:115`); tests `PromptSkillClient.updatePrompt against a stalled gateway rejects at its timeout` (`request_signals.test.ts:156`), `PromptSkillClient %s sends its request with an AbortSignal` (`:169`). |
+| (PR, review round 2) `call()` takes its own `timeoutMs` + 5 s, not the client default | `prompt_skill.ts:217`; tests `call() with a timeoutMs above the client's default is not cut at the default` (`request_signals.test.ts:239`), `call() against a stalled gateway still rejects, at its own timeout and the margin` (`:250`). |
+| *The SSE reader does not check an already-aborted signal* (`sse.ts:51`, `:83-85`; R8-03) | `mycelium-ts/src/sse.ts:55` (returns before any request), `:110` (before each buffered event), `:113` (before each read); tests `a signal aborted before the stream starts: no request is made and the stream ends` (`request_signals.test.ts:106`), `an abort while events from one chunk are buffered: none of the rest is handed out, the stream ends` (`:116`). |
+| R8-03's consequence: *a cancelled TS worker still receives a schedule run* | Same check at `sse.ts:55`; test `a schedule worker whose signal is already aborted is never made a candidate` (`request_signals.test.ts:140`, `runSchedule`, `fetched() == 0`). |
+| (PR) an abort ends the stream wherever it lands, including during a refusal body, without `AbortError`; a real network error still throws | `sse.ts:62-66` (fetch), `:68-92` (refusal body read with the listener kept until it is read), `:116-120` (read); tests `an abort while the reader waits on the connection ends the stream, as the signal's doc says` (`:127`), `an abort while a refused stream's body is read: the typed refusal or a quiet end, never a hang` (`:178`), `a reset connection with no abort still throws (a pin)` (`:205`). |
+| (PR, review round 1) `grantsStream`, `onSignal`, `mailbox`, `subscribeLog`, `subscribeLogGroup` take the caller's signal | `agent.ts:639`, `:736`, `:1218`, `:1379`, `:1395`, each passing `signal` to `sseStream`; test `%s takes the caller's signal: aborted first, it asks for nothing` (`request_signals.test.ts:227`, five verbs). |
+| Documents | `docs/features/eve-loader.md:32-33` (void and BigInt result), `:36-38` (`EveDeclareError`); `docs/wiki/dev/companions/companions.md:146`; `docs/wiki/dev/.log/2026-11-28-er27-ts-sdk.md`. Registry: no entry changes (PR states none exist for the TS client options). |
+| Compatibility | `docs/guide/deprecations.md` §138 (`:6288`), table row `:92`; CHANGELOG 2.41.0 entry and upgrade-note line; `mycelium-ts` 0.2.10 (`mycelium-ts/package.json:3`). |
 
 #### ER28 · The Python adapters *(R5-01, R5-02, R21 Strands read; with R21 checkpoint cursor)*
 
@@ -546,7 +818,25 @@ Strands: a fresh token on every versioned write fences the writer's own retry (`
 read of an unused id claims it by consensus so a later create is refused, for good (`:353-368`, `:480`). LangGraph:
 pending writes are sorted by task id, and `task_path` is stored and never read (`saver.py:603`); the list cursor
 compares only the id while the scan sorts full keys. **Size M. State: buildable; R5-01 needs LangGraph's reference
-order read first (§7).** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closure in #851.**
+order read first (§7).** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built* (stated in #851): a newest-first order across namespaces in the LangGraph `list`.
+
+**ER28, closed on evidence (2026-12-05; PR #851, merged `88b8866e`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *R5-01 needs LangGraph's reference order read first (§7)* | Read from `langgraph-checkpoint` 4.3.2: recorded in `docs/wiki/dev/.log/2026-11-28-er28-python-adapters.md:7-11` and the docstring of `langgraph-checkpoint-mycelium/tests/test_write_order_and_cursor.py:5-9` (`writes_sort_key`, `InMemorySaver._ordered_writes`). |
+| *Pending writes are sorted by task id, and `task_path` is stored and never read* (R5-01): they come back in `writes_sort_key(task_path, task_id, idx)` order | `langgraph-checkpoint-mycelium/src/langgraph_checkpoint_mycelium/saver.py:71-75` (import, with a local fallback), `:607-616` in `_assemble` (shared by the sync and async readers); tests `test_pending_writes_are_in_the_reference_savers_order` (pinned against `InMemorySaver`, `tests/test_write_order_and_cursor.py:48`), `test_the_async_reader_orders_them_the_same` (`:61`), `test_a_row_with_no_task_path_sorts_as_the_empty_path` (`:69`). |
+| *The list cursor compares only the id while the scan sorts full keys* (R21 checkpoint cursor) | `saver.py:751-757` and `:774-778` in `_row_window` (shared by `list` and `alist`): a `before` naming a listed thread and namespace is compared as its full key. Tests `test_paging_with_before_visits_every_row_once` (`:116`, parametrised over configs and limits), `test_async_paging_with_before_visits_every_row_once` (`:124`). **Deviation (review round 1):** any other `before` (no namespace, another thread or namespace) is still compared by id, as LangGraph's `InMemorySaver`; tests `test_a_cursor_naming_only_a_checkpoint_id_still_compares_ids` (`:140`), `test_a_before_naming_no_namespace_compares_ids_in_a_subgraph_listing` (`:153`), `test_a_before_from_another_thread_compares_ids` (`:163`), `test_a_before_from_another_namespace_than_the_listed_one_compares_ids` (`:170`). |
+| *A fresh token on every versioned write fences the writer's own retry* (R5-02): the token is kept until the write lands | `strands-session-mycelium/src/strands_session_mycelium/store.py:194` `_version_tokens`, `:492-493` (reuse), `:500`, `:507` (dropped on fence or success), `:579-580` (cleared by `delete_session`); tests `test_a_versioned_write_whose_row_failed_is_retried_under_its_own_claim` (`tests/test_claims.py:262`), `test_a_versioned_retry_under_a_lost_answer_is_the_same_write` (`:286`). |
+| (PR, review rounds 1–2) a recognised retry of a version or a message rewrites only its own pending copy, never the shared row | `store.py:390-414` `_claimed_write(..., pending_only)` returns after the claim at `:413-414`; set for versions at `:497` and messages at `:673-680`. Tests `test_a_late_retry_does_not_bury_another_writers_newer_version` (`:366`), `test_a_late_retry_writes_nothing_when_only_the_next_claim_has_arrived` (`:399`), `test_a_late_retry_on_a_view_behind_does_not_bury_the_newer_version` (`:443`), `test_a_late_message_retry_does_not_bury_a_redaction_made_from_its_pending_copy` (`:476`), `test_every_reader_serves_a_retried_message_and_version_on_another_node` (`:540`), `test_a_redaction_after_the_retry_wins_and_survives_on_both_nodes` (`:554`). |
+| (PR, review round 3) the next ordinary write removes the pending copies earlier retries left | `store.py:508-509` calls `_remove_superseded_pending` (`:512`); tests `test_the_next_write_removes_the_pending_copies_its_earlier_retries_left` (`:525`), `test_delete_session_removes_lingering_pending_copies` (`:573`). |
+| *A read of an unused id claims it by consensus so a later create is refused, for good* (R21 Strands read): a read claims nothing | `store.py:357` `_generation(..., establish=False)`, used by every reader: `_read_versioned` `:455` (so `read_agent`, `read_multi_agent`), `read_message` `:712`, `list_messages` `:754`. Tests `test_a_read_of_an_unused_id_claims_nothing_and_the_session_can_still_be_created` (`:320`, parametrised over `read_agent`, `read_message`, `read_multi_agent`), `test_list_messages_of_an_unused_id_claims_nothing` (`:341`), `test_a_read_needs_no_consensus_write_scope` (`:349`). |
+| (PR, review round 1) a view with claims but not the session claim raises `IncompleteSession`, not a short answer | `store.py:373-381`; test `test_a_read_whose_view_has_claims_but_not_the_session_claim_is_incomplete` (`:425`). |
+| *Not built (stated in the PR):* a global newest-first order across namespaces in `list` | *Not built.* Paging follows the scan's key order; documented at `saver.py:715-717` and `langgraph-checkpoint-mycelium/README.md:76`. |
+| *Stated, pre-existing:* a message's first-written text stays readable through raw KV under `pending/` until `delete_session`, after a redaction too, when the write was retried or its claimant died | *Not built* (a known limit, stated). `strands-session-mycelium/README.md:151`; `deprecations.md` §139. |
+| *Stated, detection:* a stray key under `strands/{id}/claim/` makes reads of a never-created id raise `IncompleteSession` until removed | Stated limit, by design (detection, never a short answer): `store.py:378-380`; `strands-session-mycelium/README.md:127-134`. |
+| Documents | `langgraph-checkpoint-mycelium/README.md:76-90` (Order); `strands-session-mycelium/README.md:127`, `:145-155`, key table; `docs/wiki/dev/companions/companions.md:57`, `:125`; `docs/wiki/dev/.log/2026-11-28-er28-python-adapters.md`. Registry: no entry (PR states none exists for the Python adapters). |
+| Compatibility | `docs/guide/deprecations.md` §139 (`:6321`), table row `:93`; CHANGELOG 2.41.0; `langgraph-checkpoint-mycelium` 0.3.6 and `strands-session-mycelium` 0.1.2 (`pyproject.toml:7` each). |
 
 #### ER29 · The blackboard predicate and an identical consensus retry *(R11-02, R11-06)*
 
@@ -554,14 +844,47 @@ order read first (§7).** **State now: delivered (tier 2 bucket D, #851), releas
 (`mycelium-blackboard/src/lib.rs:100-109`). An identical re-proposal reports `Superseded` unless under a lease
 (`src/consensus.rs:1967-1969`); the fix is a distinct *already decided* outcome, and must not make a re-proposal
 succeed on the raw path, because `try_lock` on a held lock relies on `Superseded`. **Size S each, two PRs.
-State: buildable.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+State: buildable.** **State now: delivered (tier 2 bucket A, #854, one PR of two commits), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER29, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| R11-02: *`eq` and `present` on one key insert into a one-constraint map, so the later wins* — fixed: every constraint on a key holds | `mycelium-blackboard/src/lib.rs:94` `Predicate` now holds `BTreeMap<String, Vec<AttrMatch>>`; `:115` `with` normalises (an `eq` subsumes `present`, one copy of each `eq`, equalities sorted); `:146` `matches` requires all; `:154` `len` counts after normalisation. Test `store::tests::constraints_on_one_key_must_all_hold` (`mycelium-blackboard/src/store.rs:689`): `eq`+`present` either order keeps the equality, two different `eq`s match nothing, the same `eq` twice is one, two predicates saying the same thing compare equal (review nit `35733d3f`). |
+| R11-02, the second door the ticket names (`http.rs:67-76`) | `mycelium-blackboard/src/http.rs:67` `build_predicate` builds through the same `eq`/`present` builder, so it inherits the normalisation. No HTTP-level test; the CHANGELOG's *Check* line (`POST /gateway/bb/read` with `eq` + `present`) is a manual check. |
+| R11-02, the RPC wire carries the predicate whole (found by enumeration, not in the row) | `mycelium-blackboard/src/rpc.rs:78` `put_predicate` sends one entry per constraint; `:91` `get_predicate` rebuilds through the builder; `rpc.rs:513` `predicate_round_trip` (test-only) used by the same test's round-trip loop (`store.rs:704-706`). Mixed-version limit (an older primary reads two different equalities on one key as the last) stated at `rpc.rs:75-77` and §152. |
+| R11-06: *an identical re-proposal … the fix is a distinct "already decided" outcome* | `src/consensus.rs:349` `ConsensusResult::AlreadyDecided { slot, ballot }`; `:4324` `live_decision_refusal` returns it when the live decision's digest is the caller's raw value's, `Superseded` otherwise. Called at every live-decision stop: `propose_inner` `:2026`, `:2121`, `:2257` and `cross_propose_inner` `:3516`, `:3728`. Test `lib_tests::an_identical_reproposal_is_already_decided_not_superseded` (`src/lib_tests.rs:9584`): `Committed`, then `AlreadyDecided`, then a different value `Superseded`. Only `cluster_propose` (`propose_inner`) is exercised; the two `cross_propose_inner` sites have no test. |
+| R11-06: *must not make a re-proposal succeed on the raw path, because `try_lock` on a held lock relies on `Superseded`* | `AlreadyDecided` is not `Committed` (doc `src/consensus.rs:340-348`; the same test asserts `!Committed`). Every reader maps it as `Superseded`: `src/agent/consensus_handle.rs:87` (`receipt_from` → `CommitError::Superseded`), `:485` (`consistent_set`), `:595` (`distributed_lock`, so `try_lock`, `src/agent/lock_service.rs:81`), `:713` (`elect_leader_with`, observed leader); `src/agent/electorate.rs:938`, `src/agent/fleet_history.rs:354`, `src/agent/http/overlay.rs:343`, `:424` (`409 superseded`), `src/agent/migration.rs:365`. Held-lock refusal still pinned by the pre-existing `lock_service::tests::lock_times_out_while_held` (`src/agent/lock_service.rs:220`). The new test's doc comment (`lib_tests.rs:9580-9582`) names a `consistent_set` control the test body does not run. |
+| The moved pin, in the open | `agent::consensus_handle::tests::test_leased_commit_renewal_and_supersession` (`src/agent/consensus_handle.rs:969`, assertion at `:991-1000`) now asserts `AlreadyDecided` for a permanent slot's same-value re-proposal (read `Superseded` before). A leased same-value re-proposal is still a renewal (`:977-981`). |
+| *Size S each, two PRs* | **Deviation:** one PR (#854), one commit per ticket (`5bea5c69` R11-02, `477d36ba` R11-06), per §8's agreement of 2026-11-28 (tier 2 in four PRs, one commit per row). |
+| Compatibility | `docs/guide/deprecations.md:6655` §152 (predicate; RPC mixed-fleet limit; compiler silent) and `:6672` §153 (`AlreadyDecided`; `ConsensusResult` is `#[non_exhaustive]`). CHANGELOG 2.41.0 entries for both. |
+| Feature pages (rule 5) | `docs/features/blackboard.md:53-54`; `docs/features/consensus-electorates.md:55-57`. Both agree with the code. |
 
 #### ER30 · The wiki's revisions and schema evolution *(R6-01, R6-03; with R6-04, R6-08, R6-09)*
 
 A wiki read resolves each id to its newest object before the manifest commits (`mycelium-wiki/src/fs.rs:263-267`),
 against `fs.rs:15-17`. A rename whose destination cannot be set removes the source and returns `Ok`
 (`src/schema_evolution.rs:141-144`), against the module's "detect, do not guess"; a rename onto an existing
-destination overwrites it. **Size M. State: buildable; R6-01 is the correction of D6.** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closure in #851.**
+destination overwrites it. **Size M. State: buildable; R6-01 is the correction of D6.** **State now: delivered (tier 2 bucket D, #851), released in v2.41.0; closed on evidence below (2026-12-05).** *Not built,* by decision D6: a revision-consistent read on `FsStore`.
+
+**ER30, closed on evidence (2026-12-05; PR #851, merged `88b8866e`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| *A wiki read resolves each id to its newest object before the manifest commits (`fs.rs:263-267`), against `fs.rs:15-17`* (R6-01), by D6: *the claim at `fs.rs:15-17` and `store.rs:117` is corrected* | `mycelium-wiki/src/fs.rs:18-26` (module doc: not a snapshot across sections; `GitStore` atomic per commit, a curator's edit a commit per section); `mycelium-wiki/src/store.rs:26-34`, `:73-75` (`read`), `:112-113` (`write_page`), `:126-127` (`write_pages`); `mycelium-wiki/src/model.rs:28-30` (`Manifest`). No behaviour change, as D6 decided. |
+| D6 pin: a page read can join sections from different revisions | Tests `a_page_read_returns_each_section_at_its_newest_version_not_a_snapshot_across_sections` (`mycelium-wiki/src/fs/tests.rs:470`), and for `GitStore` (review round 1) `a_page_read_between_two_curator_section_writes_is_half_applied` (`mycelium-wiki/tests/git_store.rs:1029`). |
+| D6: *a revision-consistent read goes under Not built* | *Not built*, as decided: `docs/features/wiki-substrate.md:97`; also stated at `fs.rs:23-24` and `store.rs:29`. |
+| *A rename whose destination cannot be set removes the source and returns `Ok`* (R6-03): reported, source kept | `src/schema_evolution.rs:170` `apply_rule`, Rename arm (restores the source and returns `Err` when `path_set` refuses); `MigrationError::RuleConflict` at `:274`, raised by `migrate_value` (`:322`, `:331`). Test `a_rename_whose_destination_cannot_be_set_keeps_the_source_and_is_reported` (`schema_evolution.rs:452`). |
+| *A rename onto an existing destination overwrites it* | `apply_rule` returns `Err` when the destination holds a value; tests `a_rename_onto_an_existing_destination_does_not_overwrite_it_and_is_reported` (`:465`), `a_rename_that_fits_still_moves_and_a_missing_source_is_a_no_op` (`:510`), `a_rename_into_its_own_child_moves_it_there` (`:578`). |
+| (PR) a `Default` under a scalar, an array or a non-object root is a `RuleConflict` | `apply_rule` Default arm; tests `a_default_under_a_scalar_is_reported_not_skipped_silently` (`:501`), `a_default_on_a_non_object_root_or_under_an_array_is_a_conflict` (`:568`). |
+| (PR) `try_apply_rules` applies all the rules or none; `apply_rules` skips a conflicting rule | `schema_evolution.rs:214` `try_apply_rules` (works on a clone), `:229` `apply_rules`; test `a_conflict_reports_its_rule_and_leaves_the_value_as_it_was` (`:480`). |
+| (PR) `migrate_payload` counts a `RuleConflict` on `schema_mismatch` | `src/agent/mod.rs:1608`. *Unverified by test:* the only tripwire test, `test_wsf_migrate_payload_composes_chain_or_detects_no_path` (`src/lib_tests.rs:10053`), covers `NoMigrationPath`, not `RuleConflict`. |
+| *String-to-integer migration goes through `f64`* (R6-04): an integer string coerces to an exact integer, `"+42"` included | `schema_evolution.rs:144` `coerce_number`; tests `an_integer_string_coerces_to_that_integer_exactly` (`:520`), `a_plus_signed_integer_string_is_an_integer_too` (`:551`), `number_coercion_edges_are_pinned` (`:557`); the existing coercion test's assertion changed from `12.0` to `12`. |
+| *`list_schemas` returns migration records* (R6-08); `migrations/` ids reserved | `mycelium-core/src/schema_handle.rs:173` (filter), `:220` `MIGRATIONS_PREFIX`, `:222` `is_reserved_id`, used by `get_schema` (`:157`) and `validate_schema_id` (`:230`, called by `publish_schema` `:122` and `force_publish_schema` `:147`). Tests `list_schemas_leaves_out_the_migration_registrys_records` (`src/agent/schema_handle_tests.rs:153`), `a_schema_id_under_migrations_is_refused_and_not_read` (`:168`). |
+| *An identical wiki rewrite publishes a new revision* (R6-09): it publishes nothing | `mycelium-wiki/src/fs.rs:305-313` `force_write` returns the head's version when it already holds the bytes; used by `write_page` (`:462`, `:469`). Test `an_identical_rewrite_publishes_no_new_version` (`fs/tests.rs:496`). Scope: `write_page` (and the default `write_pages` loop); a CAS `write_section`/`update_manifest` of identical bytes on `FsStore` still publishes a version (`write_object_cas`, `fs.rs:281`). |
+| (PR, review round 1) `MigrationError` is `#[non_exhaustive]` | `schema_evolution.rs:261`. |
+| Documents | `docs/features/wiki-substrate.md:59-66`, `:97`; `docs/guide/12-schema-lifecycle.md:230`, `:321`, `:326-330`; `docs/wiki/dev/companions/wiki.md:22-27`; `docs/wiki/dev/.log/2026-11-28-er30-wiki-reads-and-migrations.md`. Registry: no entry changes (PR states none exists for schema evolution). |
+| Compatibility | `docs/guide/deprecations.md` §140 (`:6342`), table row `:94` (a source break for an exhaustive `match`); CHANGELOG 2.41.0 entry and upgrade-note line. |
 
 #### ER31 · The governors *(R9-03, R9-06; with R9-10)*
 
@@ -569,7 +892,21 @@ destination overwrites it. **Size M. State: buildable; R6-01 is the correction o
 (`src/agent/tuning_governor.rs:374-391`; the timing governor the same), against `docs/operations/tuning.md:129-131`.
 `diagnose_fleet` escalates every conflicting group on the aggregate flap count (`emergent.rs:1146-1160`). An
 inverted membership band is accepted by both publishers, and since any member can write the key, the readers
-should reject it too. **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closure in #853.**
+should reject it too. **Size M. State: buildable.** **State now: delivered (tier 2 bucket B, #853), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER31, closed on evidence (2026-12-05; PR #853, merged `8fb854b4`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| R9-03: *`apply_fleet` merges only the fields an intent names, so a narrower intent leaves the old ones applied*, against `tuning.md:129-131` | `TuningGovernor::apply_fleet` (`src/agent/tuning_governor.rs:382`) writes every unpinned param, unnamed ones to `NO_FLOOR`/`NO_CEIL`/ratchet off, and the switch to `enabled.unwrap_or(true)`; local pins skipped. Test `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names` (`:628`). |
+| *The timing governor the same* | `apply` (`src/agent/timing_governor.rs:96`): a `0` or out-of-bound field is stored as `0` (use config) (`:102-108`). Test `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline` (`:159`). |
+| R9-06: *`diagnose_fleet` escalates every conflicting group on the aggregate flap count* | `diagnose_fleet` (`src/agent/emergent.rs:1173`) escalates on `g.flaps`; `FlapTracker::flapping_by_group` (`:429`); `GroupStatus.flaps` (`:807`); filled per group in `compute_fleet_snapshot` (`:943-947`) from `membership_flaps_by_group` (`src/agent/mod.rs:1151`, a papaya map, no lock), written by the detector loop (`emergent.rs:1028-1043`). Test `only_the_flapping_group_is_escalated_to_a_thrash` (`:2029`). The test sets `flaps` directly; that the detector loop fills it is by reading. |
+| R9-10: *an inverted membership band is accepted by both publishers* | `MembershipIntent::band_is_valid` (`src/agent/membership_governor.rs:59`); `publish_membership_intent` returns `false` (`:430-435`); `POST /gateway/govern/membership` answers 400 (`src/agent/http/govern.rs:794`). Tests `an_inverted_membership_band_is_refused_and_read_as_absent` (`membership_governor.rs:497`) and `test_gateway_govern_publish_and_snapshot` (`src/agent/http/http_tests.rs:2381`, the 400 at `:2429`). |
+| R9-10: *since any member can write the key, the readers should reject it too* | Every reader of `sys/govern/membership/` (by `git grep MEMBERSHIP_PREFIX`) checks the band: the governor `converge` (`membership_governor.rs:279`), the governed-group check `fresh_intent_groups` (`:103`), `detect_governed_group_conflicts` (`emergent.rs:126`), `governed_group_statuses` (`:822`), `declared_electorate_min` (`src/agent/helpers.rs:109`). The same test covers all but the governor. The governor's count `membership_intents_inverted` (`membership_governor.rs:282`, on `/stats` at `src/agent/http/node.rs:210`) is by reading: no test asserts the counter. |
+| Rule catalogue | `membership.governed` is revision 4 (`src/rules.rs:76`, summary `:84`); `rule-catalogue.md:18` and `.json` agree. |
+| Owner-signed inventory | `docs/wiki/dev/owner-signed-records.md:230-232` updated for the three intent records. One citation has drifted by a line: the drain is at `membership_governor.rs:353`, the page says `:352`. |
+| Compatibility | `deprecations.md` §149 (table row `:103`, entry `:6573`); CHANGELOG 2.41.0 `:1228`. Stated *not built* (PR body): the `membership_flaps` gauge and `/stats` stay fleet totals; a forged inverted intent ungoverns a group, as a forged tombstone would. |
+| Documents (rule 5) | `docs/operations/tuning.md:132-135`, `docs/features/governed-membership.md` (two new bullets), `docs/operations/diagnostics.md`. `docs/features/adaptive-stability.md`, the governors' page, is unchanged; it makes no claim the change contradicts, but the PR does not state the rule-5 exception for it. |
 
 #### ER32 · The evidence readers *(R7-02; with R7-08, R22 omitted provenance, R22 field equality)*
 
@@ -578,7 +915,22 @@ should reject it too. **Size M. State: buildable.** **State now: delivered (tier
 `index` is a count of accepted records, so one unparsed line mis-indexes a file. In replay, `attributable` looks
 only at the inputs still present (`mycelium-core/src/decision.rs:672-674`) — latent, since nothing sets
 `inputs_dropped` today — and `compare` uses a display string that loses field boundaries (`:664-666`).
-**Size M. State: buildable; a third "indeterminate" outcome would change `explain`'s JSON.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+**Size M. State: buildable; a third "indeterminate" outcome would change `explain`'s JSON.** **State now: delivered (tier 2 bucket A, #854), released in v2.41.0; closed on evidence below (2026-12-05).**
+
+**ER32, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| R7-02: *`chain_rows` joins on `operation_id` and never reads `attempt_id`* — join on the attempt | `src/closure.rs:249` `chain_rows` builds the captured `(operation_id, attempt_id)` set (`:255-257`) and reconstructs a record only when its pair is in it (`:263`); a record of the operation under another attempt is counted (`:264`, `other_attempt`). A record naming no attempt joins only a captured one naming none (`:251`). Test `closure::tests::a_record_of_another_attempt_of_the_operation_is_not_reconstructed` (`src/closure.rs:873`): the retry under `op-1/2` is not in the chain, `counts.other_attempt` is 1. The no-attempt-joins-only-no-attempt case has no test of its own. |
+| R7-02, the count surfaced to the reader | Text: `src/closure.rs:303-305`; JSON `counts.other_attempt`: `:329`. Golden `tests/fixtures/cli/explain-correlation.json:5` (`other_attempt: 0`), checked by `cli_json::explain_a_correlation_and_a_closure_as_json_match_their_goldens` (`tests/cli_json.rs:128`). The text summary at `:295` still says "reconstructed by operation id", though the join is now on both ids. |
+| R7-08: *a record's `index` is a count of accepted records* — make it the position | `src/closure.rs:153` `add_trace` passes the line's enumerate position `at` (blank lines counted, `:155-157`); `:171` `add_journal` passes the frame's. Test `closure::tests::a_records_index_is_its_position_in_the_file` (`src/closure.rs:892`): an unparsed line or frame before a record leaves its index at 1. |
+| R22 omitted provenance: *`attributable` looks only at the inputs still present* | `mycelium-core/src/decision.rs:677` `attributable` is false when `completeness.inputs_dropped > 0`; `:689` new `indeterminate`; `compare` classifies at `:743-750`. Test `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate` (`:1132`). |
+| R22 field equality: *`compare` uses a display string that loses field boundaries* | `mycelium-core/src/decision.rs:695` `canonical_fields` (the tuple); `compare` (`:737`) compares it at `:742`; `canonical` stays the display. Test `decision::tests::the_comparison_keeps_the_tuples_field_boundaries` (`:1117`): `("x \| y","z")` vs `("x","y \| z")` is one divergence. |
+| *A third "indeterminate" outcome would change `explain`'s JSON* — built additively, within `/1` | `Divergence::indeterminate` (`decision.rs:711`), `Comparison::indeterminate` count (`:724`), `Comparison::reproduces` false on any indeterminate (`:730-731`, fails closed); `explain_json` per step `:938` and in counts `:956` (step classification `:825`). Goldens `tests/fixtures/cli/explain.json:3`, `explain-target.json:3` (commit `50f006d2`), checked by `cli_json::explain_a_trace_as_json_matches_its_golden` (`tests/cli_json.rs:112`); schema text `docs/reference/cli-json.md:72-79`, `:96-98`. The text form of `explain` (`decision.rs:852`) does not print an indeterminate count. |
+| The one production caller of `compare` names it | `src/faults.rs:1540` (compare), `:1554-1558` count and label an indeterminate divergence (review nit `bb42ac02`; no test asserts the string, as its commit says). |
+| Latent: *nothing sets `inputs_dropped` today* | Still true at main: `inputs_dropped` is set only through the builder `decision.rs:225` and tests; no recorded trace changes (CHANGELOG says so). |
+| Compatibility | `docs/guide/deprecations.md:6692` §154 (all four changes; a `Divergence`/`Comparison` literal breaks at compile). CHANGELOG 2.41.0 entry. |
+| Feature pages (rule 5) | `docs/features/causal-records.md:63-64`; `docs/features/rule-catalogue-and-decision-trace.md:55-56`. Both agree with the code. |
 
 #### ER33 · The simulator's adapters *(R10-06; with R10-08, R10-09)*
 
@@ -587,7 +939,19 @@ The draw counter lives in a `Seams` the core adapter rebuilds on every call
 draw, so the seed-recorded corpora are re-recorded. A bundle written into a used directory keeps the old witness
 (`mycelium-sim/src/bundle.rs:144-173`) — replace coherently; refusing a non-empty directory would break the
 project's own corpus re-record. Recorded text is written raw (`trace.rs:113-125`); refuse at write. **Size M.
-State: buildable.** **State now: delivered (tier 2 bucket A, #854; follow-ups E2 #857), released in v2.41.0; closure in #854.**
+State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-08 and R10-09, released in v2.41.0; closed on evidence below (2026-12-05).** *Not built:* R10-06, the draw counter — built in #854 and taken out again before merge (`ace5e286`: CI's co-op `--faults replay` step diverged on timer order), so no seed-recorded corpus was re-recorded (`deprecations.md` §155).
+
+**ER33, closed on evidence (2026-12-05; PR #854, merged `89bb13ca`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+
+| Promise | Delivered by |
+|---|---|
+| R10-06: *the draw counter lives in a `Seams` the core adapter rebuilds on every call* — move it so each draw of a named stream differs; amended by the urgent plan's §14 (2026-11-28): *R10-06 is built and the seed-recorded corpora re-recorded in the open* | ***Not built.*** At main the counter is still `Seams::rng_seq` (`mycelium-sim/src/seams.rs:195`, used at `:232`) and `sim_seam::installed::with_seams` builds a fresh `Seams` per call (`mycelium-core/src/sim_seam.rs:522`), so each named stream yields one value per seed. Built in `ff18e65e`, taken out in `ace5e286` after review round 1: with the counter in `Sources` CI's `mycelium test --faults replay tests/fixtures/units/coop` diverged on timer order 3 of 3 runs. Stated in PR #854's *Not built*, §155 (`docs/guide/deprecations.md:6723-6727`), `docs/features/replay.md:51-54`, and `docs/wiki/dev/.log/2026-11-28-er33-simulator-adapters.md:40-45`. The planned test (`a named stream draws a new value each call`) is not committed. |
+| R10-06: *the seed-recorded corpora are re-recorded* | ***Not built*** (follows from the above). The scenario-A corpus re-recorded in #854 (`mycelium-sim/…/scenario-a-wal-snapshot`, `18f3571d`) is ER11's F3 sibling, not R10-06. |
+| R10-08: *a bundle written into a used directory keeps the old witness — replace coherently; refusing a non-empty directory would break the corpus re-record* | `mycelium-sim/src/bundle.rs:154` `Bundle::write` removes `witness.json` and `KNOWN_ATTACHMENTS` (`:162-168`) and `initial/`, `inputs/` (`:169-175`) before writing; other files are left; not atomic (doc `:146-153`). Test `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it` (`bundle.rs:581`). A used directory is not refused, as the row requires. |
+| R10-09: *recorded text is written raw; refuse at write* | `mycelium-sim/src/trace.rs:181` `Trace::try_to_text` refuses a `\n`, `\r` or `\t` in node, stream, request or result as `TraceError::Unwritable { seq, field }` (`:249`); `Bundle::write` writes through it before touching the directory (`bundle.rs:155`); `to_text` (`trace.rs:194`) unchanged. Test `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write` (`bundle.rs:605`; asserts the write is `Err`, not the variant). |
+| Extended later | ER45 (bucket K, #863, "extends ER33"): `mycelium-core/src/sim_seam.rs:804` `next_deadline`, test `a_replayed_ticker_keeps_tokios_next_deadline_rules` (`:1874`); its closure is ER45's (plan `:809-818`). It does not touch R10-06. |
+| Compatibility | `docs/guide/deprecations.md:6715` §155 (R10-08, R10-09; "Not changed: R10-06"; an exhaustive `match` on `TraceError` breaks). CHANGELOG 2.41.0 entry covers R10-08 and R10-09 only. |
+| Feature page (rule 5) | `docs/features/replay.md:45-46` (bundle and trace) and `:51-54` (R10-06 *Not built*). Agrees with the code. |
 
 ### Tier 3 · Low: batches
 
@@ -699,7 +1063,8 @@ surfaces; it does not read the project's plans, the receipts ADR, the soft-state
   re-traced.
 - **Upstream packages not consulted:** LangGraph's reference ordering and cursor (R5-01, R21 checkpoint cursor),
   Strands' retry behaviour (R5-02), and the A2A specification's text on cancel and non-blocking sends (R9-01,
-  R9-08).
+  R9-08). *(2026-12-05: LangGraph's was read when ER28 was built — `langgraph-checkpoint` 4.3.2, recorded in
+  `docs/wiki/dev/.log/2026-11-28-er28-python-adapters.md`; nothing records Strands' or the A2A text being consulted.)*
 - **Inferences, reproduced by no one:** the blob-reuse gap (D4); the lost-replicate sibling of R11-01 and the
   three-node consequence of R11-04; whether `sort_by` panics on R10-11's comparator; whether a call during a
   same-name overlap runs in both MCP handlers; whether a live primary is demoted when a publish retry's row is
@@ -735,7 +1100,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   from the remote tree and lays this store's files over it, which can only add, so a page `remove_page` erased
   survives at the tip whenever another group published first; `publish` returns `Ok`. The right-to-erasure verb.
   **Decision:** a store scoped to its subdirectory clears that subdirectory before laying its files; a whole-tree store
-  carries the removals made since the common ancestor (recommended). S–M. **State: delivered, released in v2.41.0 (bucket W, #858); closure in #858, not copied here.**
+  carries the removals made since the common ancestor (recommended). S–M. **State: delivered, released in v2.41.0 (bucket W, #858); closed on evidence below the bucket (2026-12-05).**
 - **ER40 · A wiki section id is reused** *(R27 wiki, High; understated)* — `new_section_id` (`agent.rs:480-483`) reads
   `next_proposal_id`, which only `propose` advances and which restarts at 0 per process: two mints before a propose,
   two concurrent "new section" requests (`http.rs:111`, `mcp.rs:66`), or a restart with the same identity mint an id in
@@ -743,17 +1108,177 @@ Several are wider than filed; the siblings below were found by reading and are n
   key `{node_hash}-{counter}` restarts at `-0` (a queued proposal is overwritten), and the drain's delete (`:750`) can
   tombstone a new proposal on a reused key. **Decision:** mint from the node's HLC `tick()` plus a mint counter, the
   same value in the proposal key (recommended); optionally a `create: true` field so the curator re-mints rather than
-  merges. S–M. **State: delivered, released in v2.41.0 (bucket W, #858); closure in #858, not copied here.**
+  merges. S–M. **State: delivered, released in v2.41.0 (bucket W, #858); closed on evidence below the bucket (2026-12-05).**
 
 ### Medium — three PRs by build surface
 **W · `mycelium-wiki`** (ER39 and ER40 travel here too: one crate, one build, the urgent rows first in the PR)
 - **ER41 · The fs store's `sec` directory** *(R23)* — the walk (`fs.rs:264-268`) skips every directory named `sec`,
   so a page under one is missing from list and query; and, by reading, `remove_page("a")` (`:403`) deletes every page
   under `a/sec/`, and rewriting page `x` deletes `x/sec`'s manifest (`:365-369`) — data loss. **Decision:** refuse `sec`
-  as a page-path component on write and keep deletion off nested pages (recommended), not a layout change. S. **State: delivered, released in v2.41.0 (bucket W, #858); closure in #858, not copied here.**
+  as a page-path component on write and keep deletion off nested pages (recommended), not a layout change. S. **State: delivered, released in v2.41.0 (bucket W, #858); closed on evidence below the bucket (2026-12-05).**
 - **ER42 · Append-merge drops a proposal that is a substring of the body** *(R27, wider than filed)* —
   `reconcile.rs:85` `body.contains(piece)`; also on the LLM reconciler's fallback; breaks "lossless append-merge".
-  Dedupe by whole paragraph. With it, the low R27 indentation strip (`reconcile.rs:84`). S. **State: delivered, released in v2.41.0 (bucket W, #858); closure in #858, not copied here.**
+  Dedupe by whole paragraph. With it, the low R27 indentation strip (`reconcile.rs:84`). S. **State: delivered, released in v2.41.0 (bucket W, #858); closed on evidence below the bucket (2026-12-05).**
+
+**Bucket W, closed on evidence (2026-12-05).**
+
+**ER39, closed on evidence (2026-12-05; PR #858, merged `96e6b831`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+- *"a page `remove_page` erased survives at the tip whenever another group published first"* (the defect to remove) —
+  `GitStore::publish` (`mycelium-wiki/src/git_store.rs:1190`) now takes `(removals, entries)` from
+  `splice_changes` (`:1295`) at `:1242`, and removes the removals from the remote's tree with
+  `update-index --force-remove --stdin` (`:1245`) before laying the entries. `splice_changes` reads
+  `diff-tree -r -z --no-renames <merge-base> <local> [-- subdir]` (`:1312`) and sends every `D` line to removals
+  (`:1323`). Tests (`mycelium-wiki/tests/git_store.rs`): `a_page_retired_by_one_group_stays_retired_after_a_concurrent_publish`
+  (`:1137`; read, list and query of the retired page all empty after south publishes first) and
+  `an_erasure_holds_at_the_tip_when_several_groups_publish_first` (`:1181`; three other groups publish between the
+  erasure and the push), both seen failing first (`Some(Page …)` at the tip).
+- **Decision**, first half: *"a store scoped to its subdirectory clears that subdirectory before laying its files"* —
+  **deviation, adopted in review round 1** (`dea95941`): with a common ancestor a scoped store carries its diff since
+  the merge base within `-- subdir`, like a whole-tree store; it clears and lays its subtree only when there is no
+  common ancestor (`:1297-1309`). Reason: the clear removed, for good, the new pages of a second writer to the same
+  subtree (a stale curator and its successor). Test: `a_stale_same_scope_writer_does_not_remove_its_successors_pages`
+  (`:1230`), seen failing first on the clearing cut. The no-ancestor branch (clear the remote's subtree, lay ours) runs in
+  the setup of every `north_history` test (south's first publish is over an unrelated root), but no test asserts a
+  removal on that branch — *unverified by a test*, by reading only.
+- **Decision**, second half: *"a whole-tree store carries the removals made since the common ancestor"* — the same
+  `splice_changes` with an empty scope; with no ancestor a whole-tree store lays all its files and removes nothing
+  (`:1302-1304`), as before. Test: `a_whole_tree_store_carries_its_removals_through_a_concurrent_publish` (`:1164`),
+  seen failing first.
+- Sibling found building it, not in the row: a whole-tree store reverted another writer's later edit of a page it did
+  not touch — fixed by the same diff; `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`
+  (`:1173`), seen failing first (`"ann, bo"` against `"ann, bo, cy"`). Controls that passed before and after:
+  `a_page_created_by_one_group_survives_a_concurrent_publish` (`:1125`),
+  `a_page_revised_by_one_group_survives_a_concurrent_publish` (`:1131`).
+- *"`publish` returns `Ok`"* — still `Ok`, now over a tip without the removed page (the tests above read the tip from a
+  fresh clone).
+- Upgrade note: `docs/guide/deprecations.md` §165 (`:6963`); CHANGELOG 2.41.0 `### Fixed` (`CHANGELOG.md:1901-1907`);
+  feature page `docs/features/wiki-substrate.md` (*"A `GitStore` publish states only its own changes"*); wiki
+  `docs/wiki/dev/companions/wiki.md` and `docs/wiki/dev/.log/2026-11-29-er39-*.md`.
+- *Not built* (the PR's own list): a second writer to one scoped subtree is kept out only by the appointment fence
+  (`GitStoreConfig.mandate`/`authority`, off by default); where both writers changed one page the later publisher's
+  version is at the tip; a stale curator that edits a page its successor erased brings it back, as before.
+
+**ER40, closed on evidence (2026-12-05; PR #858, merged `96e6b831`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+- **Decision:** *"mint from the node's HLC `tick()` plus a mint counter"* — `Wiki::fresh_stamp`
+  (`mycelium-wiki/src/agent.rs:498`) takes the stamp of `kv().prepare_write(..)` (which calls `self.ctx.hlc.tick()`
+  and writes nothing, `mycelium-core/src/kv_handle.rs:176`) and `mint_seq.fetch_add(1)`; `new_section_id` (`:508`)
+  feeds both, with the node hash, to `model::mint_fresh_section_id` (`mycelium-wiki/src/model.rs:250`). Tests
+  (`agent.rs`): `ids_minted_before_any_proposal_are_distinct` (`:1117`) and
+  `three_drafts_minted_before_submission_land_as_three_sections` (`:1132`, three drafts land as three sections, each
+  with its own heading and attribute), both seen failing first (two equal ids; one section `"Coast"`).
+- **Decision:** *"the same value in the proposal key"* — `Wiki::enqueue` (`:560`) builds the key
+  `wiki/{group}/proposal/{node:x}-{stamp:x}-{seq}` (`:570`) from the same kind of `(stamp, seq)` pair. Deviation in
+  the letter: the key takes its own `fresh_stamp()` call, so for `propose_new` the key's stamp is not the id's; both
+  are fresh, which is what the decision asks. An older `{node}-{n}` key is still drained (the drain scans the prefix):
+  `an_older_proposers_record_is_still_applied` (`:1235`, a control).
+- *"two mints before a propose"* — as above.
+- *"two concurrent "new section" requests (`http.rs:111`, `mcp.rs:66`)"* — both doors call `Wiki::propose_new` when no
+  `section` is given (`mycelium-wiki/src/http.rs:120`, `mycelium-wiki/src/mcp.rs:73`), so the mint and the propose are
+  one call, and each mint ticks the HLC and the atomic sequence. *Unverified by a test*: no test drives two concurrent
+  requests (the PR says so); its cause, a mint that did not advance what it read, is pinned by the tests above.
+- *"a restart with the same identity mint[s] an id in use"* — partly built.
+  `a_new_handle_on_the_same_node_reuses_no_id_and_no_proposal_key` (`:1160`) covers a new `Wiki` handle on the same
+  running node (the part that was per handle), seen failing first (equal id; with that assertion removed, equal key
+  `…-0`). Across a process restart the HLC is not persisted, so freshness rests on the wall clock not stepping back
+  past the previous process's last stamp — *not built* (the PR's stated limit); the curator's re-mint below is the
+  backstop.
+- Sibling: *"the proposal key `{node_hash}-{counter}` restarts at `-0` (a queued proposal is overwritten)"* — the key
+  above; the same test asserts the predecessor's queued proposal still reads `"Atlas"` after the new handle proposes.
+- Sibling: *"the drain's delete (`:750`) can tombstone a new proposal on a reused key"* — delivered by the fresh key
+  (the drain's deletes, now `:832`/`:844`/`:853`, tombstone only keys the drain read, and no key is reused); by reading,
+  no test drives a drain against a re-proposed key.
+- **Decision**, optional: *"a `create: true` field so the curator re-mints rather than merges"* — built. `WireProposal.create`
+  (`:181`, `#[serde(default, skip_serializing_if = Not::not)]`, additive), set by `propose_new` (`:528`) and
+  `propose_create` (`:539`, the mint-then-submit drafts path); `drain_once` (`:805`) calls `claim_new_section` (`:899`),
+  which re-mints to `model::remint_section_id` (`model.rs:261`, derived from the proposal key, so a re-drain lands on
+  the same id) when the page holds the id and the section does not already hold the proposal's body (whole paragraphs),
+  heading and attributes, or an earlier creation in the same drain claimed it; counted on `Wiki::section_id_remints`
+  (`:558`). Tests: `a_create_proposal_for_an_id_in_use_is_reminted_not_merged` (`:1187`; also a re-drain adds no third
+  section and an applied create re-drained is not a collision), seen failing first (1 section, not 2);
+  `a_colliding_create_with_a_contained_body_is_still_reminted` (`:1276`, review round 1, seen failing first);
+  `a_draft_minted_earlier_can_be_proposed_as_a_creation` (`:1301`, a new API, cannot fail first).
+- Compatibility: `mint_section_id` is public and its stored ids must not move — `model::mint_tests::mint_section_id_is_unchanged`
+  (`model.rs:294`, against the pre-ER40 function verbatim). SDK doc comments say the returned `section` is the id
+  proposed and may be re-minted (`mycelium-py/src/mycelium/wiki.py`, `mycelium-ts/src/wiki.ts`, `propose`).
+- Upgrade note: `deprecations.md` §166 (`:6995`); CHANGELOG `:1908-1915`; feature page (*"A new section's id is
+  fresh"*); `docs/wiki/dev/companions/wiki.md`; `docs/wiki/dev/owner-signed-records.md` (the proposal row now names
+  `create` as self-declared).
+- *Not built* (the PR's own list): uniqueness across a restart (above); after a re-mint the id the route returned names
+  the other section (documented in the SDKs and the feature page); a creation re-drained after a later edit changed
+  the section's heading is re-minted as a duplicate section; no deterministic test of the concurrent route race.
+
+**ER41, closed on evidence (2026-12-05; PR #858, merged `96e6b831`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+- **Decision:** *"refuse `sec` as a page-path component on write"* — `FsStore::page_dir_syntax_for_write`
+  (`mycelium-wiki/src/fs.rs:171`; `sec` in any ASCII case, and a component shaped like a stored object such as
+  `manifest.v1.json`, `:173`), called by `page_dir_for_write` (`:132`) from `write_section` (`:429`), `update_manifest`
+  (`:438`) and `write_page` (`:455`; `write_pages` is the trait's default over `write_page`); a section id `manifest`,
+  empty, `.`, `..` or containing `/` or `\` is refused by `check_section_id` (`:185`; called at `:428`, `:444`, `:457`;
+  `update_manifest` checks only ids new to the manifest, `:440-445`). Tests (`mycelium-wiki/src/fs/tests.rs`):
+  `a_sec_component_in_a_page_path_is_refused_at_write` (`:543`), `a_page_component_shaped_like_a_stored_object_is_refused`
+  (`:561`), `a_section_id_named_manifest_is_refused` (`:617`), each seen failing first;
+  `the_reserved_names_are_refused_in_any_case` (`:668`, review round 1, seen failing first);
+  `a_section_id_that_is_not_one_path_component_is_refused` (`:633`, sibling, seen failing first);
+  `a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated` (`:705`, review round 1, seen failing first).
+- *"the walk (`fs.rs:264-268`) skips every directory named `sec`, so a page under one is missing from list and query"* —
+  `walk_pages` (`:343`) descends into every directory (`:357`), and `highest`/`section_ids` skip directories (`:209`,
+  `:245`) and `section_ids` skips `manifest` (`:249`). Test: `a_page_written_under_sec_before_the_refusal_is_listed_queried_and_read`
+  (`:571`; a page laid on disk as an older store wrote it is read, listed and queried), seen failing first.
+- **Decision:** *"keep deletion off nested pages"* — *"`remove_page("a")` (`:403`) deletes every page under `a/sec/`"*:
+  `remove_page` (`:486`) no longer `remove_dir_all`s `sec/`; it deletes only files there (`:517`), skips a nested
+  page's `manifest` object unless the page's own manifest names a section `manifest` (`:494`, `:522`), and removes
+  `sec/` only if empty (`:530`). Test: `erasing_a_page_leaves_the_pages_under_its_sec_directory` (`:586`; the nested
+  page survives, the erased page's section files are gone, the nested page is erasable by name), seen failing first.
+  *"rewriting page `x` deletes `x/sec`'s manifest (`:365-369`)"*: the GC's `section_ids` (`:397`, `:472`) no longer
+  yields `manifest`. Test: `rewriting_a_page_keeps_the_page_named_after_its_sec_directory` (`:606`), seen failing first.
+- **Decision:** *"not a layout change"* — by reading: `SEC = "sec"` and `MANIFEST = "manifest"` (`:63`, `:65`) name the
+  same layout; no migration; `deprecations.md` §167 says *"The on-disk layout is unchanged."*
+- Beyond the row, from building and review (all in the PR): the curator drops a proposal its store refuses by path
+  (`drain_once`, `agent.rs:846`; counted on `Wiki::path_refusals`, `:548`) — `a_proposal_for_a_refused_page_path_is_dropped`
+  (`agent.rs:1259`, seen failing first: the queue never drained); the doors check first through the new trait method
+  `WikiStore::check_write_path` (`mycelium-wiki/src/store.rs:180`, accepting default; `fs.rs:367`,
+  `git_store.rs:953`) via `Wiki::check_proposal_path` (`agent.rs:553`): the route answers 400 (`http.rs:110`,
+  `err_response` maps `BadPath`), MCP an error (`mcp.rs:65`) — `gateway_propose_apply_read_query_lifecycle`
+  (`mycelium-wiki/tests/gateway.rs:66-71`) and `propose_handler_enqueues_and_registration_publishes_schemas`
+  (`mcp.rs:206`), both seen failing first. A pre-existing case-folding loss (`Notes`/`notes` one directory on macOS):
+  a component that differs only in ASCII case from a *different* entry beside it is refused and counted
+  (`fs.rs:150-163`, `FsStore::case_refusals` `:103`); an entry of exactly the name is accepted (review round 3) —
+  `a_page_path_that_differs_only_in_case_from_one_in_use_is_refused` (`:684`),
+  `pages_that_differ_only_in_case_and_both_exist_stay_writable` (`:724`; skips where the filesystem folds case, so its
+  evidence is Linux CI; seen failing first on a case-sensitive APFS image), control
+  `a_git_store_keeps_pages_that_differ_only_in_case_apart` (`tests/git_store.rs:1254`). `GitStore`'s page/directory
+  collision: `rel_path_for_write` (`git_store.rs:491`, a directory component ending in `.md`) and
+  `refuse_files_over_trees` (`:504`, the reverse, one `ls-tree` per write), on `write_page`/`write_section` (`:837`,
+  `:841`) and `write_pages` (`:1120`, `:1136`) — `a_page_whose_directory_would_replace_another_page_is_refused`
+  (`tests/git_store.rs:1208`), `a_page_whose_file_would_replace_a_directory_of_pages_is_refused` (`:1267`), each seen
+  failing first.
+- Upgrade note: `deprecations.md` §167 (`:7029`); CHANGELOG `:1916-1926`; feature page (*"`FsStore` refuses a page path
+  that names its own layout"*); `docs/wiki/dev/companions/wiki.md`.
+- *Not built* (the PR's own list): only ASCII case is compared (no Unicode folding or APFS normalisation); the case
+  check and the write are serialised in-process only; a case-only rename is remove-then-write; a legacy page under
+  `sec/` cannot be written there and no migration tool is provided; a legacy section under an id such as `Manifest`
+  reads but cannot be rewritten; a page path that exactly names a stray plain file answers `Io` (retried, not dropped).
+
+**ER42, closed on evidence (2026-12-05; PR #858, merged `96e6b831`; read at `main` `d8d1e3cf`; rule 2, each promise beside what delivers it).**
+- *"Dedupe by whole paragraph"* (`reconcile.rs:85` `body.contains(piece)`) — `DirectReconciler::merge`
+  (`mycelium-wiki/src/reconcile.rs:83`) skips a proposal only when `holds_edit` (`:112`) finds its paragraphs as a run
+  of whole paragraphs in the body (`:91`); the comparison ignores trailing whitespace and `\r\n` but keeps a Markdown
+  hard break (`normalised`, `:124`). Tests (`reconcile.rs`): `a_proposal_quoted_inside_an_earlier_paragraph_is_appended`
+  (`:307`) and `a_short_statement_inside_a_longer_one_in_the_same_batch_is_kept` (`:321`), both seen failing first;
+  `a_multi_paragraph_proposal_dedupes_as_a_run_of_whole_paragraphs` (`:330`);
+  `a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing` (`:374`, review round 1, seen failing
+  first); `a_trailing_hard_break_counts_in_the_comparison` (`:389`, review round 3, seen failing first). The re-drain
+  idempotency the merge rests on is asserted in the first test (a retry keeps one copy).
+- *"also on the LLM reconciler's fallback"* — the fallback is `DirectReconciler::merge` (`:236`):
+  `the_llm_reconcilers_fallback_keeps_a_quoted_proposal` (`:356`, feature `llm`), seen failing first. The same
+  `holds_edit` is ER40's "already applied" test (`agent.rs:909`).
+- *"With it, the low R27 indentation strip (`reconcile.rs:84`)"* — `strip_blank_lines` (`:164`) removes only leading
+  and trailing blank lines (`:88`); a blank-only proposal is still no edit. `LlmReconciler` stores the model's output
+  the same way (`:231`, was `trim()`). Test: `a_proposals_leading_indentation_is_kept` (`:340`), seen failing first.
+- Upgrade note: `deprecations.md` §168 (`:7095`); CHANGELOG `:1927-1932`; feature page (*"The append-merge drops
+  nothing a proposer wrote"*); `docs/wiki/dev/companions/wiki.md`.
+- *Not built* (the PR's own list): a proposal queued before the upgrade that begins with spaces, re-drained into a body
+  the old merge wrote trimmed, is appended once more. No test drives the `LlmReconciler` success path's new
+  `strip_blank_lines` (`:231`) — by reading only.
 
 **K · Root runtime and core** (`src/agent/http/`, `mycelium-core`)
 - **ER43 · A full store's refusal is answered as success** *(R23 sdk; extends ER12)* — `kv.rs:87-100`, `:212-214`
@@ -762,7 +1287,7 @@ Several are wider than filed; the siblings below were found by reading and are n
   `call_issuer.rs:346`. The store limit is opt-in, hence Medium — but it is a wrong ack, first in its PR.
   **Decision:** a write the node's own store refused is neither WAL-appended nor gossiped, and is answered by name
   (`507 store_full`), with `application` in the receipt; changes a `floor_*` pin in the open (recommended). S–M.
-  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"neither WAL-appended nor gossiped"* — `kv_set_with_receipt`
+  **State: delivered, released in v2.41.0 (bucket K, #863, merged `f9c8ff92`, 2026-11-30; checked at `main` `d8d1e3cf` 2026-12-05).** *"neither WAL-appended nor gossiped"* — `kv_set_with_receipt`
   returns before the WAL on `Refused`, `kv_set_requiring_sync` holds a live-entry slot from before its WAL sync to its
   apply (`store::reserve_slot`, #863's review S1 — a check-then-sync let a racing new key take the slot, and a crash then
   replayed the refused record and lost the acknowledged one), the inbound path appends nothing the store refused,
@@ -773,33 +1298,35 @@ Several are wider than filed; the siblings below were found by reading and are n
   replayed); `a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (after a crash the write
   acknowledged `on_disk` is held and the one answered `StoreFull` is not — seen failing first: K1 answered `StoreFull` and replayed, K2
   acknowledged `on_disk`), `a_record_from_a_peer_the_store_refuses_is_not_appended_to_the_wal` (seen failing first:
-  `in/x` on A's WAL), `a_grant_answered_store_full_does_not_stand_after_a_crash` (seen failing first: a `507` grant
+  `in/x` on A's WAL), `a_grant_answered_store_full_does_not_stand_after_a_crash` (`src/agent/http/grants.rs`; seen failing first: a `507` grant
   replayed), `a_registration_the_store_refuses_holds_nothing` (seen failing first: `holds()` true). Review round 2 (N1): replay
   applies no cap (`store::apply_and_notify_uncapped`, the one replay path in `lifecycle.rs`), so a write acknowledged
   after a tombstone freed its slot survives a crash whatever the WAL's order:
   `replay_restores_an_acknowledged_write_whatever_the_wal_order_of_the_slot_it_took` (seen failing first: K, acknowledged
   `on_disk`, absent after the restart). *"answered by name (`507 store_full`)"* —
   `ReceiptError::StoreFull`; `POST /gateway/kv`, `/gateway/kv/quorum` at `min_acks` 0 and 1, `govern/topology-override`
-  and the prompt `PUT`: `a_full_store_is_answered_507_store_full_by_every_kv_write_door` (seen failing first: `200`;
+  and the prompt `PUT`: `a_full_store_is_answered_507_store_full_by_every_kv_write_door` (`src/agent/http/http_tests.rs`; the prompt `PUT` under feature `llm`; seen failing first: `200`;
   the review's nit — no `operation_id` on a 507 from a door that makes none — seen failing first too). A mint the store
   refuses: `store_full` (-32027; raw route 507), and a refused re-assertion is not counted, and an agent's grant
   request the store refuses fails at once naming `store_full`:
-  `a_mint_or_a_reassertion_the_store_refuses_is_answered_store_full_and_not_counted`,
-  `a_grant_request_the_store_refuses_fails_at_once_naming_store_full` (seen failing first: -32025 and counted; a 3 s
+  `a_mint_or_a_reassertion_the_store_refuses_is_answered_store_full_and_not_counted` (`src/agent/call_mint_tests.rs`),
+  `a_grant_request_the_store_refuses_fails_at_once_naming_store_full` (`src/agent/http/grant_tests.rs`; seen failing first: -32025 and counted; a 3 s
   wait). *"with `application` in the receipt"* — the 507 carries `application: refused`, a 200 `application: applied`
-  on `POST /gateway/kv`, both quorum answers, `govern/topology-override` and the prompt `PUT` (same test; `LocalApplication::tag`, pinned by `the_application_tags_are_the_wire_vocabulary`). *"changes a `floor_*` pin in
-  the open"* — `contracts-receipts.md` §8's new row. *Siblings* `grants.rs` and `call_issuer.rs`:
-  `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` (seen failing first: `Ok` at the cap); the grant
-  routes answer `507 store_full`. The WASM host's publish: `a_line_the_full_store_refuses_is_answered_store_full`.
+  on `POST /gateway/kv`, both quorum answers, `govern/topology-override` and the prompt `PUT` (same test; `LocalApplication::tag`, pinned by `the_application_tags_are_the_wire_vocabulary`, `mycelium-core/src/receipt.rs`). *"changes a `floor_*` pin in
+  the open"* — `docs/design/contracts-receipts.md` §8's new rows (`:285-286`). *Siblings* `grants.rs` and `call_issuer.rs`:
+  `a_grant_or_call_record_the_store_refuses_is_not_answered_as_written` (`src/agent/http/grants.rs`; seen failing first: `Ok` at the cap); the grant
+  routes answer `507 store_full`. The WASM host's publish: `a_line_the_full_store_refuses_is_answered_store_full` (`mycelium-wasm-host/src/gateway.rs`).
   *Not built:* the fire-and-forget writers that answer nothing — mailbox, overlay, capability, opacity, consensus and
-  emergent-group records, and the quorum evidence write (`connection.rs`, `sys/quorum/…`) — still append and gossip a
+  emergent-group records, the soft-state re-assertion and withdrawal (`HeldKey::reassert`, the refresher in
+  `run_kv_persist_task`, and `apply_withdrawal`, which also hands a refused successor value to the WAL;
+  `mycelium-core/src/kv_persist.rs`, found by reading at the closure's check of 2026-12-05), and the quorum evidence write (`connection.rs`, `sys/quorum/…`) — still append and gossip a
   value the store refused; the SDKs raise their generic HTTP error
   on `507` (no named error class, no `application` on `KvReceipt`).
 - **ER44 · Scatter with bad addresses** *(R25, Low; wider)* — `mesh.rs:795` `filter_map` drops them; with only bad
   addresses nothing is dispatched yet the door records `Unknown` and the caller gets an unfixable 504. Reject the
   whole list with 400 before the door decision (recommended). S.
-  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"Reject the whole list with 400 before the door decision"* —
-  `gw_scatter` answers `400 invalid_targets` naming each bad entry (`index`, `value`) before `door::decide_raw`; an
+  **State: delivered, released in v2.41.0 (bucket K, #863, merged `f9c8ff92`, 2026-11-30; checked at `main` `d8d1e3cf` 2026-12-05).** *"Reject the whole list with 400 before the door decision"* —
+  `gw_scatter` (`src/agent/http/mesh.rs`) answers `400 invalid_targets` naming each bad entry (`index`, `value`) before `door::decide_raw`; an
   empty list too (nothing to dispatch is the same unfixable 504):
   `a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides` (`tests/exposure_doors.rs`; only-bad, empty
   and one-good-among-bad all `400`, no `gateway:scatter` record, nothing taken — seen failing first: `504`, `504`,
@@ -810,56 +1337,58 @@ Several are wider than filed; the siblings below were found by reading and are n
   `sim_seam.rs:788` always adds one period, `:744/:785` anchor at the first poll; 22 of 23 production tickers use
   Skip or Delay, so tick completion times replay wrong (decision order holds). Copy tokio's next-deadline rules. S–M;
   re-records any corpus it moves, in the open.
-  **State: delivered, released in v2.41.0 (bucket K, 2026-11-30).** *"Copy tokio's next-deadline rules"* — `sim_seam::next_deadline`
+  **State: delivered, released in v2.41.0 (bucket K, #863, merged `f9c8ff92`, 2026-11-30; checked at `main` `d8d1e3cf` 2026-12-05).** *"Copy tokio's next-deadline rules"* — `sim_seam::next_deadline`
   (`Burst` the grid, `Delay` now + period, `Skip` the next grid point, on time within 5 ms) and the replay's deadline
-  anchored at the ticker's creation: `a_replayed_ticker_keeps_tokios_next_deadline_rules` (recorded and replayed tick
+  anchored at the ticker's creation: `a_replayed_ticker_keeps_tokios_next_deadline_rules` (`mycelium-core/src/sim_seam.rs`; recorded and replayed tick
   times equal for all three behaviours — seen failing first for all three, e.g. `Delay` recorded `[21, 87, 118, 148,
   178]`, replayed `[22, 88, 94, 112, 142]`). *"re-records any corpus it moves"* — none moved: a recording's requests
-  are unchanged (nominal waits), and the replays `faults_replay`, `faults_recovery_replay`, `decision_trace_replay` and
+  are unchanged (nominal waits), no file under `tests/replay-corpus/` changed, and the replays `faults_replay`, `faults_recovery_replay`, `decision_trace_replay` and
   `schedule_replay` pass unchanged.
 
 **T · CLI and binaries** (`src/main.rs`, `src/bin/`, `doctor.rs`)
 - **ER46 · `doctor` names the wrong source** *(R25)* — `doctor.rs:269` compares values, not presence; breaks
-  `diagnostics.md:55`. Recover presence from the file's keys and the applied env vars. S–M.
+  `diagnostics.md:55`. Recover presence from the file's keys and the applied env vars. S–M. **State: delivered, released in v2.41.0 (bucket T, #862, merged `cc0d1fb5`); closed on evidence below.**
 - **ER47 · A trailing option without its value passes** *(R24 wire-check, R26 explain)* — `main.rs:240-245`
   (`--schemas`, `--library`, `--revision`: a trailing `--library` silently checks without the library), `:702-706`
   (`--target`), and `mycelium-artifact verify --descriptions` (`:264`). One shared parser rule. With it, low: `tls`
   subcommands' `--help` exit 2 (R26), the DOT export's name collisions and escaping (R24, ER34), the catalogue's
-  partial export links (R27). S.
+  partial export links (R27). S. **State: delivered, released in v2.41.0 (bucket T, #862, merged `cc0d1fb5`); closed on evidence below.**
 - **ER48 · A skill manifest without `max_concurrent` panics at startup** *(R28, High → Medium)* —
   `runner.rs:30-33` `Semaphore::new(usize::MAX)` panics after the skill is advertised (resolvable ~180 s); the guide's
   own example (`05-skills.md:291`) omits it. Refuse 0 and > `MAX_PERMITS` at load; **decision:** omitted means no
-  limit, documented, the semaphore built before advertising (recommended). S.
+  limit, documented, the semaphore built before advertising (recommended). S. **State: delivered, released in v2.41.0 (bucket T, #862, merged `cc0d1fb5`); closed on evidence below.**
 
-**Bucket T, closed on evidence (PR #862, released in v2.41.0; the independent review is the PR's).**
+**Bucket T, closed on evidence (PR #862, merged `cc0d1fb5`, released in v2.41.0; checked at `main` `d8d1e3cf` 2026-12-05; the independent review is the PR's).**
 - **ER46.** *"Recover presence from the file's keys and the applied env vars"* — `doctor::file_keys` (the file's keys,
   flattened as the JSON form is) and `Presence::from_env` over `GossipConfig::ENV_OVERRIDES` (every variable
   `apply_env_overrides` reads; `env_overrides_table_names_every_variable_read` holds the two equal), combined in
-  `effective_fields_present`, which `run` uses. *A file key at its default value is `file`*:
-  `a_field_the_file_sets_to_its_default_value_is_the_files` (failed first: `left: Default right: File`). *An override
+  `effective_fields_present` (`src/doctor.rs`), which `run` uses (through `run_inner`). *A file key at its default value is `file`*:
+  `a_field_the_file_sets_to_its_default_value_is_the_files` (`src/doctor.rs`; failed first: `left: Default right: File`). *An override
   equal to the default or the file's value is `env`*: `doctor_names_the_layer_that_set_a_field_even_at_the_same_value`
-  against the binary (failed first: `left: "default" right: "env"`) and
-  `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`. *`diagnostics.md:55`*: now true, and says so.
+  against the binary (`tests/cli_json.rs`; failed first: `left: "default" right: "env"`) and
+  `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`. *`diagnostics.md:55`*: now true, and says so (`docs/operations/diagnostics.md:56-58`).
 - **ER47.** *"One shared parser rule"* — `option_value` in `src/main.rs` (every subcommand and the node's own options;
   `secret_value` for `--token`, which may begin with `--`), `option_value` in `mycelium-artifact`, the stem's `val`,
   `skillrunner`'s `skill_arg`: no value, or a `--` option where it should be, exits 2 naming the option (the node's
   options: `main`'s error, exit 1). *`--schemas`, `--library`, `--revision`, `--target`, `verify --descriptions`*:
-  `an_option_without_its_value_is_refused_naming_it` (26 command lines; failed first: `wire-check … --library` exit 1),
+  `an_option_without_its_value_is_refused_naming_it` (`tests/cli_options.rs`; 29 command lines, two under feature
+  `gateway` — 26 before #862's review; failed first: `wire-check … --library` exit 1),
   `the_nodes_options_need_their_values_too`, `mycelium_artifact_refuses_an_option_without_its_value`,
   `mycelium_stem_refuses_an_option_without_its_value`, `skill_without_its_value_is_refused_by_name`. The low items:
-  *`tls` subcommands' `--help` exit 2* — `help_on_tls_and_dev_subcommands_is_exit_0` (failed first; `dev` too). *The
-  DOT export's collisions and escaping* — `the_dot_export_keeps_every_node_apart_and_every_string_quoted` (failed first).
-  *The catalogue's partial export links* — `a_partial_catalogue_links_only_to_the_rules_it_holds` (failed first).
+  *`tls` subcommands' `--help` exit 2* — `help_on_tls_and_dev_subcommands_is_exit_0` (`tests/cli_options.rs`; failed first; `dev` too). *The
+  DOT export's collisions and escaping* — `the_dot_export_keeps_every_node_apart_and_every_string_quoted` (`src/wire_check.rs`; failed first).
+  *The catalogue's partial export links* — `a_partial_catalogue_links_only_to_the_rules_it_holds` (`mycelium-core/src/rule.rs`; failed first).
   Found building it, fixed: `mycelium-artifact verify` of a path with no manifest created it and read `ok`, exit 0 —
-  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing` (failed first); #862's review widened it to a store
+  `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing` (`mycelium-wasm-host/src/tools.rs`; failed first); #862's review widened it to a store
   URL and to `list` (`object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
-  `list_of_a_path_with_no_manifest_is_refused`, each failed first), made `skillrunner --skill`'s refusal exit 2, and
-  read `-` and one letter as an option too (`a_negative_number_is_a_value_not_a_missing_one` holds the boundary).
-- **ER48.** *"Refuse 0 and > `MAX_PERMITS` at load"* — `SkillFile::validate`;
+  `list_of_a_path_with_no_manifest_is_refused`, each failed first), made `skillrunner --skill`'s refusal exit 2 (`skillrunner_refuses_skill_without_its_value_with_exit_2`,
+  `tests/cli_options.rs`), and
+  read `-` and one letter as an option too (`a_negative_number_is_a_value_not_a_missing_one`, `tests/cli_options.rs`, holds the boundary).
+- **ER48.** *"Refuse 0 and > `MAX_PERMITS` at load"* — `SkillFile::validate` (`src/bin/skillrunner/config.rs`);
   `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit` (failed first). *"Omitted means no limit, documented"* —
-  `runner::Limit::Unlimited`, no semaphore; `an_omitted_max_concurrent_is_no_limit_and_does_not_panic` (failed first:
-  `a semaphore may not have more than MAX_PERMITS permits`); the guide's minimal example now says so. *"The semaphore
-  built before advertising"* — `Limit::new` in `skillrunner`'s `run`, before `advertise_capability`; by reading, no test
+  `runner::Limit::Unlimited` (`src/bin/skillrunner/runner.rs`), no semaphore; `an_omitted_max_concurrent_is_no_limit_and_does_not_panic` (failed first:
+  `a semaphore may not have more than MAX_PERMITS permits`); the guide's minimal example now says so (`docs/guide/05-skills.md:315-320`). *"The semaphore
+  built before advertising"* — `Limit::new` in `skillrunner`'s `run` (`src/bin/skillrunner/main.rs:125`), before `advertise_capability` (`:130`); by reading, no test
   (the binary's start needs a model endpoint).
 
 ### Low — one batch, mostly outside the Rust build
