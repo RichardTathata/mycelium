@@ -55,7 +55,7 @@ use super::TaskCtx;
 use mycelium_core::kv_persist::HeldKey;
 use super::capability_ops::{
     await_shutdown, now_ms, scan_prefix_kv,
-    subscribe_prefix_on_kv, WATCHER_DEBOUNCE_WINDOW,
+    subscribe_prefix_on_kv, debounce_window,
 };
 use super::wiring::wiring_snapshot;
 
@@ -142,12 +142,13 @@ pub(crate) async fn watch_capability_group_definitions(
             r = intent_rx.changed() => { if r.is_err() { break 'outer; } }
         }
         // Coalesce burst writes (anti-entropy sync, bulk cap-group push)
-        // into a single reconcile pass. See WATCHER_DEBOUNCE_WINDOW.
-        let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+        // into a single reconcile pass. See `debounce_window`.
+        let window = debounce_window("emergent/debounce");
+        tokio::pin!(window);
         loop {
             tokio::select! { biased;
                 _ = await_shutdown(&mut shutdown_rx) => break 'outer,
-                _ = time::sleep_until(deadline) => break,
+                _ = &mut window => break,
                 r = def_rx.changed()    => { if r.is_err() { break 'outer; } }
                 r = own_rx.changed()    => { if r.is_err() { break 'outer; } }
                 r = grp_rx.changed()    => { if r.is_err() { break 'outer; } }
@@ -428,7 +429,7 @@ struct MembershipKeys {
 ///   for every requirement filter as wiring status changes.
 ///
 /// Wakes on cancel, shutdown, the reassert ticker, or any `cap/`/`gcap/`
-/// change (debounced by [`WATCHER_DEBOUNCE_WINDOW`]; cancel and shutdown end the
+/// change (debounced by [`debounce_window`]; cancel and shutdown end the
 /// debounce too). On exit it withdraws its registrations, which writes only what
 /// that leaves: nothing under a newer registration of the key — a rebuild's new
 /// task (ER9-F2) — and a tombstone when it was the last.
@@ -523,14 +524,15 @@ async fn run_group_membership_task(
         }
         // Coalesce: drain further cap/gcap fires for the debounce window
         // before recomputing every requirement's satisfaction once.
-        let deadline = time::Instant::now() + WATCHER_DEBOUNCE_WINDOW;
+        let window = debounce_window("group/requires-debounce");
+        tokio::pin!(window);
         loop {
             // Cancel and shutdown end the window too (ER9-F2): a cancelled task that sat out the window wrote
             // its opacity, and withdrew, after its replacement had started.
             tokio::select! { biased;
                 _ = &mut cancel_rx                   => break 'main,
                 _ = await_shutdown(&mut shutdown_rx) => break 'main,
-                _ = time::sleep_until(deadline) => break,
+                _ = &mut window => break,
                 r = cap_rx.changed()  => { if r.is_err() { break 'main; } }
                 r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
             }

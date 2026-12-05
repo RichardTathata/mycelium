@@ -74,8 +74,23 @@ pub(super) async fn await_shutdown(rx: &mut watch::Receiver<bool>) {
 ///
 /// Used by every watcher that follows the "wait → reconcile" pattern:
 /// `watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand`,
-/// `watch_capability_group_definitions`, and the opacity watcher.
-pub(super) const WATCHER_DEBOUNCE_WINDOW: Duration = Duration::from_millis(50);
+/// `watch_capability_group_definitions`, and a group's requirement watcher —
+/// each through [`debounce_window`].
+pub(super) const WATCHER_DEBOUNCE_MS: u64 = 50;
+
+/// **The debounce window, through the timer seam** (#887). The window is a wait, and what follows it is a reconcile
+/// that reads the clock, so where it ends among the node's other waits is part of the run a recording holds. Taken
+/// on tokio's own timer it was not recorded: a replay on the paused clock ended it 50 ms after it began, always
+/// ahead of the membership governor's 56 ms jitter begun just before, while a recording ended it on the wall — behind
+/// the jitter whenever more than ~6 ms passed between the two starting (a slow CI runner) — and the replay diverged
+/// at its first clock read (`recorded: membership/jitter`, `replayed: now_ms()`). Through the seam the recording
+/// writes down when the window ended and the replay's arbiter takes the same turn.
+///
+/// One future per window, pinned by the caller across its drain loop: the window's end is fixed when it begins, as
+/// the `sleep_until(deadline)` it replaces fixed it, and a fire inside the window does not restart it.
+pub(super) fn debounce_window(stream: &'static str) -> impl std::future::Future<Output = ()> {
+    mycelium_core::sim_seam::sleep_ms(stream, WATCHER_DEBOUNCE_MS)
+}
 
 /// Like `parse_cap_key` but emits a `warn!` on the unhappy path. Use at scan
 /// sites where a malformed key is genuinely surprising (we only scan prefixes

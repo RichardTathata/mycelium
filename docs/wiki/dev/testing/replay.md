@@ -151,6 +151,16 @@ same point in both modes.
 network seam is still unbuilt), and two tasks that are both runnable at the same instant with no wait between
 them — a paused clock orders waits, it does not choose between ready tasks.
 
+**An unrecorded wait orders the reads after it (2026-12-04, #887).** The arbiter orders only the waits that go
+through the seam. A wait on tokio's timer directly ends at a wall time in the recording and a paused time in the
+replay, and a seamed read after it lands wherever that wait put it — different in the two runs whenever another wait
+ends near it. The emergent-group watcher's 50 ms debounce against the governor's 56 ms jitter was the case CI found
+(`tests/faults_replay.rs`, divergence at seq 17); every debounce window is now
+`capability_ops::debounce_window` and the health monitor's start-up wait is `health/jitter`. The rule: **a wait
+whose end is followed by a seamed read on a recorded node goes through `sim_seam::sleep_ms` or a `Ticker`**; the
+inventory's §3.1.4 lists the direct waits still left. To reproduce such a race, hold the *recording* for a few
+milliseconds just before the unrecorded wait begins (a plant, not a commit): the replay diverges every time.
+
 ## The decision trace as a bundle attachment (guarantees plan I4–I6, 2026-10-03)
 
 A bundle may carry `decisions.jsonl` (`mycelium_core::decision`, one record per line) and `coverage.json`

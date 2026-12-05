@@ -606,7 +606,9 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     let max_jitter = if health_check_max_jitter > 0 { health_check_max_jitter } else { interval_secs * 500 };
     let jitter_ms = mycelium_core::sim_seam::rng_u64_below(JITTER_STREAM, max_jitter.max(1));
     tokio::select! {
-        _ = time::sleep(Duration::from_millis(jitter_ms)) => {}
+        // Through the timer seam (#887): the monitor's first sends and reads follow this wait, so where it ends among
+        // the node's other waits is recorded, and a replay takes the same turn.
+        _ = mycelium_core::sim_seam::sleep_ms("health/jitter", jitter_ms) => {}
         _ = shutdown_rx.wait_for(|v| *v) => return,
     }
 
