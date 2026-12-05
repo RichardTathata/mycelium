@@ -5,8 +5,8 @@ Rung 1 of the LangGraph example ladder (docs/plans/mycelium-reason-examples.md):
 
 Rung 0 got a raw string back. Real graphs want *structured* output. This rung
 calls a mesh skill through ``mycelium.call_typed``, which validates the skill's
-output against a pydantic model (extracting the first balanced JSON object from
-the raw text — LLMs, and the EchoBackend, wrap JSON in prose) and retries with
+output against a pydantic model (extracting the first span of the raw text
+that parses as a JSON object — LLMs, and the EchoBackend, wrap JSON in prose) and retries with
 the validation error fed back to the skill on a miss.
 
 Against the CI ``reason_node``'s EchoBackend the model just echoes its input

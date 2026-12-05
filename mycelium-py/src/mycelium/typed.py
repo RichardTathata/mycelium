@@ -3,9 +3,10 @@ mycelium.typed — typed (schema-validated) calls to prompt skills on the mesh.
 
 Wraps :meth:`~mycelium.prompt_skill.PromptSkillClient.call` with a
 pydantic-validated output contract and a validation-feedback retry loop:
-the skill's output is scanned for the first balanced JSON object (LLMs wrap
-JSON in prose), validated against the caller's model, and on failure the call
-is retried with the validation error handed back to the skill via
+the skill's output is scanned for the first span that parses as a JSON
+object (LLMs wrap JSON in prose, and prose has braces of its own),
+validated against the caller's model, and on failure the call is retried
+with the validation error handed back to the skill via
 ``context["validation_feedback"]``.
 
 Scope note: this helper is for skills called *through the mesh* (the gateway's
@@ -36,6 +37,7 @@ Example::
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -59,35 +61,23 @@ class TypedCallError(Exception):
 
 
 def _extract_json_object(text: str) -> Optional[str]:
-    """Return the first balanced ``{…}`` object in ``text``, or ``None``.
+    """Return the first ``{…}`` span in ``text`` that parses as a JSON object, or ``None``.
 
-    A small brace scanner rather than a regex: it tracks JSON string literals
-    (including escapes) so braces inside strings don't unbalance the scan —
-    both LLMs and the EchoBackend wrap JSON in surrounding prose.
+    Both LLMs and the EchoBackend wrap JSON in prose, and prose has braces of its own — a ``{name}``
+    placeholder, a set written ``{a, b}`` — so the first balanced brace is not the answer: each ``{`` is tried
+    in turn with the JSON decoder, which reads string literals (and the braces inside them) as JSON does.
     """
-    depth = 0
-    start = -1
-    in_string = False
-    escaped = False
-    for i, ch in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-            continue
-        if depth > 0 and ch == '"':
-            in_string = True
-        elif ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
+    decoder = json.JSONDecoder()
+    i = text.find("{")
+    while i != -1:
+        try:
+            obj, end = decoder.raw_decode(text, i)
+        except ValueError:
+            pass
+        else:
+            if isinstance(obj, dict):
+                return text[i:end]
+        i = text.find("{", i + 1)
     return None
 
 
@@ -104,8 +94,8 @@ async def call_typed(
 ) -> "BaseModel":
     """Invoke a prompt skill and validate its output against a pydantic model.
 
-    Calls skill ``(ns, name)`` via the gateway, extracts the first balanced
-    JSON object from the output, and validates it with
+    Calls skill ``(ns, name)`` via the gateway, extracts the first span of
+    the output that parses as a JSON object, and validates it with
     ``model.model_validate_json``. On a parse or validation failure the call
     is retried (up to ``retries`` more times) with the error appended to the
     skill context as ``validation_feedback`` — templates that render

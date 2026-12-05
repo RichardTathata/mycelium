@@ -43,6 +43,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mycelium-py/tests/test_template_governed_call_py.py` runs the template against a stand-in node on a moved port.
 - **`scatter_gather`'s docstring names what it returns** (`mycelium-py`; R26): each reply is
   `{"sender": …, "result": bytes}`, decoded — not `result_b64`, which the docstring said.
+- **`call_typed` returns the first span that parses as a JSON object** (`mycelium-py` 0.2.17; R25). The scanner
+  returned the first balanced `{…}`, so a skill whose prose carried a `{name}` placeholder or a set `{a, b}` before
+  its answer failed validation on that span every attempt. Each `{` is now tried with the JSON decoder in turn
+  (`mycelium-py/tests/test_typed_extract.py`, node-free).
 
 ## [2.41.0] — 2026-12-05
 
