@@ -27,14 +27,34 @@ Refresh the digests at each MINOR, in their own commit, with
 `docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest}}'` (the index digest).
 
 ```bash
-scripts/check-release-blockers.sh --release   # a blocker a constant in the tree states
+scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path; the I7-S constant
 ```
-Must exit 0. Today it fails while `CONSENT_GRADE_OID_IS_PROVISIONAL` is `true` in `mycelium-core/src/tls.rs`: the consent
-grade extension's OID is a documentation-PEN placeholder until the registered IANA Private Enterprise Number arc
-arrives, and a certificate carrying an OID is permanent (identity-and-lifecycle I7). Replace `CONSENT_GRADE_OID` with
-the registered arc, set the constant to `false`, and update the golden (`the_grade_extensions_oid_and_each_grades_der_are_pinned`)
-in one PR before cutting a release that carries I7. It fails too while `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `true` in the same file, which is not an OID: a signed grant decision can still be replayed for the same request once its answer (`…/issued`) is removed (the maintainer's decision of 2026-11-18; identity-and-lifecycle row I7-S — its first PR made a decision name what its decider saw, so it can no longer be moved to another call). I7-S's second PR, the node's own record of answered requests, sets it `false`. The release workflow's `version` job runs the same check on the
-tag push and refuses the release by name.
+Must exit 0. **What blocks a release is a published artifact that enables a provisional OID path** (the maintainer's
+decision of 2026-12-04, which narrowed decision (e) of 2026-11-15, under which a `true` constant alone refused every
+tag): the release workflow's builds (`.github/workflows/release.yml`, `docker/Dockerfile.node`) or a published crate's
+default features or docs.rs build turning on `provisional-consent-grade`, `provisional-ca-generation`, `--all-features`
+or `--cfg mycelium_unstable_provisional_oids`, followed through every workspace crate's features. In those two files, any line that names `cargo` or `cross`, or
+starts a command with a `$` expansion, must be a plain `cargo build` the check reads in full (one `--features`, no
+subshell, substitution, pipe or `${…:-…}`), or it is refused by name; a build run through a program with another name
+(`make`, a script) is not seen. That is an error in
+either mode, so a pull request that adds one is red in CI before a tag exists. mycelium-core refuses to compile either
+feature without that cfg (`scripts/check-provisional-oid-cfg.sh`), so a downstream crate cannot turn one on by accident
+either.
+
+The two OID constants stay `true` and are reported as a **warning that names them**: `CONSENT_GRADE_OID_IS_PROVISIONAL`
+(identity-and-lifecycle I7) and `CA_GENERATION_OID_IS_PROVISIONAL` (I2) in `mycelium-core/src/tls.rs`, each a
+documentation-PEN placeholder until the registered IANA Private Enterprise Number arc arrives. A release carries the
+code, and every shipped build refuses such a certificate or root by name. When the arc arrives, replace each OID, set
+its constant to `false`, and update its golden (`the_grade_extensions_oid_and_each_grades_der_are_pinned`,
+`the_provisional_ca_generation_oid_and_its_encoding_are_pinned`) in one PR.
+
+**Still a blocker by itself:** `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, in the same file, is behind neither
+feature. A signed grant decision can still be replayed for the same request once its answer (`…/issued`) is removed,
+and that is reachable through a service decider's decision in every release build (the maintainer's decision of
+2026-11-18; identity-and-lifecycle row I7-S — its first PR made a decision name what its decider saw, so it can no
+longer be moved to another call). `--release` fails while it is `true`; I7-S's second PR, the node's own record of
+answered requests, sets it `false`. The release workflow's `version` job runs the same check on the tag push and refuses
+the release by name.
 
 ## 2b. CI on the branch you are releasing **from**
 
@@ -218,9 +238,12 @@ release below it.
 
 ## 8. Publish the GitHub Release
 
-**Not while a release blocker stands.** Run `scripts/check-release-blockers.sh --release` first; while it fails (today:
-`CONSENT_GRADE_OID_IS_PROVISIONAL` is `true`, identity-and-lifecycle I7; `CA_GENERATION_OID_IS_PROVISIONAL`, I2; and `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, I7-S), do not publish by hand with `gh release
-create` — the release workflow's `version` job refuses such a tag, and a hand-run publish would go around that refusal.
+**Not while a release blocker stands.** Run `scripts/check-release-blockers.sh --release` first; while it fails (§ 2:
+a release build that enables a provisional OID path, or `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `true`,
+I7-S — today the latter), do not publish by hand with `gh release create` — the release workflow's `version` job
+refuses such a tag, and a hand-run publish would go around that refusal. The two provisional OID constants
+(`CONSENT_GRADE_OID_IS_PROVISIONAL`, I7; `CA_GENERATION_OID_IS_PROVISIONAL`, I2) are warnings, not blockers, since
+2026-12-04.
 
 A tag is not an announcement. The Releases page is what a reader who watches releases rather than
 commits actually sees, and **it silently stopped being updated after v2.4.4** — so from 2026-09-12

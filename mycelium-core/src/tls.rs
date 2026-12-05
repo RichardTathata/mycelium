@@ -601,15 +601,17 @@ pub fn consent_uri(issuer: &str, name: &str) -> String {
 /// 128-bit UUID arc. The maintainer decided (2026-11-15) that such identifiers go under a **registered IANA Private
 /// Enterprise Number** arc, which is requested and not yet held. Until it is, this constant sits under PEN **32473**,
 /// the number IANA reserves for documentation (RFC 5612) — so it can collide with no one's real extension — and the
-/// issuer refuses to write it outside a test build ([`CONSENT_GRADE_OID_IS_PROVISIONAL`]). A release is blocked on
-/// replacing it: the OID is permanent once a certificate carries it.
+/// issuer refuses to write it outside a test build ([`CONSENT_GRADE_OID_IS_PROVISIONAL`]). No release build may enable
+/// the test build's switch (`provisional-consent-grade`, which also needs `--cfg mycelium_unstable_provisional_oids`):
+/// the OID is permanent once a certificate carries it.
 pub const CONSENT_GRADE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 7, 1];
 
 /// Whether [`CONSENT_GRADE_OID`] is still the provisional documentation-PEN arc. While it is, a build that is not a
 /// test build ([`consent_grade_oid_open`]) neither issues nor reads a consent certificate: the issuer refuses, and
 /// [`consent_identity`] reads none (#800's review, finding 1 — anyone holding the CA key can mint one with openssl, so
-/// an ungated reader would give a placeholder OID standing in a shipped node). `scripts/check-release-blockers.sh
-/// --release`, run by the release workflow on a tag push, refuses a release while this is `true`.
+/// an ungated reader would give a placeholder OID standing in a shipped node). `scripts/check-release-blockers.sh`
+/// names it as a warning while it is `true`, and refuses a release whose builds enable `provisional-consent-grade` (the
+/// maintainer's decision of 2026-12-04, narrowing decision (e); RELEASING.md § 2).
 pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;
 
 /// **A release blocker that is not an OID** (the maintainer's decision of 2026-11-18, on #813's review, F1): a consent
@@ -619,8 +621,10 @@ pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;
 /// that record, and the same signed decision can be admitted again within the freshness window by tombstoning the
 /// answer. It is closed by the approver signing what it saw (the plan's row *I7-S*, its own PR after I7's PR 3a; the
 /// signed request record, I4a, closes the requester's half). **While this is `true` no release may carry consent
-/// decisions**: `scripts/check-release-blockers.sh --release` refuses the tag, beside the grade OID. It gates
-/// nothing at run time — the provisional gate does that; it is the mechanical form of a sentence in the plan.
+/// decisions**: `scripts/check-release-blockers.sh --release` refuses the tag. It gates nothing at run time — the
+/// provisional gate does that for consent decisions; it is the mechanical form of a sentence in the plan. It is not
+/// behind `provisional-consent-grade`, and the replay it marks reaches a service decider's decision in every release
+/// build, so the narrowing of 2026-12-04 (the OID constants became warnings) left it a blocker by itself.
 ///
 /// **Half closed** (I7-S's first PR, 2026-11-20): a decision now names the tool, resource, digest and expiry it was
 /// made on, and the addressed node refuses one its record contradicts — the rewrite. The replay, a tombstoned answer
@@ -748,8 +752,9 @@ fn oid_der(arcs: &[u64]) -> Vec<u8> {
 /// (2026-11-15, decision (e)) that such identifiers go under a **registered IANA Private Enterprise Number** arc, which
 /// is requested and not yet held; I7's grade took the first sub-arc of the documentation PEN **32473** (RFC 5612),
 /// `32473.7`, and this takes its own, `32473.2`. Until the registered arc arrives, a build that is not a test build
-/// neither writes nor reads it ([`CA_GENERATION_OID_IS_PROVISIONAL`]) and a release is blocked on replacing it
-/// (`scripts/check-release-blockers.sh`): the OID is permanent once a certificate carries it.
+/// neither writes nor reads it ([`CA_GENERATION_OID_IS_PROVISIONAL`]), and no release build may enable the test
+/// build's switch (`provisional-ca-generation`, which also needs `--cfg mycelium_unstable_provisional_oids`;
+/// `scripts/check-release-blockers.sh`): the OID is permanent once a certificate carries it.
 pub const CA_GENERATION_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 2, 1];
 
 /// Whether [`CA_GENERATION_OID`] is still the provisional documentation-PEN arc. While it is, a build that is not a
@@ -4377,7 +4382,7 @@ mod ca_race_tests {
     /// certificate by the walk in `cert_identity`'s reader. The OID's encoding is checked against the bytes rcgen wrote.
     #[test]
     fn the_grade_extensions_oid_and_each_grades_der_are_pinned() {
-        const { assert!(super::CONSENT_GRADE_OID_IS_PROVISIONAL, "a release is blocked until the registered PEN arc replaces this OID") };
+        const { assert!(super::CONSENT_GRADE_OID_IS_PROVISIONAL, "the placeholder until the registered PEN arc replaces this OID") };
         assert_eq!(super::CONSENT_GRADE_OID, &[1, 3, 6, 1, 4, 1, 32473, 7, 1]);
         assert_eq!(super::consent_grade_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xFD, 0x59, 0x07, 0x01]);
         let golden: [(super::ConsentGrade, &str, &str); 3] = [
@@ -5043,11 +5048,12 @@ mod ca_generation_tests {
         p.self_signed(&key).unwrap().der().to_vec()
     }
 
-    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). Provisional: the release is
-    /// blocked until the registered PEN arc replaces it, and this test changes with it.
+    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). Provisional until the
+    /// registered PEN arc replaces it, and this test changes with it; meanwhile no release build may enable
+    /// `provisional-ca-generation` (the maintainer's decision of 2026-12-04).
     #[test]
     fn the_provisional_ca_generation_oid_and_its_encoding_are_pinned() {
-        const { assert!(super::CA_GENERATION_OID_IS_PROVISIONAL, "a release is blocked until the registered PEN arc replaces this OID") };
+        const { assert!(super::CA_GENERATION_OID_IS_PROVISIONAL, "the placeholder until the registered PEN arc replaces this OID") };
         assert_eq!(super::CA_GENERATION_OID, &[1, 3, 6, 1, 4, 1, 32473, 2, 1]);
         assert_ne!(super::CA_GENERATION_OID, super::CONSENT_GRADE_OID, "its own sub-arc, not I7's");
         assert_eq!(super::ca_generation_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xFD, 0x59, 0x02, 0x01]);

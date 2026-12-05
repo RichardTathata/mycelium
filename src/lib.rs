@@ -352,8 +352,8 @@ pub use agent::client_cert::{client_cert_key, consent_cert_key, ClientKeyStandin
 /// principal `consent:{issuer}/{name}` and carrying its [`ConsentGrade`] — the issuer's statement of what the
 /// enrolment told it, which no verifier can check. Issued over the public key alone; refused at the mesh; published by
 /// `POST /gateway/identity/client-cert`; never fed as a possession key. **The grade extension's OID is provisional**
-/// ([`CONSENT_GRADE_OID_IS_PROVISIONAL`]): outside a test build the issuer refuses, and a release is blocked on the
-/// registered arc.
+/// ([`CONSENT_GRADE_OID_IS_PROVISIONAL`]): outside a test build (`provisional-consent-grade`, which needs
+/// `--cfg mycelium_unstable_provisional_oids`) the issuer refuses, and no release build may enable that switch.
 #[cfg(feature = "tls")]
 pub use mycelium_core::tls::{
     consent_grade_oid_der, consent_identity, consent_uri, issue_consent_cert, p256_point_from_spki_pem, p256_spki_pem, ConsentGrade, ConsentIdentity,

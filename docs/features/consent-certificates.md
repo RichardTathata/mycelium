@@ -18,9 +18,13 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
   operator wants that authority kept apart from the person's service key.
 - **Not when** the key is to sign calls, hold grants or join the mesh: a consent key does none of these (I7's
   [*Not built*](../plans/identity-and-lifecycle.md)).
-- **Not yet in a release.** The grade extension's OID is provisional until the registered IANA Private Enterprise
+- **Not in a shipped build yet.** The grade extension's OID is provisional until the registered IANA Private Enterprise
   Number arc arrives ([`CONSENT_GRADE_OID_IS_PROVISIONAL`](../../mycelium-core/src/tls.rs)). Until then:
-  - a binary built without the test-only feature `provisional-consent-grade` (every shipped binary, example and Docker
+  - only a build with the test-only feature `provisional-consent-grade` issues or reads a consent certificate, and that
+    feature compiles only with `--cfg mycelium_unstable_provisional_oids` in RUSTFLAGS and RUSTDOCFLAGS (a
+    `compile_error!` names the cfg otherwise; `deprecations.md` §185), so a crate that depends on Mycelium cannot turn it
+    on by accident;
+  - a binary built without that feature (every shipped binary, example and Docker
     image) neither issues nor reads a consent certificate. Its fold ignores one and counts it, and its door refuses one
     (`consent_grade_oid_provisional`);
   - the same binary verifies no consent signature: it refuses a consent principal's decision by name
@@ -28,8 +32,10 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
     `gateway_consent_principals` table rather than accept one it would never honour;
   - the same binary creates no consent key, enrols no certificate and signs nothing: each `mycelium dev consent`
     verb refuses by name (`consent_grade_oid_provisional`) before it resolves a directory;
-  - the release workflow refuses a tag (`scripts/check-release-blockers.sh --release`, `RELEASING.md` § 2), for the
-    provisional OID and, separately, while a consent decision does not name what its approver was shown.
+  - the release workflow refuses a tag whose builds, or a published crate's default, enable `provisional-consent-grade`
+    or the cfg (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2), and, separately, while a consent decision does
+    not name what its approver was shown. Since 2026-12-04 the provisional OID alone is a warning at a release, not a
+    blocker: a release may carry this code, off.
 
 ## Turn it on
 
