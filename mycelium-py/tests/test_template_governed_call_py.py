@@ -25,7 +25,7 @@ FAKE_NODE = """\
 import os, re, sys
 open("fake-node.pid", "w").write(str(os.getpid()))
 from http.server import BaseHTTPRequestHandler, HTTPServer
-port = int(re.search(r"^http_port\\s*=\\s*(\\d+)", open(sys.argv[2]).read(), re.M)[1])
+port = int(os.environ.get("GOSSIP_HTTP_PORT") or re.search(r"^http_port\\s*=\\s*(\\d+)", open(sys.argv[2]).read(), re.M)[1])
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health":
@@ -43,20 +43,24 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def test_main_reads_the_gateway_port_from_node_toml(tmp_path: Path) -> None:
+def _template(tmp_path: Path, http_port: "int | None") -> tuple[Path, Path]:
+    """A copy of the template with node.toml's http_port set to `http_port` (or removed), and the stand-in binary."""
     work = tmp_path / "governed-call-py"
     shutil.copytree(TEMPLATE, work)
-    port = _free_port()
     toml = work / "node.toml"
-    text, n = re.subn(r"(?m)^http_port\s*=\s*\d+", f"http_port = {port}", toml.read_text())
+    line = "" if http_port is None else f"http_port = {http_port}"
+    text, n = re.subn(r"(?m)^http_port\s*=\s*\d+.*$", line, toml.read_text())
     assert n == 1, "the template's node.toml sets http_port once"
     toml.write_text(text)
     fake = tmp_path / "fake-mycelium"
     fake.write_text(f"#!{sys.executable}\n{FAKE_NODE}")
     fake.chmod(0o755)
+    return work, fake
 
+
+def _run_until_health(work: Path, fake: Path, env: dict[str, str]) -> tuple[bool, str]:
     proc = subprocess.Popen(
-        [sys.executable, "main.py"], cwd=work, env={"MYCELIUM_BIN": str(fake), "PATH": "/usr/bin:/bin"},
+        [sys.executable, "main.py"], cwd=work, env={"MYCELIUM_BIN": str(fake), "PATH": "/usr/bin:/bin", **env},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
     try:
@@ -73,4 +77,27 @@ def test_main_reads_the_gateway_port_from_node_toml(tmp_path: Path) -> None:
                 os.kill(int(pid_file.read_text()), signal.SIGKILL)
             except (ProcessLookupError, ValueError):
                 pass
+    return hit, out
+
+
+def test_main_reads_the_gateway_port_from_node_toml(tmp_path: Path) -> None:
+    port = _free_port()
+    work, fake = _template(tmp_path, port)
+    hit, out = _run_until_health(work, fake, {})
     assert hit, f"main.py never asked node.toml's http_port ({port}) for /health:\n{out}"
+
+
+def test_gossip_http_port_overrides_node_toml_as_the_node_reads_it(tmp_path: Path) -> None:
+    # #898's review: the node takes GOSSIP_HTTP_PORT over http_port (mycelium-core/src/config.rs), so main.py does too.
+    port = _free_port()
+    work, fake = _template(tmp_path, _free_port())
+    hit, out = _run_until_health(work, fake, {"GOSSIP_HTTP_PORT": str(port)})
+    assert hit, f"main.py never asked GOSSIP_HTTP_PORT ({port}) for /health:\n{out}"
+
+
+def test_a_node_toml_without_http_port_is_refused_by_name(tmp_path: Path) -> None:
+    work, _fake = _template(tmp_path, None)
+    r = subprocess.run([sys.executable, "main.py"], cwd=work, env={"PATH": "/usr/bin:/bin"},
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0
+    assert "http_port" in r.stderr and "Traceback" not in r.stderr, r.stderr
