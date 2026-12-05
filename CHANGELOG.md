@@ -54,8 +54,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `{"sender": …, "result": bytes}`, decoded — not `result_b64`, which the docstring said.
 - **`call_typed` returns the first span that parses as a JSON object** (`mycelium-py` 0.2.17; R25). The scanner
   returned the first balanced `{…}`, so a skill whose prose carried a `{name}` placeholder or a set `{a, b}` before
-  its answer failed validation on that span every attempt. Each `{` is now tried with the JSON decoder in turn
-  (`mycelium-py/tests/test_typed_extract.py`, node-free).
+  its answer failed validation on that span every attempt. Each balanced span is now tried in order and one that
+  does not parse is skipped whole, so an object nested in a malformed answer is never returned; one linear pass, and a
+  nesting too deep to decode is a failed attempt, not a `RecursionError` (`mycelium-py/tests/test_typed_extract.py`,
+  node-free).
 - **`call_typed`'s `context` is typed `dict[str, str]`** (`mycelium-py` 0.2.17; R25), as `PromptSkillClient.call`'s
   is: the gateway reads the context as `HashMap<String, String>` (`LlmCallBody`) and refuses a body carrying any
   other value, which `dict[str, Any]` invited.

@@ -60,24 +60,55 @@ class TypedCallError(Exception):
         self.last_error = last_error
 
 
+def _brace_matches(text: str) -> dict[int, int]:
+    """Map each ``{`` to the index of the ``}`` that closes it, in one string-aware pass.
+
+    A ``"`` opens or closes a string literal only inside braces (prose quotes do not), and a brace inside a
+    string literal is not a brace. A ``{`` that is never closed has no entry.
+    """
+    matches: dict[int, int] = {}
+    stack: list[int] = []
+    in_string = escaped = False
+    for i, ch in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"' and stack:
+            in_string = True
+        elif ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            matches[stack.pop()] = i
+    return matches
+
+
 def _extract_json_object(text: str) -> Optional[str]:
     """Return the first ``{…}`` span in ``text`` that parses as a JSON object, or ``None``.
 
     Both LLMs and the EchoBackend wrap JSON in prose, and prose has braces of its own — a ``{name}``
-    placeholder, a set written ``{a, b}`` — so the first balanced brace is not the answer: each ``{`` is tried
-    in turn with the JSON decoder, which reads string literals (and the braces inside them) as JSON does.
+    placeholder, a set written ``{a, b}`` — so the first balanced brace is not the answer. Each balanced span is
+    tried in order; one that does not parse is skipped **whole**, so nothing inside a failed candidate (a nested
+    object of a malformed answer) is ever returned. Linear in ``text``: each span is parsed at most once, and a
+    nesting too deep to decode is a span that does not parse.
     """
-    decoder = json.JSONDecoder()
+    matches = _brace_matches(text)
     i = text.find("{")
     while i != -1:
+        j = matches.get(i)
+        if j is None:  # never closed: no object starts here; look inside it
+            i = text.find("{", i + 1)
+            continue
         try:
-            obj, end = decoder.raw_decode(text, i)
-        except ValueError:
-            pass
-        else:
-            if isinstance(obj, dict):
-                return text[i:end]
-        i = text.find("{", i + 1)
+            obj = json.loads(text[i : j + 1])
+        except (ValueError, RecursionError):
+            obj = None
+        if isinstance(obj, dict):
+            return text[i : j + 1]
+        i = text.find("{", j + 1)
     return None
 
 

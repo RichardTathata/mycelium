@@ -15,7 +15,7 @@ import asyncio
 
 import pytest
 
-from mycelium import call_typed
+from mycelium import TypedCallError, call_typed
 from mycelium.prompt_skill import PromptSkillClient
 from mycelium.typed import _extract_json_object
 
@@ -59,3 +59,50 @@ def test_call_typed_context_is_typed_as_the_gateway_reads_it() -> None:
     # Both verbs that send a skill context say what the gateway accepts: string values.
     assert call_typed.__annotations__["context"] == "Optional[dict[str, str]]"
     assert PromptSkillClient.call.__annotations__["context"] == "Optional[dict[str, str]]"
+
+
+# ── #898's review ────────────────────────────────────────────────────────────
+
+def _lot_model():
+    pydantic = pytest.importorskip("pydantic")
+
+    class Lot(pydantic.BaseModel):
+        produce: str
+        kilos: int
+
+    return Lot
+
+
+def _answering(output: str):
+    class _Client:
+        async def call(self, ns, name, input, context=None, timeout_ms=30_000):
+            return {"output": output}
+
+    return _Client()
+
+
+def test_nothing_inside_a_failed_candidate_is_returned() -> None:
+    # A malformed answer (a trailing comma) is not a reason to accept the object nested in it.
+    text = '{"produce": "pears", "kilos": 4, "alt": {"produce": "apples", "kilos": 9},}'
+    assert _extract_json_object(text) is None
+    with pytest.raises(TypedCallError):
+        asyncio.run(call_typed(_answering(text), "llm", "m", "x", _lot_model(), retries=0))
+
+
+def test_a_placeholder_is_still_passed_over_and_a_later_object_found() -> None:
+    text = 'bad {"a": 1,} then {name} then {"b": 2}'
+    assert _extract_json_object(text) == '{"b": 2}'
+
+
+def test_the_scan_is_linear() -> None:
+    import time
+    text = ('{"a":[' + "1," * 2000) * 800  # 3.2 MB of unclosed objects
+    t = time.monotonic()
+    assert _extract_json_object(text) is None
+    assert time.monotonic() - t < 2.0, "the scan re-read the text per brace"
+
+
+def test_nesting_too_deep_to_decode_is_a_failed_attempt_not_an_escape() -> None:
+    for text in ('{"a":' * 100000, '{"a":' * 100000 + "1" + "}" * 100000):
+        with pytest.raises(TypedCallError):
+            asyncio.run(call_typed(_answering(text), "llm", "m", "x", _lot_model(), retries=1))
