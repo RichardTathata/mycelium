@@ -59,6 +59,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`call_typed`'s `context` is typed `dict[str, str]`** (`mycelium-py` 0.2.17; R25), as `PromptSkillClient.call`'s
   is: the gateway reads the context as `HashMap<String, String>` (`LlmCallBody`) and refuses a body carrying any
   other value, which `dict[str, Any]` invited.
+- **Chapter 24's award example compiles and awards on the checked path** (R26, into ER35). The block mixed `?` on an
+  `Option` and a `Result`, and planned with `plan_award_from` over a forgeable close; it is now a whole function that
+  closes signed and awards with `plan_award_verified`, quoted byte for byte from
+  `mycelium-commitment/tests/guide_award.rs`, which compiles it, runs it against a forged offer, and fails when the
+  chapter's block and the source part.
 
 ## [2.41.0] — 2026-12-05
 

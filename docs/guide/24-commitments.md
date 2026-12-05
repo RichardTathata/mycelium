@@ -71,21 +71,45 @@ so a member able to append to the stream could post an offer naming somebody els
 the award was **correct**. The purity of the rule is what made the forgery invisible: the check
 confirms the rule was applied, not that the inputs were real.
 
-So an offer is signed when its participant holds a key, and a declarer that cares awards from the
-verified set:
+So an offer is signed when its participant holds a key, and a declarer that cares awards on the
+**checked path** — a close it signed, and only offers their participants signed:
 
 ```rust
-driver.offer_signed("pickup-9", "2 km", Some(&driver_key), now)?;   // the participant signs
+use std::collections::HashMap;
 
-let candidates = hub.offers_verified("pickup-9", |p| directory.get(p).copied());
-let award = hub.plan_award_from("pickup-9", AwardRule::LowestParticipant, now, candidates)?;
+use ed25519_dalek::SigningKey;
+use mycelium_commitment::{AwardRule, Awarded, CommitmentRefusal, ContractNet};
+
+/// `hub` announces a pickup, `driver` offers on it, and `hub` awards it on the checked path. `directory` maps a
+/// participant to the key it signs with; where that comes from is the identity layer's question.
+async fn award_pickup(
+    hub: &ContractNet, hub_key: &SigningKey,
+    driver: &ContractNet, driver_key: &SigningKey,
+    directory: &HashMap<String, [u8; 32]>, now: u64, deadline: u64,
+) -> Result<Awarded, CommitmentRefusal> {
+    hub.announce("pickup-9", "2 crates", "delivered before 15:00", deadline, now);
+    driver.offer_signed("pickup-9", "2 km", Some(driver_key), now)   // the participant signs
+        .ok_or(CommitmentRefusal::NotAnnounced)?;
+
+    // At or after the deadline the declarer closes, signed: the close names the offers that arrived in time.
+    hub.close("pickup-9", Some(hub_key), deadline)?;
+    // The checked path: the close must verify under the key of the declarer *you* name ("hub"), only offers
+    // their participants signed are candidates, and only an award "hub" signed counts as already made.
+    let plan = hub.plan_award_verified("pickup-9", AwardRule::LowestParticipant, deadline, "hub",
+        |p| directory.get(p).copied())?;
+    hub.commit_award(plan.signed(hub_key)).await   // signed too, so `verify_award` can check the declarer
+}
 ```
 
-`offers_verified` checks each offer against the key of the participant **the offer names**, so an
-offer signed by its forger fails — which is the attack worth stopping, not the careless one. Passing
-`offers()` instead gives you the old behaviour unchanged: provenance is the declarer's decision, not
-the crate's policy. Awards sign symmetrically (`Award::signed`, `verify_award`), because an award
-names a declarer too.
+This is compiled and run as `mycelium-commitment/tests/guide_award.rs`, which holds this block to its source byte
+for byte. `offers_verified` (which `plan_award_verified` uses) checks each offer against the key of the participant
+**the offer names**, so an offer signed by its forger fails — which is the attack worth stopping, not the careless
+one. The close must verify under the key of the declarer **you** pin, not the one a writable head names, and only an
+award that declarer signed counts as already made, so a member's unsigned close or award does not block this path
+and a forged offer is not a candidate on it. It is not unsteerable: a member who deletes or rewrites a named offer
+removes it from the candidates (the crate doc's follow-up). `plan_award` (or `plan_award_from` over `offers()`) is the unchecked path, unchanged: any member able to
+write the award key or append a close can block or steer it there. Provenance is the declarer's decision, not the
+crate's policy. Awards sign symmetrically (`Award::signed`, `verify_award`), because an award names a declarer too.
 
 **What a verifying signature buys, precisely.** It proves the holder of that key made the record.
 Whether the key belongs to the participant it names is the identity layer's question, and that layer
