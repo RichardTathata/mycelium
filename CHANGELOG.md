@@ -11,6 +11,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The AFN fluid-pipeline smoke no longer hard-codes ports in the OS ephemeral range** (#893). An outbound connection's source port, open or in client-side TIME_WAIT, could block the push-mode seeder's restart. The ports are now 15400–15502; workers and the coordinator are `exec`'d so `cleanup` stops them; every failure prints the mode's node, worker and coordinator logs. *Check:* none.
+
 - **A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the
   gateway refused before sending** (`deprecations.md` §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's
   use in their preflight, as `/mcp` and `/a2a` do, but gave nothing back when the gateway itself then refused the call
