@@ -125,8 +125,8 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     them (-0572) is in component-model async, which is already compiled in and on in the engine; what this row would
     add is the host's use of it.
   - Fourteen more, RUSTSEC-2026-0633 to -0643 and -0646 to -0648 (published 2026-12-04, no 49.x fix), are answered by
-    moving to the 48 LTS line, 48.0.11, on `main`, unreleased. Six are reachable by a hosted component or treated as
-    reachable (CHANGELOG, Unreleased, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
+    moving to the 48 LTS line, 48.0.11, released in v2.41.0. Six are reachable by a hosted component or treated as
+    reachable (CHANGELOG, 2.41.0, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
     component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
     1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release.
   - Async components change the confinement model: streams that cross components need new answers for the fuel
@@ -271,4 +271,4 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 | 2026-11-22 | Claude | No row: `url` 2.5.8 → 2.5.9 for RUSTSEC-2026-0592 (`Url::origin()` recursion on nested `blob:` URLs, published 2026-11-22, which CI's audit was failing on), a security bump that rule 5 leaves to the audit job; not reachable (no crate in the tree calls `Url::origin` or `url::quirks::origin`; CHANGELOG, Unreleased, Security); on `main`, unreleased. No state change. |
 | 2026-11-22 | maintainer + Claude | **W1:** `plan` now has its row, [security-operations SO3](security-operations.md) (release attestations, verified in the workflow before upload; D10). Built in SO3's PR; `adopted` at the first attested tag. |
 | 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
-| 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; on `main`, unreleased. No state change. |
+| 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; released in v2.41.0. No state change. |

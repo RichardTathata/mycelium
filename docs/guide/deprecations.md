@@ -78,67 +78,67 @@ the notice.
 | 55 | a fleet-scoped limit (`HistoryScope::FleetConsensus` / `FleetTally`) over more than 1 024 seats, or over a window of zero or more than 24 hours | 2.37.0 (row K2's bounds) | a per-point limit, or a fleet limit within `MAX_FLEET_SEATS` / `MAX_FLEET_WINDOW_MS`; check a policy at load with `check_fleet_bounds` or `FleetCounter::try_new` | **No** — it builds, and every request its rule covers decides `Indeterminate`; **yes** for a `ContractCase` or `Report` literal (a new field) ([§55](#55-a-fleet-limit-is-bounded-at-most-1-024-seats-a-window-of-at-most-24-hours-2370-post-360-plan-row-k2s-bounds)) |
 | 56 | a `FleetTally` rule reading a member's entries this node holds without its heartbeat as zero, or counting a forged (future) time as a permit | 2.37.0 (row K2, #656) | nothing to migrate: such a member is unknown coverage while its entry is inside the window plus the staleness and drift bounds | **No** — a tally rule can decide `Indeterminate` where it admitted before, for at most that window ([§56](#56-a-members-tally-entries-without-its-heartbeat-are-unknown-coverage-not-zero-2370-post-360-plan-row-k2)) |
 | 109 | a struct literal of `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` or `OidcConfig` outside `mycelium-core`, with or without `..Default::default()` | 2.41.0 (critique plan CR12) | `let mut c = X::default();` and assign the fields | **Yes** — `E0639`; a field added later then breaks nothing ([§109](#109-gossipconfig-tlsconfig-gatewaytlsconfig-and-oidcconfig-are-non_exhaustive-build-one-with-default-and-assignment-2410-critique-plan-row-cr12)) |
-| 126 | a `SystemStats`, `CoreCtx` or `WriterEntry` literal; a direct `run_peer_writer` call; `max_connections_per_source` at 1 per address for nodes running the control lane | unreleased (B1, PR 1) | add the new fields and arguments; a per-source cap of at least 2 per node, or `control_lane = false` | **Yes** for the literals and the call; **no** for the cap — a refused lane falls back to the shared path, counted ([§126](#126-a-control-lane-a-second-connection-per-peer-for-the-closed-set-of-control-kinds-behind-control_lane-on-by-default-max_connections_per_source-must-allow-two-per-node-behind-one-address-unreleased-b1-pr-1)) |
-| 128 | a live log consumer (`subscribe_log`, `GET /gateway/overlay/log/subscribe`, the SDKs' `subscribe_log` / `subscribeLog`) that assumes stamps only rise, or resumes from `entry.hlc + 1` | unreleased (engineering review ER8) | dedupe by what you handled, not by "stamp went up"; resume from `entry.hlc` inclusive | **No** — entries it used to miss now arrive, some with a lower stamp ([§128](#128-a-live-log-subscription-delivers-every-entry-once-a-late-entry-arrives-out-of-stamp-order-unreleased-engineering-review-er8)) |
-| 129 | code that parses `mailbox/` keys itself, or a receiver older than its senders | unreleased (engineering review ER1) | parse `{hlc:016x}` then an optional `/{sender}`; upgrade receivers before or with senders | **No** — an older receiver delivers a new writer's event with `hlc_ts == 0` ([§129](#129-a-mailbox-key-names-its-sender-mailboxtargetkindhlc016xsender-a-consumed-events-delete-is-handed-to-the-wal-unreleased-engineering-review-2026-11-26-er1)) |
-| 130 | code or dashboards that assume a governed or electorate group's members never project into `gcap/` or write group-requirement opacity, or that a node left by hand keeps projecting | unreleased (engineering review ER9) | read group providers from `gcap/` as members' own projections; under `abstain_when_opaque` or `count_opaque_as_absent`, expect such members' opacity to count | **No** — a behaviour change only ([§130](#130-a-governed-groups-member-projects-its-provides-and-tracks-its-requires-a-drained-member-stops-an-ineligible-member-does-not-project-unreleased-engineering-review-er9-r10-01)) |
-| 131 | code, tests or dashboards that expect a fresh tuple space or blackboard's ids to start at 0, or to be small | unreleased (engineering review ER3) | treat ids as opaque `u64`s (they stay below 2^53); assert relative to the first id | **No** — a behaviour change only ([§131](#131-a-fresh-tuple-space-or-blackboard-does-not-start-its-ids-at-0-unreleased-engineering-review-er3-r4-01)) |
-| 132 | an `Installed` implementation whose `Drop` does not stop serving; code that drops a `Provisioner` (or a stem) and expects its installs to keep serving | unreleased (engineering review ER5, PR 1) | stop serving on drop, or override `Installed::retire`; keep the `Provisioner` alive for as long as its installs should serve | **No** — `retire` is defaulted; the change is behaviour ([§132](#132-a-dropped-or-shut-down-provisioner-stops-what-it-installed-installedretire-defaulted-an-installed-must-stop-serving-when-dropped-unreleased-er5-pr-1-r14-01)) |
-| 133 | code or dashboards that read a schedule's `sched/{id}/last/{node}` entry and expect it never to go down; a destination that keys a schedule's effect by slot across a phase change | unreleased (engineering review ER2) | expect a replaced entry when no reader would count it; `mycelium_core::ops::kv_set_reporting` is new | **No** — a behaviour change and one additive function ([§133](#133-a-schedules-own-last-entry-is-replaced-when-no-reader-would-count-it-never-lowered-holds-within-one-declaration-unreleased-the-engineering-review-of-2026-11-26-er2)) |
-| 134 | code or dashboards that expect a second `put_keyed` / `complete_keyed` under one key to replace the first, `taken <= admitted`, or `waiters` to exclude `take_by_key` workers | unreleased (engineering review ER7) | expect a FIFO queue per key; read `taken` as deliveries (redeliveries included); `waiters` now counts keyed waiters | **No** — a behaviour change only ([§134](#134-tuple-space-items-and-workers-under-one-correlation-key-queue-in-arrival-order-taken-counts-each-delivery-once-keyed-workers-count-in-waiters-unreleased-engineering-review-er7--r11-03-r11-10-r11-11)) |
-| 135 | a node, or code driving `Provisioner::provision_round`, that ran two builds of one capability name side by side (two catalogue lines for one `{ns}/{name}`, each a different artifact); a decision-trace reader matching `already_started_this_round` | unreleased (engineering review ER4, R12-01) | one line per name, or expect the second line to wait — it installs once the first build's entry leaves the map (a withdraw, a shed, a probe failure, a failed install, a stop); read `capability_already_held` | **No** — behaviour and trace reasons ([§135](#135-one-capability-name-runs-one-build-per-provisioner-a-second-catalogue-line-for-the-name-waits-unreleased-er4-r12-01)) |
-| 136 | code that calls `BoardStore::discard` or `post_with_id` directly and relies on an absent id being forgotten, on a re-post of a held id being logged again, or on a post of an acked id being applied | unreleased (engineering review ER6) | read `remembers_acked` / `refused_acked`; a board that must take an id again needs a new id, which is the rule | **No** — a behaviour change only ([§136](#136-a-blackboard-remembers-the-ids-it-acked-and-a-mirror-acts-on-them-unreleased-engineering-review-er6-r11-01-r11-04)) |
-| 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | unreleased (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10)) |
-| 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | unreleased (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-unreleased-engineering-review-er27)) |
-| 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | unreleased (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-unreleased-engineering-review-er28)) |
-| 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | unreleased (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-unreleased-engineering-review-er30)) |
-| 141 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | unreleased (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied; `409 superseded` that a newer value holds the key — do not retry blindly | **No** — additive fields, and a `503` that was wrong is a `200` ([§141](#141-the-artifact-publish-route-answers-with-its-receipt-unreleased-er12)) |
-| 142 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | unreleased (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§142](#142-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-unreleased-er23)) |
-| 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | unreleased (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-unreleased-er24)) |
-| 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | unreleased (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-unreleased-er20)) |
-| 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | unreleased (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-unreleased-er18)) |
-| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | unreleased (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-unreleased-engineering-review-er14)) |
-| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | unreleased (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-unreleased-engineering-review-er13)) |
-| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | unreleased (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-unreleased-engineering-review-er15)) |
-| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | unreleased (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-unreleased-engineering-review-er31)) |
-| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | unreleased (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#150-an-identical-tombstone-is-not-a-new-change-alreadycurrent-and-no-watcher-wakes-unreleased-engineering-review-er17-r8-06)) |
-| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | unreleased (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#151-the-agents-own-records-reach-the-wal-a-policys-timeouts-on-data-carrying-states-are-published-under-the-states-kv-form-unreleased-engineering-review-er11)) |
-| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | unreleased (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#152-a-blackboard-predicates-constraints-on-one-key-all-hold-unreleased-engineering-review-er29-r11-02)) |
-| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | unreleased (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#153-an-identical-consensus-re-proposal-is-consensusresultalreadydecided-unreleased-engineering-review-er29-r11-06)) |
-| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | unreleased (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#154-the-evidence-readers-a-chain-joins-on-the-attempt-an-index-is-a-position-a-comparison-keeps-its-fields-a-dropped-input-is-indeterminate-unreleased-engineering-review-er32)) |
-| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | unreleased (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#155-the-simulator-a-bundle-replaces-a-used-directory-a-trace-refuses-what-it-cannot-write-unreleased-engineering-review-er33)) |
-| 156 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | unreleased (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§156](#156-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-unreleased-engineering-review-follow-up-er4-f1)) |
-| 157 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | unreleased (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§157](#157-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-unreleased-engineering-review-follow-up-er4-f2)) |
-| 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | unreleased (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-unreleased-engineering-review-follow-up-er5-f2)) |
-| 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | unreleased (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-unreleased-engineering-review-follow-up-er5-f1)) |
-| 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | unreleased (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-unreleased-engineering-review-bucket-c)) |
-| 161 | code that builds a `KvState` literal or inserts into `KvState::subscriptions` directly | unreleased (engineering review ER8-F1) | wrap the sender in an `Arc`; subscribe through `KvHandle::subscribe`, `ops::kv_subscribe` or `store::subscribe_key_watch` | **Yes** for a direct insert; **no** for the subscribe paths ([§161](#161-the-per-key-watch-map-holds-arc-wrapped-senders-a-per-key-subscription-survives-an-eviction-and-starts-from-the-stores-value-unreleased-engineering-review-er8-f1)) |
-| 162 | code or dashboards that write a live `grp/` entry with an empty value and expect the governor or the fleet snapshot not to count it; a reader that expects no `sys/load/{self}/group-req/…` tombstone for a requirement never opaque | unreleased (engineering review ER9-F2) | write a tombstone to leave; ignore the extra tombstone | **No** — a behaviour change only ([§162](#162-a-groups-projection-keys-are-registrations-a-live-empty-grp-value-is-a-member-everywhere-unreleased-engineering-review-er9-f2)) |
-| 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | unreleased (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-unreleased-engineering-review-er9-f3)) |
-| 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | unreleased (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-unreleased-engineering-review-er3-f1)) |
-| 165 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | unreleased (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§165](#165-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-unreleased-engineering-review-er39)) |
-| 166 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | unreleased (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§166](#166-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-unreleased-engineering-review-er40)) |
-| 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | unreleased (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-unreleased-engineering-review-er41)) |
-| 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | unreleased (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-unreleased-engineering-review-er42)) |
-| 169 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | unreleased (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` on both ends (gateways and providers) | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§169](#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-unreleased-b1-pr-2)) |
-| 170 | code or dashboards that relied on one WAL sync per synced record, or on a failed `sync()` leaving the KV WAL's writer accepting appends | unreleased (identity-and-lifecycle §9 O11, PR 1) | nothing to change; after a failed sync the writer refuses appends until a snapshot repairs the file — watch `/health`'s `persistence.wal_refusing_appends` | **No** — a behaviour change only ([§170](#170-the-kv-wals-writer-commits-what-is-queued-under-one-sync-a-failed-sync-poisons-it-unreleased-identity-and-lifecycle-9-o11-pr-1)) |
-| 171 | a reader of `mycelium doctor`'s effective configuration (text or `mycelium.doctor/1`) that took `default` to mean "not set": a field the file writes at its default value now reads `file`, and one a set `GOSSIP_*` variable overrides with the value it already had reads `env` | unreleased (engineering review ER46; R25) | nothing to do; read `source` as the layer that set the field | **No** — behaviour; `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present` and `GossipConfig::ENV_OVERRIDES` are additive ([§171](#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-unreleased-engineering-review-er46)) |
-| 172 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another option: `--…`, or `-` and one ASCII letter such as `-c`; a negative number and a lone `-` are values) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` or `list` on a directory or store URL with no manifest and read exit 0; a script that passed a value spelt `-` and one letter (`--host -c`) | unreleased (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§172](#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-unreleased-engineering-review-er47)) |
-| 173 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | unreleased (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§173](#173-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-unreleased-engineering-review-er47)) |
-| 174 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | unreleased (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§174](#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-unreleased-engineering-review-er48)) |
-| 175 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | unreleased (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§175](#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)) |
-| 176 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | unreleased (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§176](#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)) |
-| 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | unreleased (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)) |
-| 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | unreleased (#864; numbered after #863's 175–177, compacted at merge) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
-| 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | unreleased (engineering review ER5, PR 2; provisional number, compacts at merge) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-unreleased-engineering-review-er5-pr-2)) |
-| 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | unreleased (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-unreleased-identity-and-lifecycle-9-o14)) |
-| 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | unreleased (#872; numbered after #871's §179 and #869's §180, compacted at merge) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-unreleased)) |
-| 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | unreleased (#873; provisional, compacted at merge) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
-| 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | unreleased (stacked on #873; provisional, compacted at merge) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
-| 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
-| 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | unreleased (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-unreleased)) |
-| 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | unreleased (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
-| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | unreleased (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-unreleased-896)) |
+| 126 | a `SystemStats`, `CoreCtx` or `WriterEntry` literal; a direct `run_peer_writer` call; `max_connections_per_source` at 1 per address for nodes running the control lane | 2.41.0 (B1, PR 1) | add the new fields and arguments; a per-source cap of at least 2 per node, or `control_lane = false` | **Yes** for the literals and the call; **no** for the cap — a refused lane falls back to the shared path, counted ([§126](#126-a-control-lane-a-second-connection-per-peer-for-the-closed-set-of-control-kinds-behind-control_lane-on-by-default-max_connections_per_source-must-allow-two-per-node-behind-one-address-2410-b1-pr-1)) |
+| 128 | a live log consumer (`subscribe_log`, `GET /gateway/overlay/log/subscribe`, the SDKs' `subscribe_log` / `subscribeLog`) that assumes stamps only rise, or resumes from `entry.hlc + 1` | 2.41.0 (engineering review ER8) | dedupe by what you handled, not by "stamp went up"; resume from `entry.hlc` inclusive | **No** — entries it used to miss now arrive, some with a lower stamp ([§128](#128-a-live-log-subscription-delivers-every-entry-once-a-late-entry-arrives-out-of-stamp-order-2410-engineering-review-er8)) |
+| 129 | code that parses `mailbox/` keys itself, or a receiver older than its senders | 2.41.0 (engineering review ER1) | parse `{hlc:016x}` then an optional `/{sender}`; upgrade receivers before or with senders | **No** — an older receiver delivers a new writer's event with `hlc_ts == 0` ([§129](#129-a-mailbox-key-names-its-sender-mailboxtargetkindhlc016xsender-a-consumed-events-delete-is-handed-to-the-wal-2410-engineering-review-2026-11-26-er1)) |
+| 130 | code or dashboards that assume a governed or electorate group's members never project into `gcap/` or write group-requirement opacity, or that a node left by hand keeps projecting | 2.41.0 (engineering review ER9) | read group providers from `gcap/` as members' own projections; under `abstain_when_opaque` or `count_opaque_as_absent`, expect such members' opacity to count | **No** — a behaviour change only ([§130](#130-a-governed-groups-member-projects-its-provides-and-tracks-its-requires-a-drained-member-stops-an-ineligible-member-does-not-project-2410-engineering-review-er9-r10-01)) |
+| 131 | code, tests or dashboards that expect a fresh tuple space or blackboard's ids to start at 0, or to be small | 2.41.0 (engineering review ER3) | treat ids as opaque `u64`s (they stay below 2^53); assert relative to the first id | **No** — a behaviour change only ([§131](#131-a-fresh-tuple-space-or-blackboard-does-not-start-its-ids-at-0-2410-engineering-review-er3-r4-01)) |
+| 132 | an `Installed` implementation whose `Drop` does not stop serving; code that drops a `Provisioner` (or a stem) and expects its installs to keep serving | 2.41.0 (engineering review ER5, PR 1) | stop serving on drop, or override `Installed::retire`; keep the `Provisioner` alive for as long as its installs should serve | **No** — `retire` is defaulted; the change is behaviour ([§132](#132-a-dropped-or-shut-down-provisioner-stops-what-it-installed-installedretire-defaulted-an-installed-must-stop-serving-when-dropped-2410-er5-pr-1-r14-01)) |
+| 133 | code or dashboards that read a schedule's `sched/{id}/last/{node}` entry and expect it never to go down; a destination that keys a schedule's effect by slot across a phase change | 2.41.0 (engineering review ER2) | expect a replaced entry when no reader would count it; `mycelium_core::ops::kv_set_reporting` is new | **No** — a behaviour change and one additive function ([§133](#133-a-schedules-own-last-entry-is-replaced-when-no-reader-would-count-it-never-lowered-holds-within-one-declaration-2410-the-engineering-review-of-2026-11-26-er2)) |
+| 134 | code or dashboards that expect a second `put_keyed` / `complete_keyed` under one key to replace the first, `taken <= admitted`, or `waiters` to exclude `take_by_key` workers | 2.41.0 (engineering review ER7) | expect a FIFO queue per key; read `taken` as deliveries (redeliveries included); `waiters` now counts keyed waiters | **No** — a behaviour change only ([§134](#134-tuple-space-items-and-workers-under-one-correlation-key-queue-in-arrival-order-taken-counts-each-delivery-once-keyed-workers-count-in-waiters-2410-engineering-review-er7--r11-03-r11-10-r11-11)) |
+| 135 | a node, or code driving `Provisioner::provision_round`, that ran two builds of one capability name side by side (two catalogue lines for one `{ns}/{name}`, each a different artifact); a decision-trace reader matching `already_started_this_round` | 2.41.0 (engineering review ER4, R12-01) | one line per name, or expect the second line to wait — it installs once the first build's entry leaves the map (a withdraw, a shed, a probe failure, a failed install, a stop); read `capability_already_held` | **No** — behaviour and trace reasons ([§135](#135-one-capability-name-runs-one-build-per-provisioner-a-second-catalogue-line-for-the-name-waits-2410-er4-r12-01)) |
+| 136 | code that calls `BoardStore::discard` or `post_with_id` directly and relies on an absent id being forgotten, on a re-post of a held id being logged again, or on a post of an acked id being applied | 2.41.0 (engineering review ER6) | read `remembers_acked` / `refused_acked`; a board that must take an id again needs a new id, which is the rule | **No** — a behaviour change only ([§136](#136-a-blackboard-remembers-the-ids-it-acked-and-a-mirror-acts-on-them-2410-engineering-review-er6-r11-01-r11-04)) |
+| 137 | code that registered one name twice on one node — two `declare_requirement`s of one filter, a replacement `advertise_capability`, `register_prompt_skill` or `register_mcp_tool` before dropping the old handle — and relied on the first drop withdrawing the name; a stem or `units/declare` given a unit with two `[[requirement]]`s of one name and different filters; a `CoreCtx` literal | 2.41.0 (engineering review ER10; R6-06, R10-03, R21, R22) | drop every handle of the name to withdraw it; one filter per name in a unit file; add `soft_state_holders` to the literal; build `run_kv_persist_task`'s future where you spawn it | **No** — behaviour, and a refusal by name at the declaring doors; **yes** for the literal ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-2410-er10)) |
+| 138 | TypeScript code that caught `AbortError` from an `sseStream` (or `scheduleRuns`, or a signal, mailbox, grant or log stream given a `signal`) to learn it was aborted; a `PromptSkillClient` call that ran longer than its timeout; a tool result holding a BigInt; a `Blackboard`, `TupleSpace` or `Wiki` call that ran longer than 30 s; a void Eve tool's reply read as `{"type":"text"}`; code that read a failed `declareEveAgent`'s error as a plain `Error` | 2.41.0 (engineering review ER27; `mycelium-ts`) | read the stream's end as the abort; pass `timeoutMs` to the client; read `EveDeclareError.unit` | **No** — behaviour, one option and one error class ([§138](#138-the-typescript-sdk-every-request-has-a-deadline-an-aborted-stream-ends-eves-void-result-and-interrupted-declaration-2410-engineering-review-er27)) |
+| 139 | code that read a `langgraph-checkpoint-mycelium` tuple's `pending_writes` in `(task_id, idx)` order, or paged `list(before=…)` across namespaces or threads and relied on rows newer than the cursor being left out; a Strands deployment that read an id to reserve it | 2.41.0 (engineering review ER28) | expect LangGraph's own order; read `before` as a position in the scan; create a session to reserve its id | **No** — behaviour only ([§139](#139-the-python-adapters-langgraph-pending-writes-in-writes_sort_key-order-and-a-before-cursor-on-the-full-key-a-strands-read-claims-nothing-2410-engineering-review-er28)) |
+| 140 | an exhaustive `match` on `schema_evolution::MigrationError`; code that relied on `migrate_value` / `migrate_payload` returning `Ok` for a payload a `Rename` or `Default` does not fit, on `Coerce` to `number` giving a float, on `list_schemas` listing `migrations/…`, on publishing a schema id under `migrations/`, or on every `FsStore::write_page` moving the CAS versions | 2.41.0 (engineering review ER30) | add a `_` arm (and a `RuleConflict` one); read integers as integers; keep schema ids out of `migrations/` | **Partly** — a new `MigrationError` variant, and the enum `#[non_exhaustive]` (an exhaustive match breaks); otherwise behaviour ([§140](#140-schema-migrations-report-a-rule-the-payload-does-not-fit-an-integer-string-coerces-to-an-integer-migration-records-are-not-schemas-an-identical-wiki-rewrite-publishes-nothing-2410-engineering-review-er30)) |
+| 141 | a client of `POST /gateway/artifacts/publish` that read `503 not written` as "the line is not in the catalogue" | 2.41.0 (engineering review ER12, R15-01) | read the receipt fields on the `200`; `503` now means nothing was applied; `409 superseded` that a newer value holds the key — do not retry blindly | **No** — additive fields, and a `503` that was wrong is a `200` ([§141](#141-the-artifact-publish-route-answers-with-its-receipt-2410-er12)) |
+| 142 | code that reads a hosted WASM tool's `tools/{name}/{node}` value as `{description, inputSchema}`; an MCP client of a hosted tool whose output begins `component-error:` or `host-error:` | 2.41.0 (engineering review ER23, R22, R12-04) | read the value as the arguments' JSON Schema, its `description` at the top level; a gateway's `tools/list` unwraps the old envelope | **No** — a value shape, read either way by the gateway ([§142](#142-a-hosted-tools-registration-is-its-arguments-schema-and-its-result-is-classed-by-its-outcome-2410-er23)) |
+| 143 | code that called `OpenAiBackend::complete` and took `Ok("")` for a completion with no choice or a null `content` (a refusal); a client of `/gateway/llm/call` or `/gateway/llm/stream` that read `output: null` or an empty `done` | 2.41.0 (engineering review ER24, R20; decision D7's first PR) | expect `LlmError::Api` from the backend, `502 no_output` from the call and a `no_output` error event from the stream; a refusal's text is relayed in D7's second PR | **No** — an error where an empty answer was invented ([§143](#143-an-llm-reply-with-no-content-is-an-error-not-an-empty-answer-2410-er24)) |
+| 144 | a node whose catalogue carries several lines of one name (editions, attributes) and whose requirements ask for one; a decision-trace reader of `prov.demand_response` | 2.41.0 (engineering review ER20, R12-02) | expect the line a requirement's filter matches to be installed, and `no_matching_demand` (rev 3) for a line no requirement asks for; `CapabilitiesHandle::requirement_filters` is new | **No** — behaviour, a trace reason and one additive method ([§144](#144-the-demand-pass-installs-the-line-a-requirement-asks-for-2410-er20)) |
+| 145 | an operator who withdrew a librarian's whole catalogue by deleting its manifest; code that read a stage directory's `.part-{hex}-{pid}-{seq}` names; two stems on one host or one placement root sharing a default stage; a stem whose existing stage is `<placement_root>/stage` | 2.41.0 (engineering review ER18, R13-01–R13-05) | withdraw with an **empty** manifest (an absent one is skipped and counted, `mycelium_artifact_librarian_manifest_absent_total`); parts are `.part-{hex}-{nonce}-{seq}`; the default stages are per node, `$TMPDIR/mycelium-librarian-stage-<node>` and `<placement_root>/stage-<node>` (what was staged under `<placement_root>/stage` is pulled again once; remove that directory) | **No** — behaviour and a file name ([§145](#145-an-absent-manifest-is-skipped-not-a-withdrawal-a-stage-sweeps-an-earlier-runs-parts-2410-er18)) |
+| 146 | a filter whose `ne` constraint relied on matching an attribute of another type; code that relied on a ranked resolve keeping scan order for a NaN, an integer beside a float, or values of several types | 2.41.0 (engineering review ER14; R10-11, R7-07; `cap.match` revision 4) | give the constraint the attribute's type; expect a ranking to order numbers by value, NaN after them, other types after numbers in a fixed order, missing last | **No** — behaviour only ([§146](#146-a-ranking-is-a-total-order-and-ne-fails-across-types-2410-engineering-review-er14)) |
+| 147 | a script or dashboard reading `mycelium declare`'s output that treats a 5xx from the gateway as `rejected`, expects a `retracted` event to hold only `retracted` and `failed`, or expects a skill template to outlive Ctrl-C | 2.41.0 (engineering review ER13; R10-02, R10-05, R10-12) | read a transient gateway failure as `error` (retried at the next tick); read `skills_deleted` / `skills_failed`; keep a template that should outlive the watch out of `skills/` | **Yes** for a pattern naming every field of `declare::Tick::Rejected` (it gained `not_enforced` and `warnings`); otherwise behaviour, and additive fields within `mycelium.declare/1` ([§147](#147-mycelium-declare-keeps-track-of-what-it-declared-2410-engineering-review-er13)) |
+| 148 | code that reads `watch_capabilities`, `watch_requirement`, `watch_wiring` or `watch_demand` and relied on a quiet provider staying until another write | 2.41.0 (engineering review ER15; R10-07) | expect a `Removed` (or an unwired, unsatisfied or provider-less status) once a quiet provider's three-interval window passes | **No** — behaviour; `RequirementStatus` gains `PartialEq` ([§148](#148-a-standing-watch-learns-of-an-expiry-2410-engineering-review-er15)) |
+| 149 | a fleet tuning or timing intent published to adjust one field while relying on an earlier intent's other fields staying applied; a dashboard reading `governed_group_thrash` for a steady group beside a flapping one; a publisher of a membership intent with `min > max` | 2.41.0 (engineering review ER31; R9-03, R9-06, R9-10) | publish the whole intent you want in force each time; read `GroupStatus.flaps`; give the band `min <= max` | **No** — behaviour; `publish_membership_intent` answers `false` and the route 400 for an inverted band ([§149](#149-the-governors-a-fleet-intent-replaces-a-thrash-is-per-group-an-inverted-band-governs-nothing-2410-engineering-review-er31)) |
+| 150 | code that counts a key subscriber's or prefix watcher's wake-ups as changes, or that reads `apply_and_notify_reporting`'s answer for a re-applied tombstone | 2.41.0 (engineering review ER17) | expect no wake-up and `AlreadyCurrent` for the identical tombstone | **No** — a behaviour change only ([§150](#150-an-identical-tombstone-is-not-a-new-change-alreadycurrent-and-no-watcher-wakes-2410-engineering-review-er17-r8-06)) |
+| 151 | a reader of `agent/{node}/policy` that parses `state_timeouts` keys with serde's derived enum form | 2.41.0 (engineering review ER11) | read each key with `ExecutionState::from_kv_str`; `AgentPolicy`'s own `Deserialize` does | **No** — the keys of unit states are unchanged; data-carrying states, never published before, now appear ([§151](#151-the-agents-own-records-reach-the-wal-a-policys-timeouts-on-data-carrying-states-are-published-under-the-states-kv-form-2410-engineering-review-er11)) |
+| 152 | a blackboard read or claim that put `eq` and `present` (or two `eq`s) on one key and relied on the later winning; a primary older than its clients | 2.41.0 (engineering review ER29) | one constraint per key, or expect all of them to hold; upgrade primaries with clients | **No** — a behaviour change; an older primary reads two different equalities on one key as the last ([§152](#152-a-blackboard-predicates-constraints-on-one-key-all-hold-2410-engineering-review-er29-r11-02)) |
+| 153 | a `match` on `ConsensusResult` from `cluster_propose` / `group_propose` / `propose` that reads `Superseded` for a re-proposal of the decided value | 2.41.0 (engineering review ER29) | handle `AlreadyDecided` as "the slot holds my value; nothing was proposed" | **No** — the enum is `#[non_exhaustive]`, so a `_` arm takes it silently ([§153](#153-an-identical-consensus-re-proposal-is-consensusresultalreadydecided-2410-engineering-review-er29-r11-06)) |
+| 154 | a `Divergence` or `Comparison` struct literal; code that reads `Record::index` as a count of accepted records; a reader of `explain`'s JSON with a closed schema | 2.41.0 (engineering review ER32) | add `indeterminate` to the literal; read `index` as the line or frame from 0; accept the additive `other_attempt` and `indeterminate` keys | **Yes** for the literals; **no** otherwise ([§154](#154-the-evidence-readers-a-chain-joins-on-the-attempt-an-index-is-a-position-a-comparison-keeps-its-fields-a-dropped-input-is-indeterminate-2410-engineering-review-er32)) |
+| 155 | an exhaustive `match` on `mycelium_sim::TraceError`; a directory holding a bundle plus files the bundle format owns but this bundle does not write | 2.41.0 (engineering review ER33) | add the `Unwritable` arm; keep foreign files out of `witness.json` and the attachment names | **Yes** for the `match`; **no** otherwise ([§155](#155-the-simulator-a-bundle-replaces-a-used-directory-a-trace-refuses-what-it-cannot-write-2410-engineering-review-er33)) |
+| 156 | a provisioner install, or a stem's, that runs longer than an hour; a `HostsDecl` struct literal without `..Default::default()`; an `HttpLibrarySource` request that waits more than 30 s between reads | 2.41.0 (engineering review follow-up ER4-F1) | set `[hosts].install_deadline_secs` (or `Provisioner::set_install_deadline`) above the longest install you run; `HttpLibrarySource::with_read_timeout` for a slower store | **No** — a behaviour change, an additive field and two constants ([§156](#156-an-install-is-bounded-by-a-deadline-an-hour-by-default-the-http-source-bounds-each-read-2410-engineering-review-follow-up-er4-f1)) |
+| 157 | a catalogue line whose capability name ends `.shadow`; a trace reader of `prov.demand_response` rev 3 or `prov.presence_floor` rev 4 | 2.41.0 (engineering review follow-up ER4-F2) | rename the capability; read `reserved_name` and `prov.install`'s `panicked` | **No** — behaviour and trace reasons ([§157](#157-a-capability-name-ending-shadow-is-refused-an-install-task-that-panics-releases-its-reservation-2410-engineering-review-follow-up-er4-f2)) |
+| 158 | code that relied on a withdrawn blob install's late `uninstall` removing `{place}/{hex}` whatever else had placed it since | 2.41.0 (engineering review follow-up ER5-F2) | nothing: the file is removed by the install that owns it | **No** — a behaviour change only ([§158](#158-a-stale-blob-install-removes-only-the-file-it-owns-2410-engineering-review-follow-up-er5-f2)) |
+| 159 | code that calls `ArtifactRuntime::install` itself (`WasmComponentRuntime`) and expects the returned install to serve; an `Installed` implemented outside this crate that serves from `install` | 2.41.0 (engineering review follow-up ER5-F1) | call `Installed::activate()` on the install to start serving; move start-of-serving into `activate` | **No** — `activate` is defaulted; the change is behaviour ([§159](#159-an-install-serves-only-once-its-reservation-is-confirmed-installedactivate-defaulted-2410-engineering-review-follow-up-er5-f1)) |
+| 160 | a stem unit with two `[[serve]]` sections of one `ns/name` whose `endpoint`, `model`, key, `max_tokens` or `temperature` differ | 2.41.0 (engineering review, bucket C) | give both sections the same settings, or different names | **No** — the stem refuses to start, by name ([§160](#160-two-serve-sections-of-one-name-with-different-settings-are-refused-at-a-stems-start-2410-engineering-review-bucket-c)) |
+| 161 | code that builds a `KvState` literal or inserts into `KvState::subscriptions` directly | 2.41.0 (engineering review ER8-F1) | wrap the sender in an `Arc`; subscribe through `KvHandle::subscribe`, `ops::kv_subscribe` or `store::subscribe_key_watch` | **Yes** for a direct insert; **no** for the subscribe paths ([§161](#161-the-per-key-watch-map-holds-arc-wrapped-senders-a-per-key-subscription-survives-an-eviction-and-starts-from-the-stores-value-2410-engineering-review-er8-f1)) |
+| 162 | code or dashboards that write a live `grp/` entry with an empty value and expect the governor or the fleet snapshot not to count it; a reader that expects no `sys/load/{self}/group-req/…` tombstone for a requirement never opaque | 2.41.0 (engineering review ER9-F2) | write a tombstone to leave; ignore the extra tombstone | **No** — a behaviour change only ([§162](#162-a-groups-projection-keys-are-registrations-a-live-empty-grp-value-is-a-member-everywhere-2410-engineering-review-er9-f2)) |
+| 163 | code that joins an emergent group by hand and expects the watcher to leave it when the node's capabilities stop matching | 2.41.0 (engineering review ER9-F3) | leave it by hand | **No** — a behaviour change only ([§163](#163-the-emergent-group-watcher-leaves-only-the-membership-it-projected-2410-engineering-review-er9-f3)) |
+| 164 | code or tests that expect a fresh tuple space or blackboard's first id to be the clock's ms × 1024 exactly; a mirror fed records naming ids at or past 2^53; code that matches on `TupleError` or `BlackboardError` (each gains `IdSpaceExhausted`) | 2.41.0 (engineering review ER3-F1) | treat ids as opaque; ids stay below 2^53 | **No** — a behaviour change only ([§164](#164-a-fresh-id-base-carries-a-discriminator-an-id-past-253-is-refused-2410-engineering-review-er3-f1)) |
+| 165 | a deployment that relied on a `GitStore` `publish` after another writer's push keeping a page this store had removed, or laying every one of this store's files over the remote's (a whole-tree store reverted the other writer's edits) | 2.41.0 (engineering review ER39; R23 wiki) | nothing to do: a removal reaches the tip; to bring a page back, write it again | **No** — behaviour only ([§165](#165-a-git-stores-publish-keeps-its-removals-and-the-other-writers-edits-2410-engineering-review-er39)) |
+| 166 | code that parsed a wiki proposal key as `{node}-{n}`, relied on `Wiki::new_section_id` returning the same id until the next `propose`, or on a curator merging a creation into a section that already had its id | 2.41.0 (engineering review ER40; R27 wiki) | treat proposal keys and section ids as opaque; mint one id per new section, or call `Wiki::propose_new` | **No** — behaviour; `Wiki::propose_new`, `Wiki::propose_create`, `Wiki::section_id_remints` and the proposal's `create` field are additive ([§166](#166-a-wiki-section-id-and-a-proposal-key-are-fresh-a-creation-is-never-merged-2410-engineering-review-er40)) |
+| 167 | an `FsStore` caller that wrote a page with a `sec` path component, a component shaped like `name.v1.json`, or a section id `manifest`; an `FsStore` caller that wrote pages differing only in case (`Notes`, `notes`); a `GitStore` caller that wrote a page under a directory component ending in `.md`; a reader that relied on such a page missing from `list_pages` and `query` | 2.41.0 (engineering review ER41; R23 wiki) | rename the page (copy it, then `remove_page` the old path — for a rename that changes only case, `remove_page` the old page first, then write the new one, since the new spelling is refused while the old one is there); give the section another id | **No** — behaviour; the write is refused with `WikiError::BadPath`; `WikiStore::check_write_path` (defaulted), `Wiki::path_refusals`, `Wiki::check_proposal_path` and `FsStore::case_refusals` are additive ([§167](#167-fsstore-refuses-a-page-path-that-names-its-own-layout-2410-engineering-review-er41)) |
+| 168 | a deployment that relied on the no-LLM curator skipping a proposal whose text occurs inside the section, or trimming the whitespace at a proposal's start and end | 2.41.0 (engineering review ER42; R27 wiki) | nothing to do; send a repeat as the same whole paragraphs to have it skipped | **No** — behaviour only ([§168](#168-the-append-merge-dedupes-by-whole-paragraph-and-keeps-indentation-2410-engineering-review-er42)) |
+| 169 | a fleet that cancels calls: each gateway opens a second connection to a provider it cancels a call at, and a provider one back | 2.41.0 (B1, PR 2) | a `max_connections_per_source` of at least 2 per node, or `control_lane = false` on both ends (gateways and providers) | **No** — behaviour; a cancel can now overtake its call and is answered `NotRegistered` there ([§169](#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)) |
+| 170 | code or dashboards that relied on one WAL sync per synced record, or on a failed `sync()` leaving the KV WAL's writer accepting appends | 2.41.0 (identity-and-lifecycle §9 O11, PR 1) | nothing to change; after a failed sync the writer refuses appends until a snapshot repairs the file — watch `/health`'s `persistence.wal_refusing_appends` | **No** — a behaviour change only ([§170](#170-the-kv-wals-writer-commits-what-is-queued-under-one-sync-a-failed-sync-poisons-it-2410-identity-and-lifecycle-9-o11-pr-1)) |
+| 171 | a reader of `mycelium doctor`'s effective configuration (text or `mycelium.doctor/1`) that took `default` to mean "not set": a field the file writes at its default value now reads `file`, and one a set `GOSSIP_*` variable overrides with the value it already had reads `env` | 2.41.0 (engineering review ER46; R25) | nothing to do; read `source` as the layer that set the field | **No** — behaviour; `doctor::Presence`, `doctor::file_keys`, `doctor::effective_fields_present` and `GossipConfig::ENV_OVERRIDES` are additive ([§171](#171-doctor-names-the-layer-that-set-a-field-not-the-layer-whose-value-differs-2410-engineering-review-er46)) |
+| 172 | a script that runs a `mycelium` subcommand, `mycelium-artifact`, `mycelium-stem` or `skillrunner` with an option that takes a value and has none (last on the line, or followed by another option: `--…`, or `-` and one ASCII letter such as `-c`; a negative number and a lone `-` are values) — `wire-check … --library` checked without the library; a script that reads exit 2 from `mycelium tls … --help` or `mycelium dev … --help`; a script that ran `mycelium-artifact verify` or `list` on a directory or store URL with no manifest and read exit 0; a script that passed a value spelt `-` and one letter (`--host -c`) | 2.41.0 (engineering review ER47; R24, R26) | give the option its value, or drop it | **No** — the run is now refused, exit 2 (the node's own `-c`/`-p`/`--host`/`-r`: its error, exit 1), naming the option; `--help` is exit 0 ([§172](#172-an-option-that-takes-a-value-and-has-none-is-a-usage-error-2410-engineering-review-er47)) |
+| 173 | a reader of `mycelium wire-check --format dot` that matched node ids by the unit's bare name (`"planner"`), `"group g"`, `"artifact …"`, `"lane l"` or one shared `"∅"`; a reader of `mycelium rules`' Markdown that followed a link to a rule another crate registers | 2.41.0 (engineering review ER47's low items; R24, R27) | match the ids `unit:`, `group:`, `artifact:`, `lane:` and `unbound:…`; the labels still show the names | **No** — output only ([§173](#173-wire-checks-dot-node-ids-name-their-kind-and-mycelium-rules-links-only-to-rules-it-holds-2410-engineering-review-er47)) |
+| 174 | a `skillrunner` manifest with `[capability.policy] max_concurrent = 0`, or above tokio's `Semaphore::MAX_PERMITS` | 2.41.0 (engineering review ER48; R28) | omit `max_concurrent` for no limit, or give it a value from 1 | **No** — the manifest is refused at load, by name, before the node starts; an omitted `max_concurrent` (which panicked after advertising) is now no limit ([§174](#174-skillrunner-an-omitted-max_concurrent-is-no-limit-0-and-a-value-past-the-limit-are-refused-at-load-2410-engineering-review-er48)) |
+| 175 | a client of `POST /gateway/kv` or `/gateway/kv/quorum` (or `govern/topology-override`, the prompt `PUT`, an MCP call whose mint is refused) that read success or `call_mandate_not_durable` on a node with `max_store_entries`; code that builds a `KvStore` literal (new field `reserved_slots`); an operator relying on a restart to drop entries over a lowered cap; Rust code that read `set_with_receipt`'s, `set_requiring_sync`'s or `commit_prepared`'s `Ok` with `application: Refused`; code that relied on a write the store refused still being appended to the WAL or gossiped | 2.41.0 (engineering review ER43) | handle `507 store_full` (or `ReceiptError::StoreFull`) as *not written here*: make room, or write elsewhere | **Yes** for a `KvStore { … }` literal (missing field `reserved_slots`, a compile error); **no** otherwise — a behaviour change, and `ReceiptError` and `GatewayDispatchError` are `#[non_exhaustive]`, so a match already has a wildcard arm ([§175](#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-2410-engineering-review-er43)) |
+| 176 | a client of `POST /gateway/scatter` that sent a `targets` list with an entry that is not a node address, an empty list, or a `min_ok` above the list's length | 2.41.0 (engineering review ER44) | send only `host:port` strings, at least one | **No** — a `400 invalid_targets` where a `504` or a partial scatter was answered ([§176](#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-2410-engineering-review-er44)) |
+| 177 | a recording replayed under the scheduler seam's paused clock (feature `sim`) that read a ticker's tick times | 2.41.0 (engineering review ER45) | nothing: the times are now the recording's | **No** — off in every shipped build ([§177](#177-a-replayed-ticker-keeps-tokios-deadlines-2410-engineering-review-er45)) |
+| 178 | code that matched `RpcError` exhaustively, or read every failed RPC as `Timeout`; a client of `/mcp`, `/a2a` or the raw gateway routes that read every failed call as `-32000` / `504` timeout; a dashboard of a gateway's `dropped_frames` that read a call's lost request there | 2.41.0 (#864) | handle `RpcError::NotSent` (a `_` arm already does) and `not_sent` (`-32028`, `503`) as *nothing ran, safe to retry*; read `GET /stats` `rpc_requests` | No — `RpcError` is `#[non_exhaustive]`; a client sees a new code |
+| 179 | code that drops a `Stem` and expects its `[[activation]]` re-probes, its `[[serve]]` skills or its mesh peer-serve to keep running | 2.41.0 (engineering review ER5, PR 2) | keep the `Stem` alive for as long as they should run | **No** — a behaviour change only ([§179](#179-a-dropped-stem-ends-its-re-probe-serve-and-peer-serve-tasks-an-aborted-re-probe-round-starts-no-queued-probe-2410-engineering-review-er5-pr-2)) |
+| 180 | a reader of a gateway's cancel-forward counters, or a test, that expected an attempt every 500 ms (four inside *F* = 2 s, ten while the receipt waits) and up to 24 attempts; a reader of a provider's `control_late_duplicates` or `caller_envelopes_replayed` that counted a gateway's re-sent cancel-forwards there | 2.41.0 (identity-and-lifecycle §9 O14) | read the back-off (500 ms doubling to 30 s, at most 16 attempts; three inside *F*) and the new `call_cancel_forwards` counters | **No** — behaviour; `MAX_CANCEL_FORWARD_ATTEMPTS` is crate-private ([§180](#180-a-cancel-forward-is-signed-once-and-re-sent-on-a-back-off-a-provider-answers-an-exact-repeat-from-its-own-answer-2410-identity-and-lifecycle-9-o14)) |
+| 181 | a client of `/gateway/llm/call`, `/gateway/llm/stream`, the raw doors of a registered door kind (`/gateway/rpc/call`, `/gateway/scatter`, `/gateway/overlay/emit_reliable`), `/gateway/shard/emit`, `/gateway/federation/call` or a companion's door that read a grant as spent after the gateway refused the call before sending; a federation client that read `sent: false` after a repeatable call's egress refusal or pin mismatch | 2.41.0 (#872) | retry under the same grant, once, at the same gateway; read a repeatable call's egress or pin refusal as `delivery: "unknown"` | **No** — behaviour only ([§181](#181-a-grants-use-is-given-back-at-the-llm-doors-the-raw-doors-the-federation-call-and-a-companions-door-when-the-gateway-refused-before-sending-2410)) |
+| 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | 2.41.0 (#873) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
+| 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | 2.41.0 (stacked on #873) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
+| 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | 2.41.0 (#867's enumeration) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
+| 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
+| 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
+| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -3198,7 +3198,7 @@ live door — `/mcp`, `/a2a`, the provider's enforcement and `[authority]` (§83
 
 Wire **v12** unchanged.
 
-## 99. The raw KV routes read application keys only; the listing leaves ten namespaces' names out (unreleased, the kv:read decision of 2026-11-12)
+## 99. The raw KV routes read application keys only; the listing leaves ten namespaces' names out (2.41.0, the kv:read decision of 2026-11-12)
 
 §19 closed the raw KV **write** routes to every namespace the substrate or a companion owns. The **read** routes
 stayed open: a token holding only `kv:read` read a grant record without `grant:read`, the audit chain without
@@ -3355,7 +3355,7 @@ reads `Unknown` (it fails closed).
 - **Code:** `src/agent/gateway_authority.rs` (`assess_call`, `feed_call_checkpoints`), `src/mandate/grant.rs`
   (`check_call_mandate`). Tests: `gateway_authority::call_tests` and `src/agent/call_mandate_tests.rs`.
 
-## 101. The log read routes refuse a component-owned stream (unreleased, critique plan row CR1's follow-up)
+## 101. The log read routes refuse a component-owned stream (2.41.0, critique plan row CR1's follow-up)
 
 §19 closed the log **write** routes — append and compact — to the streams a component owns: `cn/…` (the commitment
 net's offers, closes, reports and assessments), `wiki/…` (a wiki's durable proposals) and `reason/…`
@@ -3435,7 +3435,7 @@ the key names the raw listing shows. (§100 is identity-and-lifecycle I4's, PR #
   - Layer I is untouched: a peer still replicates every key (detection, not prevention), and an in-process
     caller reads any stream through `KvHandle`. These are the gateway's doors.
 
-## 102. The consensus routes refuse component-owned slots, to read and to propose (unreleased, the slot decision of 2026-11-12)
+## 102. The consensus routes refuse component-owned slots, to read and to propose (2.41.0, the slot decision of 2026-11-12)
 
 Two gateway routes take a consensus **slot name** from the caller, and neither asked whose slot it was.
 `GET /consensus/{slot}` answered any slot's committed value to a token holding only `consensus:read`: a
@@ -3542,7 +3542,7 @@ the slot routes now classify by one table of their own (`SLOT_FAMILIES`, `src/ag
   - Layer III is untouched: a member of the fleet proposes on any slot through the library, bounded by the
     electorate door and, for an award, by its signature. These are the gateway's doors.
 
-## 103. The gateway's signal routes refuse the substrate's own kinds; the send routes refuse the RPC reply kinds; a hosted capability is called through `/mcp` only (unreleased, the signal-routes decision of 2026-11-13)
+## 103. The gateway's signal routes refuse the substrate's own kinds; the send routes refuse the RPC reply kinds; a hosted capability is called through `/mcp` only (2.41.0, the signal-routes decision of 2026-11-13)
 
 The gateway has ten doors that take a signal kind from the caller: the two signal streams (`GET /signals/{kind}`,
 `GET /gateway/signal/sse/{kind}`), the serve stream (`GET /gateway/rpc/serve/{kind}`), the mailbox stream
@@ -4149,7 +4149,7 @@ the migration, 2.33.0 on.
   (`rev787_a_forged_made_in_is_counted_and_put_back`). Design: `docs/design/consensus-electorate.md` §8.3 (iii),
   §8.5, §8.6.
 
-## 108. An enforcing provider decides a hosted capability's kind, `cap.invoke/{ns}/{name}` (unreleased, the decision of 2026-11-14)
+## 108. An enforcing provider decides a hosted capability's kind, `cap.invoke/{ns}/{name}` (2.41.0, the decision of 2026-11-14)
 
 *Numbered 108 because an open pull request (#787) holds §107 at the time of writing; the sections are in order
 once it merges.*
@@ -4530,7 +4530,7 @@ which is new in this wave (§104).
   `a_declared_rpc_rx_receiver_is_served_and_stopped_and_one_that_ignores_the_lapse_is_counted`), `a_cancelled_call_is_not_retried_on_the_next_provider`
   (`mycelium-reason/tests/reason.rs`).
 
-## 111. `ca_cert_pem` must hold exactly one certificate; `tls ca` names the fleet and the generation; a certificate's issuer is its CA's subject (unreleased, identity-and-lifecycle I2, PR 1)
+## 111. `ca_cert_pem` must hold exactly one certificate; `tls ca` names the fleet and the generation; a certificate's issuer is its CA's subject (2.41.0, identity-and-lifecycle I2, PR 1)
 
 *Numbered 111 because open pull requests hold §109 (#793, CR12) and §110 (I4's PR 2) at the time of writing; the
 sections are in order once they merge.*
@@ -4584,7 +4584,7 @@ over the current roots (it returned the check itself, which never changed); `fle
 `issue_node_cert_for_key` is new and `#[doc(hidden)]` (the re-issue primitive I2's later PR builds `tls succeed` on).
 Nothing is removed or renamed.
 
-## 112. Consent certificates: a `consent:` principal beside `token:`, one door for both, a client certificate naming the consent scheme is no client's (unreleased, identity-and-lifecycle I7, PR 1)
+## 112. Consent certificates: a `consent:` principal beside `token:`, one door for both, a client certificate naming the consent scheme is no client's (2.41.0, identity-and-lifecycle I7, PR 1)
 
 **A developer's consent certificate is new** — `mycelium tls issue --client <name> --consent --public-key <spki.pem>
 --grade <grade>`, a P-256 key's certificate naming `mycelium-consent://{issuer}/{name}`, with the grade in a
@@ -4639,7 +4639,7 @@ features, test-only and off by default: `mycelium/provisional-consent-grade` and
 `GossipAgent::client_key_standing`'s signature, `ClientSigned.key`, `ClientSigner::new`,
 `TrustedExternalIssuers::set_client_key`, and lock-order row 76.
 
-## 113. SWIM probes a suspect, never relays through one, re-probes a dead bootstrap peer each suspicion window, and never re-admits a removed member (unreleased, #798, #801)
+## 113. SWIM probes a suspect, never relays through one, re-probes a dead bootstrap peer each suspicion window, and never re-admits a removed member (2.41.0, #798, #801)
 
 *Numbered 113: §112 is #800's (consent certificates) and §114 #799's (the cancel-forward).*
 
@@ -4676,7 +4676,7 @@ in `mycelium-core/src/swim.rs`.
   `a_removed_member_is_never_probed_or_taken_back_into_peers`,
   `the_rumour_reaches_the_suspect_through_a_roster_larger_than_the_sample`.
 
-## 114. A gateway's cancel reaches the provider directly: the cancel-forward, `GossipAgent::cancel_call` and its receipt; A2A `tasks/cancel` revokes the call; MCP `notifications/cancelled` cancels the caller's own call (unreleased, identity-and-lifecycle I4, PR 3a)
+## 114. A gateway's cancel reaches the provider directly: the cancel-forward, `GossipAgent::cancel_call` and its receipt; A2A `tasks/cancel` revokes the call; MCP `notifications/cancelled` cancels the caller's own call (2.41.0, identity-and-lifecycle I4, PR 3a)
 
 *Numbered 114: §111 is I2's first PR, §112 I7's first (#800), and §113 #801's, built in parallel.*
 
@@ -4744,7 +4744,7 @@ gateway that does not mint** (`gateway_mint_call_mandates`, off by default) exce
   ***Check:*** on a minting gateway, cancel a running call with `GossipAgent::cancel_call`; the receipt is `Stopped`
   and `GET /stats` `call_cancel_receipts.stopped` is 1.
 
-## 115. A gateway sends only to a provider whose caller-context marker it holds; with none, a choosing door answers its "no provider", not -32021 (unreleased, #802)
+## 115. A gateway sends only to a provider whose caller-context marker it holds; with none, a choosing door answers its "no provider", not -32021 (2.41.0, #802)
 
 *Numbered 115 because an open pull request holds §113 (#801) at the time of writing; §114 is #799's.*
 
@@ -4823,7 +4823,7 @@ and count; served once it arrives; a tombstoned marker restored by its provider 
 `the_grant_door_passes_over_a_provider_whose_marker_is_not_held` (`src/agent/client_grant_tests.rs`), `a_client_route_passes_over_a_provider_whose_marker_is_not_held` (`mycelium-reason/tests/gateway.rs`),
 `secure_profile_refuses_a_provider_without_the_marker_and_legacy_does_not` (the named target still `412`).
 
-## 116. The bridged MCP loop and the SDK serve stream stop waiting for a cancelled call; an SDK subscriber can declare it stops on a `cancel` event and is then served a cancellable call (unreleased, identity-and-lifecycle I4, PR 3b)
+## 116. The bridged MCP loop and the SDK serve stream stop waiting for a cancelled call; an SDK subscriber can declare it stops on a `cancel` event and is then served a cancellable call (2.41.0, identity-and-lifecycle I4, PR 3b)
 
 *Numbered 116: §115 is #804's, §117 #805's and §118 #810's, all merged.*
 
@@ -4936,7 +4936,7 @@ call whose authority does not lapse**, and nothing changes on a provider without
   `GossipAgent::cancel_call`, and answer the `cancel` event with `"stopped": true` inside a second: the receipt is
   `Stopped`.
 
-## 117. Standing under changed roots: kept anchors, no legacy class on a node trusting only successor roots, client marks with their certificate, sessions re-judged, and a CA's generation (unreleased, identity-and-lifecycle I2, PR 2a)
+## 117. Standing under changed roots: kept anchors, no legacy class on a node trusting only successor roots, client marks with their certificate, sessions re-judged, and a CA's generation (2.41.0, identity-and-lifecycle I2, PR 2a)
 
 *Numbered 117 because an open pull request holds §116 (#806) at the time of writing; the sections are in order once it
 merges.*
@@ -5048,7 +5048,7 @@ Nothing is removed or renamed.
 
 *Check:* `grep -rn "record_anchor(" --include='*.rs' .` — every call passes a generation.
 
-## 118. A signed grant decision carries a grade; a consent principal decides by its own table; `signed_with` on the record, the envelope and a rule (unreleased, identity-and-lifecycle I7, PR 2)
+## 118. A signed grant decision carries a grade; a consent principal decides by its own table; `signed_with` on the record, the envelope and a rule (2.41.0, identity-and-lifecycle I7, PR 2)
 
 *Numbered 118 because §117 is #805's (merged) and an open pull request holds §116 (#806) at the time of writing.*
 
@@ -5200,7 +5200,7 @@ jest, over `tests/fixtures/decision/vector.json`); `a_consent_principal_holds_gr
 (`mycelium-core/src/config.rs`); `a_rule_accepts_a_set_of_grades_and_never_an_unsigned_decision`
 (`src/agent/action_evaluator.rs`); `a_rule_naming_the_grades_it_accepts` (`src/capability_config.rs`).
 
-## 119. A rule with no limit decides while the evidence journal is being read, and under one that cannot be read; an unreadable journal is logged and counted (unreleased, #811)
+## 119. A rule with no limit decides while the evidence journal is being read, and under one that cannot be read; an unreadable journal is logged and counted (2.41.0, #811)
 
 *Numbered 119 because open pull requests hold §116 (#806) and §118 (#810) at the time of writing; the sections are in
 order once they merge.*
@@ -5242,7 +5242,7 @@ not held now: the door admits what the evaluator permits.
 *Check:* `curl -s http://NODE:HTTP_PORT/stats | jq .evidence_history_unreadable` — `0` on every node. A `1` means that
 node establishes no limited rule: find the `WARN` naming the journal, repair or replace the file, and restart.
 
-## 120. `mycelium tls commit` and `ca-commit.pem`: a CA commits to its successor and a node pins the commitment; the kept-anchor budget counts what a node keeps now (unreleased, identity-and-lifecycle I2, PR 2b-1)
+## 120. `mycelium tls commit` and `ca-commit.pem`: a CA commits to its successor and a node pins the commitment; the kept-anchor budget counts what a node keeps now (2.41.0, identity-and-lifecycle I2, PR 2b-1)
 
 The first part of the succession protocol (`docs/plans/identity-and-lifecycle.md` row I2, §8 row "I2 (PR 2b-1 of 7)"):
 the commitment and the node's pin of it, and the compaction of the kept-anchor journal. **Nothing here changes what a
@@ -5379,7 +5379,7 @@ new. mycelium: `commit_successor`, `CaCommitment`, `CaCommitError`, `CA_COMMIT_F
 either needs `[persistence]`; `grep -rn "identity_anchor_journal_refused" <your dashboards>` — it no longer rises with a
 node's age.
 
-## 121. `mycelium dev consent`: a developer's software consent key, its prompt and its signer; `dev` signs only at `tty` (unreleased, identity-and-lifecycle I7, PR 3a)
+## 121. `mycelium dev consent`: a developer's software consent key, its prompt and its signer; `dev` signs only at `tty` (2.41.0, identity-and-lifecycle I7, PR 3a)
 
 *Numbered 121 because open pull requests hold §116 (#806) and §120 (identity-and-lifecycle I2, PR 2b) at the time of
 writing.*
@@ -5478,7 +5478,7 @@ are new.
 the directory `drwx------`. After an approval, the addressed node's evidence journal holds a `Decided` record whose
 subject is `consent:{issuer}/{name}` and whose `signed_decision.signed_with.grade` is `tty`.
 
-## 122. `wire-check` reads an edge to a hosted component as the provider built from the declaration decides a member's call of it: the rule must be the host's own, for a node, in a form that provider admits (unreleased, the maintainer's choice of 2026-11-18)
+## 122. `wire-check` reads an edge to a hosted component as the provider built from the declaration decides a member's call of it: the rule must be the host's own, for a node, in a form that provider admits (2.41.0, the maintainer's choice of 2026-11-18)
 
 *Numbered 122 because open pull requests hold §120 and §121 at the time of writing; the sections are in order once
 they merge.*
@@ -5617,7 +5617,7 @@ to start as either, by name, and the check does not say so (a stated bound, not 
 endswith(" edge")) | select(.kind != "ungoverned edge")]'` is `[]`. For each entry it prints instead, the message
 names the unit whose rules the provider reads and why its rule does not admit: correct the rule there, as above.
 
-## 123. A grant decision names what its decider saw; a decision naming nothing is refused by default, `gateway_accept_unnamed_decisions` for one release (unreleased, identity-and-lifecycle I7-S, PR 1)
+## 123. A grant decision names what its decider saw; a decision naming nothing is refused by default, `gateway_accept_unnamed_decisions` for one release (2.41.0, identity-and-lifecycle I7-S, PR 1)
 
 **What changed.** An issue or refusal of a grant request now names the request record's `tool`, `resource`,
 `arguments_digest` and `expires_at_ms` — a signed decision inside its signature, after the grade (`signed.shown`; the
@@ -5685,7 +5685,7 @@ fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's s
 `0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset); the second rising is a
 member rewriting grant requests after they were read.
 
-## 124. A gateway's cancel is forwarded to the provider at once; only the caller's acknowledgement waits for the disk, and a cancel the disk refuses has still been forwarded (unreleased, identity-and-lifecycle §9 O10, the maintainer's decision of 2026-11-20)
+## 124. A gateway's cancel is forwarded to the provider at once; only the caller's acknowledgement waits for the disk, and a cancel the disk refuses has still been forwarded (2.41.0, identity-and-lifecycle §9 O10, the maintainer's decision of 2026-11-20)
 
 This applies to a gateway with `gateway_mint_call_mandates` on and `[persistence]`, and to every cancel of a call it
 minted: `GossipAgent::cancel_call`, A2A `tasks/cancel` and MCP `notifications/cancelled` at `/mcp` (§114). A gateway
@@ -5748,7 +5748,11 @@ call; the doors' `NotDurable(String)` is unchanged. A caller that read `NotDurab
 revoke is idempotent, writes the same checkpoint once the disk takes it, and forwards it again. A caller that got no
 answer retries the same way.
 
-## 126. A control lane: a second connection per peer for the closed set of control kinds, behind `control_lane` (on by default); `max_connections_per_source` must allow two per node behind one address (unreleased, B1, PR 1)
+## 125. Not used (held for #824, which landed as §170)
+
+No entry. The number was held for the KV WAL's group commit while it was built in parallel; it landed as §170 (see §126's note).
+
+## 126. A control lane: a second connection per peer for the closed set of control kinds, behind `control_lane` (on by default); `max_connections_per_source` must allow two per node behind one address (2.41.0, B1, PR 1)
 
 *Numbered 126: §125 was held for #824 (WAL group commit), built in parallel; it landed as §170.*
 
@@ -5832,7 +5836,11 @@ unaffected.
   `claim_or_spawn`), `mycelium-core/src/ops.rs` (`emit_signal_control`), `mycelium-core/src/connection.rs` (the
   evidence append). Tests: `src/control_lane_tests.rs`.
 
-## 128. A live log subscription delivers every entry once; a late entry arrives out of stamp order (unreleased, engineering review ER8)
+## 127. Not used (held for B1, PR 2, which landed as §169)
+
+No entry. The number was held for the cancel-forward on the control lane while it was built in parallel; it landed as §169.
+
+## 128. A live log subscription delivers every entry once; a late entry arrives out of stamp order (2.41.0, engineering review ER8)
 
 **What changed.** `KvHandle::subscribe_log` and `GET /gateway/overlay/log/subscribe` advanced a floor to the last
 delivered entry's stamp plus one, so an entry that reached the node after the scan that passed its stamp — a peer's
@@ -5867,7 +5875,8 @@ that replicates after its position has passed it ([what is proven](../operations
 - **Code:** `mycelium-core/src/log_cursor.rs` (`LiveCursor`), `mycelium-core/src/kv_handle.rs` (`subscribe_log`),
   `src/agent/http/overlay.rs` (`gw_overlay_log_subscribe`). Tests: `src/agent/kv_handle_tests.rs`,
   `src/agent/http/remainder_tests.rs`, `src/lib_tests.rs` (`a_log_subscription_ends_at_shutdown`).
-## 129. A mailbox key names its sender: `mailbox/{target}/{kind}/{hlc:016x}/{sender}`; a consumed event's delete is handed to the WAL (unreleased, engineering review 2026-11-26, ER1)
+
+## 129. A mailbox key names its sender: `mailbox/{target}/{kind}/{hlc:016x}/{sender}`; a consumed event's delete is handed to the WAL (2.41.0, engineering review 2026-11-26, ER1)
 
 **What changes.** `deliver_event` (and `deliver_event_in`, and `POST /gateway/mailbox/deliver`) writes an event under
 `mailbox/{target}/{kind}/{hlc:016x}/{sender}`, the log route's shape; before, the key was `…/{hlc:016x}` and two nodes
@@ -5898,7 +5907,8 @@ remainder as one hex number must take the first segment.
 - **Code:** `src/agent/mailbox.rs` (`mailbox_prefix`, `mailbox_key`, `deliver_event_at`, `parse_suffix`,
   `drain_prefix`, `tombstone`). Tests: `src/agent/mailbox.rs` (the ER1 block),
   `src/agent/http/remainder_tests.rs` (`two_gateways_delivering_at_one_stamp_both_arrive`).
-## 130. A governed group's member projects its `provides` and tracks its `requires`; a drained member stops; an ineligible member does not project (unreleased, engineering-review ER9, R10-01)
+
+## 130. A governed group's member projects its `provides` and tracks its `requires`; a drained member stops; an ineligible member does not project (2.41.0, engineering-review ER9, R10-01)
 
 This applies to every group under a live membership intent (`sys/govern/membership/{group}`) and to every electorate
 group: what the emergent-group watcher writes for this node under `gcap/{group}/…/{self}` and
@@ -5956,7 +5966,8 @@ projecting. Upgrade every member of a governed group; until then a reader may st
 - **Code:** `src/agent/emergent_groups.rs` (`reconcile_emergent_groups`), `src/agent/membership_governor.rs`
   (`governed_groups`, `is_governed`), `src/agent/lifecycle.rs` (`start_capability_group_watcher`). Tests:
   `a_governed_groups_projection_follows_a_drain_and_a_join` and its siblings in `src/lib_tests.rs`.
-## 131. A fresh tuple space or blackboard does not start its ids at 0 (unreleased, engineering review ER3, R4-01)
+
+## 131. A fresh tuple space or blackboard does not start its ids at 0 (2.41.0, engineering review ER3, R4-01)
 
 This applies to `mycelium-tuple-space` and `mycelium-blackboard` wherever a store has **no id history**: a transient
 space or board (`persist: false`, the default), and a WAL-backed one opened over a missing or empty WAL. A WAL that
@@ -5990,77 +6001,8 @@ are small, must read the first id instead.
 - **Code:** `fresh_id_base` in `mycelium-tuple-space/src/store.rs` and `mycelium-blackboard/src/store.rs`. Tests:
   `mycelium-effects/tests/tuple_restart.rs`; `fresh_id_spaces_do_not_overlap`, `a_wal_with_history_keeps_its_fence`,
   `ids_stay_below_two_to_the_53`, `a_fresh_store_starts_at_or_above_the_wall_clock`, `a_new_process_starts_above_the_old_stores_ids` in both stores; the mirror tests in both crates' `lib.rs`.
-## 134. Tuple space: items and workers under one correlation key queue in arrival order; `taken` counts each delivery once; keyed workers count in `waiters` (unreleased, engineering-review ER7 — R11-03, R11-10, R11-11)
 
-**What changes** (`mycelium-tuple-space`; no API, RPC, WAL, gateway or SDK change):
-
-- **A second item under a key no longer displaces the first.** `put_keyed`, `complete_keyed`, a mirror's apply, a
-  requeue of an expired keyed item and WAL replay each push onto a FIFO queue per key; `take_by_key` claims the oldest.
-  Before, the newer item overwrote the older one in memory — the older one could not be taken, its depth was never
-  given back (so the stage refused puts early, at a watermark it did not hold), and it came back only after a WAL
-  reopen. A WAL holding two live same-key records now recovers both, in id order. A requeued keyed item goes to the
-  back of its key's queue on the primary that re-queued it; a requeue writes no WAL record, so after a restart or a
-  failover (replay, a mirror's backfill) a key's items are in id order. One limit, keyed or not: an item whose hand-off
-  failed (its worker had just timed out) is re-queued at the front, so concurrent undone hand-offs may come back
-  reversed relative to each other.
-- **A second worker parked on a key no longer evicts the first**, whose take used to return `Timeout` at once; same-key
-  workers are served in arrival order. A timed-out keyed take removes only its own (closed) registration.
-- **`taken` (`TupleSpace::admission`) and `take_total` (`sys/tuple/…/take_total`, `metrics_snapshot`) fall to the true
-  figure.** A hand-off to a parked worker was counted twice (by the producer and by the woken taker); it is now counted
-  once, where the item enters in flight. `taken` counts deliveries, redeliveries after an expired lease included, so it
-  can exceed `admitted`. `hot_total ≤ take_total` still holds.
-- **`waiters` (`depth()`, `local_depth()`, `sys/tuple/…/waiters`) now includes workers parked on `take_by_key`.**
-- A plain `take` (and a keyed one) that times out now closes its receiver before its last drain, so an item a
-  producer was handing it in that instant stays queued instead of sitting in flight, ownerless, until its lease expires.
-
-**Mixed fleets.** A mirror of an older version keeps the overwrite until it is upgraded; upgrade secondaries with the
-primary. An application that relied on a same-key put replacing the queued item must now take (or ack) the older one.
-
-- ***Check:*** after a burst of same-key puts, `take_by_key` drains them all and `depth` returns to 0; `taken` equals
-  the number of items workers received.
-- **Code:** `mycelium-tuple-space/src/store.rs` (`StageInner`, `dispatch_keyed`, `take_by_key`,
-  `prune_keyed_waiters`). Tests: `mycelium-tuple-space/tests/keyed_join.rs`, `store.rs` (`a_requeued_keyed_item_*`,
-  `a_mirror_keeps_two_same_key_records`, `two_waiters_on_one_key_are_both_served`, …).
-
-## 136. A blackboard remembers the ids it acked, and a mirror acts on them (unreleased, engineering review ER6, R11-01, R11-04)
-
-This applies to `mycelium-blackboard`: every board, and the public `BoardStore` methods a mirror uses.
-
-**Before.** A board forgot an acked id once the fact was gone. A mirror's sync added the snapshot's live facts and
-removed nothing, so a persistent mirror that returned from its own WAL kept a fact the primary acked in its absence and
-served it again after a promotion; its id fence followed live ids only, so a promoted mirror could reissue an id the
-old primary had acked. `BoardStore::discard(id)` of an absent id did nothing; `post_with_id` of a held id appended
-another `Post`; `post_with_id` of any id applied it.
-
-**Now.** A board remembers up to 100 000 acked ids (recorded by `ack` and `discard`), rebuilt from the WAL at open and
-kept through a compaction for the newest 16 384, written as lone `Ack` records before the `Post`s. The `snapshot` RPC's
-answer ends with a trailer — `[u8 1][u64 next_id][u32 n] n × ([u64 start][u32 len])` — and a mirror discards the facts
-it names acked, then fences its ids at `next_id` (`BoardStore::fence_past`, persisted as a lone `Claim`). A fact the
-snapshot lacks and does not name is kept. `discard` of an absent id remembers it (logging the `Ack` the first time);
-`post_with_id` of a held id is a no-op, and of a remembered acked id is refused — nothing applied, `Ok` returned, and
-counted in `refused_acked`. A mirror probes the primary's digest every three `cap_refresh` (a `snapshot` request with
-body `[1]`) and re-syncs after four consecutive mismatches, backing off up to 32 while re-syncs repair nothing. A trailer that names more ids than a board remembers, or
-a next id above 2^53, makes the mirror refuse that snapshot.
-
-**Mixed versions.** An older mirror decodes a new snapshot and ignores the trailer; a new mirror facing an older
-primary sees no trailer and only adds, as before; an older primary ignores the probe's body and answers a full
-snapshot, which the mirror applies. WAL v1 is unchanged — a lone `Ack` or `Claim` was already valid and an older build
-folds it as nothing but the high-water mark — so a downgrade opens the file; it then forgets the tombstones at its next
-compaction. **Downgrade, compact, upgrade:** the older build's compaction rewrites a non-live high-water id as a lone
-`Ack`, so a fence persisted as `Claim { hw }` comes back after the upgrade as a tombstone for `hw` — an id no fact
-holds unless a replicated `Post` for it arrives later, which the mirror then refuses (counted). **The limit:** an ack older than the memory is forgotten
-([`what-is-proven.md#board-failover-retires-acked`](../operations/what-is-proven.md#board-failover-retires-acked)).
-
-**Will the compiler tell me?** No — the signatures are unchanged and the new methods are additive.
-
-- ***Check:*** after a mirror returns, `Blackboard::mirror_retired()` counts what it discarded and
-  `mirror_unvouched()` what it kept unvouched; `mirror_refused_acked()` stays 0 in a fleet whose primaries do not
-  share ids.
-- **Code:** `mycelium-blackboard/src/store.rs` (`post_with_id`, `discard`, `fence_past`, `mirror_snapshot`),
-  `wal.rs` (`Tombstones`, `fold_wal`, compaction), `rpc.rs` (`snapshot_to_bytes`, `dec_snapshot_resp`), `lib.rs`
-  (`apply_snapshot`, `probe_primary`). Tests: `mycelium-blackboard/tests/board_failover.rs`, and the ER6 tests in each
-  of those files.
-## 132. A dropped or shut-down `Provisioner` stops what it installed; `Installed::retire` (defaulted); an `Installed` must stop serving when dropped (unreleased, ER5 PR 1, R14-01)
+## 132. A dropped or shut-down `Provisioner` stops what it installed; `Installed::retire` (defaulted); an `Installed` must stop serving when dropped (2.41.0, ER5 PR 1, R14-01)
 
 *Numbered by the release: rows of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6106,8 +6048,92 @@ placed state it wants removed on a stop should override `retire` to do so.
   `a_call_in_flight_when_its_install_retires_is_answered`,
   `a_blob_pulling_at_shutdown_stops_its_loading_tier_and_keeps_its_file` (`provisioner.rs`).
 
+## 133. A schedule's own `last` entry is replaced when no reader would count it: "never lowered" holds within one declaration (2.41.0, the engineering review of 2026-11-26, ER2)
 
-## 135. One capability name runs one build per provisioner; a second catalogue line for the name waits (unreleased, ER4, R12-01)
+This applies to every `[[schedule]]` run by `GossipAgent::run_schedule` or through `GET /gateway/schedules/run`.
+
+**Before.** After a run's work succeeded, the node wrote `sched/{id}/last/{node}` as the larger of the slot it ran
+and its entry's slot, **whatever period and phase the entry was written under**, then stamped the result with the
+current period and phase. The reader (`fleet_last`) counts only entries under the schedule's own period and phase and
+leaves out any more than `MAX_AHEAD_SLOTS` (64) ahead of its slot. So after a period was lengthened, a phase moved,
+or another member wrote a far-ahead value to the node's own key, the writer kept a slot the reader refused: the slot
+due ran again every check interval (lengthening, a far-ahead value), or the next slot was skipped (a phase change).
+
+**Now.** The reader and the writer share one rule (`schedule::counted`): the writer keeps its entry's slot only when
+the reader would count it — same period and phase, at most 64 slots ahead of the tick's slot — and otherwise records
+the slot it ran. **An entry is never lowered within one declaration; an entry no reader counts is replaced.** An entry
+already poisoned — by the old writer, or by another member writing a far-ahead value to this node's key — is
+replaced by the node's next successful run; the run's trace effect says what it replaced and why. A node replaces
+only its own entry; another node's poisoned entry stays left out by every reader, as before. **A phase change is
+fixed for slot numbers only:** a run's key is `sched/{id}/{slot}`, which names no period or phase, so after a phase
+change a slot number the old phase already used is the same key, and a deduplicating destination reads that run as a
+repeat of the old phase's.
+
+**Not fixed: a clock since corrected.** A node that ran with its clock ahead and comes back with it corrected gets its
+entry back **with its original stamp** — from its store (replay, then the HLC observes the highest stamp) or from a
+peer. Within `max_clock_drift_ms` (five minutes by default) its clock is carried up to that stamp, so its own
+advertisements read as from the future and the schedule is **silent on that node** until the clock catches up; the
+entry is then counted as any entry of its declaration. Past the drift bound the entry holds its key under LWW
+against the node's writes, and the slot runs every check interval until the wall clock passes the stamp — the
+general limit [`what-is-proven.md#far-future-stamp-holds-its-key`](../operations/what-is-proven.md#far-future-stamp-holds-its-key),
+which needs a Layer I change. The run's trace then says *superseded by a newer stamp; the entry stays uncounted*:
+the writer reads its write's local-application rung (new: `mycelium_core::ops::kv_set_reporting`) and claims no
+replacement it did not make.
+
+**What did not change.** No wire, key or value format; one new public function, `mycelium_core::ops::kv_set_reporting`
+(`kv_set`, also answering `Option<LocalApplication>`). A same-declaration entry within the bound —
+a clock ahead by up to 64 slots — is still kept, and still makes a slower holder say `last_ahead`. In a mixed fleet a
+node on an older release still writes the old way, and its entry is left out by new readers as before.
+
+**The trace.** `sched.run` and `sched.missed` are at revision 2. A failed late or gap run's effect now reads *the
+runs after it go on; the slot is run again only if no later run of this tick completes* (it said *not retried*,
+which was not so when every later run of the tick failed too). A consumer that matched the old sentence, or pinned
+revision 1 of either rule, updates.
+
+- ***Check:*** after a schedule is stopped and restarted with another period or phase, `GET /gateway/schedules/last`
+  (a client's schedule) or the node's `sched/{id}/last/{node}` shows the new declaration's `period_ms`/`phase_ms`
+  and the slot last run under it, and each slot's key appears once in the work's log.
+- **Code:** `src/schedule.rs` (`parse_last`, `counted`, `recorded`, `fleet_last`, `Runner::tick`). Tests:
+  `src/schedule_tests.rs` (`recorded_*`, `lengthening_a_period_runs_each_slot_once`,
+  `a_poisoned_entry_is_replaced_by_the_next_run`, `stopping_and_restarting_with_a_longer_period_runs_each_slot_once`,
+  `a_phase_change_does_not_skip_a_slot`, `a_replacement_that_loses_to_a_newer_stamp_is_traced_superseded_not_replaced`,
+  `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up`,
+  `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so`),
+  `src/agent/http/schedule_run_tests.rs` (`a_clients_schedule_over_a_poisoned_entry_is_handed_one_run_per_slot`).
+
+## 134. Tuple space: items and workers under one correlation key queue in arrival order; `taken` counts each delivery once; keyed workers count in `waiters` (2.41.0, engineering-review ER7 — R11-03, R11-10, R11-11)
+
+**What changes** (`mycelium-tuple-space`; no API, RPC, WAL, gateway or SDK change):
+
+- **A second item under a key no longer displaces the first.** `put_keyed`, `complete_keyed`, a mirror's apply, a
+  requeue of an expired keyed item and WAL replay each push onto a FIFO queue per key; `take_by_key` claims the oldest.
+  Before, the newer item overwrote the older one in memory — the older one could not be taken, its depth was never
+  given back (so the stage refused puts early, at a watermark it did not hold), and it came back only after a WAL
+  reopen. A WAL holding two live same-key records now recovers both, in id order. A requeued keyed item goes to the
+  back of its key's queue on the primary that re-queued it; a requeue writes no WAL record, so after a restart or a
+  failover (replay, a mirror's backfill) a key's items are in id order. One limit, keyed or not: an item whose hand-off
+  failed (its worker had just timed out) is re-queued at the front, so concurrent undone hand-offs may come back
+  reversed relative to each other.
+- **A second worker parked on a key no longer evicts the first**, whose take used to return `Timeout` at once; same-key
+  workers are served in arrival order. A timed-out keyed take removes only its own (closed) registration.
+- **`taken` (`TupleSpace::admission`) and `take_total` (`sys/tuple/…/take_total`, `metrics_snapshot`) fall to the true
+  figure.** A hand-off to a parked worker was counted twice (by the producer and by the woken taker); it is now counted
+  once, where the item enters in flight. `taken` counts deliveries, redeliveries after an expired lease included, so it
+  can exceed `admitted`. `hot_total ≤ take_total` still holds.
+- **`waiters` (`depth()`, `local_depth()`, `sys/tuple/…/waiters`) now includes workers parked on `take_by_key`.**
+- A plain `take` (and a keyed one) that times out now closes its receiver before its last drain, so an item a
+  producer was handing it in that instant stays queued instead of sitting in flight, ownerless, until its lease expires.
+
+**Mixed fleets.** A mirror of an older version keeps the overwrite until it is upgraded; upgrade secondaries with the
+primary. An application that relied on a same-key put replacing the queued item must now take (or ack) the older one.
+
+- ***Check:*** after a burst of same-key puts, `take_by_key` drains them all and `depth` returns to 0; `taken` equals
+  the number of items workers received.
+- **Code:** `mycelium-tuple-space/src/store.rs` (`StageInner`, `dispatch_keyed`, `take_by_key`,
+  `prune_keyed_waiters`). Tests: `mycelium-tuple-space/tests/keyed_join.rs`, `store.rs` (`a_requeued_keyed_item_*`,
+  `a_mirror_keeps_two_same_key_records`, `two_waiters_on_one_key_are_both_served`, …).
+
+## 135. One capability name runs one build per provisioner; a second catalogue line for the name waits (2.41.0, ER4, R12-01)
 
 *Numbered by the release: rows of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6155,7 +6181,46 @@ and the new line deferred `capability_already_held` until the old build goes. A 
   `a_floor_tries_another_digest_when_its_cheapest_is_hosted_as_another_capability`,
   `the_demand_pass_names_an_artifact_hosted_as_another_capability` (`provisioner.rs`).
 
-## 137. A handle withdraws only its own registration of a name; the last one tombstones it (unreleased, ER10)
+## 136. A blackboard remembers the ids it acked, and a mirror acts on them (2.41.0, engineering review ER6, R11-01, R11-04)
+
+This applies to `mycelium-blackboard`: every board, and the public `BoardStore` methods a mirror uses.
+
+**Before.** A board forgot an acked id once the fact was gone. A mirror's sync added the snapshot's live facts and
+removed nothing, so a persistent mirror that returned from its own WAL kept a fact the primary acked in its absence and
+served it again after a promotion; its id fence followed live ids only, so a promoted mirror could reissue an id the
+old primary had acked. `BoardStore::discard(id)` of an absent id did nothing; `post_with_id` of a held id appended
+another `Post`; `post_with_id` of any id applied it.
+
+**Now.** A board remembers up to 100 000 acked ids (recorded by `ack` and `discard`), rebuilt from the WAL at open and
+kept through a compaction for the newest 16 384, written as lone `Ack` records before the `Post`s. The `snapshot` RPC's
+answer ends with a trailer — `[u8 1][u64 next_id][u32 n] n × ([u64 start][u32 len])` — and a mirror discards the facts
+it names acked, then fences its ids at `next_id` (`BoardStore::fence_past`, persisted as a lone `Claim`). A fact the
+snapshot lacks and does not name is kept. `discard` of an absent id remembers it (logging the `Ack` the first time);
+`post_with_id` of a held id is a no-op, and of a remembered acked id is refused — nothing applied, `Ok` returned, and
+counted in `refused_acked`. A mirror probes the primary's digest every three `cap_refresh` (a `snapshot` request with
+body `[1]`) and re-syncs after four consecutive mismatches, backing off up to 32 while re-syncs repair nothing. A trailer that names more ids than a board remembers, or
+a next id above 2^53, makes the mirror refuse that snapshot.
+
+**Mixed versions.** An older mirror decodes a new snapshot and ignores the trailer; a new mirror facing an older
+primary sees no trailer and only adds, as before; an older primary ignores the probe's body and answers a full
+snapshot, which the mirror applies. WAL v1 is unchanged — a lone `Ack` or `Claim` was already valid and an older build
+folds it as nothing but the high-water mark — so a downgrade opens the file; it then forgets the tombstones at its next
+compaction. **Downgrade, compact, upgrade:** the older build's compaction rewrites a non-live high-water id as a lone
+`Ack`, so a fence persisted as `Claim { hw }` comes back after the upgrade as a tombstone for `hw` — an id no fact
+holds unless a replicated `Post` for it arrives later, which the mirror then refuses (counted). **The limit:** an ack older than the memory is forgotten
+([`what-is-proven.md#board-failover-retires-acked`](../operations/what-is-proven.md#board-failover-retires-acked)).
+
+**Will the compiler tell me?** No — the signatures are unchanged and the new methods are additive.
+
+- ***Check:*** after a mirror returns, `Blackboard::mirror_retired()` counts what it discarded and
+  `mirror_unvouched()` what it kept unvouched; `mirror_refused_acked()` stays 0 in a fleet whose primaries do not
+  share ids.
+- **Code:** `mycelium-blackboard/src/store.rs` (`post_with_id`, `discard`, `fence_past`, `mirror_snapshot`),
+  `wal.rs` (`Tombstones`, `fold_wal`, compaction), `rpc.rs` (`snapshot_to_bytes`, `dec_snapshot_resp`), `lib.rs`
+  (`apply_snapshot`, `probe_primary`). Tests: `mycelium-blackboard/tests/board_failover.rs`, and the ER6 tests in each
+  of those files.
+
+## 137. A handle withdraws only its own registration of a name; the last one tombstones it (2.41.0, ER10)
 
 *Numbered by the release: rows of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6219,60 +6284,8 @@ given a unit with two editions of one requirement refuses to start, with the nam
   (`capability_config.rs`); `two_editions_of_one_requirement_are_refused_by_a_stem` (`stem.rs`);
   `a_second_install_of_a_tool_survives_the_first_ones_retirement` (`mycelium-wasm-host/src/runtime.rs`);
   `the_newest_holds_and_only_the_last_withdraws_the_key`, `keys_are_independent` (`kv_persist.rs`).
-## 133. A schedule's own `last` entry is replaced when no reader would count it: "never lowered" holds within one declaration (unreleased, the engineering review of 2026-11-26, ER2)
 
-This applies to every `[[schedule]]` run by `GossipAgent::run_schedule` or through `GET /gateway/schedules/run`.
-
-**Before.** After a run's work succeeded, the node wrote `sched/{id}/last/{node}` as the larger of the slot it ran
-and its entry's slot, **whatever period and phase the entry was written under**, then stamped the result with the
-current period and phase. The reader (`fleet_last`) counts only entries under the schedule's own period and phase and
-leaves out any more than `MAX_AHEAD_SLOTS` (64) ahead of its slot. So after a period was lengthened, a phase moved,
-or another member wrote a far-ahead value to the node's own key, the writer kept a slot the reader refused: the slot
-due ran again every check interval (lengthening, a far-ahead value), or the next slot was skipped (a phase change).
-
-**Now.** The reader and the writer share one rule (`schedule::counted`): the writer keeps its entry's slot only when
-the reader would count it — same period and phase, at most 64 slots ahead of the tick's slot — and otherwise records
-the slot it ran. **An entry is never lowered within one declaration; an entry no reader counts is replaced.** An entry
-already poisoned — by the old writer, or by another member writing a far-ahead value to this node's key — is
-replaced by the node's next successful run; the run's trace effect says what it replaced and why. A node replaces
-only its own entry; another node's poisoned entry stays left out by every reader, as before. **A phase change is
-fixed for slot numbers only:** a run's key is `sched/{id}/{slot}`, which names no period or phase, so after a phase
-change a slot number the old phase already used is the same key, and a deduplicating destination reads that run as a
-repeat of the old phase's.
-
-**Not fixed: a clock since corrected.** A node that ran with its clock ahead and comes back with it corrected gets its
-entry back **with its original stamp** — from its store (replay, then the HLC observes the highest stamp) or from a
-peer. Within `max_clock_drift_ms` (five minutes by default) its clock is carried up to that stamp, so its own
-advertisements read as from the future and the schedule is **silent on that node** until the clock catches up; the
-entry is then counted as any entry of its declaration. Past the drift bound the entry holds its key under LWW
-against the node's writes, and the slot runs every check interval until the wall clock passes the stamp — the
-general limit [`what-is-proven.md#far-future-stamp-holds-its-key`](../operations/what-is-proven.md#far-future-stamp-holds-its-key),
-which needs a Layer I change. The run's trace then says *superseded by a newer stamp; the entry stays uncounted*:
-the writer reads its write's local-application rung (new: `mycelium_core::ops::kv_set_reporting`) and claims no
-replacement it did not make.
-
-**What did not change.** No wire, key or value format; one new public function, `mycelium_core::ops::kv_set_reporting`
-(`kv_set`, also answering `Option<LocalApplication>`). A same-declaration entry within the bound —
-a clock ahead by up to 64 slots — is still kept, and still makes a slower holder say `last_ahead`. In a mixed fleet a
-node on an older release still writes the old way, and its entry is left out by new readers as before.
-
-**The trace.** `sched.run` and `sched.missed` are at revision 2. A failed late or gap run's effect now reads *the
-runs after it go on; the slot is run again only if no later run of this tick completes* (it said *not retried*,
-which was not so when every later run of the tick failed too). A consumer that matched the old sentence, or pinned
-revision 1 of either rule, updates.
-
-- ***Check:*** after a schedule is stopped and restarted with another period or phase, `GET /gateway/schedules/last`
-  (a client's schedule) or the node's `sched/{id}/last/{node}` shows the new declaration's `period_ms`/`phase_ms`
-  and the slot last run under it, and each slot's key appears once in the work's log.
-- **Code:** `src/schedule.rs` (`parse_last`, `counted`, `recorded`, `fleet_last`, `Runner::tick`). Tests:
-  `src/schedule_tests.rs` (`recorded_*`, `lengthening_a_period_runs_each_slot_once`,
-  `a_poisoned_entry_is_replaced_by_the_next_run`, `stopping_and_restarting_with_a_longer_period_runs_each_slot_once`,
-  `a_phase_change_does_not_skip_a_slot`, `a_replacement_that_loses_to_a_newer_stamp_is_traced_superseded_not_replaced`,
-  `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up`,
-  `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so`),
-  `src/agent/http/schedule_run_tests.rs` (`a_clients_schedule_over_a_poisoned_entry_is_handed_one_run_per_slot`).
-
-## 138. The TypeScript SDK: every request has a deadline; an aborted stream ends; Eve's void result and interrupted declaration (unreleased, engineering review ER27)
+## 138. The TypeScript SDK: every request has a deadline; an aborted stream ends; Eve's void result and interrupted declaration (2.41.0, engineering review ER27)
 
 This applies to `mycelium-ts`.
 
@@ -6305,7 +6318,7 @@ dropped and no prompt is removed; drop the unit with `err.unit.drop()` if it sho
 
 **What did not change.** No route, wire or key format; `AuthOptions` is unchanged, and `ClientOptions` extends it.
 
-## 139. The Python adapters: LangGraph pending writes in `writes_sort_key` order and a `before` cursor on the full key; a Strands read claims nothing (unreleased, engineering review ER28)
+## 139. The Python adapters: LangGraph pending writes in `writes_sort_key` order and a `before` cursor on the full key; a Strands read claims nothing (2.41.0, engineering review ER28)
 
 **LangGraph.** A tuple's `pending_writes` are sorted by `writes_sort_key(task_path, task_id, idx)`, LangGraph's own
 order (`langgraph.checkpoint.base`), which its `InMemorySaver` returns and a super-step applies; before, by
@@ -6326,7 +6339,7 @@ message, readable through the raw KV until `delete_session`). Code that read the
 sees it unchanged until then. A read whose view holds claims of the session but
 not its generation raises `IncompleteSession` instead of returning the rows it has. No key, row or API changes.
 
-## 140. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (unreleased, engineering review ER30)
+## 140. Schema migrations report a rule the payload does not fit; an integer string coerces to an integer; migration records are not schemas; an identical wiki rewrite publishes nothing (2.41.0, engineering review ER30)
 
 **Migrations (`mycelium::schema_evolution`).** A `Rename` whose destination already holds a value, or whose
 destination's parent is not an object, is a `RuleConflict`: `migrate_value` and `GossipAgent::migrate_payload`
@@ -6355,7 +6368,104 @@ corrected, with no behaviour change: on `FsStore` a page read returns each secti
 and is not a snapshot across sections; on `GitStore` a read is one commit, and a curator's multi-section edit is a
 commit per section.
 
-## 146. A ranking is a total order, and `ne` fails across types (unreleased, engineering review ER14)
+## 141. The artifact publish route answers with its receipt (2.41.0, ER12)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `POST /gateway/artifacts/publish` wrote the line with `kv.set` and answered `503 not written` when it
+returned `false`. That `false` also means *applied here, the gossip hand-off refused* (a full queue), so a line the
+KV held, and that anti-entropy would carry, was reported unwritten (R15-01).
+
+**Now.** The route writes through the receipt path `POST /gateway/kv` uses (`KvHandle::set_with_receipt`). A `200`
+carries, beside the fields it had, `operation_id`, `application` (`applied` or `already_current`), `local_durability`
+(`on_disk` · `buffered` · `not_configured` · `failed`, with `local_durability_error`) and `queued_for_gossip`. A `503
+not written` names why: refused before anything was applied (an oversized line) or the store at its entry cap. A line
+a newer value already holds is `409 superseded` (review round 1): the receipts ADR reads `Superseded` as not lost and
+not failed, and a 503 would invite a retry whose fresh stamp overwrites the newer value. It claims no rung above local
+application.
+
+**Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.
+
+## 142. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (2.41.0, ER23)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A `tool/{name}` WASM component was registered with a `{description, inputSchema}` envelope as its schema,
+against `src/lib.rs`'s namespace table (`tools/{name}/{node}`: JSON Schema bytes); the gateway's `tools/list` wrapped
+it again, so an MCP client saw the arguments one level too deep (R22). A completed call whose output began
+`component-error:` or `host-error:` was answered as an MCP error (R12-04).
+
+**Now.** The host registers the component's `inputSchema` itself, with the tool's description as its top-level
+`description` unless the schema states its own (kept, review round 1) (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
+mixed fleet lists both right. A bridged call is an error only when its call did not complete (a component error, a
+trap, a host failure); a completed output is the result whatever it begins with. The mesh's `cap.invoke` answer is
+unchanged: its prefixes are that wire's convention.
+
+**Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
+`provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).
+
+## 143. An LLM reply with no content is an error, not an empty answer (2.41.0, ER24)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** `OpenAiBackend::complete` read `choices[0].message.content` and answered `Ok("")` when there was no choice,
+or when `content` was null — which is how a provider's refusal reads. The gateway's `/gateway/llm/stream` turned a
+reply with no `output` into a `done` event with an empty output; `/gateway/llm/call` answered `200` with `output: null`.
+The bridge reported answers the provider had not given (R20).
+
+**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices` (whose null-`content`
+final choice is `NoContent` since review round 1); a first choice with
+no `content` is `LlmError::Api` naming its `finish_reason`. The provider's own empty string is still its answer. A
+provider reply without a string `output` is `502 {"error": "no_output"}` at `/gateway/llm/call` and the error event
+`no_output` at `/gateway/llm/stream`, as `call_prompt_skill` already refused it. Relaying a refusal as such, in a field
+beside the content, is D7's second PR, decided with the SDKs.
+
+**Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
+`neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).
+
+## 144. The demand pass installs the line a requirement asks for (2.41.0, ER20)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** The provisioner's demand pass read demand through a filter of the line's name alone, so every requirement
+of the name counted as wanting every line of it: the first catalogue line was installed whatever edition or attribute
+was asked for, and its advertisement then counted as the provider, so the matching line was never installed (R12-02).
+
+**Now.** The pass reads each fresh requirement's own filter (`CapabilitiesHandle::requirement_filters(ns, name)`) and
+considers a line only for the requirements it satisfies; it is unmet when one of them has no provider that satisfies
+it. A line no requirement of its name asks for is traced `no_matching_demand` (`prov.demand_response` rev 3). One build
+per name (ER4) still holds, so two editions of one name are not live on one node at once; one artifact is still not
+served under two names (aliasing, not built).
+
+**Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.
+
+## 145. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (2.41.0, ER18)
+
+*Numbered by the release: rows of the engineering review land in parallel.*
+
+**Before.** A librarian loaded a missing manifest file, or a store with no `<prefix>/manifest`, as an empty manifest and
+tombstoned every catalogue row its publisher key had signed — so deleting the manifest withdrew the catalogue, and so
+did a wrong path or an unmounted volume (R13-02). A stem's store mirror read the library's own manifest while
+reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.part` file for good (R13-03).
+
+**Now.**
+- An **absent** manifest, while the catalogue holds the publisher's rows, skips the pass: warned and counted
+  (`mycelium_artifact_librarian_manifest_absent_total`), nothing tombstoned. To withdraw everything, publish an **empty**
+  manifest — an existing empty one still withdraws.
+- The mirror reads the manifest reconciliation reads. A key on two manifest lines is read as its last line.
+- A part is named `.part-{hex}-{nonce}-{seq}`, the nonce drawn once per process (`sim_seam`); opening a stage removes
+  every part without this process's nonce — a restart that reuses the pid included (review round 1) — counted as
+  `mycelium_artifact_stage_parts_swept_total`. One stage directory belongs to one process; the default for a librarian
+  over a store is now per node, `$TMPDIR/mycelium-librarian-stage-<node>`, and so is a mesh- or store-sourced stem's,
+  `<placement_root>/stage-<node>` (review round 2; it was `<placement_root>/stage`, which two stems on one placement root
+  shared). A stem upgraded over an existing `<placement_root>/stage` pulls what it needs again into its own; the old
+  directory can be removed.
+
+**Check:** `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws`,
+`opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
+`review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
+
+## 146. A ranking is a total order, and `ne` fails across types (2.41.0, engineering review ER14)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6387,7 +6497,7 @@ unaffected.
   `a_group_s_best_value_is_not_held_by_a_nan`), `src/capability.rs`
   (`a_ne_across_types_fails_like_every_type_cross_constraint`).
 
-## 147. `mycelium declare` keeps track of what it declared (unreleased, engineering review ER13)
+## 147. `mycelium declare` keeps track of what it declared (2.41.0, engineering review ER13)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6403,7 +6513,7 @@ answer verbatim (R10-12).
 and a gateway that does not answer or answers 5xx, 408 or 429, make the tick an `error` naming what failed. Nothing is
 marked seen, and the next tick tries again with no file changed. A PUT the gateway refused is not recorded; one it did
 not answer may have landed, and is. An edit declares the new text first and retracts the previous handle after: since
-ER10 ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-unreleased-er10))
+ER10 ([§137](#137-a-handle-withdraws-only-its-own-registration-of-a-name-the-last-one-tombstones-it-2410-er10))
 the newer registration survives either order, so there is no gap, and a failed declaration leaves the old one
 standing. A `rejected` now says *its previous declaration stands, and the rest is declared*: a refused unit no
 longer stops the tick before the other units, the removed units and the skills (it returned early and marked the tree
@@ -6432,7 +6542,7 @@ not write, since another writer may own the name.
   `retract_deletes_the_skill_templates_too`,
   `the_placeholder_warning_reads_the_template_as_the_renderer_does`.
 
-## 148. A standing watch learns of an expiry (unreleased, engineering review ER15)
+## 148. A standing watch learns of an expiry (2.41.0, engineering review ER15)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6460,7 +6570,7 @@ write.
   (`freshness_change_ms`, `next_freshness_change_ms`, `expiry_sleep_ms`, `run_consolidated_opacity_watcher`),
   `src/agent/emergent_groups.rs`. Tests: `src/agent/watch_expiry_tests.rs`.
 
-## 149. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (unreleased, engineering review ER31)
+## 149. The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing (2.41.0, engineering review ER31)
 
 *Numbered by the release: the medium rows of the engineering review land in parallel.*
 
@@ -6491,104 +6601,138 @@ member's to write.
   `src/agent/helpers.rs`, `src/agent/http/govern.rs`. Tests: `a_narrower_fleet_intent_lifts_the_fields_it_no_longer_names`,
   `a_narrower_timing_intent_returns_the_unnamed_field_to_the_baseline`, `only_the_flapping_group_is_escalated_to_a_thrash`,
   `an_inverted_membership_band_is_refused_and_read_as_absent`, `test_gateway_govern_publish_and_snapshot`.
-## 141. The artifact publish route answers with its receipt (unreleased, ER12)
 
-*Numbered by the release: rows of the engineering review land in parallel.*
+## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (2.41.0, engineering review ER17, R8-06)
 
-**Before.** `POST /gateway/artifacts/publish` wrote the line with `kv.set` and answered `503 not written` when it
-returned `false`. That `false` also means *applied here, the gossip hand-off refused* (a full queue), so a line the
-KV held, and that anti-entropy would carry, was reported unwritten (R15-01).
+**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
+the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
+key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
+the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
+each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
+tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
+still loses.
 
-**Now.** The route writes through the receipt path `POST /gateway/kv` uses (`KvHandle::set_with_receipt`). A `200`
-carries, beside the fields it had, `operation_id`, `application` (`applied` or `already_current`), `local_durability`
-(`on_disk` · `buffered` · `not_configured` · `failed`, with `local_durability_error`) and `queued_for_gossip`. A `503
-not written` names why: refused before anything was applied (an oversized line) or the store at its entry cap. A line
-a newer value already holds is `409 superseded` (review round 1): the receipts ADR reads `Superseded` as not lost and
-not failed, and a 503 would invite a retry whose fresh stamp overwrites the newer value. It claims no rung above local
-application.
+**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
+state. An old node still wakes its own watchers on the re-send.
 
-**Check:** `gateway::tests::an_applied_line_is_answered_with_its_receipt_not_as_unwritten`.
+**Will the compiler tell me?** No.
 
-## 142. A hosted tool's registration is its arguments' schema, and its result is classed by its outcome (unreleased, ER23)
+- ***Check:*** subscribe to a prefix over a deleted key on a two-node fleet whose stores differ elsewhere: the receiver's
+  `has_changed()` stays `false` across anti-entropy rounds.
+- **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
+  the floor row in `docs/design/contracts-receipts.md` §8.
 
-*Numbered by the release: rows of the engineering review land in parallel.*
+## 151. The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under the state's KV form (2.41.0, engineering review ER11)
 
-**Before.** A `tool/{name}` WASM component was registered with a `{description, inputSchema}` envelope as its schema,
-against `src/lib.rs`'s namespace table (`tools/{name}/{node}`: JSON Schema bytes); the gateway's `tools/list` wrapped
-it again, so an MCP client saw the arguments one level too deep (R22). A completed call whose output began
-`component-error:` or `host-error:` was answered as an MCP error (R12-04).
+**What changes.** Seven writers applied and gossiped without handing the record to the WAL: the state machine's three
+(`agent/{node}/state`, `agent/{node}/task/{id}/turn|calls`, `agent/{node}/policy`), the gateway's three overlay doors
+(`POST /gateway/overlay/log/append`, `…/log/compact`, `…/consistent/set`), and a registration's withdrawal
+(`HeldKey::withdraw` and its `Drop`: a successor's value or the tombstone). Each now appends after the apply, at the
+buffered rung (`append_try`), as `KvHandle::set` does. After an abrupt exit those keys replay as they were last written.
 
-**Now.** The host registers the component's `inputSchema` itself, with the tool's description as its top-level
-`description` unless the schema states its own (kept, review round 1) (`runtime::tool_schema`). The gateway's `tools/list` lists what an older host's envelope wraps, so a
-mixed fleet lists both right. A bridged call is an error only when its call did not complete (a component error, a
-trap, a host failure); a completed output is the result whatever it begins with. The mesh's `cap.invoke` answer is
-unchanged: its prefixes are that wire's convention.
+**The policy's keys (R8-04).** `AgentPolicy::state_timeouts` serialises each key as `ExecutionState::to_kv_str` gives
+it. For a unit state (`Idle`, `Planning`, `Reflecting`, `Done`) that is the name serde derived, so every policy that was
+published before is published byte for byte the same. A timeout on `Invoking { tool }`, `Suspended { task_id }`,
+`Failed { reason }` or `Custom(..)` used to make the whole policy fail to encode, and it was silently not written; it is
+now written as `"Invoking:search"` and so on, and `AgentPolicy`'s `Deserialize` reads both.
 
-**Check:** `test_mcp_tools_list_unwraps_an_older_hosts_envelope`; the pin in
-`provisioner::tests` (`schema["properties"]`, changed in the open from `schema["inputSchema"]["properties"]`).
+**Will the compiler tell me?** No: no signature changes.
 
-## 143. An LLM reply with no content is an error, not an empty answer (unreleased, ER24)
+**A limit to know about.** A key first written by `HeldKey::register_written` (handed to the WAL) and later cleared
+through a path that does not reach the WAL can replay live after an abrupt exit. Today the only such keys are soft
+state (`tools/`), whose withdrawals this change hands to the WAL; after the `register_written` soft-state-gate fix
+(branch `e2-core-followups`) merges, a registration made after the sweep is not written at all, and F1's reconcile covers
+the opacity marks.
 
-*Numbered by the release: rows of the engineering review land in parallel.*
+- ***Check:*** `kv().get("agent/{node}/policy")` after `set_policy` with a timeout on `Invoking { tool: "x" }` holds
+  `"state_timeouts":{"Invoking:x":…}`.
+- **Code:** `src/agent/state_machine.rs` (`write_own`, `write_policy_kv`, `state_timeout_keys`),
+  `src/agent/http/overlay.rs` (`write_and_persist`), `mycelium-core/src/kv_persist.rs` (`apply_withdrawal`). Tests:
+  `state_machine::tests::the_state_machines_records_survive_an_abrupt_exit`,
+  `state_machine::tests::a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back`,
+  `mcp::tests::a_tools_withdrawals_reach_the_wal`, `http::log_read_tests::the_log_doors_writes_survive_an_abrupt_exit`.
 
-**Before.** `OpenAiBackend::complete` read `choices[0].message.content` and answered `Ok("")` when there was no choice,
-or when `content` was null — which is how a provider's refusal reads. The gateway's `/gateway/llm/stream` turned a
-reply with no `output` into a `done` event with an empty output; `/gateway/llm/call` answered `200` with `output: null`.
-The bridge reported answers the provider had not given (R20).
+## 152. A blackboard predicate's constraints on one key all hold (2.41.0, engineering review ER29, R11-02)
 
-**Now.** No choice is `LlmError::Api("no choices in LLM response")`, as `skillrunner`'s `NoChoices` (whose null-`content`
-final choice is `NoContent` since review round 1); a first choice with
-no `content` is `LlmError::Api` naming its `finish_reason`. The provider's own empty string is still its answer. A
-provider reply without a string `output` is `502 {"error": "no_output"}` at `/gateway/llm/call` and the error event
-`no_output` at `/gateway/llm/stream`, as `call_prompt_skill` already refused it. Relaying a refusal as such, in a field
-beside the content, is D7's second PR, decided with the SDKs.
+**What changes.** `Predicate::eq` and `Predicate::present` on one key are conjunctive, like constraints on different
+keys: `eq` with `present` keeps the equality, in either order; the same `eq` twice is one; two different `eq`s match
+nothing. `Predicate::len` counts constraints after that normalisation. Before, the later call replaced the earlier.
 
-**Check:** `a_completion_with_no_content_is_an_error_not_an_empty_answer`,
-`neither_llm_door_invents_an_output_the_provider_did_not_give` (both `src/agent/llm.rs`).
+**Mixed fleets.** The RPC carries one entry per constraint (the count was one per key, and it still is for every
+predicate that names each key once). An older primary decodes a repeated key with the old rule: `eq` + `present`
+cannot reach it (the encoder sends the equality alone), but two different equalities on one key are read as the last.
+Upgrade primaries before or with clients.
 
-## 144. The demand pass installs the line a requirement asks for (unreleased, ER20)
+**Will the compiler tell me?** No.
 
-*Numbered by the release: rows of the engineering review land in parallel.*
+- ***Check:*** `Predicate::new().eq("k", "a").eq("k", "b").matches(..)` is `false` for every fact.
+- **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
+  `store::tests::constraints_on_one_key_must_all_hold`.
 
-**Before.** The provisioner's demand pass read demand through a filter of the line's name alone, so every requirement
-of the name counted as wanting every line of it: the first catalogue line was installed whatever edition or attribute
-was asked for, and its advertisement then counted as the provider, so the matching line was never installed (R12-02).
+## 153. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (2.41.0, engineering review ER29, R11-06)
 
-**Now.** The pass reads each fresh requirement's own filter (`CapabilitiesHandle::requirement_filters(ns, name)`) and
-considers a line only for the requirements it satisfies; it is unmet when one of them has no provider that satisfies
-it. A line no requirement of its name asks for is traced `no_matching_demand` (`prov.demand_response` rev 3). One build
-per name (ER4) still holds, so two editions of one name are not live on one node at once; one artifact is still not
-served under two names (aliasing, not built).
+**What changes.** A proposal that finds a live decision of **its own value**, with no lease to renew and not as a
+carry ballot, returns `AlreadyDecided { slot, ballot }` instead of `Superseded { slot, ballot }`. `Superseded` keeps
+its documented meaning: another value is decided. `AlreadyDecided` is not a success of this call — no ballot ran, so
+there is no `persisted`, no commit receipt and no win to report now.
 
-**Check:** `provisioner::tests::the_demand_pass_installs_the_edition_that_was_asked_for`.
+**What does not change.** Every verb built on the raw result maps it as it maps `Superseded`: `consistent_set`,
+`try_lock`, `distributed_lock` and `elect_leader` (`ConsistencyError::Superseded`, or the observed leader),
+`cluster_propose_receipt` / `group_propose_receipt` (`CommitError::Superseded`), the electorate declaration (adopted),
+the gateway's consistent and lock routes (`409 superseded`). So a `try_lock` on a held lock is still refused, whoever
+asks.
 
-## 145. An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts (unreleased, ER18)
+**Will the compiler tell me?** No: `ConsensusResult` is `#[non_exhaustive]`; a `_` arm takes the new variant.
 
-*Numbered by the release: rows of the engineering review land in parallel.*
+- ***Check:*** `cluster_propose("s", v)` twice with no lease: `Committed`, then `AlreadyDecided`.
+- **Code:** `src/consensus.rs` (`AlreadyDecided`, `live_decision_refusal`). Tests:
+  `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
+  `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).
 
-**Before.** A librarian loaded a missing manifest file, or a store with no `<prefix>/manifest`, as an empty manifest and
-tombstoned every catalogue row its publisher key had signed — so deleting the manifest withdrew the catalogue, and so
-did a wrong path or an unmounted volume (R13-02). A stem's store mirror read the library's own manifest while
-reconciliation read `--manifest-source` (R13-01). A cancelled stage left its `.part` file for good (R13-03).
+## 154. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (2.41.0, engineering review ER32)
 
-**Now.**
-- An **absent** manifest, while the catalogue holds the publisher's rows, skips the pass: warned and counted
-  (`mycelium_artifact_librarian_manifest_absent_total`), nothing tombstoned. To withdraw everything, publish an **empty**
-  manifest — an existing empty one still withdraws.
-- The mirror reads the manifest reconciliation reads. A key on two manifest lines is read as its last line.
-- A part is named `.part-{hex}-{nonce}-{seq}`, the nonce drawn once per process (`sim_seam`); opening a stage removes
-  every part without this process's nonce — a restart that reuses the pid included (review round 1) — counted as
-  `mycelium_artifact_stage_parts_swept_total`. One stage directory belongs to one process; the default for a librarian
-  over a store is now per node, `$TMPDIR/mycelium-librarian-stage-<node>`, and so is a mesh- or store-sourced stem's,
-  `<placement_root>/stage-<node>` (review round 2; it was `<placement_root>/stage`, which two stems on one placement root
-  shared). A stem upgraded over an existing `<placement_root>/stage` pulls what it needs again into its own; the old
-  directory can be removed.
+**What changes.**
+- `mycelium explain --correlation` reconstructs a record into the chain only when its `operation_id` **and**
+  `attempt_id` are a captured record's (a record naming no attempt joins only a captured one naming none). The others
+  are counted: a text line, and `counts.other_attempt` in the JSON (a new key; existing keys unchanged).
+- `Record::index` — the `index` field of each record in the JSON — is the record's position in its file from 0: a
+  trace's line (blank lines counted), a journal's frame. It was the count of records accepted before it.
+- `decision::compare` compares the canonical tuple's fields, not the joined string `canonical` prints.
+- `decision::attributable` is `false` for a record with `completeness.inputs_dropped > 0`; the new
+  `decision::indeterminate` is `true` for such a record whose shown inputs are all seam-covered. `Divergence` gains
+  `indeterminate`, `Comparison` gains `indeterminate` (a count), and `Comparison::reproduces` is `false` while any
+  divergence is indeterminate. `explain --format json` gains `indeterminate` per step and in `counts`; `unattributable`
+  keeps its meaning.
 
-**Check:** `an_absent_manifest_skips_the_pass_and_an_empty_one_withdraws`,
-`opening_a_stage_sweeps_an_earlier_processs_half_written_files`,
-`review_a_part_left_by_an_earlier_run_with_the_same_pid_is_swept`.
+**Will the compiler tell me?** For a `Divergence` or `Comparison` built as a literal, **yes**. Otherwise no.
 
-## 156. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (unreleased, engineering-review follow-up ER4-F1)
+- ***Check:*** `mycelium explain --correlation <id> --format json <files>` has `counts.other_attempt`.
+- **Code:** `src/closure.rs` (`chain_rows`, `add_trace`, `add_journal`), `mycelium-core/src/decision.rs` (`compare`,
+  `attributable`, `indeterminate`, `explain_json`). Tests: `closure::tests::a_record_of_another_attempt_of_the_operation_is_not_reconstructed`,
+  `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
+  `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.
+
+## 155. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (2.41.0, engineering review ER33)
+
+**What changes** (`mycelium-sim` only; no shipped build uses it).
+- **R10-08.** `Bundle::write` into a used directory removes what the format owns first — `witness.json`, the known
+  attachments, `initial/`, `inputs/` — then writes; other files are left. Not atomic.
+- **R10-09.** `Trace::try_to_text` refuses a choice whose node, stream, request or result holds `\n`, `\r` or `\t`
+  (`TraceError::Unwritable { seq, field }`), and `Bundle::write` writes through it. `to_text` is unchanged.
+
+**Not changed: R10-06.** A named random stream still yields one value per seed under the core adapter (the draw
+counter lives in the `Seams` built for each call). Making draws differ also needs the streams split per caller — the
+health monitor and the membership governor share `jitter`; `consensus.ballot_jitter`, `consensus/collect*` and
+`nonce` have several callers each — and that changes the paused-clock timer interleaving: `mycelium test --faults
+replay` over the co-op fixture diverged on every run. It waits for the replay harness's owner (the ER33 wiki entry).
+
+**Will the compiler tell me?** For an exhaustive `match` on `TraceError`, yes.
+
+- **Code:** `mycelium-sim/src/bundle.rs` (`write`), `mycelium-sim/src/trace.rs` (`try_to_text`,
+  `TraceError::Unwritable`). Tests: `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it`,
+  `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write`.
+
+## 156. An install is bounded by a deadline, an hour by default; the HTTP source bounds each read (2.41.0, engineering-review follow-up ER4-F1)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6632,8 +6776,7 @@ more than 30 s mid-body needs `with_read_timeout`. A `HostsDecl` built as a stru
   `an_install_past_its_deadline_fails_and_frees_its_name`, `a_blob_pull_past_its_deadline_leaves_no_temporary_file`
   (`provisioner.rs`), `a_server_that_never_answers_fails_the_request_at_the_read_timeout` (`http_source.rs`).
 
-
-## 157. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (unreleased, engineering-review follow-up ER4-F2)
+## 157. A capability name ending `.shadow` is refused; an install task that panics releases its reservation (2.41.0, engineering-review follow-up ER4-F2)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6663,8 +6806,7 @@ consumer pinned to the earlier revisions of the two rules updates.
   `a_catalogue_line_named_for_the_shadow_lane_is_refused_by_name`,
   `an_install_task_that_panics_releases_its_reservation_and_name` (`provisioner.rs`).
 
-
-## 158. A stale blob install removes only the file it owns (unreleased, engineering-review follow-up ER5-F2)
+## 158. A stale blob install removes only the file it owns (2.41.0, engineering-review follow-up ER5-F2)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6686,8 +6828,7 @@ stale install across them is retired (it keeps the file) rather than uninstalled
   `BlobInstalled::uninstall`). Test: `a_stale_blob_install_does_not_remove_the_file_a_newer_reservation_placed`
   (`provisioner.rs`).
 
-
-## 159. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (unreleased, engineering-review follow-up ER5-F1)
+## 159. An install serves only once its reservation is confirmed: `Installed::activate` (defaulted) (2.41.0, engineering-review follow-up ER5-F1)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6719,8 +6860,7 @@ confirmed, as before.
   `mycelium-wasm-host/src/provisioner.rs` (the completion hold). Test:
   `a_stale_install_never_serves_before_its_hold_retires_it` (`provisioner.rs`).
 
-
-## 160. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (unreleased, engineering review, bucket C)
+## 160. Two `[[serve]]` sections of one name with different settings are refused at a stem's start (2.41.0, engineering review, bucket C)
 
 *Numbered by the release: the follow-ups of `docs/plans/engineering-review-urgent-fixes.md` land in parallel.*
 
@@ -6742,137 +6882,8 @@ give the two sections the same settings, or different names.
 - **Code:** `src/capability_config.rs` (`serve_settings_conflict`), `mycelium-wasm-host/src/stem.rs` (`Stem::start`).
   Tests: `two_serve_sections_of_one_name_with_different_settings_are_named` (`capability_config.rs`),
   `two_serve_sections_of_one_name_with_different_settings_are_refused_by_a_stem` (`stem.rs`).
-## 150. An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes (unreleased, engineering review ER17, R8-06)
 
-**What changes.** Last-writer-wins at equal stamps let an incoming tombstone win over the entry held, a tombstone at
-the same stamp included. That is the same record, so nothing changed, yet the store reported `Applied`, notified the
-key's subscribers and every prefix watcher over it, and (for a self-owned `sys/` key relayed by another node) counted
-the tripwire again. Anti-entropy re-sends a divergent bucket's tombstones every round, so held tombstones woke watchers
-each round. Now the identical tombstone is `LocalApplication::AlreadyCurrent` and changes nothing; an equal-stamp
-tombstone over **live data** still wins (a delete is never resurrected), and an equal-stamp data write over a tombstone
-still loses.
-
-**Mixed fleets.** Wire, WAL and snapshot formats are unchanged; the stores of old and new nodes converge to the same
-state. An old node still wakes its own watchers on the re-send.
-
-**Will the compiler tell me?** No.
-
-- ***Check:*** subscribe to a prefix over a deleted key on a two-node fleet whose stores differ elsewhere: the receiver's
-  `has_changed()` stays `false` across anti-entropy rounds.
-- **Code:** `mycelium-core/src/store.rs` (`lww_wins`). Test: `store::tests::an_identical_tombstone_is_already_current_and_wakes_no_watcher`;
-  the floor row in `docs/design/contracts-receipts.md` §8.
-
-## 151. The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under the state's KV form (unreleased, engineering review ER11)
-
-**What changes.** Seven writers applied and gossiped without handing the record to the WAL: the state machine's three
-(`agent/{node}/state`, `agent/{node}/task/{id}/turn|calls`, `agent/{node}/policy`), the gateway's three overlay doors
-(`POST /gateway/overlay/log/append`, `…/log/compact`, `…/consistent/set`), and a registration's withdrawal
-(`HeldKey::withdraw` and its `Drop`: a successor's value or the tombstone). Each now appends after the apply, at the
-buffered rung (`append_try`), as `KvHandle::set` does. After an abrupt exit those keys replay as they were last written.
-
-**The policy's keys (R8-04).** `AgentPolicy::state_timeouts` serialises each key as `ExecutionState::to_kv_str` gives
-it. For a unit state (`Idle`, `Planning`, `Reflecting`, `Done`) that is the name serde derived, so every policy that was
-published before is published byte for byte the same. A timeout on `Invoking { tool }`, `Suspended { task_id }`,
-`Failed { reason }` or `Custom(..)` used to make the whole policy fail to encode, and it was silently not written; it is
-now written as `"Invoking:search"` and so on, and `AgentPolicy`'s `Deserialize` reads both.
-
-**Will the compiler tell me?** No: no signature changes.
-
-**A limit to know about.** A key first written by `HeldKey::register_written` (handed to the WAL) and later cleared
-through a path that does not reach the WAL can replay live after an abrupt exit. Today the only such keys are soft
-state (`tools/`), whose withdrawals this change hands to the WAL; after the `register_written` soft-state-gate fix
-(branch `e2-core-followups`) merges, a registration made after the sweep is not written at all, and F1's reconcile covers
-the opacity marks.
-
-- ***Check:*** `kv().get("agent/{node}/policy")` after `set_policy` with a timeout on `Invoking { tool: "x" }` holds
-  `"state_timeouts":{"Invoking:x":…}`.
-- **Code:** `src/agent/state_machine.rs` (`write_own`, `write_policy_kv`, `state_timeout_keys`),
-  `src/agent/http/overlay.rs` (`write_and_persist`), `mycelium-core/src/kv_persist.rs` (`apply_withdrawal`). Tests:
-  `state_machine::tests::the_state_machines_records_survive_an_abrupt_exit`,
-  `state_machine::tests::a_policy_with_a_timeout_on_a_data_state_is_published_and_reads_back`,
-  `mcp::tests::a_tools_withdrawals_reach_the_wal`, `http::log_read_tests::the_log_doors_writes_survive_an_abrupt_exit`.
-
-## 152. A blackboard predicate's constraints on one key all hold (unreleased, engineering review ER29, R11-02)
-
-**What changes.** `Predicate::eq` and `Predicate::present` on one key are conjunctive, like constraints on different
-keys: `eq` with `present` keeps the equality, in either order; the same `eq` twice is one; two different `eq`s match
-nothing. `Predicate::len` counts constraints after that normalisation. Before, the later call replaced the earlier.
-
-**Mixed fleets.** The RPC carries one entry per constraint (the count was one per key, and it still is for every
-predicate that names each key once). An older primary decodes a repeated key with the old rule: `eq` + `present`
-cannot reach it (the encoder sends the equality alone), but two different equalities on one key are read as the last.
-Upgrade primaries before or with clients.
-
-**Will the compiler tell me?** No.
-
-- ***Check:*** `Predicate::new().eq("k", "a").eq("k", "b").matches(..)` is `false` for every fact.
-- **Code:** `mycelium-blackboard/src/lib.rs` (`Predicate`), `mycelium-blackboard/src/rpc.rs` (`put_predicate`). Test:
-  `store::tests::constraints_on_one_key_must_all_hold`.
-
-## 153. An identical consensus re-proposal is `ConsensusResult::AlreadyDecided` (unreleased, engineering review ER29, R11-06)
-
-**What changes.** A proposal that finds a live decision of **its own value**, with no lease to renew and not as a
-carry ballot, returns `AlreadyDecided { slot, ballot }` instead of `Superseded { slot, ballot }`. `Superseded` keeps
-its documented meaning: another value is decided. `AlreadyDecided` is not a success of this call — no ballot ran, so
-there is no `persisted`, no commit receipt and no win to report now.
-
-**What does not change.** Every verb built on the raw result maps it as it maps `Superseded`: `consistent_set`,
-`try_lock`, `distributed_lock` and `elect_leader` (`ConsistencyError::Superseded`, or the observed leader),
-`cluster_propose_receipt` / `group_propose_receipt` (`CommitError::Superseded`), the electorate declaration (adopted),
-the gateway's consistent and lock routes (`409 superseded`). So a `try_lock` on a held lock is still refused, whoever
-asks.
-
-**Will the compiler tell me?** No: `ConsensusResult` is `#[non_exhaustive]`; a `_` arm takes the new variant.
-
-- ***Check:*** `cluster_propose("s", v)` twice with no lease: `Committed`, then `AlreadyDecided`.
-- **Code:** `src/consensus.rs` (`AlreadyDecided`, `live_decision_refusal`). Tests:
-  `lib_tests::an_identical_reproposal_is_already_decided_not_superseded`, the moved pin in
-  `agent::consensus_handle::tests` (the permanent slot's same-value re-proposal).
-
-## 154. The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its fields, a dropped input is indeterminate (unreleased, engineering review ER32)
-
-**What changes.**
-- `mycelium explain --correlation` reconstructs a record into the chain only when its `operation_id` **and**
-  `attempt_id` are a captured record's (a record naming no attempt joins only a captured one naming none). The others
-  are counted: a text line, and `counts.other_attempt` in the JSON (a new key; existing keys unchanged).
-- `Record::index` — the `index` field of each record in the JSON — is the record's position in its file from 0: a
-  trace's line (blank lines counted), a journal's frame. It was the count of records accepted before it.
-- `decision::compare` compares the canonical tuple's fields, not the joined string `canonical` prints.
-- `decision::attributable` is `false` for a record with `completeness.inputs_dropped > 0`; the new
-  `decision::indeterminate` is `true` for such a record whose shown inputs are all seam-covered. `Divergence` gains
-  `indeterminate`, `Comparison` gains `indeterminate` (a count), and `Comparison::reproduces` is `false` while any
-  divergence is indeterminate. `explain --format json` gains `indeterminate` per step and in `counts`; `unattributable`
-  keeps its meaning.
-
-**Will the compiler tell me?** For a `Divergence` or `Comparison` built as a literal, **yes**. Otherwise no.
-
-- ***Check:*** `mycelium explain --correlation <id> --format json <files>` has `counts.other_attempt`.
-- **Code:** `src/closure.rs` (`chain_rows`, `add_trace`, `add_journal`), `mycelium-core/src/decision.rs` (`compare`,
-  `attributable`, `indeterminate`, `explain_json`). Tests: `closure::tests::a_record_of_another_attempt_of_the_operation_is_not_reconstructed`,
-  `closure::tests::a_records_index_is_its_position_in_the_file`, `decision::tests::the_comparison_keeps_the_tuples_field_boundaries`,
-  `decision::tests::a_divergence_on_a_record_with_dropped_inputs_is_indeterminate`.
-
-## 155. The simulator: a bundle replaces a used directory; a trace refuses what it cannot write (unreleased, engineering review ER33)
-
-**What changes** (`mycelium-sim` only; no shipped build uses it).
-- **R10-08.** `Bundle::write` into a used directory removes what the format owns first — `witness.json`, the known
-  attachments, `initial/`, `inputs/` — then writes; other files are left. Not atomic.
-- **R10-09.** `Trace::try_to_text` refuses a choice whose node, stream, request or result holds `\n`, `\r` or `\t`
-  (`TraceError::Unwritable { seq, field }`), and `Bundle::write` writes through it. `to_text` is unchanged.
-
-**Not changed: R10-06.** A named random stream still yields one value per seed under the core adapter (the draw
-counter lives in the `Seams` built for each call). Making draws differ also needs the streams split per caller — the
-health monitor and the membership governor share `jitter`; `consensus.ballot_jitter`, `consensus/collect*` and
-`nonce` have several callers each — and that changes the paused-clock timer interleaving: `mycelium test --faults
-replay` over the co-op fixture diverged on every run. It waits for the replay harness's owner (the ER33 wiki entry).
-
-**Will the compiler tell me?** For an exhaustive `match` on `TraceError`, yes.
-
-- **Code:** `mycelium-sim/src/bundle.rs` (`write`), `mycelium-sim/src/trace.rs` (`try_to_text`,
-  `TraceError::Unwritable`). Tests: `bundle::tests::a_bundle_written_over_a_used_directory_replaces_it`,
-  `bundle::tests::a_trace_that_cannot_be_written_as_lines_is_refused_at_write`.
-
-## 161. The per-key watch map holds `Arc`-wrapped senders; a per-key subscription survives an eviction and starts from the store's value (unreleased, engineering review ER8-F1)
+## 161. The per-key watch map holds `Arc`-wrapped senders; a per-key subscription survives an eviction and starts from the store's value (2.41.0, engineering review ER8-F1)
 
 **What changed.** `mycelium_core::store::KvSubscriptions` is now
 `Arc<papaya::HashMap<Arc<str>, Arc<watch::Sender<Option<Bytes>>>>>` (the sender is `Arc`-wrapped), so a subscriber
@@ -6888,7 +6899,7 @@ already replaced. `KvHandle::subscribe` and `ops::kv_subscribe` are one function
   `a_write_before_a_new_key_sender_is_registered_is_its_value` (`mycelium-core/src/store.rs`).
 - **Code:** `mycelium-core/src/store.rs` (`subscribe_key_watch`, `KvSubscriptions`).
 
-## 162. A group's projection keys are registrations; a live empty `grp/` value is a member everywhere (unreleased, engineering review ER9-F2)
+## 162. A group's projection keys are registrations; a live empty `grp/` value is a member everywhere (2.41.0, engineering review ER9-F2)
 
 **What changed.** A group's `gcap/{group}/{ns}/{name}/{self}` and `sys/load/{self}/group-req/{group}/{idx}` keys are
 registrations of this node's ([`HeldKey`], ER10), made when the projection is. A rebuilt projection (a changed
@@ -6908,7 +6919,7 @@ boundary, the watcher, `group_members_ctx` and consensus always did.
 - **Code:** `src/agent/emergent_groups.rs`, `mycelium-core/src/kv_persist.rs` (`HeldKey::reassert`, `HeldKey::clear`),
   `src/agent/membership_governor.rs` (`group_members`), `src/agent/emergent.rs` (`membership_snapshot`).
 
-## 163. The emergent-group watcher leaves only the membership it projected (unreleased, engineering review ER9-F3)
+## 163. The emergent-group watcher leaves only the membership it projected (2.41.0, engineering review ER9-F3)
 
 **What changed.** When this node stops matching an emergent group's filter, or the watcher exits, the watcher writes
 `grp/{group}/{self}`'s departure only if the entry is still the one its projection began on — the join it wrote, or
@@ -6923,7 +6934,7 @@ before the projection began is that membership, and the watcher leaves it on a m
   (`src/lib_tests.rs`).
 - **Code:** `src/agent/emergent_groups.rs` (`leave_if_ours`, `GroupProjection::member_ts`).
 
-## 164. A fresh id base carries a discriminator; an id past 2^53 is refused (unreleased, engineering review ER3-F1)
+## 164. A fresh id base carries a discriminator; an id past 2^53 is refused (2.41.0, engineering review ER3-F1)
 
 **What changed.** A tuple space or blackboard with no id history starts at the wall clock's ms × 1024 **plus a
 discriminator below 1 024**, drawn through `mycelium::sim_seam::rng_u64_below` (streams `tuple/fresh-id`,
@@ -6948,7 +6959,8 @@ and below the next millisecond's.
   (`mycelium-core/src/sim_seam.rs`, `--features sim`).
 - **Code:** `mycelium-tuple-space/src/store.rs`, `mycelium-blackboard/src/store.rs` (`fresh_id_base`, `id_after`,
   `ID_LIMIT`), `mycelium-core/src/sim_seam.rs` (`kernel_epoch`).
-## 165. A Git store's publish keeps its removals, and the other writer's edits (unreleased, engineering review ER39)
+
+## 165. A Git store's publish keeps its removals, and the other writer's edits (2.41.0, engineering review ER39)
 
 `GitStore::publish` retries a non-fast-forward push by building a tree from the remote's head and laying this store's
 part over it. Laying files can only add or replace, so a page this store had removed (`remove_page`, the erasure verb,
@@ -6980,7 +6992,7 @@ later publisher's version is at the tip, as before. The appointment fence on the
   `a_whole_tree_store_keeps_the_other_writers_edit_of_a_page_it_did_not_change`,
   `a_stale_same_scope_writer_does_not_remove_its_successors_pages`.
 
-## 166. A wiki section id and a proposal key are fresh; a creation is never merged (unreleased, engineering review ER40)
+## 166. A wiki section id and a proposal key are fresh; a creation is never merged (2.41.0, engineering review ER40)
 
 `Wiki::new_section_id` hashed the group, the page, the node and a counter that only `propose` advanced and that
 started at 0 for each `Wiki` handle. Drafts minted before any was submitted shared one id; two concurrent
@@ -7014,7 +7026,7 @@ other section.
   `an_older_proposers_record_is_still_applied`,
   `mint_section_id_is_unchanged`.
 
-## 167. `FsStore` refuses a page path that names its own layout (unreleased, engineering review ER41)
+## 167. `FsStore` refuses a page path that names its own layout (2.41.0, engineering review ER41)
 
 `FsStore` keeps a page's section objects in `{page}/sec/` and accepted `sec` as an ordinary page-path component, so
 the two namespaces met. A page under a `sec` directory (`regulators/sec/calendar`) was written and read by name but
@@ -7080,7 +7092,7 @@ a write of page `x` where HEAD holds a directory `x.md/` of pages an older store
   `a_manifest_naming_a_path_outside_the_page_reads_nothing_from_there`,
   `a_manifest_holding_an_id_an_older_store_accepted_can_still_be_updated` (`fs/tests.rs`).
 
-## 168. The append-merge dedupes by whole paragraph, and keeps indentation (unreleased, engineering review ER42)
+## 168. The append-merge dedupes by whole paragraph, and keeps indentation (2.41.0, engineering review ER42)
 
 `DirectReconciler` (the curator without a model, and `LlmReconciler`'s fallback when the backend fails) skipped a
 proposal when its trimmed text occurred anywhere in the section's body. A statement quoted inside an earlier notice
@@ -7104,7 +7116,7 @@ re-drained into a body the old merge wrote, is appended once more (the stored co
   `the_llm_reconcilers_fallback_keeps_a_quoted_proposal`,
   `a_retry_differing_only_in_trailing_whitespace_or_line_ends_adds_nothing`, `a_trailing_hard_break_counts_in_the_comparison`.
 
-## 169. The cancel-forward and its reply ride the control lane: a gateway's cancel opens a second connection to the provider (unreleased, B1, PR 2)
+## 169. The cancel-forward and its reply ride the control lane: a gateway's cancel opens a second connection to the provider (2.41.0, B1, PR 2)
 
 **What changes.** §126 built the control lane and put no frame on it. From this release the cancel-forward
 (`sys.call-cancel.v1`, identity-and-lifecycle I4) rides it: `call_cancel`'s forward is sent by the shared path as
@@ -7141,7 +7153,7 @@ it answers, which a gateway's per-source cap of 1 refuses (`control_lane_connect
 - **Code:** `src/agent/call_cancel.rs` (`attempt`, `admit`, `serve`), `src/agent/rpc.rs` (`rpc_call_framed_control`, formerly `rpc_call_ctx_control`;
   `rpc_respond_control`). Tests: `src/agent/call_cancel_lane_tests.rs`.
 
-## 170. The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it (unreleased, identity-and-lifecycle §9 O11, PR 1)
+## 170. The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it (2.41.0, identity-and-lifecycle §9 O11, PR 1)
 
 **What changed.** The KV write-ahead log's writer (`mycelium-core/src/persistence.rs`) used to take one record at a
 time and, when the record asked for it (`append_sync`, or every append under `sync_mode = "flush"`), sync it before it
@@ -7184,7 +7196,7 @@ appends until a snapshot succeeds: that is the point — check the disk.
 below the appends is the saving; under the default `async`/`os` appends that do not require a sync never synced, so
 compare `syncs_total` with the required-sync writes (a mint's two records, a revoke, a grant's records) instead.
 
-## 171. `doctor` names the layer that set a field, not the layer whose value differs (unreleased, engineering review ER46)
+## 171. `doctor` names the layer that set a field, not the layer whose value differs (2.41.0, engineering review ER46)
 
 `mycelium doctor`'s effective configuration named each field's source by comparing values: a field whose value
 differed between the environment layer and the file layer was `env`, between the file and the defaults `file`, else
@@ -7204,7 +7216,7 @@ layers, is unchanged and says it cannot see presence; `effective_fields_present`
   `the_source_is_the_layer_that_set_the_field_not_a_value_comparison`, `env_overrides_table_names_every_variable_read`,
   and `doctor_names_the_layer_that_set_a_field_even_at_the_same_value` in `tests/cli_json.rs`.
 
-## 172. An option that takes a value and has none is a usage error (unreleased, engineering review ER47)
+## 172. An option that takes a value and has none is a usage error (2.41.0, engineering review ER47)
 
 The hand-rolled parsers in `src/main.rs`, `mycelium-artifact`, `mycelium-stem` and `skillrunner` took an option's value
 with `next()`, and several dropped a missing one silently: `mycelium wire-check <dir> --library` checked without the
@@ -7232,7 +7244,7 @@ nothing, exit 0. Both are now refused, exit 2 (`<library>: no manifest here — 
   `list_of_a_path_with_no_manifest_is_refused`, `object_store_source_verify_and_list_refuse_a_store_with_no_manifest`,
   `verify_of_a_path_with_no_manifest_is_refused_and_creates_nothing`.
 
-## 173. `wire-check`'s DOT node ids name their kind, and `mycelium rules` links only to rules it holds (unreleased, engineering review ER47)
+## 173. `wire-check`'s DOT node ids name their kind, and `mycelium rules` links only to rules it holds (2.41.0, engineering review ER47)
 
 `wire-check --format dot` named a unit's node by its bare name, a group's `"group <name>"`, an artifact's
 `"artifact <hex>"`, a lane's `"lane <name>"`, and every requirement that could not bind pointed at one `"∅"` node — so a
@@ -7248,7 +7260,7 @@ whole-fleet catalogue holds every rule it names, so it is unchanged.
 - **Code:** `src/wire_check.rs` (`Report::render_dot`), `mycelium-core/src/rule.rs` (`Catalogue::to_markdown`). Tests:
   `the_dot_export_keeps_every_node_apart_and_every_string_quoted`, `a_partial_catalogue_links_only_to_the_rules_it_holds`.
 
-## 174. `skillrunner`: an omitted `max_concurrent` is no limit; 0 and a value past the limit are refused at load (unreleased, engineering review ER48)
+## 174. `skillrunner`: an omitted `max_concurrent` is no limit; 0 and a value past the limit are refused at load (2.41.0, engineering review ER48)
 
 `skillrunner` built its concurrency limit as `Semaphore::new(max_concurrent.unwrap_or(usize::MAX))`. tokio refuses more
 than `Semaphore::MAX_PERMITS` permits by panicking, so a manifest without `max_concurrent` — the guide's own minimal
@@ -7263,7 +7275,7 @@ every call) and a value above `MAX_PERMITS` are refused when the manifest loads,
   `src/bin/skillrunner/main.rs`. Tests: `validate_refuses_a_max_concurrent_of_zero_or_past_the_limit`,
   `an_omitted_max_concurrent_is_no_limit_and_does_not_panic`.
 
-## 175. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (unreleased, engineering review ER43)
+## 175. A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped (2.41.0, engineering review ER43)
 
 **What changed.** A node with `max_store_entries` set refuses a new live key once its live-entry count is at the cap
 (`LocalApplication::Refused`). The write paths did not act on that refusal: the receipt path
@@ -7335,7 +7347,7 @@ on a node without the cap — the default — where no write is refused.
 'content-type: application/json' -w '%{http_code}'` answers `507` with `"error":"store_full"`; below the cap a `200`
 body carries `"application":"applied"`.
 
-## 176. A scatter with a bad or no address is refused whole, `400 invalid_targets` (unreleased, engineering review ER44)
+## 176. A scatter with a bad or no address is refused whole, `400 invalid_targets` (2.41.0, engineering review ER44)
 
 **What changed.** `POST /gateway/scatter` parsed `targets` with a filter that dropped every entry that was not a node
 address (`host:port` string). With only bad entries nothing was sent, yet the door of a companion kind (a raw take or
@@ -7351,7 +7363,7 @@ unchanged.
 *Check:* `curl -s -XPOST $NODE/gateway/scatter -d '{"targets":["nope"],"method":"m"}' -H 'content-type:
 application/json'` answers `400` with `"error":"invalid_targets"`.
 
-## 177. A replayed ticker keeps tokio's deadlines (unreleased, engineering review ER45)
+## 177. A replayed ticker keeps tokio's deadlines (2.41.0, engineering review ER45)
 
 **What changed.** Under feature `sim`, a ticker replayed on the scheduler seam's paused clock
 (`sim_seam::interval_ms` after `pause_clock_for_replay`) anchored its schedule at its first poll and moved every
@@ -7364,9 +7376,7 @@ wait, as before); no checked-in corpus moved.
 
 **What you do.** Nothing. Off in every shipped build.
 
-## 178. A node's own RPC request waits for room toward its target, or is answered `not_sent` (unreleased, #864)
-
-*Numbered after #863's §175–§177, which are not merged yet; renumbered to follow them when either merges.*
+## 178. A node's own RPC request waits for room toward its target, or is answered `not_sent` (2.41.0, #864)
 
 **What changes.** A node's own RPC request — `rpc_call`, `rpc_call_with_mandate`, and every gateway door's dispatch
 (`/mcp`, `/a2a`, `/gateway/rpc`, `/gateway/llm/call`, the overlay) — was an Individual signal handed to a gossip shard,
@@ -7403,9 +7413,7 @@ reads it as `Timeout` (unacknowledged). A client that branches on JSON-RPC codes
   `src/agent/http/authz.rs`. Tests: `src/request_room_tests.rs`, `src/agent/call_not_sent_tests.rs`. Design:
   [`gateway-own-flood.md`](../design/gateway-own-flood.md).
 
-## 179. A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks; an aborted re-probe round starts no queued probe (unreleased, engineering review ER5, PR 2)
-
-*Provisional number: rows land in parallel; it compacts at merge.*
+## 179. A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks; an aborted re-probe round starts no queued probe (2.41.0, engineering review ER5, PR 2)
 
 **Before.** `Stem::stop()` aborted the stem's `[[activation]]` re-probe task, its `[[serve]]` task and the mesh path's
 peer-serve task, but a dropped `Stem` aborted only the ticker: the three `JoinHandle`s were dropped, which detaches a
@@ -7431,7 +7439,7 @@ unit-file or trace-reason change.
   `a_dropped_stem_stops_its_reprobe_serve_and_peer_serve_tasks` (`stem.rs`),
   `queued_reprobes_do_not_start_after_the_round_is_aborted` (`activation.rs`).
 
-## 180. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (unreleased, identity-and-lifecycle §9 O14)
+## 180. A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its own answer (2.41.0, identity-and-lifecycle §9 O14)
 
 **What changes.** Under a storm of cancels at a slow provider, a gateway's re-sends (every 500 ms while the receipt
 waited) were about 4× the requests and overflowed the provider's 256-deep `sys.call-cancel.v1` subscriber channel
@@ -7475,9 +7483,7 @@ which a new provider verifies as before.
   `src/agent/rpc.rs` (`RpcRequestRx::answers_exact_repeats`, `frame_own`, `rpc_call_framed_control`). Tests: the §9 O14
   section of `src/agent/call_cancel_tests.rs`; `the_resend_schedule_fits_bound_1_and_ends_past_the_default_window`.
 
-## 181. A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the gateway refused before sending (unreleased)
-
-*Numbered after §179 (#871) and §180 (#869); compacted at merge if another entry lands first.*
+## 181. A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the gateway refused before sending (2.41.0)
 
 **What changes.** A grant admits one call at each door, claimed in the door's preflight before the work runs. `/mcp`
 and both A2A doors gave the use back when the gateway itself refused the call before sending — a failed exchange, an
@@ -7542,9 +7548,7 @@ delivery-unknown type for it.
   `a_companion_door_gives_a_grant_back_when_the_gateway_refused_before_sending` and
   `a_grant_is_given_back_when_the_gateway_refused_before_sending` (`src/agent/client_grant_tests.rs`).
 
-## 182. Every consensus message a node loses is counted; `SystemStats` gains five fields and `gossip_signals_rejected_total` counts load-shed signals (unreleased, #873)
-
-*A provisional number: §179–§181 are merged, §184 is main's (#875). It compacts to the next free number at merge.*
+## 182. Every consensus message a node loses is counted; `SystemStats` gains five fields and `gossip_signals_rejected_total` counts load-shed signals (2.41.0, #873)
 
 **What changes.** Nothing a node decides: no shed, relay or queue decision reads the new counts. What is counted:
 - **`SystemStats`** gains `signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`,
@@ -7570,9 +7574,7 @@ change. `SignalHandlers::{watch_drops, count_drop, drops_at, watched_drops}` are
   receiver's shed), `mycelium-core/src/ops.rs` (every emitter), `src/consensus.rs` (`ConsensusRefused`),
   `src/agent/http/node.rs`. Tests: `src/consensus_drop_tests.rs`.
 
-## 183. Consensus messages are never shed under load (unreleased, stacked on #873)
-
-*A provisional number: §179–§181 are merged, §182 is #873's, §184 is main's (#875). It compacts to the next free number at merge.*
+## 183. Consensus messages are never shed under load (2.41.0, stacked on #873)
 
 **What changes.** Under load a node admits a Cluster-, Group- or Groups-scope signal with probability
 `1 − max(kind fill, shard fill)` — at its receiver, and in its own delivery of what it emits — and sheds the rest
@@ -7607,9 +7609,7 @@ watcher runs — and it is silent to the proposer, which learns nothing until it
 - **Code:** `mycelium-core/src/signal.rs` (`never_shed`), `mycelium-core/src/connection.rs` (the receiver's admission),
   `mycelium-core/src/ops.rs` (`deliver_locally`). Tests: `src/consensus_drop_tests.rs`.
 
-## 184. A peer writer counts every frame it accepted and did not write, by what is known of it (unreleased, #867's enumeration)
-
-*Provisional number: open PRs hold §182–§183 (§180–§181 are merged); renumbered to follow them, and compacted, at merge.*
+## 184. A peer writer counts every frame it accepted and did not write, by what is known of it (2.41.0, #867's enumeration)
 
 **What changes.** A peer data writer (`run_peer_writer`, and the control lane, which runs it) used to release some
 frames it had accepted without counting them anywhere. Each is now counted, by what is known of its fate — an ack
@@ -7648,7 +7648,7 @@ failed connects and evictions were uncounted.
   `mycelium-core/src/outbound.rs` (`CountedRx::close`), `mycelium-core/src/bounds.rs`. Tests: the `#867's
   enumeration` tests in `mycelium-core/src/writer.rs`, one per row.
 
-## 185. The provisional OID features need `--cfg mycelium_unstable_provisional_oids`; a provisional OID no longer blocks a release by itself (unreleased)
+## 185. The provisional OID features need `--cfg mycelium_unstable_provisional_oids`; a provisional OID no longer blocks a release by itself (2.41.0, #885)
 
 **What changes.** The two test-only Cargo features `provisional-consent-grade` (identity-and-lifecycle I7) and
 `provisional-ca-generation` (I2), on `mycelium` and on `mycelium-core`, let a build issue and read certificates under a
@@ -7693,7 +7693,7 @@ so a per-step cfg builds the dependency graph twice. Do not enable either featur
   `RELEASING.md` § 2 and § 8. Tests: `scripts/check-release-blockers.sh --self-test` (the planted release builds) and
   `scripts/check-provisional-oid-cfg.sh` (four builds), both in CI's Clippy job.
 
-## 186. A grant decision is answered once at the node it is addressed to, from its own journal; a node without one fences its start (unreleased, identity-and-lifecycle I7-S, PR 2)
+## 186. A grant decision is answered once at the node it is addressed to, from its own journal; a node without one fences its start (2.41.0, identity-and-lifecycle I7-S, PR 2)
 
 **What changes.** The node a grant decision is addressed to (the gateway serving `POST /gateway/grants/{agent}/{request}`
 and `…/revoke`) knew a request was answered only from `…/issued`, `…/refused` and `…/revoked` in the gossip KV, which
@@ -7753,12 +7753,10 @@ operator does until upgrading.
   `the_memory_is_bounded_and_pruned_past_its_window`, `the_start_fence_stands_only_where_the_memory_cannot_remember`
   (`src/agent/grant_spent.rs`).
 
-## 187. A hosted component that uses wide arithmetic is refused at compile (unreleased, #896)
-
-*Numbered after #885's §185 and #886's §186, which are not merged yet.*
+## 187. A hosted component that uses wide arithmetic is refused at compile (2.41.0, #896)
 
 **What changes.** The WASM host moved from wasmtime 49.0.7 to 48.0.11, the 48 long-term-support line, for fourteen
-advisories with no 49.x fix (CHANGELOG, Unreleased, Security). wasmtime 49 turned the wide-arithmetic proposal on by
+advisories with no 49.x fix (CHANGELOG, 2.41.0 § Security). wasmtime 49 turned the wide-arithmetic proposal on by
 default; 48 has it off. A component whose code uses it (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`,
 `i64.mul_wide_u`; in Rust, a guest built with `-C target-feature=+wide-arithmetic`) installed and ran on v2.40.1, and
 now fails to compile.

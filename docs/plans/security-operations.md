@@ -3,7 +3,7 @@
 **Status:** agreed with the maintainer on 2026-11-22 (rev 0.1). Three rows, SO1–SO3, answering three items of a
 CISO-style security assessment of the project (its row 9, the SIEM, and row 14, patching and provenance; the
 assessment is not vendored here). Decisions D1–D12 (§ 1) were taken as recommended. **SO3** (signed release assets)
-is built in this file's first PR; **SO2** (the SDKs' dependency audits) is in progress in a sibling PR; **SO1** (SIEM
+is built in this file's first PR; **SO2** (the SDKs' dependency audits) is not built; **SO1** (SIEM
 export) is planned for the wave 2 MINOR. The scope every row was written from read `main` at `9644e9f8`.
 
 **Where the rows ride** (D11, D12): SO2 and SO3 change CI and the release workflow only, with no library change, so
@@ -88,7 +88,7 @@ change to an existing on-disk file. **Size:** M (three PRs, plus one optional).
 
 ### SO2 · The SDKs' dependencies audited in CI, as the Rust ones are *(assessment row 14)*
 
-**State (2026-11-22):** *in progress* in a sibling PR; D9 decided. Not tied to a MINOR.
+**State (2026-11-22):** *not built* (v2.41.0 shipped without it; no audit step in .github/workflows); D9 decided. Not tied to a MINOR.
 
 **What:** `npm audit --package-lock-only` over every tracked `package-lock.json`; `pip-audit` over the frozen
 environment of every tracked `pyproject.toml` and `requirements*.txt`, and over the shipped packages' declared floors;

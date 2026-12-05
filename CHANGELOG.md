@@ -9,6 +9,946 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.41.0] — 2026-12-05
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, and a **source break once**
+for an embedder: `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` are `#[non_exhaustive]` (§109). It
+carries:
+
+- **Identity and lifecycle wave 1b, in part** (`docs/plans/identity-and-lifecycle.md` §8; of its rows, only I7-S is
+  closed): **I4**, cancellation under a `call:` mandate — the execution authority's and the provider's halves (PR 1a,
+  1b), the gateway's mint and the doors that cannot stop a call (PR 2), the cancel-forward, its receipt, A2A
+  `tasks/cancel` and MCP `notifications/cancelled` (PR 3a), the node's own stop (PR 3b) and the soak (PR 4, which
+  found a defect, so the row is not closed), with §9 O10, O13 and O14 (the forward first, re-sent, signed once) and B1
+  (the control lane, and the cancel-forward on it); **I2**, CA succession, PRs 1, 2a and 2b-1 of seven; **I7**, the
+  developer's identity, PRs 1, 2 and 3a of four; and **I7-S**, both PRs: a decision names what its decider saw, and
+  the addressed node keeps its own journal of the answers it gave, so a signed decision is answered once whatever a
+  member deletes, and a node that cannot remember fences its start (§186).
+  **Both of I2's and I7's certificate extensions sit under provisional OIDs, so a shipped build uses neither:** it
+  neither issues nor reads a consent certificate (`consent_grade_oid_open`), and it mints no CA carrying a generation
+  and refuses a root that carries one, by name (`ca_generation_oid_open`); only the test lines that turn on
+  `provisional-consent-grade` or `provisional-ca-generation` exercise them, and those features now compile only with
+  `--cfg mycelium_unstable_provisional_oids` (§185).
+- **The release gate, narrowed** (the maintainer's decision of 2026-12-04, §185): `scripts/check-release-blockers.sh`
+  fails on a release build that enables a provisional OID path, and names the two provisional OID constants as
+  warnings; with I7-S closed, `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `false`.
+- **wasmtime 48.0.11, the long-term-support line,** for fourteen advisories (RUSTSEC-2026-0633 to -0643 and -0646 to
+  -0648), six of them reachable by a hosted component or treated as reachable; a component that uses wide arithmetic
+  is now refused at compile (§187).
+- **The third-party critique of 2026-11-12** (`docs/plans/external-critique-2026-11-12.md`): CR1 and its follow-ups
+  (the raw KV, log, consensus and signal routes refuse what the substrate or a component owns), CR2's first PR (a
+  member cannot re-arm a used grant), CR10 (the acceptor's Stateright model, CI job `model`), CR12, CR13's counter
+  and CR30's carry behind a switch.
+- **The engineering review of 2026-11-26** (`docs/plans/external-engineering-review-2026-11-26.md`,
+  `docs/plans/engineering-review-urgent-fixes.md`): the urgent rows ER1–ER9 and their follow-ups, ER10, tier 2's
+  four buckets (A–D), and rounds 23–28's buckets K, T and W.
+- **Counted losses:** every consensus message a node loses is counted, and consensus messages are never shed under
+  load (§182, §183); a peer writer counts every frame it accepted and did not write (§184); a node's own RPC request
+  waits for room or is answered `not_sent` (§178).
+- **Security-operations SO3:** the release's tarballs, `SHA256SUMS` and images are attested and verified before they
+  are attached; `latest` moves only for the highest version. Developer surface: N3 (`--format json`) and N5 (the agent
+  guide the binary serves, `mycelium skills`).
+
+Companions on their own tags: **`mycelium-py` 0.2.16** and **`mycelium-ts` 0.2.10** (the protected-route errors, the
+`shown` decision forms, the TypeScript deadlines; `mycelium-py`'s `sign` and `typed` floors), **`mycelium-reason`
+0.12.0** (`RouteError::Cancelled`, `no_output`; needs this release), **`langgraph-checkpoint-mycelium` 0.3.6** and
+**`strands-session-mycelium` 0.1.2** (ER28; their 0.3.5 and 0.1.1, the dependency floors, were tagged 2026-11-23);
+`mycelium-guardrails` stays 1.1.1 (no package change).
+
+### Upgrade notes
+
+Each is a section of `docs/guide/deprecations.md`, **§99–§187** (§125 and §127 were held for work that landed as
+§170 and §169, and are not used); read the ones that touch your deployment before upgrading.
+**§109 is the widest source break;** other sections name the struct literals and exhaustive `match`es they break (for
+example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
+
+**Upgrade order, where a section states one:**
+- **§112** — upgrade every node before publishing a consent certificate.
+- **§118** — upgrade verifiers before a signer names a grade. **§123** — upgrade the gateways before any decider names
+  what it saw.
+- **§129** — upgrade receivers before or with senders (an older receiver reads a new mailbox key with `hlc_ts == 0`).
+- **§130** — upgrade every member of a governed group. **§134** — upgrade tuple-space secondaries with the primary.
+  **§152** — upgrade blackboard primaries before or with clients.
+- **§180** — upgrade providers with or before their gateways.
+- **§126**, **§169** — `max_connections_per_source` must allow two connections per node behind one address while
+  `control_lane` is on (the default).
+
+**The sections:**
+- **§99** — The raw KV routes read application keys only; the listing leaves ten namespaces' names out.
+- **§100** — The execution authority verifies a `call:` mandate; a `call:` mandate in the first slot is never
+  established; the `call/` key family is owned.
+- **§101** — The log read routes refuse a component-owned stream.
+- **§102** — The consensus routes refuse component-owned slots, to read and to propose.
+- **§103** — The gateway's signal routes refuse the substrate's own kinds; the send routes refuse the RPC reply kinds;
+  a hosted capability is called through `/mcp` only.
+- **§104** — A cancellable rule requires the call's `call:` mandate at the provider; `cm` in the caller envelope.
+- **§105** — An enforcing provider applies its rules to `llm.invoke` at the built-in LLM door.
+- **§106** — A grant's use is kept in the door's own journal; the use marker is signed; a tombstone at its key reads
+  *used*; a release is honoured only by the door that made it.
+- **§107** — A carry asks where each acceptance was made, behind `consensus_record_acceptance_group`; off by default.
+- **§108** — An enforcing provider decides a hosted capability's kind, `cap.invoke/{ns}/{name}`.
+- **§109** — `GossipConfig`, `TlsConfig`, `GatewayTlsConfig` and `OidcConfig` are `#[non_exhaustive]`: build one with
+  `default()` and assignment.
+- **§110** — A gateway can mint each call's `call:` mandate, behind `gateway_mint_call_mandates`; a door that cannot
+  stop a running call refuses a cancellable one, an `rpc_rx` receiver unless it declares it stops; `GossipConfig`
+  gained four fields.
+- **§111** — `ca_cert_pem` must hold exactly one certificate; `tls ca` names the fleet and the generation; a
+  certificate's issuer is its CA's subject.
+- **§112** — Consent certificates: a `consent:` principal beside `token:`, one door for both, a client certificate
+  naming the consent scheme is no client's.
+- **§113** — SWIM probes a suspect, never relays through one, re-probes a dead bootstrap peer each suspicion window,
+  and never re-admits a removed member.
+- **§114** — A gateway's cancel reaches the provider directly: the cancel-forward, `GossipAgent::cancel_call` and its
+  receipt; A2A `tasks/cancel` revokes the call; MCP `notifications/cancelled` cancels the caller's own call.
+- **§115** — A gateway sends only to a provider whose caller-context marker it holds; with none, a choosing door
+  answers its "no provider", not -32021.
+- **§116** — The bridged MCP loop and the SDK serve stream stop waiting for a cancelled call; an SDK subscriber can
+  declare it stops on a `cancel` event and is then served a cancellable call.
+- **§117** — Standing under changed roots: kept anchors, no legacy class on a node trusting only successor roots,
+  client marks with their certificate, sessions re-judged, and a CA's generation.
+- **§118** — A signed grant decision carries a grade; a consent principal decides by its own table; `signed_with` on
+  the record, the envelope and a rule.
+- **§119** — A rule with no limit decides while the evidence journal is being read, and under one that cannot be read;
+  an unreadable journal is logged and counted.
+- **§120** — `mycelium tls commit` and `ca-commit.pem`: a CA commits to its successor and a node pins the commitment;
+  the kept-anchor budget counts what a node keeps now.
+- **§121** — `mycelium dev consent`: a developer's software consent key, its prompt and its signer; `dev` signs only
+  at `tty`.
+- **§122** — `wire-check` reads an edge to a hosted component as the provider built from the declaration decides a
+  member's call of it: the rule must be the host's own, for a node, in a form that provider admits.
+- **§123** — A grant decision names what its decider saw; a decision naming nothing is refused by default,
+  `gateway_accept_unnamed_decisions` for one release.
+- **§124** — A gateway's cancel is forwarded to the provider at once; only the caller's acknowledgement waits for the
+  disk, and a cancel the disk refuses has still been forwarded.
+- **§126** — A control lane: a second connection per peer for the closed set of control kinds, behind `control_lane`
+  (on by default); `max_connections_per_source` must allow two per node behind one address.
+- **§128** — A live log subscription delivers every entry once; a late entry arrives out of stamp order.
+- **§129** — A mailbox key names its sender: `mailbox/{target}/{kind}/{hlc:016x}/{sender}`; a consumed event's delete
+  is handed to the WAL.
+- **§130** — A governed group's member projects its `provides` and tracks its `requires`; a drained member stops; an
+  ineligible member does not project.
+- **§131** — A fresh tuple space or blackboard does not start its ids at 0.
+- **§132** — A dropped or shut-down `Provisioner` stops what it installed; `Installed::retire` (defaulted); an
+  `Installed` must stop serving when dropped.
+- **§133** — A schedule's own `last` entry is replaced when no reader would count it: "never lowered" holds within one
+  declaration.
+- **§134** — Tuple space: items and workers under one correlation key queue in arrival order; `taken` counts each
+  delivery once; keyed workers count in `waiters`.
+- **§135** — One capability name runs one build per provisioner; a second catalogue line for the name waits.
+- **§136** — A blackboard remembers the ids it acked, and a mirror acts on them.
+- **§137** — A handle withdraws only its own registration of a name; the last one tombstones it.
+- **§138** — The TypeScript SDK: every request has a deadline; an aborted stream ends; Eve's void result and
+  interrupted declaration.
+- **§139** — The Python adapters: LangGraph pending writes in `writes_sort_key` order and a `before` cursor on the
+  full key; a Strands read claims nothing.
+- **§140** — Schema migrations report a rule the payload does not fit; an integer string coerces to an integer;
+  migration records are not schemas; an identical wiki rewrite publishes nothing.
+- **§141** — The artifact publish route answers with its receipt.
+- **§142** — A hosted tool's registration is its arguments' schema, and its result is classed by its outcome.
+- **§143** — An LLM reply with no content is an error, not an empty answer.
+- **§144** — The demand pass installs the line a requirement asks for.
+- **§145** — An absent manifest is skipped, not a withdrawal; a stage sweeps an earlier run's parts.
+- **§146** — A ranking is a total order, and `ne` fails across types.
+- **§147** — `mycelium declare` keeps track of what it declared.
+- **§148** — A standing watch learns of an expiry.
+- **§149** — The governors: a fleet intent replaces, a thrash is per group, an inverted band governs nothing.
+- **§150** — An identical tombstone is not a new change: `AlreadyCurrent`, and no watcher wakes.
+- **§151** — The agent's own records reach the WAL; a policy's timeouts on data-carrying states are published under
+  the state's KV form.
+- **§152** — A blackboard predicate's constraints on one key all hold.
+- **§153** — An identical consensus re-proposal is `ConsensusResult::AlreadyDecided`.
+- **§154** — The evidence readers: a chain joins on the attempt, an index is a position, a comparison keeps its
+  fields, a dropped input is indeterminate.
+- **§155** — The simulator: a bundle replaces a used directory; a trace refuses what it cannot write.
+- **§156** — An install is bounded by a deadline, an hour by default; the HTTP source bounds each read.
+- **§157** — A capability name ending `.shadow` is refused; an install task that panics releases its reservation.
+- **§158** — A stale blob install removes only the file it owns.
+- **§159** — An install serves only once its reservation is confirmed: `Installed::activate` (defaulted).
+- **§160** — Two `[[serve]]` sections of one name with different settings are refused at a stem's start.
+- **§161** — The per-key watch map holds `Arc`-wrapped senders; a per-key subscription survives an eviction and starts
+  from the store's value.
+- **§162** — A group's projection keys are registrations; a live empty `grp/` value is a member everywhere.
+- **§163** — The emergent-group watcher leaves only the membership it projected.
+- **§164** — A fresh id base carries a discriminator; an id past 2^53 is refused.
+- **§165** — A Git store's publish keeps its removals, and the other writer's edits.
+- **§166** — A wiki section id and a proposal key are fresh; a creation is never merged.
+- **§167** — `FsStore` refuses a page path that names its own layout.
+- **§168** — The append-merge dedupes by whole paragraph, and keeps indentation.
+- **§169** — The cancel-forward and its reply ride the control lane: a gateway's cancel opens a second connection to
+  the provider.
+- **§170** — The KV WAL's writer commits what is queued under one sync; a failed `sync` poisons it.
+- **§171** — `doctor` names the layer that set a field, not the layer whose value differs.
+- **§172** — An option that takes a value and has none is a usage error.
+- **§173** — `wire-check`'s DOT node ids name their kind, and `mycelium rules` links only to rules it holds.
+- **§174** — `skillrunner`: an omitted `max_concurrent` is no limit; 0 and a value past the limit are refused at load.
+- **§175** — A write the node's own store refuses is answered `store_full`, and is neither appended nor gossiped.
+- **§176** — A scatter with a bad or no address is refused whole, `400 invalid_targets`.
+- **§177** — A replayed ticker keeps tokio's deadlines.
+- **§178** — A node's own RPC request waits for room toward its target, or is answered `not_sent`.
+- **§179** — A dropped stem ends its re-probe, `[[serve]]` and peer-serve tasks; an aborted re-probe round starts no
+  queued probe.
+- **§180** — A cancel-forward is signed once and re-sent on a back-off; a provider answers an exact repeat from its
+  own answer.
+- **§181** — A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door
+  when the gateway refused before sending.
+- **§182** — Every consensus message a node loses is counted; `SystemStats` gains five fields and
+  `gossip_signals_rejected_total` counts load-shed signals.
+- **§183** — Consensus messages are never shed under load.
+- **§184** — A peer writer counts every frame it accepted and did not write, by what is known of it.
+- **§185** — The provisional OID features need `--cfg mycelium_unstable_provisional_oids`; a provisional OID no longer
+  blocks a release by itself.
+- **§186** — A grant decision is answered once at the node it is addressed to, from its own journal; a node without one
+  fences its start.
+- **§187** — A hosted component that uses wide arithmetic is refused at compile.
+
+### Security
+
+- **A grant decision is answered once at the node it is addressed to, whatever a member deletes; signed grant
+  decisions no longer block a release** (identity-and-lifecycle I7-S, PR 2 of 2; #813's review, F1, the replay half;
+  `deprecations.md` §186; [grants](docs/features/grants.md)). The node knew a request was answered only from
+  `grant/{agent}/{request}/issued`, `…/refused` and `…/revoked`, KV records any member can tombstone; with one gone,
+  the same signed decision was admitted again while its signature was fresh — up to 900 s of node time at the default
+  drift — two `grant.issue` records from one signature, or a second revocation. Now the addressed node keeps its own
+  record of the answers it gave: a journal under `[persistence]` (`grants/decisions.journal`, never gossiped), appended
+  and fsynced before the answer is written to the KV, folded back at start, and held for the signature's admission
+  span, the request's window and the grant's (capped at an hour, or at the admission span when the drift bound makes it longer). An issue or refusal of a request it answered is `409
+  already_answered` whatever the KV holds, counted on `/stats` `grant_decision_memory.answered_off_record` when the KV
+  no longer holds the answer (tombstoned, collected, or never written because the node stopped between its journal and
+  its KV write — answered, with no KV record, until the answer's bound). A revocation is never blocked by the memory:
+  one whose `…/revoked` was removed is written again (`revocations_restated`), and a revocation is journaled
+  best-effort — a journal that will not take it is counted (`revocation_journal_failures`) and its records are written
+  all the same. **A node that cannot vouch for an
+  earlier process's answers fences its start:** with no `[persistence]`, a decision journal created at this start (a
+  gateway's first start under `[persistence]`, or one deleted with the WAL kept), or a journal entry it cannot read,
+  it refuses every signed **issue** an earlier process could have admitted — `409 decision_predates_start` for up to
+  `max_clock_drift_ms` after it starts (300 s at the default) — and the decider signs again; refusals and revocations
+  are not fenced. An issue reads a grant's `…/checkpoint` only as this node's signature for that request (#819's
+  review: a member's forged sequence blocked it as `already_revoked`). **Not changed, stated:** v2.40.1's note that a
+  copy, garbage or a tombstone at `…/issued` denies a revoke of that request "until I7-S" — the journal does not close
+  it (the revoke route needs the grant's signed body, which the journal does not hold); the denial stands, and the
+  grant lapses at its `valid_until`.
+  `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is now `false`. Wire v12 unchanged; no API change.
+  **For released versions** (the maintainer's decision of 2026-11-20: no advisory; this entry is the note): a
+  **service** decider's signed decisions — `token:{issuer}/{name}`, reachable in every default build — were exposed to
+  the rewrite and to this replay in **v2.40.0 and v2.40.1** (since identity-and-lifecycle I3, #754); consent decisions
+  never shipped outside the provisional gate. Until you run v2.41.0, which carries I7-S, keep `grant:relay` and
+  fleet membership to parties trusted not to rewrite or tombstone `grant/` records, and treat a second `grant.issue`
+  evidence record for one request as this replay. Then upgrade the gateways first, then the SDK deciders, with
+  `gateway_accept_unnamed_decisions` left unset (`deprecations.md` §123). Tests, each seen failing first:
+  `a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and_counted`,
+  `the_memory_survives_a_restart_and_the_start_fence_holds_where_it_cannot_remember`,
+  `an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request`,
+  `a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_holds`,
+  `an_answer_whose_durability_was_not_established_stays_on_the_journal_across_a_restart`,
+  `a_revocation_the_journal_will_not_take_is_written_all_the_same`, `a_gateways_first_start_fences_signed_issues`,
+  `a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim`,
+  `the_memory_is_bounded_and_pruned_past_its_window`, `the_start_fence_stands_only_where_the_memory_cannot_remember`.
+  The replay corpus `tests/replay-corpus/y2-schedule-run/` is re-recorded: every start now reads the clock once more,
+  for the fence's origin.
+- **`wasmtime` / `wasmtime-wasi` 49.0.7 → 48.0.11, the 48 long-term-support line**, with the cranelift family
+  0.136.7 → 0.135.11, pulley and wiggle 49.0.7 → 48.0.11, the wasm-tools family (`wasmparser`, `wasm-encoder`,
+  `wit-parser` and four more) 0.258.3 → 0.254.2 and `object` 0.40.0 → 0.39.1. These answer fourteen advisories published 2026-12-04,
+  RUSTSEC-2026-0633 to -0643 and -0646 to -0648, which CI's audit was failing every PR on. None has a 49.x fix; the
+  fixed releases are 51.0.1, 50.0.4, 48.0.11 and 36.0.24. 50.x and 51.x declare `rust-version = 1.97.0`, above the
+  workspace's pinned 1.96.0 (`rust-toolchain.toml`, which is bumped in its own PR). 48 is wasmtime's LTS release,
+  supported with security fixes for two years, and declares 1.95.0. 51.0.1 was also built against the host, on
+  1.97.0, with no source change, so moving to the current line later needs only the toolchain bump. 48.0.11 builds
+  the host with no source change either. Its `default` feature set is the one 49.0.7 has, so the host's explicit
+  feature list (every default but `cache`) is unchanged. No API change. Two behaviour changes come with the
+  version, both from wasmtime's defaults:
+  - **A component that uses wide arithmetic is refused at compile** (`deprecations.md` §187). wasmtime 49 turned the
+    proposal on by default; 48 has it off, at its Tier 2, which wasmtime's security policy does not cover. The host
+    leaves it off rather than enable it for components it did not write. Test:
+    `host::tests::the_engine_refuses_wide_arithmetic`.
+  - **`memory.grow` no longer costs fuel per page** on a metered host. 49 charged one unit per page grown, after a
+    successful grow; 48 charges none. 48's knob for it (`OperatorCost::variable.memory_grow_per_page`) charges before
+    the grow, so a grow the memory cap refuses would still cost its page count and could end the call out of fuel
+    instead of answering -1; the host leaves it at 48's default. The memory cap (256 MiB by default) and the call
+    deadline still bound a grow. Pinned by `host::tests::memory_grow_costs_no_fuel_per_page`.
+  `mycelium-wasm-host`'s `rust-version` is now 1.95, what wasmtime 48.0.11 declares (it said 1.94, already below 49.0.7's
+  1.96); the co-op examples crate, whose `wasm` feature links the host, says 1.95 too, and the fuzz crate says 1.89, its
+  `mycelium` dependency's (it said 1.76).
+  A lockfile change in `Cargo.lock` only: wasmtime is in neither `examples/conway-gpu/Cargo.lock` nor
+  `fuzz/Cargo.lock`. Also: the zstd advisories the manifest's comment called unfixed (RUSTSEC-2026-0391, -0398,
+  -0403, -0410) are fixed upstream now. CI never ignored them, because `cache` is off and zstd is not in the tree,
+  so there is no ignore entry to remove. `cache` stays off because the host never configures a cache.
+
+  **Check whether you are affected:** a node links wasmtime only if it hosts WASM components, that is if it runs
+  `mycelium-stem` or a binary that links `mycelium-wasm-host`. **Six of the fourteen are reachable by a hosted
+  component, or treated as reachable**: two are guest-triggered host panics, which abort the process in a release
+  build (`panic = "abort"`), and four are Cranelift, fuel or Spectre defects that a crafted component can reach. On a node that installs only
+  what `[hosts].trusted_publishers` signed, a hosted component is one of those publishers' components. **Affected
+  releases:** every tagged release links a wasmtime that at least the Cranelift advisories (-0634, -0637, -0638,
+  -0639; no unaffected range) affect, v2.40.1 included; -0635 and -0647 do not reach wasmtime before 46.0.0, -0636 and -0643
+  not before 47.0.0, -0641 not before 47.0.2 (the advisories' stated ranges). **The fix is in this release.** After upgrading,
+  `grep -A1 '^name = "wasmtime"$' Cargo.lock` in the build shows `48.0.11`, and `cargo audit --deny warnings -f
+  Cargo.lock` (with the ignores CI's `audit` job names) reports none of the fourteen.
+
+  Each was read from the upstream advisory and checked against the host's code (`mycelium-wasm-host/src/host.rs`,
+  `wit/host.wit`, `Cargo.toml`). How the host is configured: one `Config`, which sets the component model, fuel
+  (on a metered host) and epoch interruption, and nothing else. Wasmtime's defaults are therefore on: the
+  WebAssembly 3.0 set (GC, function references, memory64), threads, and component-model async. There is one `Store`
+  per instance, and one component is instantiated in it. The imports are the WIT world's `kv`, `mesh` and `log`
+  (strings, byte lists, options; no resources) and WASI p2, linked synchronously, with
+  `WasiCtxBuilder::new().build()`. There are no call hooks, and no host import calls back into WebAssembly. The host
+  never names `Module`, `WasmBacktrace`, `WasmCoreDump` or a GC reference type.
+  - **RUSTSEC-2026-0634** (critical; GHSA-grwg-pjfq-cww7): Cranelift spill-slot indices wrap past 2^24 in a very
+    large function, a miscompile that can give a guest memory access outside its sandbox. **Reachable in
+    principle.** The host compiles every installed component with Cranelift, and the advisory states that no
+    limit on code size is a reliable mitigation.
+  - **RUSTSEC-2026-0637** (critical; GHSA-wpp4-fx5c-2pjv): Cranelift branch offsets wrap near 2 GiB of code, so a
+    branch can land 4 GiB from its target. **Reachable in principle**, for the same reason; the advisory states
+    that a crafted module could produce that much machine code from far less WebAssembly.
+  - **RUSTSEC-2026-0638** (high; GHSA-pv4f-cfmc-gph7): Cranelift's loop-invariant code motion hoists work out of the
+    fuel accounting, so a component can do far more work than its fuel pays for. **Reachable on a metered host**,
+    where fuel bounds a call. The wall-clock call deadline (5 s by default, `[hosts].call_deadline_ms`) still stops
+    such a call, unless an embedder sets no deadline.
+  - **RUSTSEC-2026-0639** (high; GHSA-2w65-gj86-pqc2): `memory.copy` and `memory.fill` lack Spectre guards when bounds
+    are checked explicitly. Explicit checks are not the default for a 32-bit memory on a 64-bit host, but a memory64
+    memory is checked explicitly, and memory64 is on. WASI p2's monotonic clock is linked, and a node hosts several
+    components in one process. **Treated as reachable**: a component could read memory outside its own. This
+    needs a working Spectre gadget; it was not exercised here.
+  - **RUSTSEC-2026-0646** (medium; GHSA-6gh3-x826-qmwh): a component that instantiates a component exported from one
+    of its own nested instances, and passes it a resource, panics the host. **Reachable**: this is a component's own
+    structure, with no host involvement. A release build aborts the process.
+  - **RUSTSEC-2026-0647** (medium; GHSA-5gh2-8r5m-vwxm): a guest reuses a cancelled subtask's id and panics the
+    host. **Reachable in principle**: component-model async is compiled in and on, and subtasks can be made between a
+    component's own nested components. It was not exercised here. A release build aborts the process.
+  - **RUSTSEC-2026-0633** (medium; GHSA-m52w-cccm-qw7c): instantiating a component's non-exported core module,
+    taken from a backtrace, a core dump or the debug API, gives the guest host memory access. Not reachable: the
+    embedder has to make that instantiation, and the host never takes a `Module` from any of those APIs. It
+    instantiates components only, through the generated bindings.
+  - **RUSTSEC-2026-0635** (medium; GHSA-f3r3-8j58-f227): a cancelled partial stream write panics a host-side stream
+    consumer, such as WASI 0.3's `write-via-stream`. Not reachable: WASI is linked as p2 only
+    (`wasmtime_wasi::p2::add_to_linker_sync`), and the WIT world has no `stream` type, so no host code consumes a
+    component-model stream.
+  - **RUSTSEC-2026-0641** (medium; GHSA-ww46-ggg6-p7m4) and **RUSTSEC-2026-0636** (low; GHSA-3w86-2w25-m799): a guest
+    segfaults the host through a call hook that captures a backtrace or fails. Not reachable: the host installs no
+    call hook (`Store::call_hook` is not called in the crate).
+  - **RUSTSEC-2026-0642** (low; GHSA-6f38-8qp3-g7gf): a stale stack limit when a host function re-enters WebAssembly on
+    another native stack. Not reachable: no host import (`kv`, `mesh`, `log`, WASI p2) calls into WebAssembly.
+  - **RUSTSEC-2026-0643** (low; GHSA-68w3-gjjh-vrrc): a host resource destructor that calls into a component and
+    swallows its trap lets a guest panic the host. Not reachable: the WIT world declares no resource, and WASI p2's
+    resource destructors are host code that never calls into WebAssembly. There is also one component per `Store`,
+    and the advisory needs two.
+  - **RUSTSEC-2026-0640** (low; GHSA-5465-gf7f-ghgp): wrong roots from the host API's struct and array downcasts of an
+    `OwnedRooted` reference. Not reachable: the host uses no GC reference API, and a guest cannot trigger it (the
+    advisory).
+  - **RUSTSEC-2026-0648** (low; GHSA-fc7q-w4mv-833p): a list whose elements lift to a zero-sized Rust type costs no
+    hostcall fuel, so a guest can stall a host thread. Not reachable: the host's WIT types are strings, byte lists,
+    options and records of those, and WASI has no such type (the advisory).
+- **Release assets carry build provenance, verified before they are attached** (security-operations SO3;
+  [published node](docs/features/published-node.md); `RELEASING.md` § 8). The release workflow attests the three
+  tarballs, `SHA256SUMS`, the image index and both per-architecture images with GitHub artifact attestations
+  (`actions/attest`: SLSA v1 provenance, Sigstore keyless, the public Rekor log), pushes the image attestations to
+  ghcr.io and attaches the Sigstore bundles to the Release. Every attestation is verified in the workflow
+  (`scripts/verify-release-attestation.sh`, pinned to the repository, `release.yml`, the run's ref and commit) before
+  anything is uploaded, and `latest` now moves in its own step, by digest, only after the image verifies. Permissions
+  are per job (signing only in the two jobs that sign; nothing at the workflow's level), every action in
+  `release.yml` is pinned by commit SHA, and `scripts/check-release-workflow.py` (in `make check` and CI) fails an
+  upload or image tag not preceded by its verification. The image index is pushed under a staging tag
+  (`sha-<commit>`), attested and verified, and only then tagged `:NEW` and `:latest`, each by digest. **Only a push of
+  a `v*` tag publishes**, and only one on `main` or a `release-*` branch: a `workflow_dispatch` is now always a dry run,
+  on any ref (before this a dispatch on a tag ref published, whatever its `dry_run` input said). The release's base
+  images are pinned by digest, its checkouts keep no credentials, and `cla.yml`'s third-party action is pinned by SHA.
+  A dry run — a pull request from a branch of this repository, or a dispatch — attests and verifies the files; the
+  image half first runs at a tag. **Check:** `gh attestation verify mycelium-NEW-linux-x86_64.tar.gz --repo
+  RichardTathata/mycelium --cert-identity https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/vNEW --deny-self-hosted-runners` prints a verified result for the first tag
+  cut after this change; v2.40.1 and earlier carry sums only.
+- **`latest` moves only for the highest version** (security-operations SO3, the maintainer's decision of 2026-11-22;
+  `RELEASING.md` § 7). The release workflow asks `scripts/release-is-latest.py` whether the tag is the highest
+  `vX.Y.Z` on the remote, by number; a patch cut from an older line after a newer MINOR (2.40.2 after 2.41.0) is now
+  published with `--latest=false` and leaves the image's `:latest` on the newer line, where before both moved to it;
+  the answer is asked again just before `:latest` moves. Pre-release, companion and leading-zero tags never count. A
+  `v*` tag refused or failed before its Release must now be deleted or re-run: a higher tag with no Release keeps
+  `latest` from every later release below it (`RELEASING.md` § 7). `scripts/check-release-workflow.py` now also holds a verification step
+  to its `cp` and verification lines, the three image verifications to the amd64, arm64 and index digests once each,
+  `buildx build` and any push to `linux`, every `||` to `exit 1` (with no other `exit` in the block), publish's
+  refusals to their exact lines, and each level's `env:` to the keys the workflow sets there — so no `PATH`,
+  `BASH_ENV`, `ENV`, `LD_*`, `GITHUB_*` or `GH_*` (`GH_TOKEN` aside) anywhere, no step-level `VERSION` or `IMAGE`, no
+  write to `$GITHUB_ENV` or `$GITHUB_PATH`, and no script under `scripts/` rewritten before it runs (13 of #827's
+  re-review's 15 fresh plants and 16 of #830's review's 19; the misses — HTTP from an interpreter, a command reached
+  through a variable or `eval` — are listed as known in its docstring, beside a file written where a later command
+  reads it). `RELEASING.md` § 8
+  says a `sha-<commit>` staging tag left by a failed verification names an unverified image: delete it, never pull or
+  promote it. **Check:** `python3 scripts/release-is-latest.py --self-test` passes, and `git tag -l 'v*' |
+  python3 scripts/release-is-latest.py 2.40.1` prints `false` once a 2.41.0 tag exists.
+- **The plan for the security-operations rows** ([`docs/plans/security-operations.md`](docs/plans/security-operations.md)):
+  SO1 (SIEM export, planned for the wave 2 MINOR, decisions D1–D8), SO2 (the SDKs' dependency audits) and SO3.
+
+- **A grant decision names what its decider saw, and a rewritten request record is no longer the one decided**
+  (identity-and-lifecycle I7-S, PR 1 of 2; #813's review, F1, the rewrite half; `deprecations.md` §123;
+  [grants](docs/features/grants.md)). A signed issue or refusal names the request record's tool, resource,
+  arguments digest and expiry inside its signature, after the grade (`signed.shown`); a bearer's unsigned one names
+  them beside its body (`shown`). The addressed node checks its own record against itself — for every decision — and
+  compares the block with it field by field, refusing a difference `409 decision_names_another_request` with the
+  field named and counted, before the evaluator is asked. Before this a member who rewrote the unsigned record after
+  the decider read it had the decision — a person's approval at `dev` included — applied to another tool, digest or
+  resource. **A service's or a bearer's decision naming nothing is refused by default** (`decision_names_nothing`);
+  `gateway_accept_unnamed_decisions` admits it, counted, for one release. Upgrade the gateways before any signer
+  names the block. `mycelium-py` (`grant_decide(record, decision)`, `shown_from_record`, `sign_grant_decision(…,
+  shown=)`) and `mycelium-ts` (`grantDecide(record, decision)`, `shownFromRecord`, `signGrantDecision(…, { shown })`)
+  take the pending record; the ids-only form is deprecated. `mycelium dev consent` signs the record's own digest
+  string, so a request recorded under the pre-I3 form is approved. A decision with no block keeps its bytes, and
+  every earlier signature and vector case stands. **Not in this change:** the replay half — a member who tombstones
+  `…/issued` can still have the same signed body admitted again for the same request, inside its window (up to 900 s
+  of node time at the default drift); I7-S's second PR closes it (above).
+  **Check:** `curl -s $GATEWAY/stats | jq '.grant_decisions_unnamed, .grant_decisions_naming_another'` — the first
+  stays `0` once the deciders name the block (then leave `gateway_accept_unnamed_decisions` unset); the second rising
+  is a member rewriting grant requests after they were read (`deprecations.md` §123).
+
+- **A member can no longer re-arm a used grant** (critique plan row CR2, first PR; the owner-signed rule;
+  `deprecations.md` §106). A grant admits one call at each enforcement point, and the only durable record of that
+  use was the marker `grant/{holder}/{term}/used/{door}` in the gossip KV: an unsigned timestamp, read for
+  presence. Any admitted member could tombstone it, and the grant was admitted again — at every other node at
+  once, and at the door that had admitted the call after a restart or once its in-memory claim (60 s at most) was
+  swept — for the rest of the grant's window (up to 3 600 s). **Every release with single-use grants is affected
+  (2.38.0 on).** Each case below is a test that failed before the change (`src/agent/grant_use_tests.rs`).
+
+  Now:
+  - **the door keeps the use in a journal of its own** (`{base_path}/{node}/grants/uses.journal`, never gossiped,
+    fsynced before the call is admitted) and reads it before the KV; a restart reads it back;
+  - **at the marker key anything other than *never written* reads used** — a verified marker (now a record signed
+    by the door's node, naming the grant, the door and the use), a value that does not verify, a tombstone;
+  - **a door reads its own marker write's receipt** and admits only when the marker is the key's value: it
+    refuses, its reason ending `(grant_use_superseded)`, when the write lost to a newer value at the key, and
+    `(grant_use_not_stored)` when the node's store applied nothing (`max_store_entries` reached);
+  - **a release is a signed record, honoured only by the door that made it.** The gateway's give-back after a
+    refusal before dispatch, and the provider's after `call_mandate_not_established`, write a signed release over
+    the marker where they wrote a tombstone.
+
+  **Behaviour change:** a released grant used to be admitted by any gateway. **Now the retry must return to the
+  gateway node that released it**, and after a provider's give-back to the same provider node — which a caller
+  routed by a gateway does not choose (`tools/call` takes the first provider in scan order), so a retry routed to
+  another provider is refused and needs a new grant; every other door of the class
+  reads the release as used and refuses *already used*. A door that did not record a use cannot tell a genuine
+  release of the newest use from an older one written back over a later use, from a member's own marker-and-release
+  pair, or from a release that overlapped another door's admission.
+
+  **Mixed versions, one release:** an old-form marker is honoured as used and counted; **an un-upgraded gateway
+  releases by tombstone, which upgraded doors read as used** — a refused call there spends the grant at upgraded
+  doors. No combination re-arms a grant at an upgraded door. An un-upgraded door is unprotected until it is
+  upgraded: a member's tombstone still re-arms the grant there. Upgrade the doors of a class together.
+
+  **Counted:** `GET /stats` `grant_use` and `mycelium_grant_use_reads_total{reading}` — `tombstone`,
+  `unverifiable`, `legacy`, `release_elsewhere`, `release_forged`, `release_replayed`, `superseded`, `not_stored`.
+
+  **Not built, stated:** two gateways admitting one grant at the same time (D12); at a gateway that never recorded
+  the use, a planted tombstone is collected after 3 000 s at the defaults and the key reads *never written* again;
+  a member can spend a grant by writing its marker key first (a refusal); the journal is not compacted and the
+  signed records are not collected (with I4's collector); `consumed`, `revoked`, the request record, `issued` and
+  `checkpoint` are unchanged (CR2's later PRs). No wire-frame change (v12), no change to an existing on-disk
+  file, no public API change. Lock-order row 79.
+
+  **Check:** `curl -s http://NODE:PORT/stats | jq .grant_use` shows the eight readings, and after a call under a
+  grant `BASE_PATH/NODE/grants/uses.journal` exists on the node whose door admitted it.
+
+- **The gateway's signal routes refuse the substrate's own kinds** (the signal-routes decision of 2026-11-13,
+  critique plan row CR25; `deprecations.md` §103). The ten doors that take a signal kind from the caller refused
+  protected work and, on the streams, the RPC reply kinds — and not the kinds the substrate itself speaks. Each of
+  the following was reproduced by a test that failed before the change
+  (`src/agent/http/substrate_kind_tests.rs`). **Every release that has the routes is affected.**
+  - **Read, under `mesh:read`:** a tap on `GET /signals/consensus.propose` or `…/consensus.commit` (and the
+    `/gateway/signal/sse/` twins) received every proposal and commit in the node's scope, the slot's name and the
+    value in `payload_b64` — a commitment's award, an electorate's record, a lock's holder — the data §99, §101
+    and §102 closed on the KV, log and slot routes. A `mesh:serve` stream received the same where no consensus
+    listener was registered.
+  - **Write, under `mesh:write`, on a mesh without `[tls]`:** `POST /gateway/signal/emit` carried a client's
+    `consensus.commit` frame to every learner as the gateway node's own; a made-up `CommitTerm` was written as the
+    slot's decision on the gateway's node and on its peer. With `[tls]` a frame needs a member's signature; a
+    client could only re-send one a tap had handed it.
+  - **A forged RPC reply, under `mesh:read` + `mesh:write` on the provider's own gateway, `[tls]` or not:** a tap
+    on an observable RPC kind shows the call's correlation nonce, and an emitted `rpc.result` carrying it, sent by
+    the gateway's node, was taken by the caller as the provider's answer.
+  - **A bulk request's payload, under `mesh:read`:** a tap on `invoke.bulk` on the responder's gateway showed a
+    bulk call's ticket — its nonce is the credential for the caller's staged payload — and `GET /bulk/{nonce}`,
+    public by design, returned the payload while the call was in flight.
+  - **A hosted capability, under `mesh:write`, around `/mcp`:** `POST /gateway/rpc/call` with `method:
+    "cap.invoke/…"` reached a component's serve loop and returned its answer to a token `/mcp` refuses — no
+    `mcp:invoke`, no preflight — as `mcp.invoke` did before closure plan C1.
+  - `POST /gateway/rpc/call` with `method: "sys.explain"` read a peer's event ring under `mesh:write`
+    (`GET /gateway/explain` asks `fleet:read`).
+
+  Now, `403 protected_kind` for every token and in every build:
+  - `consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
+    `sys.replica-sync.v1`, `invoke.bulk` and **any kind starting `consensus.` or `sys.`** are refused on the two
+    signal streams, the serve stream (whether or not a receiver is registered), the mailbox stream and the six
+    raw send routes (`mycelium::SUBSTRATE_KINDS`, `is_substrate_kind`; a test classifies every kind constant as
+    refused or open by decision, and fails on a new one);
+  - `rpc.result` and `bulk.result` are refused on the six send routes and the mailbox stream, as they were on the
+    signal and serve streams;
+  - a hosted capability's kind, `cap.invoke/{namespace}/{name}`, is refused on the two signal streams, the
+    mailbox stream and the six raw routes: it is called as a tool through `/mcp`. **Only a capability in the
+    `tool` namespace is bridged as a tool; one in another namespace has no gateway route now** and is called by a
+    member. A member's own `rpc_call` is unchanged;
+  - the mailbox stream refuses what `mailbox/deliver` refuses, protected kinds included. **A client that reads a
+    mailbox a *member* fills under a protected kind, a hosted capability's kind, or a kind starting `sys.` /
+    `consensus.` is now refused: rename the mailbox kind** (`ServiceHandle::deliver_event` checks no kind);
+  - a hosted WASM component's `mesh.emit` refuses a substrate kind and an RPC reply kind even when its host
+    listed it (rule `host.emit_admission`, revision 2);
+  - the SDKs raise `ProtectedKindError` from every verb that names a kind: `mailbox` in both and `onSignal` in
+    TypeScript gained the mapping (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, both tagged with this release).
+
+  **Check:** with a `mesh:read` token, `curl -s -m 2 -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer
+  TOKEN' 'http://NODE:PORT/signals/consensus.propose'` answers **200** on an affected node and **403** after
+  upgrading. Until every gateway is upgraded, treat `mesh:read` as a scope that reads every consensus proposal
+  and commit in the node's scope and every bulk payload sent to the node, and `mesh:write` as one that invokes
+  any hosted capability and — on a mesh without `[tls]` — can write a consensus decision; review who holds
+  them. **An application signal kind starting `sys.` or `consensus.` must be
+  renamed.** Not changed, and stated in §103: supervisor signals (`agent.approve`, `agent.veto`) are unsigned, so
+  any `mesh:write` holder can veto (it fails closed); the other kinds the library speaks (`boundary.*`,
+  `agent.state`, `artifact.*`, `reason.blob.fetch`) stay observable and sendable; a tap on an ordinary RPC kind
+  shows the request's caller envelope and mandate; a member — not a gateway client — can still answer another
+  member's `rpc_call`; **a reply to `MeshHandle::request`, whose result kind the application chooses and which
+  checks no sender, can still be forged by a gateway client holding `mesh:read` and `mesh:write`**; a hosted
+  capability outside the `tool` namespace has no gateway route (*not built*, CR29); a signed consensus frame is not bound to its sender or a time (critique plan rows CR26–CR29).
+
+- **The consensus routes refuse component-owned slots, to read and to propose** (the slot decision of
+  2026-11-12; `deprecations.md` §102). Two routes take a slot name from the caller and neither asked whose slot it
+  was. `GET /consensus/{slot}` answered any slot's committed value to a token holding only `consensus:read` — a
+  commitment's award (requirement, awardee, declarer), a consumer group's claim, an electorate's record with its
+  members (a read `GET /gateway/govern` puts behind `govern:read`), a capability's authorisation policy, a fleet
+  counter's seats. `POST /gateway/consensus/cross_group_propose` proposed on any slot for a `consensus:write`
+  token: on a fleet with no electorate declared it **decided** an award's slot, a `capauthz/{ns}/{name}` slot, a
+  seat, a consumer group's claim, a `lock/{name}` and a `consistent/{key}`, each seen committed on the unguarded
+  route (`electorate/{group}/…` and `leader/{group}` were already refused there by the electorate door). **Every
+  release that has the two routes is affected.** Now, by one table (`SLOT_FAMILIES`,
+  `src/agent/http/authz.rs`):
+  - `GET /consensus/{slot}` answers **403** `protected_slot` for a slot under `cn/`, `clog/`, `electorate/`,
+    `ae-seat/` or `capauthz/`, whatever the scopes, before the store is read — the same body whether or not
+    anything was decided — and for `consistent/{key}` where `{key}` is an owned key (§99). The message says how
+    the decision is read (`GET /gateway/govern`, `govern:read`, for an electorate; in process for the others);
+  - **a lock's slot (`lock/{name}`), a leader's (`leader/{group}`) and every application slot are read as
+    before** — the runbooks' `GET /consensus/lock/{name}` is unchanged;
+  - `POST /gateway/consensus/cross_group_propose` answers the same 403 for a slot in those five families **and in
+    `lock/`, `leader/` and `consistent/`**, before anything is proposed or written, naming the route that proposes
+    in the family (`/gateway/overlay/lock/acquire`, `/elect`, `/consistent/set`, `/gateway/govern/electorate`); an
+    application slot is proposed as before;
+  - a raw KV read of a `consensus/…` key (403 `protected_key` since §99) says which slots the slot route reads;
+  - the SDKs raise `ProtectedSlotError` from `cross_group_propose` / `crossGroupPropose` (`mycelium-py` 0.2.16,
+    `mycelium-ts` 0.2.10, both tagged with this release).
+
+  **Check (read):** with a `consensus:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization:
+  Bearer TOKEN' 'http://NODE:PORT/consensus/cn/x/award'` answers **200** on an affected node and **403** after
+  upgrading (the slot need not exist); `…/consensus/lock/x` answers 200 before and after. **Check (propose), on an
+  upgraded node only** — on an affected node it is a real proposal: with a `consensus:write` token, `curl -s -X
+  POST -H 'Authorization: Bearer TOKEN' -H 'content-type: application/json' -d
+  '{"slot":"cn/upgrade-check-never-announced/award","value_b64":"","groups":[{"group":"G","quorum":0.5,"veto":false}]}'
+  'http://NODE:PORT/gateway/consensus/cross_group_propose'` answers **403** `protected_slot`. Until every gateway
+  is upgraded, treat `consensus:read` as reading a commitment's award and an electorate's members, and
+  `consensus:write` as able to decide an award's slot and take a lock without the lock route; review who holds
+  them. **Upgrade note:** nothing shipped here reads a component's slot through the route or proposes on one
+  through the cross-group route; a client of yours whose own slot names start with one of the eight prefixes must
+  rename them (§102's table). **Not changed, stated:** the slot *names* are still listed by `GET
+  /gateway/kv/keys?prefix=consensus/` under `kv:read` (critique plan row CR24). The signal routes, which take a
+  caller-chosen *kind*, carried the consensus kinds in both directions when this entry was written — a tap read
+  proposals and commits, an emit sent a commit; they refuse them since `deprecations.md` §103 (the entry above,
+  critique plan row CR25).
+
+- **The log read routes refuse component-owned streams** (critique plan row CR1's follow-up; `deprecations.md`
+  §101). Since 2.27.0 the log *write* routes — append and compact — have refused a stream under `cn/`, `wiki/` or
+  `reason/`; the *read* routes had no such guard, so a token holding only `consensus:read` scanned or subscribed
+  to a commitment's offers, closes, reports and assessments, a wiki's durable proposals, and a reasoning trace
+  without `llm:read` — and `…/log/group/subscribe` proposed a consensus claim and recorded a position under
+  `clog/{stream}/…` for such a stream under that read scope. **Every release from 2.27.0 is affected** (before it
+  `consensus:write` reached them too). Now, by the one table the write routes use (`OWNED_LOG_STREAMS`):
+  - `GET /gateway/overlay/log/scan`, `/log/subscribe` and `/log/group/subscribe` answer **403** `protected_stream`
+    for an owned stream, whatever the scopes and whether or not the stream holds anything, with a JSON body that
+    says how the stream is read (`GET /gateway/reason/trace/{run_id}`, `llm:read`, for a trace; in process for a
+    commitment's and a wiki's). A subscribe is refused before any event is sent, a watcher registered or a claim
+    proposed;
+  - an application stream reads and subscribes as before;
+  - a raw KV read of a key under `log/cn/`, `log/wiki/` or `log/reason/` (403 `protected_key` since §99) names
+    that read in its message and no longer the scan route;
+  - `GET /gateway/kv/keys` leaves out the key names of those streams — everything under `log/cn/`, `log/wiki/`,
+    `log/reason/` and under the same three in `clog/` (a consumer group's claim and position) — and a `prefix`
+    inside one is 403 `protected_key`; an application stream's names stay listed. Derived from
+    `OWNED_LOG_STREAMS`, not a second list;
+  - the SDKs raise `ProtectedStreamError` from `scan_log` / `scanLog`, `subscribe_log` / `subscribeLog` and
+    `subscribe_log_group` / `subscribeLogGroup` (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, both tagged with this
+    release); in `mycelium-py` any other refusal of a log subscription at open is now an
+    `httpx.HTTPStatusError`, where it was the SSE reader's content-type error.
+
+  **Check:** with a `consensus:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer
+  TOKEN' 'http://NODE:PORT/gateway/overlay/log/scan?stream=cn/x/offers'` answers **200** on an affected node and
+  **403** after upgrading (the stream need not exist). Until every gateway is upgraded, treat `consensus:read` as
+  reading every log stream and review who holds it. **Upgrade note:** nothing shipped here reads those streams
+  through the log routes; a client of yours that did reads a trace through `/gateway/reason/trace/{run_id}` and
+  the others in process (§101's table). **Not changed here:** `GET /consensus/{slot}` returned a
+  component-owned slot's value under `consensus:read` — a commitment's award (`cn/{requirement}/award`) and a
+  consumer group's claim; the next entry closes that route.
+
+- **The raw KV read routes refuse owned namespaces** (the kv:read decision, 2026-11-12; `deprecations.md` §99). Since
+  2.27.0 the raw KV *write* routes have refused every key in a namespace the substrate or a companion owns; the
+  *read* routes had no such guard, so a token holding only `kv:read` read a grant record without `grant:read`, the
+  audit chain without `audit:read`, a mailbox entry and every other owned key, and `GET
+  /gateway/overlay/consistent/get` did the same under `consensus:read` through its raw-key fallback. **Every release
+  from 2.27.0 is affected** (before it `kv:write` reached them too). Now, by the one table the write routes use
+  (`OWNED_KV_PREFIXES`):
+  - `GET /gateway/kv?key=` and `GET /gateway/overlay/consistent/get?key=` answer **403** `protected_key` for an owned
+    key, whatever the scopes, naming the route that reads the namespace;
+  - `GET /gateway/kv/keys` leaves out the key names under `grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`,
+    `sys/client-cert/`, `mandate/`, `rights/`, `sched/` and `call/`, and a `prefix` inside one of them is 403 `protected_key`; every
+    other namespace's names stay listed (the Ops Console's panels and prefix readiness probes are unaffected) —
+    except a component's log streams', which the entry above hides (§101);
+  - three reads have routes of their own: `GET /gateway/schedules/last?id=` (`schedule:run`; `scheduleLast` /
+    `schedule_last`) for a client's own schedule's last run, `topology_overrides` on `GET /gateway/govern`
+    (`govern:read`), and the `skillrunner` dashboard's invocation panel reads `GET /gateway/audit`, or without
+    `compliance` the binary's own `GET /gateway/skillrunner/invocations`. Both new reads report unsigned records
+    any admitted member can write or tombstone, as the schedule loop and the consensus gate read them;
+  - the SDKs raise `ProtectedKeyError` from `get`, `consistent_get` / `consistentGet`, `scan_prefix` / `scanPrefix`
+    and, for a prefix inside a hidden namespace, `keys` (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10).
+
+  **Check:** with a `kv:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer TOKEN'
+  'http://NODE:PORT/gateway/kv?key=sys/audit/x'` answers **200** on an affected node and **403** after upgrading
+  (`…/gateway/kv/keys?prefix=grant/` likewise). Until every gateway is upgraded, treat `kv:read` as reading every
+  replicated record and review who holds it. **Upgrade note:** a client or dashboard that read an owned namespace
+  through `/gateway/kv` uses the namespace's own route (§99's table). **Not changed:** the log read routes still read
+  a stream under `cn/`, `wiki/` or `reason/` with `consensus:read` (closed by the entry above, §101); public `/stats` still counts every live key
+  (`store_entries`), the hidden namespaces' included.
+- **`url` 2.5.8 → 2.5.9**, with `form_urlencoded` 1.2.2 → 1.2.3, which `url` 2.5.9 requires (RUSTSEC-2026-0592,
+  GHSA-hrj5-67jp-wqp9, published 2026-11-22; affected `<= 2.5.8`, fixed in 2.5.9). In 2.5.8, `Url::origin()` of a
+  `blob:` URL parses the path as a URL and calls itself on it, one stack frame for each `blob:` prefix, so a URL of
+  some ten thousand nested prefixes, which `Url::parse` accepts, overflows a thread's stack and aborts the process
+  (`catch_unwind` does not catch it). The affected functions are `Url::origin` and `url::quirks::origin`; parsing
+  alone is not affected. **Check whether you are affected:** no. **Not reachable in Mycelium:** no crate in the
+  workspace calls `origin()` on a URL (`grep -rn '\.origin(' --include='*.rs' .` finds nothing, examples, tests and
+  fuzz targets included) or `url::quirks`. Mycelium's own URL parsing — the egress allow-list
+  (`src/capability_config.rs`), the loopback and credential-host checks (`mycelium-core/src/config.rs`), the OIDC
+  exchange endpoint (`src/agent/oidc_exchange.rs`), the developer-consent base URL (`src/dev_consent.rs`), the wasm
+  host's activation egress and object-store source (`mycelium-wasm-host/src/activation_egress.rs`,
+  `object_store_source.rs`) — reads `host()`, `host_str()`, the scheme and the port, never the origin. The other
+  crates in the tree that depend on `url` call neither function either: `reqwest` 0.12.28 and 0.13.5 (a redirect
+  compares `host_str()` and `port_or_known_default()`, `src/redirect.rs`; its one `blob:` branch, in `into_url.rs`,
+  is compiled for `wasm32` only and calls no `origin()`), `tower-http` 0.6.11 (`follow_redirect` parses and joins),
+  `object_store` 0.14.2 and `wasmtime-wasi` 49.0.7. The bump is here because the affected version was linked and
+  CI's audit was failing every PR. **Affected releases:** every tagged release locks `url` 2.5.8, v2.40.1 and v2.40.0
+  included; none reaches the defect. **The fix is in this release.** A lockfile change only, in all three tracked
+  lockfiles: the version and checksum lines of `url` and `form_urlencoded`, nothing else, except in `fuzz/Cargo.lock`,
+  which also gains the `rustix` edges of `mycelium` and `mycelium-core` that their manifests have declared since
+  I7's PR 3a (#813, under `tls`) and that lockfile never recorded (`cargo metadata --locked` refused it before, and
+  accepts it now). No API change.
+  **Check:** `grep -A1 '^name = "url"$' Cargo.lock` shows `2.5.9`, and `cargo audit --deny warnings -f Cargo.lock`
+  (with the ignores CI's `audit` job names) no longer reports RUSTSEC-2026-0592.
+
+- **The Python companions' vulnerable dependency floors are raised** (each on its own tag; no node change). Each
+  advisory's fixed-in version was checked against its OSV record on 2026-11-22.
+  - **`langgraph-checkpoint-mycelium` 0.3.5** (tagged 2026-11-23): `langgraph-checkpoint>=4.1.1` (was `>=2`). Two advisories
+    reach the saver's loads: **GHSA-wwqv-p2pp-99h5** / CVE-2025-64439 (HIGH, code execution through the `"json"`
+    mode's constructor envelope; fixed in 3.0.0) and **GHSA-fjqc-hq36-qh5p** / CVE-2026-48775 (method dispatch in the
+    JSON reviver; fixed in 4.1.1). They are reachable because the saver hands a row's own type tag and the blob it
+    names to `loads_typed` (`_assemble`, `saver.py`), and any admitted member, or any client holding `kv:write`, can write
+    that row. The floor also clears GHSA-mhr3-j7m5-c7c9 / CVE-2026-27794 (`BaseCache` pickle, fixed in 4.0.0), which
+    the saver does not use. The `dev` extra moves to `langgraph>=1.0.10` (GHSA-g48c-2wqr-h844 / CVE-2026-28277,
+    fixed in 1.0.10), `pytest>=9.0.3` and `pytest-asyncio>=1.3.0` (the first that installs beside pytest 9).
+    **The saver's default serializer is now safe against a member-written row.** The floor alone did not do that.
+    Under LangGraph's default `JsonPlusSerializer()` the `"msgpack"` mode imports and calls any type a payload names
+    unless `LANGGRAPH_STRICT_MSGPACK=true` is set: a payload naming `os.system` ran on 4.1.1 and 4.3.2. And the
+    `"json"` mode revives about 146 langchain-core classes from an `lc: 1` constructor (`allowed_objects="core"`): a
+    forged row loaded as a real `PromptTemplate` or `RunnableSequence`. With no `serde` passed, the saver now loads
+    with `default_serde()`: `JsonPlusSerializer` with `allowed_msgpack_modules=None` (LangGraph's strict mode whatever
+    the variable says: only `SAFE_MSGPACK_TYPES` are constructed, any other type loads as its raw arguments, never
+    called), and the `"json"` tag refused with `RefusedCheckpointEncoding`, naming the remedy. The saver writes no
+    `"json"`: langgraph-checkpoint 3.0 and later emit only `msgpack`, `null`, `bytes` and `bytearray`. Only 2.x's
+    fallback after a `UnicodeEncodeError` ever wrote `"json"`, and such an old row now fails to load by name rather
+    than silently. `tests/test_untrusted_rows.py` forges a channel value, a skeleton and a pending write naming
+    `os.system` or `os.mkdir`, and `lc: 1` `PromptTemplate` and `RunnableSequence` rows, through `get_tuple`, `list`,
+    `aget_tuple` and `alist`. Each part was seen failing first: the msgpack cases on 0.3.5's floor alone, the json
+    cases on the msgpack-only default. **Upgrade note:** a graph that checkpoints its own classes (a Pydantic or
+    dataclass state) gets them back as plain dicts, silently. Nothing errors at load; the failure shows later in a
+    node. Name them with `serde=default_serde().with_msgpack_allowlist([MyState, …])`, or set
+    `LANGGRAPH_STRICT_MSGPACK=true`, under which LangGraph adds the compiled graph's state-schema types itself. A
+    `serde` the caller passes is used as given. **Encryption does not authenticate rows:** LangGraph's
+    `EncryptedSerializer` decodes a row whose tag names no cipher with its inner serializer, permissive by default, so
+    build it as `EncryptedSerializer(cipher, default_serde())`. **Not changed:** the rows are still unsigned, so a
+    member can still replace a checkpoint's content with values of the allowed types, a forged `Send` or `Command` in
+    its pending writes included. Owner-signed checkpoint rows are *not built*
+    (`what-is-proven.md#checkpoint-rows-deserialized-unsigned`; the README's *What the serializer trusts*).
+  - **`mycelium-py` 0.2.16** (tagged with this release): the `sign` extra needs
+    `cryptography>=50.0.0` (was `>=42`). That covers **GHSA-jwv3-5hgf-82ww** / CVE-2026-69249 (HIGH, exponential
+    certificate path-building) and **GHSA-m2h6-j472-rp4c** / CVE-2026-69248 (a wildcard DNS name escaping
+    `permittedSubtrees`), both fixed in 49.0.0; **GHSA-g6cj-pr64-35w5** / CVE-2026-69247 (a Bleichenbacher oracle in
+    PKCS#7 decryption, fixed in 50.0.0), which the re-audit found at 49.0.0; and every earlier advisory the audit found
+    against the old floor, including GHSA-537c-gmf6-5ccf (HIGH, the bundled OpenSSL; 48.0.1). The SDK signs with
+    Ed25519 and neither builds a certificate path nor decrypts PKCS#7, so these are reachable only through other
+    uses of the same install. The
+    `typed` extra needs `pydantic>=2.4` (was `>=2`; **GHSA-mr82-8j83-vxmv** / CVE-2024-3772, a regular-expression
+    denial of service in email validation, fixed in 2.4.0). The `dev` extra needs `pytest>=9.0.3` and `pytest-asyncio>=1.3.0`.
+  - **`strands-session-mycelium` 0.1.1** (tagged 2026-11-23): `strands-agents==1.65.0` (was `==1.61.1`) and `mcp>=2.2.0`
+    (new). 1.61.1 caps `mcp<2.2`, so no install could reach a fixed `mcp`; 1.65.0 allows `mcp>=1.23.0,<2.4`, which
+    still admits the vulnerable 1.23–1.29 and 2.0–2.1, so the package states the floor itself. An environment that
+    holds `mcp` 2.1.1 is upgraded to 2.3.0 when the package is installed. That fixes **GHSA-qx49-fqc8-xw99** / CVE-2026-115563 (HIGH: the OAuth client could send credentials
+    to an authorization server the MCP server chose) and four MODERATE advisories: GHSA-84m7-p3x7-pcfv,
+    GHSA-5h93-6whr-6q8j, GHSA-w4fh-qvv9-3v23 and GHSA-rwrf-2pqf-9j8j, all fixed in 2.2.0 and 1.30.0. They are reachable
+    only through a Strands agent's own MCP use: the store makes no MCP call. The store's recorded `SessionRepository`
+    interface is unchanged at 1.65.0 (`tests/test_interface.py`, the pin moved). The `dev` extra needs
+    `pytest>=9.0.3`. The `mycelium-py>=0.2.11` requirement is unchanged.
+  - **`mycelium-ts`** (no version change): `package-lock.json` refreshed by `npm audit fix`. It moves 25 packages,
+    every one dev-only, including the six the audit flagged (`handlebars`, `brace-expansion`, `browserslist`,
+    `js-yaml`, `baseline-browser-mapping`, `@babel/core`), so the published package does not change.
+
+### Added
+
+- **`mycelium_core::ops::kv_set_reporting`** (ER2): `kv_set`'s own write path, which `kv_set` now delegates to,
+  also answering its local-application rung — `Some(Applied)`, `Some(Superseded)` when the key held a newer stamp,
+  `Some(Refused)` at the store's entry cap, `None` for a write refused as oversized. No await and no extra draw; it claims no rung above local application.
+  The schedule's writer reads it so its trace never claims a replacement LWW refused.
+- **The cancel-forward and its reply ride the control lane** (B1, PR 2 of 2; `docs/design/control-lane.md`;
+  `deprecations.md` §169; [feature page](docs/features/mandates.md)). Each attempt of a gateway's cancel-forward
+  (`sys.call-cancel.v1`) goes by the shared path and, as the same encoded frame, on the gateway's lane to the provider
+  (`rpc_call_ctx_control`); the provider answers on its lane back (`rpc_respond_control`) only for a request that passed
+  the receive boundary signed as its own sender — a receive-boundary refusal goes by the shared path only. A cancel can now overtake its
+  call: the provider holds the revocation, answers `NotRegistered`, and refuses the call `revoked`. The lane's yield tick
+  follows the smaller of the live and the start reconnect backoff; the reader's evidence append covers `rpc.result`.
+  The mints test (`under_the_default_mode_…_behind_concurrent_mints`, on main without #824: 460 to 726 mints) passed 28
+  of 30 debug runs and 10 of 10 release runs, the stop 10.8 to 35 ms after the cancel; the two failures were in its
+  setup, before any cancel. *Check:* a fleet that cancels calls opens a second connection per provider; allow 2 per node behind one
+  address in `max_connections_per_source`.
+- **The control lane, the mechanism** (B1, PR 1 of 2; `docs/design/control-lane.md`; `deprecations.md` §126;
+  [feature page](docs/features/signal-mesh.md)). A second connection per peer, beside the data connection, with its own
+  writer, its own 64-frame channel and its own reader at the receiver, for the closed set
+  `mycelium_core::control_lane::CONTROL_KINDS` (`sys.call-cancel.v1` and its reply). `ops::emit_signal_control` encodes
+  a frame once and sends it by the shared path exactly as `emit_signal` does, and offers the same bytes to the lane; the
+  receiver's seen-set drops the second copy. A lane opens only while the peer's data writer is connected (or there is
+  none), yields when the data writer is not connected (at once, or within a quarter of the reconnect backoff, so a
+  data writer is refused at most once under a per-source cap of 1), is never opened to a removed member, and after a
+  refused handshake is not tried for 300 s (a peer that is down waits the reconnect backoff); a
+  relay never puts a received frame on one. At the receiver, a control kind's quorum-evidence append leaves the
+  connection reader. `GossipConfig::control_lane` (default `true`, `GOSSIP_CONTROL_LANE`), nine `SystemStats` fields,
+  `gossip_control_lane_*` metrics and the gauge `gossip_control_lanes_connected` (never in `gossip_peers_connected`).
+  A control kind's request refused as a caller-envelope replay is counted in `control_late_duplicates`, not
+  `caller_envelopes_replayed`. **No kind rides the lane at this release**: B1's second PR moves the cancel-forward onto
+  it. A spike on #824 + #826 passed its gate first: the mints flood test kept I4's bound 1 in 20 of 20 debug and 10 of
+  10 release runs with a lane, against 4 of 10 debug without. *Check:* a `max_connections_per_source` cap allows 2 per
+  node behind one address, or those nodes set `control_lane = false`.
+- **CA succession: the old CA's commitment, a node's pin of it, and the kept-anchor journal's compaction**
+  (identity-and-lifecycle I2, PR 2b-1 of 7; `deprecations.md` §120; [feature page](docs/features/node-identity.md)).
+  `mycelium tls commit --ca-dir <dir> --successor <dir>` has the fleet CA mint its successor (the same fleet, the next
+  generation) and sign `ca-commit.pem`, naming it; a CA commits once. A node pins the commitment its operator places in
+  its certificate directory — assessed against the root it trusts, persisted under `succession/` — and from nowhere
+  else; it refuses to start with a commitment it cannot assess, or with one and no `[persistence]`, and it refuses and
+  counts a second commitment the same CA's key signed. Each node republishes what it pinned at `sys/ca-commit/{node}/{predecessor}`
+  **for detection only**: a copy by the same CA that conflicts with a node's pin is counted
+  (`ca_commitment_conflict`), which is where a stolen CA key shows; a copy no trusted CA signed is counted apart
+  (`ca_commitment_unverified`); a copy is never pinned; and the scan is bounded against a member flooding the prefix
+  (`ca_commitment_scan_skipped`). **A pin is per committing CA** (`succession/pin-{predecessor}.pem`): once a node
+  trusts the successor it pins one commitment from the successor the same way, beside the first, and compares a KV
+  copy with the pin it holds for that copy's CA. Nothing here changes what a node trusts — the successor's record and the phases are the next
+  PR — and **no shipped build makes or reads a commitment yet**: a successor is a generation-1 CA, whose extension's
+  OID is provisional, so `tls commit` refuses by name and writes nothing.
+  - **The kept-anchor budget counts what a node keeps now** (the maintainer's decision of 2026-11-17): the identity
+    journal is compacted — a new file, fsynced, renamed over the journal, the directory fsynced — when the budget is
+    met and the journal holds anchors the node has dropped, so a long-lived node whose peers rotate often keeps
+    journaling its anchors. The last record of a peer the node keeps nothing of stays, so such a peer is still trusted
+    for nothing after a restart (§117). A node keeping more than 32 anchors of one peer at once is still refused by name. `GET
+    /stats` gains `identity_anchor_journal_compacted` and `identity_anchor_compaction_failed`.
+  - **Not built, stated:** the successor-signed record and its gateway door, the phases under `succession/`, the
+    acceptance record, `id.ca_succession_committed` and the profile revisions, the `fleet_ca_path` check (PRs 2b-2 to
+    2b-4; the split is in the plan's §8).
+  - **Check:** `mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2` on a release binary exits 2 naming
+    the provisional OID, and neither `./fleet-ca-2` nor `./fleet-ca/ca-commit.pem` exists afterwards.
+- **The `call:` mandate's soak and its figures — and a defect the soak found** (identity-and-lifecycle I4, PR 4;
+  no behaviour changes, so no `deprecations.md` entry; ledger:
+  [the soak](docs/operations/what-is-proven.md#call-soak),
+  [the costs](docs/operations/what-is-proven.md#call-mandate-carried-checkpoint-cost),
+  [the memory](docs/operations/what-is-proven.md#call-window-memory)). `src/agent/call_soak_tests.rs` runs cancellable
+  calls through a minting gateway to an enforcing provider — six in ten through `/a2a`, two through `/mcp`, two under
+  a grant and a `call:` mandate together — cancels half of them while they run, each through its own door, and
+  reconciles every one: the registrations counted, each cancelled call stopped inside bound 1 (from the gateway's
+  revocation to the provider's confirmed stop), a stop record for every cancelled call and for no other, both nodes'
+  `call:` views and records back to nothing. 10³ calls run on every merge; **10⁵ were run once, over a gateway with
+  no `[persistence]`**, and are dated on the ledger with the costs re-measured on the shipped code (a provider's
+  `assess` of a `call:` mandate 117.5 µs, the gateway's mint 63 µs and its two durable writes 9.14 ms, the worst-case
+  envelope computed at its most against the 8 192 B cap) and the memory a held window takes (about 2.1 KiB per call at a gateway and
+  3.2 KiB per window at a provider, at the 64-byte term cap).
+  **Found, open — a cancel waits its turn at the gateway's WAL.** The WAL's writer syncs one record at a time in
+  arrival order — every append under `sync_mode = "flush"`, every required-sync write under any mode — and a
+  cancel's revocation is a required-sync write that is neither gossiped nor forwarded until its own sync returns. So
+  under `flush` any burst of writes holds a cancel from reaching the provider (the collector's minute pass is how
+  the soak met it: 13.7 s behind 1 000 deletes), and under any mode a cancel queues behind the mints in flight (the
+  reviewer measured 1.7 s behind 300 under `flush`, 1.25 s under the default `async`); a new call's mint waits the
+  same way. The call runs on meanwhile, at most to its mandate's window (`call_mandate_ttl_secs`); work on the
+  gateway node itself stops at once. The 10⁵ soak fails over a `flush` gateway, a test pins the defect (ignored: it
+  fails today). **Decided (the maintainer, 2026-11-20), not in this release's change:** the gateway will forward a
+  cancel at once and hold only the caller's acknowledgement for the durable write — a cancel the disk then refuses has
+  still stopped the call, and the caller is told it was not durable — in a later change; WAL group commit is planned
+  separately ([ledger](docs/operations/what-is-proven.md#call-cancel-behind-collector)). The same queue already serves, in
+  2.40.0, a grant's revocation, grant and use-marker records, `KvHandle`'s required-sync writes and consensus's
+  appends (read, not run).
+  **Fixed — a stopped call could be answered `not_running`** (a race since I4's PR 3a, in no earlier release; found by #816's
+  review): a cancelled work guard removed its registration before it kept its stop record, and a cancel-forward
+  landing between the two found neither. The record is now kept first, and an uncancelled guard reads its flag and
+  removes its registration in one hold, so no sweep can cancel work that has begun to end and a provider never answers
+  `stopped` for a call that completed (#816's confirm round;
+  `a_stopped_calls_registration_is_removed_only_after_its_stop_record_is_kept`,
+  `a_sweep_never_cancels_ended_work_and_a_cancelled_guard_always_leaves_a_record`). The soak asserts the receipt's
+  class on every lane.
+  **Also found, each a ledger row:** an execution authority never forgets a `grant:` scope it was fed (about 430 B
+  each; [ledger](docs/operations/what-is-proven.md#authority-grant-scopes-not-reclaimed)); and a node's memory for
+  the compliance audit chain grows by 2.6 records a cancellable call at every node until an operator prunes it — most
+  of what the soak's process held ([ledger](docs/operations/what-is-proven.md#audit-chain-grows-per-call); predates
+  I4). `MAX_CALL_WINDOWS`' doc comment said a held scope is under 1 KiB; measured, it is about 1.4 KiB, and the
+  comment says so.
+  *Check:* `cargo test --lib --features compliance,a2a call_soak_tests`.
+
+- **Developer consent certificates: the certificate and its principal** (identity-and-lifecycle I7, PR 1 of 3;
+  `deprecations.md` §112; [feature page](docs/features/consent-certificates.md)). `mycelium tls issue --client <name>
+  --consent --public-key <spki.pem> --grade <grade>` certifies a developer's P-256 key over its public half alone
+  (no key file written), naming `mycelium-consent://{issuer}/{name}` and carrying the grade the enrolment reported in a
+  non-critical extension. The certificate is published through `POST /gateway/identity/client-cert` and folded under
+  its own principal, `consent:{issuer}/{name}`, which never supersedes or is superseded by the same person's `token:`
+  key, is never fed as a possession key, and is refused at the mesh. **A release is blocked on the grade extension's
+  registered IANA PEN arc:** until it arrives the OID is provisional, a build without the test-only feature
+  `provisional-consent-grade` neither issues nor reads a consent certificate (its door refuses one,
+  `consent_grade_oid_provisional`), and the release workflow refused a tag while the OID was provisional (narrowed 2026-12-04, §185: now a warning; a release build enabling the feature is refused). A consent key's point must lie on P-256; `tls issue --node … --consent` is refused.
+  Verifying a consent decision, `gateway_consent_principals`, the grade on the record and `dev`'s key are PRs 2 and 3.
+
+- **Developer consent certificates: the grade in signed decisions** (identity-and-lifecycle I7, PR 2 of 3;
+  `deprecations.md` §118; [feature page](docs/features/consent-certificates.md)). A consent principal decides grants:
+  the node a signed decision is addressed to verifies its P-256 signature (`signed.k` the 65-byte point, `signed.sig`
+  ASN.1 DER ECDSA), checks the grade the body names — inside the signature, `signed.grade` — against the grade of the
+  certificate at the principal's mark, and records `signed_with` on the evidence record and the `ActionEnvelope`: the
+  key's kind, the grade, `grade_source` — `operator` for a consent grade, which is what the issuing operator was told
+  and no node can check — and which certificate the grade was read from. A refusal's and a revocation's KV record
+  carry an unsigned copy; an issue's record, the signed grant, carries none. A service's decision is recorded `service`; a decision naming no
+  grade has the message it had, so a pre-upgrade SDK's decisions verify unchanged. A consent principal holds
+  `grant:issue` only through the new `gateway_consent_principals` table, never a named token's; each entry names the one grade the gateway accepts for the principal (`signed_with`, required), and a decision is admitted only when the
+  signed body, the certificate and the entry agree — so the grade never rests on which certificate reached a node
+  first, and re-certifying a key at another grade means updating the entry; a rule may accept a
+  set of grades (`signed_with` in a unit file, `Rule::accepting_grades`). The message format is pinned with and
+  without a grade in `tests/fixtures/decision/vector.json`, read by the Rust, Python and TypeScript suites. **Still
+  behind the provisional OID:** a shipped build verifies no consent signature, refuses a consent decision by name
+  (`consent_grade_oid_provisional`) and refuses to start with the table. **Upgrade notes:** upgrade verifiers before a
+  signer names a grade (an older node refuses the field); add a `consent:` rule beside a `token:` one;
+  `SignedDecision`, `Rule` and `RuleDecl` each gain a field and become `#[non_exhaustive]` (a struct literal breaks;
+  each has a constructor). `dev`'s signer is PR 3.
+  **Check:** the addressed node's evidence journal — a `Decided` record's `signed_decision.signed_with`; and
+  `consent_grades_unread` on `GET /stats`.
+
+- **The node's own stop at the bridged MCP loop and the SDK serve stream; an SDK subscriber can declare it stops**
+  (identity-and-lifecycle I4, PR 3b; the maintainer's decision (C) of 2026-11-16; `deprecations.md` §116). A call
+  whose authority lapses while a bridged MCP server or an SDK subscriber works on it is no longer waited out: the node
+  answers the requester `cancelled`, sends the server `notifications/cancelled` or the stream a `cancel` event, and
+  discards the late reply — promising nothing about the other agent's work, so the stop is unconfirmed (`Unbounded`).
+  `GET /gateway/rpc/serve/{kind}?stops_on_cancel=true` is a subscriber's declaration that it stops on `cancel`: it is
+  then served a cancellable call (an undeclared one is still refused, as the bridged loop always is), and its
+  `rpc/respond` `"stopped": true` is the only thing a confirmed stop (`Stopped`) is recorded on; its answers past the
+  1 s grace are counted (`rpc_serve_answered_after_lapse`). `mycelium-py` (`rpc_serve(…, stops_on_cancel=True)`,
+  `RpcRequest.cancelled`, `rpc_confirm_stopped`) and `mycelium-ts` (`rpcServe(…, { stopsOnCancel: true })`,
+  `RpcRequest.signal`, `rpcConfirmStopped`) carry it; both bump at release. Each serve stream is named
+  (`Mycelium-Serve-Stream`, `stream` on its events and on `rpc/respond`) and confirms only its own stop (`stream_required`,
+  `not_your_stream`); the SDKs refuse a confirmation their stream was not asked for (`CancelNotReceivedError`). A streamed call's admission is now held
+  with or without a cohort budget (lock-order row 46 retired).
+
+- **Developer consent certificates: `mycelium dev consent`, the developer's side for a software key**
+  (identity-and-lifecycle I7, PR 3a; `deprecations.md` §121; [feature page](docs/features/consent-certificates.md)).
+  `mycelium dev consent key` creates a software P-256 consent key, `0600` in a `0700` directory under the user's home
+  whose real path is in no worktree, and names the grade that describes it: `tty`. `dev consent enrol` takes the
+  certificate the CA's holder issued over its public half and keeps it beside the key. `dev consent approve
+  <request>…` reads each request's record from a gateway, shows it only if its arguments hash to its digest, puts the
+  lines an approval is about last on the screen, and signs what is typed there after the prompt appears (`approve`
+  or `refuse`; anything else signs nothing, and whatever was typed ahead of a prompt is discarded), sending the
+  signed decision under a low-scope bearer (`grant:read`, `grant:relay`). At most 8 requests wait; one more is
+  answered `busy`. `dev` signs with a software key only under a certificate graded `tty`: one certified as
+  `os_presence(macos, unbound)` or `recording` is refused by name (`grade_not_this_keys`), as is a certificate over
+  another key (`enrolled_key_mismatch`) and a key file that is not the user's own private, singly-named file. So a
+  consent decision is now signed outside a test fixture. `tty` still says where the key lives and not that a person
+  typed. **Still behind the provisional OID:** in a shipped build every `dev consent` verb refuses by name
+  (`consent_grade_oid_provisional`) and writes nothing. **A second release blocker:** a consent decision does not
+  yet name the tool, resource and digest its approver was shown, so an approval can be moved to another call and
+  replayed; `scripts/check-release-blockers.sh --release` refuses a tag until the approver signs what it saw.
+  **Not built:** the macOS Secure Enclave key and its Swift shim (PR 3b), Windows, a `recording` signer, reading a
+  macOS ACL. New library surface: `mycelium::dev_consent`, `mycelium_core::consent_key`.
+  **Check:** `mycelium dev consent approve … <request>` prints one `mycelium.dev.consent/1` line per request; a
+  `signed` line quotes the gateway's status, and the addressed node's evidence journal names
+  `consent:{issuer}/{name}` with `signed_with.grade = "tty"`.
+
+- **A gateway's cancel reaches the provider directly, and the doors cancel** (identity-and-lifecycle I4, PR 3a;
+  `deprecations.md` §114). `GossipAgent::cancel_call(term)` revokes a minted call's term, records it on disk and
+  forwards it to the provider the call went to (the cancel-forward, `sys.call-cancel.v1`, accepted only from the
+  issuing gateway — `cancel_not_from_issuer` otherwise — and refused at every gateway raw route). It returns a
+  `CancelReceipt` whose `CancelClass` is the provider's own answer: `Stopped` only where the agent doing the work
+  promised to stop and it ended, `Unbounded` where it made no such promise, `DeliveryUnknown` on no answer (never a
+  negative). A2A `tasks/cancel` revokes the task's call before removing the task, and a cancelled task stays
+  cancelled; `/mcp` answers `notifications/cancelled` `202` and cancels the caller's own `tools/call`; a cancel before
+  the mint sends nothing (`cancelled_before_sent`, -32026). `GET /stats` gains `call_cancel_receipts`,
+  `call_cancel_forwards_refused` and `mcp_cancels`. The bridged MCP loop and the SDK serve stream still refuse a
+  cancellable call (their stop is PR 3b, a decision put to the maintainer).
+- **An inbound KV entry stamped beyond the drift bound is counted** (the external-critique plan's row CR13, step
+  1; `docs/plans/external-critique-2026-11-12.md`). A node clamps its own clock when a peer's stamp is more than
+  `max_clock_drift_ms` ahead of its wall clock, and applies the entry all the same: under last-writer-wins a
+  far-future stamp — `u64::MAX` at the limit — holds its key until the wall clock passes it. Nothing counted how
+  often that happens. Now each such entry is counted at the door it came through — an anti-entropy entry, a `Data`
+  frame, a `SignedData` frame — by the clamp's own condition (`Hlc::observe_reporting`; strict, on physical time,
+  no second clock read): `GET /stats` `kv_future_stamps` and `kv_future_stamps_by_door`,
+  `SystemStats::kv_future_stamps`, and `mycelium_kv_future_stamps_total{door}` under `metrics`. **Nothing else
+  changes**: the entry is applied, forwarded and written to the WAL exactly as before, and with
+  `max_clock_drift_ms = 0` nothing is counted. **The count is evidence that a far-future stamp is in
+  circulation, not of who sent it**: it rises for a sender whose clock is ahead, for a receiver whose own clock
+  is behind, and for honest senders with good clocks once any node has heard a stamp at or past the bound (its
+  clock is left on its limit: its next local write is stamped just past it when the heard stamp's logical
+  counter was full, and on it otherwise, which a peer even a millisecond behind counts); a held entry is recounted by anti-entropy while its
+  bucket differs, and a member can raise the figure at will (`docs/operations/observability.md`). Entries
+  replayed from a node's own WAL or snapshot are not counted. `mycelium_core::hlc` gains `beyond_drift_bound`
+  and `Hlc::observe_reporting`, `mycelium_core::bounds` `StampDoor` (`#[non_exhaustive]`). **`SystemStats`
+  gains the public field `kv_future_stamps`, and the struct is not `#[non_exhaustive]`: code that builds it
+  with a struct literal, or destructures it without `..`, stops compiling until it names the field** — as with
+  every field added to it before. No deprecations entry: no behaviour changes.
+
+- **A model of the acceptor, checked in CI** (critique plan row CR10; `docs/operations/what-is-proven.md` §
+  *Proven in CI*). A new workspace crate, `mycelium-model` — never published, and nothing depends on it — checks
+  the single-decree acceptor's **design at a stated bound** with Stateright 0.31.0: slot reuse after a release or
+  a lapsed lease (*at most one value is decided per slot and life*), the lease's wall-clock end with clocks up to
+  δ apart (*no holder is granted while another is inside its own deadline less δ*), and the electorate migration
+  (*nothing is decided by a successor before the predecessor's retirement is visible*, checked as *the two
+  groups decide one value*). Nine finite configurations, one slot, three or four nodes, each explored in full —
+  about 54 million states, each run's count pinned in its test — and tests that plant one fault per area (a vote
+  counted from outside the electorate, a lease ended with no margin, a successor deciding early) and require a
+  counterexample, so CI shows the model can fail. The model calls the engine's own decision functions — `prepare_slot`, the accept rule, the
+  phase-1 rule, `read_slot`, the vote filter, the electorate's quorum — through a new cargo feature of `mycelium`,
+  `model-internals`, which is off by default and on in no shipped build; the order of a proposer's steps, the gate
+  and the migration's readiness checks are written again in the model, and its crate documentation lists each.
+  **It does not prove the implementation. The lease area checks the holder-side margin row CR11 designs, which
+  is not built:** with a margin of 0 the model finds a second holder granted inside the first's deadline — a trace
+  of the model at a bound, with its own guard and a ballot as one step; in the engine that remains a reading of
+  the code (`what-is-proven.md` § *Not yet shown*). **The model also found one case where the design does
+  not hold (found by the model 2026-11-14 and confirmed on the engine the same day):** between
+  overlapping electorates, the successor's carry can adopt a stale lower-ballot acceptance a shared member made in
+  the predecessor, and decide it while the predecessor decided another value. It needs the predecessor's decision
+  record not yet at the carry's quorum, and the engine counts it afterwards (`commit_conflicts`). The fix is #787,
+  behind a switch (below); the model calls its rule (`carry_hears`, `prepare_slot_tagged`, `claim_envelope_in`) and,
+  with every node recording, holds the two groups to one value where it found the counterexample; with nobody
+  recording, or the stale acceptance unrecorded and a carrier that does not hold the chosen value, the counterexample
+  is pinned as one (`what-is-proven.md`, the model row and the carry row). No behaviour and no
+  public item of a shipped build changes; `Cargo.lock` gains Stateright and its dependencies, for that crate only.
+  CI job `model`.
+- **N5: the agent guide the binary serves** (`docs/plans/identity-and-lifecycle.md` N5). `mycelium skills get fleet`
+  prints a Markdown guide for a coding agent, embedded in the binary with its release tag filled in: the six steps
+  from the binary to a governed fleet, every subcommand with the JSON document it prints, and how to read the output.
+  `mycelium skills list` names the guides; `--format json` prints either as one `mycelium.skills/1` document
+  (additive-stable, goldens `tests/fixtures/cli/skills-*.json`, `docs/reference/cli-json.md`). A root `AGENTS.md`, at
+  most 2 KB, points Codex, Cursor and Orca's workers at the command, and `CLAUDE.md` names both. Tests in
+  `src/agent_guide.rs` hold the guide to the code: its walk is the `one-hour` workflow's commands in order (one
+  stated difference, a virtual-environment line), from an extraction that fails on a workflow line it cannot classify;
+  what each step prints and writes is that step's in the workflow; its subcommand table is `main`'s dispatch and the
+  usage; its schema ids are `cli-json.md`'s and literals in each command's source; both sizes are bounded; nothing
+  served names a machine path or a credential. A subcommand's sub-verbs and flags are not compared. Source:
+  `docs/reference/agent-skills/fleet.md`; feature page `docs/features/agent-guide.md`. Library:
+  `mycelium::agent_guide` (`SKILLS`, `get`, `get_json`, `list_json`). **Not built:** a guide over a gateway route or
+  an MCP resource (N1), an `AGENTS.md` written by `init`.
+- **N3: `--format json` for `explain`, `declare` and `tls`** (`docs/plans/identity-and-lifecycle.md` N3). Each prints one
+  JSON document on stdout, logs to stderr: `explain <trace>` as `mycelium.explain/1`; `explain --correlation` and
+  `--closure` keep the reader's `mycelium.closure/1`, with `view` `chain` or `closure`, full hashes and the closure's
+  `complete`; `declare` one `mycelium.declare/1` object per event (JSON Lines under `--watch`); `tls ca`, `tls issue`
+  (node and client) and `tls pin` as `mycelium.tls/1` — paths and SPKI fingerprints only, never a key. Goldens under
+  `tests/fixtures/cli/`, checked through the binary by `tests/cli_json.rs`; the shapes are
+  `docs/reference/cli-json.md`. `--format text`, the default, prints what each printed before. Library:
+  `decision::explain_json`, `Corpus::chain_json`/`closure_json`/`closure_json_for`, `declare::run_with` with
+  `declare::Format`, `declare::event_json`. The documents are **additive-stable** (the maintainer's decision,
+  2026-11-12, for every `mycelium.*/N` id, `doctor/1`, `test-faults/1` and `closure/1` included): within `/N` fields
+  are added, never removed, renamed or retyped, readers ignore unknown fields, and a breaking change is `/N+1` with a
+  `deprecations.md` entry — `docs/reference/cli-json.md`.
+
 ### Fixed
 
 - **The AFN fluid-pipeline smoke no longer hard-codes ports in the OS ephemeral range** (#893). An outbound connection's source port, open or in client-side TIME_WAIT, could block the push-mode seeder's restart. The ports are now 15400–15502; workers and the coordinator are `exec`'d so `cleanup` stops them; every failure prints the mode's node, worker and coordinator logs. *Check:* none.
@@ -25,7 +965,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs the emergent watcher, whose window is now a recorded choice; its driver now ends the run once the re-held
   schedule's advertisements are rewritten, not when a wall-clock poll happens to see the decision, so a re-recording
   is reproducible. *Check:* none — no API, wire or configuration change.
-
 - **A grant's use is given back at the LLM doors, the raw doors, the federation call and a companion's door when the
   gateway refused before sending** (`deprecations.md` §181). `/gateway/llm/call` and `/gateway/llm/stream` claim a single-use grant's
   use in their preflight, as `/mcp` and `/a2a` do, but gave nothing back when the gateway itself then refused the call
@@ -217,19 +1156,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the store refuses fails at once naming `store_full`; a mint the store refuses is `store_full` (-32027, raw 507) and a
   refused re-assertion is not counted. *Not built:* the substrate's fire-and-forget writers that answer nothing
   (mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) still append and gossip
-  a value the store refused. [deprecations §175](docs/guide/deprecations.md#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-unreleased-engineering-review-er43)
+  a value the store refused. [deprecations §175](docs/guide/deprecations.md#175-a-write-the-nodes-own-store-refuses-is-answered-store_full-and-is-neither-appended-nor-gossiped-2410-engineering-review-er43)
 - **A scatter with a bad or no address is refused whole, `400 invalid_targets`** (engineering review ER44, R25).
   `POST /gateway/scatter` dropped every entry that was not a node address: with only bad ones nothing was sent, yet a
   companion kind's door recorded the act `unknown` and the caller got an unfixable `504`; with one good entry the
   scatter ran against a list the caller did not send. Now the list is refused before the door decides, naming each
   bad entry (and a `min_ok` above the list's length is `400 min_ok_unreachable`) (`a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides`, seen failing first).
-  [deprecations §176](docs/guide/deprecations.md#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-unreleased-engineering-review-er44)
+  [deprecations §176](docs/guide/deprecations.md#176-a-scatter-with-a-bad-or-no-address-is-refused-whole-400-invalid_targets-2410-engineering-review-er44)
 - **A replayed ticker keeps tokio's deadlines** (engineering review ER45, R26; extends ER33). Under the scheduler
   seam's paused clock a replayed `sim_seam::interval_ms` anchored at its first poll and moved one period per tick
   whatever its missed-tick behaviour; it now anchors at creation and applies `Interval`'s rule (`Burst`, `Delay`,
   `Skip`, the 5 ms tolerance), so the tick times of the 22 `Skip`/`Delay` production tickers replay as recorded
   (`a_replayed_ticker_keeps_tokios_next_deadline_rules`, seen failing first for all three behaviours). Feature `sim`
-  only; no corpus moved. [deprecations §177](docs/guide/deprecations.md#177-a-replayed-ticker-keeps-tokios-deadlines-unreleased-engineering-review-er45)
+  only; no corpus moved. [deprecations §177](docs/guide/deprecations.md#177-a-replayed-ticker-keeps-tokios-deadlines-2410-engineering-review-er45)
 - **A gateway's collector pass no longer holds its worker while it deletes a backlog** (I4, the CI soak's bound 1).
   `call_issuer::collect` verifies each of the gateway's own `call/` records and signs a tombstone for each it deletes;
   the minute pass ran as one synchronous stretch, seconds long over a backlog in a debug build, and, probed,
@@ -550,7 +1489,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   evicted, and a new sender re-reads the store under the channel's lock once registered. `KvSubscriptions`' value
   type is `Arc<watch::Sender<Option<Bytes>>>` ([deprecations §161](docs/guide/deprecations.md)).
 - **A revocation or a change of roots returns once its own fold has run, even while the node keeps being asked to fold**
-  (unreleased code since #822; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
+  (code since #822, in no earlier release; found as a hang of `tickets_are_answered_under_a_busy_fold_and_changing_roots`, about one
   CI run in eleven). A caller waiting for its own identity or client-certificate fold (`revoke_key`, `change_roots`)
   that found no fold running ran it. It then kept folding while any other caller asked. With requests every few µs and
   a fold taking milliseconds it never returned, though its own fold had run. It now offers the fold once its own is
@@ -725,7 +1664,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it now says *the runs after it go on; the slot is run again only if no later run of this tick completes* (R6-05, a
   sentence corrected, not the loop). `sched.run` and `sched.missed` are at revision 2. Upgrade notes:
   `deprecations.md` §133.
-- **A gateway sends an unanswered cancel-forward again** (unreleased code: I4's cancel-forward; identity-and-lifecycle
+- **A gateway sends an unanswered cancel-forward again** (code in no earlier release: I4's cancel-forward; identity-and-lifecycle
   §9 O13, the maintainer's decision of 2026-11-22; found on #824, where behind about 12 000 concurrent mints the
   provider's stop came about 25 s after the cancel in 4 runs of 9). The forward is a best-effort signal on the
   gateway's outbound queues, which drop frames when they are full (here at the shard's hand-off to the peer writer),
@@ -749,8 +1688,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `call_cancel_forwards` and the counters `mycelium_gateway_call_cancel_forward_attempts_total{attempt}` and
   `mycelium_gateway_call_cancel_forwards_total{outcome}` (`docs/operations/metrics.md`), the evidence on which a lane
   of its own for control signals is to be decided. A shutdown no longer waits for a pending forward's 5 s timeout.
-  No `deprecations.md` section: the code is unreleased, and no caller's answer comes later than before.
-- **A change of roots no longer livelocks against a fold already running** (unreleased code: I2's `change_roots`, and the
+  No `deprecations.md` section: the code is in no earlier release, and no caller's answer comes later than before.
+- **A change of roots no longer livelocks against a fold already running** (code in no earlier release: I2's `change_roots`, and the
   kept-anchor tests built on it; found as a CI hang, the Test job cancelled at six hours twice on
   `an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget`). A caller that needed a fold of its own retried
   until it ran one itself; while the identity watcher's fold was running, each retry made that fold run again, so it
@@ -992,754 +1931,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Markdown code block's first line lost its indentation; only surrounding blank lines are removed now. Upgrade note:
   `deprecations.md` §168.
 
-### Security
-
-- **`wasmtime` / `wasmtime-wasi` 49.0.7 → 48.0.11, the 48 long-term-support line**, with the cranelift family
-  0.136.7 → 0.135.11, pulley and wiggle 49.0.7 → 48.0.11, the wasm-tools family (`wasmparser`, `wasm-encoder`,
-  `wit-parser` and four more) 0.258.3 → 0.254.2 and `object` 0.40.0 → 0.39.1. These answer fourteen advisories published 2026-12-04,
-  RUSTSEC-2026-0633 to -0643 and -0646 to -0648, which CI's audit was failing every PR on. None has a 49.x fix; the
-  fixed releases are 51.0.1, 50.0.4, 48.0.11 and 36.0.24. 50.x and 51.x declare `rust-version = 1.97.0`, above the
-  workspace's pinned 1.96.0 (`rust-toolchain.toml`, which is bumped in its own PR). 48 is wasmtime's LTS release,
-  supported with security fixes for two years, and declares 1.95.0. 51.0.1 was also built against the host, on
-  1.97.0, with no source change, so moving to the current line later needs only the toolchain bump. 48.0.11 builds
-  the host with no source change either. Its `default` feature set is the one 49.0.7 has, so the host's explicit
-  feature list (every default but `cache`) is unchanged. No API change. Two behaviour changes come with the
-  version, both from wasmtime's defaults:
-  - **A component that uses wide arithmetic is refused at compile** (`deprecations.md` §187). wasmtime 49 turned the
-    proposal on by default; 48 has it off, at its Tier 2, which wasmtime's security policy does not cover. The host
-    leaves it off rather than enable it for components it did not write. Test:
-    `host::tests::the_engine_refuses_wide_arithmetic`.
-  - **`memory.grow` no longer costs fuel per page** on a metered host. 49 charged one unit per page grown, after a
-    successful grow; 48 charges none. 48's knob for it (`OperatorCost::variable.memory_grow_per_page`) charges before
-    the grow, so a grow the memory cap refuses would still cost its page count and could end the call out of fuel
-    instead of answering -1; the host leaves it at 48's default. The memory cap (256 MiB by default) and the call
-    deadline still bound a grow. Pinned by `host::tests::memory_grow_costs_no_fuel_per_page`.
-  `mycelium-wasm-host`'s `rust-version` is now 1.95, what wasmtime 48.0.11 declares (it said 1.94, already below 49.0.7's
-  1.96); the co-op examples crate, whose `wasm` feature links the host, says 1.95 too, and the fuzz crate says 1.89, its
-  `mycelium` dependency's (it said 1.76).
-  A lockfile change in `Cargo.lock` only: wasmtime is in neither `examples/conway-gpu/Cargo.lock` nor
-  `fuzz/Cargo.lock`. Also: the zstd advisories the manifest's comment called unfixed (RUSTSEC-2026-0391, -0398,
-  -0403, -0410) are fixed upstream now. CI never ignored them, because `cache` is off and zstd is not in the tree,
-  so there is no ignore entry to remove. `cache` stays off because the host never configures a cache.
-
-  **Check whether you are affected:** a node links wasmtime only if it hosts WASM components, that is if it runs
-  `mycelium-stem` or a binary that links `mycelium-wasm-host`. **Six of the fourteen are reachable by a hosted
-  component, or treated as reachable**: two are guest-triggered host panics, which abort the process in a release
-  build (`panic = "abort"`), and four are Cranelift, fuel or Spectre defects that a crafted component can reach. On a node that installs only
-  what `[hosts].trusted_publishers` signed, a hosted component is one of those publishers' components. **Affected
-  releases:** every tagged release links a wasmtime that at least the Cranelift advisories (-0634, -0637, -0638,
-  -0639; no unaffected range) affect, v2.40.1 included; -0635 and -0647 do not reach wasmtime before 46.0.0, -0636 and -0643
-  not before 47.0.0, -0641 not before 47.0.2 (the advisories' stated ranges). **The fix is on `main`, unreleased.** After upgrading,
-  `grep -A1 '^name = "wasmtime"$' Cargo.lock` in the build shows `48.0.11`, and `cargo audit --deny warnings -f
-  Cargo.lock` (with the ignores CI's `audit` job names) reports none of the fourteen.
-
-  Each was read from the upstream advisory and checked against the host's code (`mycelium-wasm-host/src/host.rs`,
-  `wit/host.wit`, `Cargo.toml`). How the host is configured: one `Config`, which sets the component model, fuel
-  (on a metered host) and epoch interruption, and nothing else. Wasmtime's defaults are therefore on: the
-  WebAssembly 3.0 set (GC, function references, memory64), threads, and component-model async. There is one `Store`
-  per instance, and one component is instantiated in it. The imports are the WIT world's `kv`, `mesh` and `log`
-  (strings, byte lists, options; no resources) and WASI p2, linked synchronously, with
-  `WasiCtxBuilder::new().build()`. There are no call hooks, and no host import calls back into WebAssembly. The host
-  never names `Module`, `WasmBacktrace`, `WasmCoreDump` or a GC reference type.
-  - **RUSTSEC-2026-0634** (critical; GHSA-grwg-pjfq-cww7): Cranelift spill-slot indices wrap past 2^24 in a very
-    large function, a miscompile that can give a guest memory access outside its sandbox. **Reachable in
-    principle.** The host compiles every installed component with Cranelift, and the advisory states that no
-    limit on code size is a reliable mitigation.
-  - **RUSTSEC-2026-0637** (critical; GHSA-wpp4-fx5c-2pjv): Cranelift branch offsets wrap near 2 GiB of code, so a
-    branch can land 4 GiB from its target. **Reachable in principle**, for the same reason; the advisory states
-    that a crafted module could produce that much machine code from far less WebAssembly.
-  - **RUSTSEC-2026-0638** (high; GHSA-pv4f-cfmc-gph7): Cranelift's loop-invariant code motion hoists work out of the
-    fuel accounting, so a component can do far more work than its fuel pays for. **Reachable on a metered host**,
-    where fuel bounds a call. The wall-clock call deadline (5 s by default, `[hosts].call_deadline_ms`) still stops
-    such a call, unless an embedder sets no deadline.
-  - **RUSTSEC-2026-0639** (high; GHSA-2w65-gj86-pqc2): `memory.copy` and `memory.fill` lack Spectre guards when bounds
-    are checked explicitly. Explicit checks are not the default for a 32-bit memory on a 64-bit host, but a memory64
-    memory is checked explicitly, and memory64 is on. WASI p2's monotonic clock is linked, and a node hosts several
-    components in one process. **Treated as reachable**: a component could read memory outside its own. This
-    needs a working Spectre gadget; it was not exercised here.
-  - **RUSTSEC-2026-0646** (medium; GHSA-6gh3-x826-qmwh): a component that instantiates a component exported from one
-    of its own nested instances, and passes it a resource, panics the host. **Reachable**: this is a component's own
-    structure, with no host involvement. A release build aborts the process.
-  - **RUSTSEC-2026-0647** (medium; GHSA-5gh2-8r5m-vwxm): a guest reuses a cancelled subtask's id and panics the
-    host. **Reachable in principle**: component-model async is compiled in and on, and subtasks can be made between a
-    component's own nested components. It was not exercised here. A release build aborts the process.
-  - **RUSTSEC-2026-0633** (medium; GHSA-m52w-cccm-qw7c): instantiating a component's non-exported core module,
-    taken from a backtrace, a core dump or the debug API, gives the guest host memory access. Not reachable: the
-    embedder has to make that instantiation, and the host never takes a `Module` from any of those APIs. It
-    instantiates components only, through the generated bindings.
-  - **RUSTSEC-2026-0635** (medium; GHSA-f3r3-8j58-f227): a cancelled partial stream write panics a host-side stream
-    consumer, such as WASI 0.3's `write-via-stream`. Not reachable: WASI is linked as p2 only
-    (`wasmtime_wasi::p2::add_to_linker_sync`), and the WIT world has no `stream` type, so no host code consumes a
-    component-model stream.
-  - **RUSTSEC-2026-0641** (medium; GHSA-ww46-ggg6-p7m4) and **RUSTSEC-2026-0636** (low; GHSA-3w86-2w25-m799): a guest
-    segfaults the host through a call hook that captures a backtrace or fails. Not reachable: the host installs no
-    call hook (`Store::call_hook` is not called in the crate).
-  - **RUSTSEC-2026-0642** (low; GHSA-6f38-8qp3-g7gf): a stale stack limit when a host function re-enters WebAssembly on
-    another native stack. Not reachable: no host import (`kv`, `mesh`, `log`, WASI p2) calls into WebAssembly.
-  - **RUSTSEC-2026-0643** (low; GHSA-68w3-gjjh-vrrc): a host resource destructor that calls into a component and
-    swallows its trap lets a guest panic the host. Not reachable: the WIT world declares no resource, and WASI p2's
-    resource destructors are host code that never calls into WebAssembly. There is also one component per `Store`,
-    and the advisory needs two.
-  - **RUSTSEC-2026-0640** (low; GHSA-5465-gf7f-ghgp): wrong roots from the host API's struct and array downcasts of an
-    `OwnedRooted` reference. Not reachable: the host uses no GC reference API, and a guest cannot trigger it (the
-    advisory).
-  - **RUSTSEC-2026-0648** (low; GHSA-fc7q-w4mv-833p): a list whose elements lift to a zero-sized Rust type costs no
-    hostcall fuel, so a guest can stall a host thread. Not reachable: the host's WIT types are strings, byte lists,
-    options and records of those, and WASI has no such type (the advisory).
-
-- **Release assets carry build provenance, verified before they are attached** (security-operations SO3;
-  [published node](docs/features/published-node.md); `RELEASING.md` § 8). The release workflow attests the three
-  tarballs, `SHA256SUMS`, the image index and both per-architecture images with GitHub artifact attestations
-  (`actions/attest`: SLSA v1 provenance, Sigstore keyless, the public Rekor log), pushes the image attestations to
-  ghcr.io and attaches the Sigstore bundles to the Release. Every attestation is verified in the workflow
-  (`scripts/verify-release-attestation.sh`, pinned to the repository, `release.yml`, the run's ref and commit) before
-  anything is uploaded, and `latest` now moves in its own step, by digest, only after the image verifies. Permissions
-  are per job (signing only in the two jobs that sign; nothing at the workflow's level), every action in
-  `release.yml` is pinned by commit SHA, and `scripts/check-release-workflow.py` (in `make check` and CI) fails an
-  upload or image tag not preceded by its verification. The image index is pushed under a staging tag
-  (`sha-<commit>`), attested and verified, and only then tagged `:NEW` and `:latest`, each by digest. **Only a push of
-  a `v*` tag publishes**, and only one on `main` or a `release-*` branch: a `workflow_dispatch` is now always a dry run,
-  on any ref (before this a dispatch on a tag ref published, whatever its `dry_run` input said). The release's base
-  images are pinned by digest, its checkouts keep no credentials, and `cla.yml`'s third-party action is pinned by SHA.
-  A dry run — a pull request from a branch of this repository, or a dispatch — attests and verifies the files; the
-  image half first runs at a tag. **Check:** `gh attestation verify mycelium-NEW-linux-x86_64.tar.gz --repo
-  RichardTathata/mycelium --cert-identity https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/vNEW --deny-self-hosted-runners` prints a verified result for the first tag
-  cut after this change; v2.40.1 and earlier carry sums only.
-- **`latest` moves only for the highest version** (security-operations SO3, the maintainer's decision of 2026-11-22;
-  `RELEASING.md` § 7). The release workflow asks `scripts/release-is-latest.py` whether the tag is the highest
-  `vX.Y.Z` on the remote, by number; a patch cut from an older line after a newer MINOR (2.40.2 after 2.41.0) is now
-  published with `--latest=false` and leaves the image's `:latest` on the newer line, where before both moved to it;
-  the answer is asked again just before `:latest` moves. Pre-release, companion and leading-zero tags never count. A
-  `v*` tag refused or failed before its Release must now be deleted or re-run: a higher tag with no Release keeps
-  `latest` from every later release below it (`RELEASING.md` § 7). `scripts/check-release-workflow.py` now also holds a verification step
-  to its `cp` and verification lines, the three image verifications to the amd64, arm64 and index digests once each,
-  `buildx build` and any push to `linux`, every `||` to `exit 1` (with no other `exit` in the block), publish's
-  refusals to their exact lines, and each level's `env:` to the keys the workflow sets there — so no `PATH`,
-  `BASH_ENV`, `ENV`, `LD_*`, `GITHUB_*` or `GH_*` (`GH_TOKEN` aside) anywhere, no step-level `VERSION` or `IMAGE`, no
-  write to `$GITHUB_ENV` or `$GITHUB_PATH`, and no script under `scripts/` rewritten before it runs (13 of #827's
-  re-review's 15 fresh plants and 16 of #830's review's 19; the misses — HTTP from an interpreter, a command reached
-  through a variable or `eval` — are listed as known in its docstring, beside a file written where a later command
-  reads it). `RELEASING.md` § 8
-  says a `sha-<commit>` staging tag left by a failed verification names an unverified image: delete it, never pull or
-  promote it. **Check:** `python3 scripts/release-is-latest.py --self-test` passes, and `git tag -l 'v*' |
-  python3 scripts/release-is-latest.py 2.40.1` prints `false` once a 2.41.0 tag exists.
-- **The plan for the security-operations rows** ([`docs/plans/security-operations.md`](docs/plans/security-operations.md)):
-  SO1 (SIEM export, planned for the wave 2 MINOR, decisions D1–D8), SO2 (the SDKs' dependency audits) and SO3.
-
-- **A grant decision is answered once at the node it is addressed to, whatever a member deletes; signed grant
-  decisions no longer block a release** (identity-and-lifecycle I7-S, PR 2 of 2; #813's review, F1, the replay half;
-  `deprecations.md` §186; [grants](docs/features/grants.md)). The node knew a request was answered only from
-  `grant/{agent}/{request}/issued`, `…/refused` and `…/revoked`, KV records any member can tombstone; with one gone,
-  the same signed decision was admitted again while its signature was fresh — up to 900 s of node time at the default
-  drift — two `grant.issue` records from one signature, or a second revocation. Now the addressed node keeps its own
-  record of the answers it gave: a journal under `[persistence]` (`grants/decisions.journal`, never gossiped), appended
-  and fsynced before the answer is written to the KV, folded back at start, and held for the signature's admission
-  span, the request's window and the grant's (capped at an hour, or at the admission span when the drift bound makes it longer). An issue or refusal of a request it answered is `409
-  already_answered` whatever the KV holds, counted on `/stats` `grant_decision_memory.answered_off_record` when the KV
-  no longer holds the answer (tombstoned, collected, or never written because the node stopped between its journal and
-  its KV write — answered, with no KV record, until the answer's bound). A revocation is never blocked by the memory:
-  one whose `…/revoked` was removed is written again (`revocations_restated`), and a revocation is journaled
-  best-effort — a journal that will not take it is counted (`revocation_journal_failures`) and its records are written
-  all the same. **A node that cannot vouch for an
-  earlier process's answers fences its start:** with no `[persistence]`, a decision journal created at this start (a
-  gateway's first start under `[persistence]`, or one deleted with the WAL kept), or a journal entry it cannot read,
-  it refuses every signed **issue** an earlier process could have admitted — `409 decision_predates_start` for up to
-  `max_clock_drift_ms` after it starts (300 s at the default) — and the decider signs again; refusals and revocations
-  are not fenced. An issue reads a grant's `…/checkpoint` only as this node's signature for that request (#819's
-  review: a member's forged sequence blocked it as `already_revoked`). **Not changed, stated:** v2.40.1's note that a
-  copy, garbage or a tombstone at `…/issued` denies a revoke of that request "until I7-S" — the journal does not close
-  it (the revoke route needs the grant's signed body, which the journal does not hold); the denial stands, and the
-  grant lapses at its `valid_until`.
-  `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is now `false`. Wire v12 unchanged; no API change.
-  **For released versions** (the maintainer's decision of 2026-11-20: no advisory; this entry is the note): a
-  **service** decider's signed decisions — `token:{issuer}/{name}`, reachable in every default build — were exposed to
-  the rewrite and to this replay in **v2.40.0 and v2.40.1** (since identity-and-lifecycle I3, #754); consent decisions
-  never shipped outside the provisional gate. Until you run the release that carries I7-S, keep `grant:relay` and
-  fleet membership to parties trusted not to rewrite or tombstone `grant/` records, and treat a second `grant.issue`
-  evidence record for one request as this replay. Then upgrade the gateways first, then the SDK deciders, with
-  `gateway_accept_unnamed_decisions` left unset (`deprecations.md` §123). Tests, each seen failing first:
-  `a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and_counted`,
-  `the_memory_survives_a_restart_and_the_start_fence_holds_where_it_cannot_remember`,
-  `an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request`,
-  `a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_holds`,
-  `an_answer_whose_durability_was_not_established_stays_on_the_journal_across_a_restart`,
-  `a_revocation_the_journal_will_not_take_is_written_all_the_same`, `a_gateways_first_start_fences_signed_issues`,
-  `a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim`,
-  `the_memory_is_bounded_and_pruned_past_its_window`, `the_start_fence_stands_only_where_the_memory_cannot_remember`.
-  The replay corpus `tests/replay-corpus/y2-schedule-run/` is re-recorded: every start now reads the clock once more,
-  for the fence's origin.
-
-- **A grant decision names what its decider saw, and a rewritten request record is no longer the one decided**
-  (identity-and-lifecycle I7-S, PR 1 of 2; #813's review, F1, the rewrite half; `deprecations.md` §123;
-  [grants](docs/features/grants.md)). A signed issue or refusal names the request record's tool, resource,
-  arguments digest and expiry inside its signature, after the grade (`signed.shown`); a bearer's unsigned one names
-  them beside its body (`shown`). The addressed node checks its own record against itself — for every decision — and
-  compares the block with it field by field, refusing a difference `409 decision_names_another_request` with the
-  field named and counted, before the evaluator is asked. Before this a member who rewrote the unsigned record after
-  the decider read it had the decision — a person's approval at `dev` included — applied to another tool, digest or
-  resource. **A service's or a bearer's decision naming nothing is refused by default** (`decision_names_nothing`);
-  `gateway_accept_unnamed_decisions` admits it, counted, for one release. Upgrade the gateways before any signer
-  names the block. `mycelium-py` (`grant_decide(record, decision)`, `shown_from_record`, `sign_grant_decision(…,
-  shown=)`) and `mycelium-ts` (`grantDecide(record, decision)`, `shownFromRecord`, `signGrantDecision(…, { shown })`)
-  take the pending record; the ids-only form is deprecated. `mycelium dev consent` signs the record's own digest
-  string, so a request recorded under the pre-I3 form is approved. A decision with no block keeps its bytes, and
-  every earlier signature and vector case stands. **Not in this change:** the replay half — a member who tombstones
-  `…/issued` can still have the same signed body admitted again for the same request, inside its window (up to 900 s
-  of node time at the default drift); I7-S's second PR closes it (above).
-
-- **A member can no longer re-arm a used grant** (critique plan row CR2, first PR; the owner-signed rule;
-  `deprecations.md` §106). A grant admits one call at each enforcement point, and the only durable record of that
-  use was the marker `grant/{holder}/{term}/used/{door}` in the gossip KV: an unsigned timestamp, read for
-  presence. Any admitted member could tombstone it, and the grant was admitted again — at every other node at
-  once, and at the door that had admitted the call after a restart or once its in-memory claim (60 s at most) was
-  swept — for the rest of the grant's window (up to 3 600 s). **Every release with single-use grants is affected
-  (2.38.0 on).** Each case below is a test that failed before the change (`src/agent/grant_use_tests.rs`).
-
-  Now:
-  - **the door keeps the use in a journal of its own** (`{base_path}/{node}/grants/uses.journal`, never gossiped,
-    fsynced before the call is admitted) and reads it before the KV; a restart reads it back;
-  - **at the marker key anything other than *never written* reads used** — a verified marker (now a record signed
-    by the door's node, naming the grant, the door and the use), a value that does not verify, a tombstone;
-  - **a door reads its own marker write's receipt** and admits only when the marker is the key's value: it
-    refuses, its reason ending `(grant_use_superseded)`, when the write lost to a newer value at the key, and
-    `(grant_use_not_stored)` when the node's store applied nothing (`max_store_entries` reached);
-  - **a release is a signed record, honoured only by the door that made it.** The gateway's give-back after a
-    refusal before dispatch, and the provider's after `call_mandate_not_established`, write a signed release over
-    the marker where they wrote a tombstone.
-
-  **Behaviour change:** a released grant used to be admitted by any gateway. **Now the retry must return to the
-  gateway node that released it**, and after a provider's give-back to the same provider node — which a caller
-  routed by a gateway does not choose (`tools/call` takes the first provider in scan order), so a retry routed to
-  another provider is refused and needs a new grant; every other door of the class
-  reads the release as used and refuses *already used*. A door that did not record a use cannot tell a genuine
-  release of the newest use from an older one written back over a later use, from a member's own marker-and-release
-  pair, or from a release that overlapped another door's admission.
-
-  **Mixed versions, one release:** an old-form marker is honoured as used and counted; **an un-upgraded gateway
-  releases by tombstone, which upgraded doors read as used** — a refused call there spends the grant at upgraded
-  doors. No combination re-arms a grant at an upgraded door. An un-upgraded door is unprotected until it is
-  upgraded: a member's tombstone still re-arms the grant there. Upgrade the doors of a class together.
-
-  **Counted:** `GET /stats` `grant_use` and `mycelium_grant_use_reads_total{reading}` — `tombstone`,
-  `unverifiable`, `legacy`, `release_elsewhere`, `release_forged`, `release_replayed`, `superseded`, `not_stored`.
-
-  **Not built, stated:** two gateways admitting one grant at the same time (D12); at a gateway that never recorded
-  the use, a planted tombstone is collected after 3 000 s at the defaults and the key reads *never written* again;
-  a member can spend a grant by writing its marker key first (a refusal); the journal is not compacted and the
-  signed records are not collected (with I4's collector); `consumed`, `revoked`, the request record, `issued` and
-  `checkpoint` are unchanged (CR2's later PRs). No wire-frame change (v12), no change to an existing on-disk
-  file, no public API change. Lock-order row 79.
-
-  **Check:** `curl -s http://NODE:PORT/stats | jq .grant_use` shows the eight readings, and after a call under a
-  grant `BASE_PATH/NODE/grants/uses.journal` exists on the node whose door admitted it.
-
-- **The gateway's signal routes refuse the substrate's own kinds** (the signal-routes decision of 2026-11-13,
-  critique plan row CR25; `deprecations.md` §103). The ten doors that take a signal kind from the caller refused
-  protected work and, on the streams, the RPC reply kinds — and not the kinds the substrate itself speaks. Each of
-  the following was reproduced by a test that failed before the change
-  (`src/agent/http/substrate_kind_tests.rs`). **Every release that has the routes is affected.**
-  - **Read, under `mesh:read`:** a tap on `GET /signals/consensus.propose` or `…/consensus.commit` (and the
-    `/gateway/signal/sse/` twins) received every proposal and commit in the node's scope, the slot's name and the
-    value in `payload_b64` — a commitment's award, an electorate's record, a lock's holder — the data §99, §101
-    and §102 closed on the KV, log and slot routes. A `mesh:serve` stream received the same where no consensus
-    listener was registered.
-  - **Write, under `mesh:write`, on a mesh without `[tls]`:** `POST /gateway/signal/emit` carried a client's
-    `consensus.commit` frame to every learner as the gateway node's own; a made-up `CommitTerm` was written as the
-    slot's decision on the gateway's node and on its peer. With `[tls]` a frame needs a member's signature; a
-    client could only re-send one a tap had handed it.
-  - **A forged RPC reply, under `mesh:read` + `mesh:write` on the provider's own gateway, `[tls]` or not:** a tap
-    on an observable RPC kind shows the call's correlation nonce, and an emitted `rpc.result` carrying it, sent by
-    the gateway's node, was taken by the caller as the provider's answer.
-  - **A bulk request's payload, under `mesh:read`:** a tap on `invoke.bulk` on the responder's gateway showed a
-    bulk call's ticket — its nonce is the credential for the caller's staged payload — and `GET /bulk/{nonce}`,
-    public by design, returned the payload while the call was in flight.
-  - **A hosted capability, under `mesh:write`, around `/mcp`:** `POST /gateway/rpc/call` with `method:
-    "cap.invoke/…"` reached a component's serve loop and returned its answer to a token `/mcp` refuses — no
-    `mcp:invoke`, no preflight — as `mcp.invoke` did before closure plan C1.
-  - `POST /gateway/rpc/call` with `method: "sys.explain"` read a peer's event ring under `mesh:write`
-    (`GET /gateway/explain` asks `fleet:read`).
-
-  Now, `403 protected_kind` for every token and in every build:
-  - `consensus.propose`, `consensus.vote`, `consensus.commit`, `consensus.nack`, `sys.explain`,
-    `sys.replica-sync.v1`, `invoke.bulk` and **any kind starting `consensus.` or `sys.`** are refused on the two
-    signal streams, the serve stream (whether or not a receiver is registered), the mailbox stream and the six
-    raw send routes (`mycelium::SUBSTRATE_KINDS`, `is_substrate_kind`; a test classifies every kind constant as
-    refused or open by decision, and fails on a new one);
-  - `rpc.result` and `bulk.result` are refused on the six send routes and the mailbox stream, as they were on the
-    signal and serve streams;
-  - a hosted capability's kind, `cap.invoke/{namespace}/{name}`, is refused on the two signal streams, the
-    mailbox stream and the six raw routes: it is called as a tool through `/mcp`. **Only a capability in the
-    `tool` namespace is bridged as a tool; one in another namespace has no gateway route now** and is called by a
-    member. A member's own `rpc_call` is unchanged;
-  - the mailbox stream refuses what `mailbox/deliver` refuses, protected kinds included. **A client that reads a
-    mailbox a *member* fills under a protected kind, a hosted capability's kind, or a kind starting `sys.` /
-    `consensus.` is now refused: rename the mailbox kind** (`ServiceHandle::deliver_event` checks no kind);
-  - a hosted WASM component's `mesh.emit` refuses a substrate kind and an RPC reply kind even when its host
-    listed it (rule `host.emit_admission`, revision 2);
-  - the SDKs raise `ProtectedKindError` from every verb that names a kind: `mailbox` in both and `onSignal` in
-    TypeScript gained the mapping (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, both unreleased).
-
-  **Check:** with a `mesh:read` token, `curl -s -m 2 -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer
-  TOKEN' 'http://NODE:PORT/signals/consensus.propose'` answers **200** on an affected node and **403** after
-  upgrading. Until every gateway is upgraded, treat `mesh:read` as a scope that reads every consensus proposal
-  and commit in the node's scope and every bulk payload sent to the node, and `mesh:write` as one that invokes
-  any hosted capability and — on a mesh without `[tls]` — can write a consensus decision; review who holds
-  them. **An application signal kind starting `sys.` or `consensus.` must be
-  renamed.** Not changed, and stated in §103: supervisor signals (`agent.approve`, `agent.veto`) are unsigned, so
-  any `mesh:write` holder can veto (it fails closed); the other kinds the library speaks (`boundary.*`,
-  `agent.state`, `artifact.*`, `reason.blob.fetch`) stay observable and sendable; a tap on an ordinary RPC kind
-  shows the request's caller envelope and mandate; a member — not a gateway client — can still answer another
-  member's `rpc_call`; **a reply to `MeshHandle::request`, whose result kind the application chooses and which
-  checks no sender, can still be forged by a gateway client holding `mesh:read` and `mesh:write`**; a hosted
-  capability outside the `tool` namespace has no gateway route (*not built*, CR29); a signed consensus frame is not bound to its sender or a time (critique plan rows CR26–CR29).
-
-- **The consensus routes refuse component-owned slots, to read and to propose** (the slot decision of
-  2026-11-12; `deprecations.md` §102). Two routes take a slot name from the caller and neither asked whose slot it
-  was. `GET /consensus/{slot}` answered any slot's committed value to a token holding only `consensus:read` — a
-  commitment's award (requirement, awardee, declarer), a consumer group's claim, an electorate's record with its
-  members (a read `GET /gateway/govern` puts behind `govern:read`), a capability's authorisation policy, a fleet
-  counter's seats. `POST /gateway/consensus/cross_group_propose` proposed on any slot for a `consensus:write`
-  token: on a fleet with no electorate declared it **decided** an award's slot, a `capauthz/{ns}/{name}` slot, a
-  seat, a consumer group's claim, a `lock/{name}` and a `consistent/{key}`, each seen committed on the unguarded
-  route (`electorate/{group}/…` and `leader/{group}` were already refused there by the electorate door). **Every
-  release that has the two routes is affected.** Now, by one table (`SLOT_FAMILIES`,
-  `src/agent/http/authz.rs`):
-  - `GET /consensus/{slot}` answers **403** `protected_slot` for a slot under `cn/`, `clog/`, `electorate/`,
-    `ae-seat/` or `capauthz/`, whatever the scopes, before the store is read — the same body whether or not
-    anything was decided — and for `consistent/{key}` where `{key}` is an owned key (§99). The message says how
-    the decision is read (`GET /gateway/govern`, `govern:read`, for an electorate; in process for the others);
-  - **a lock's slot (`lock/{name}`), a leader's (`leader/{group}`) and every application slot are read as
-    before** — the runbooks' `GET /consensus/lock/{name}` is unchanged;
-  - `POST /gateway/consensus/cross_group_propose` answers the same 403 for a slot in those five families **and in
-    `lock/`, `leader/` and `consistent/`**, before anything is proposed or written, naming the route that proposes
-    in the family (`/gateway/overlay/lock/acquire`, `/elect`, `/consistent/set`, `/gateway/govern/electorate`); an
-    application slot is proposed as before;
-  - a raw KV read of a `consensus/…` key (403 `protected_key` since §99) says which slots the slot route reads;
-  - the SDKs raise `ProtectedSlotError` from `cross_group_propose` / `crossGroupPropose` (`mycelium-py` 0.2.16,
-    `mycelium-ts` 0.2.10, both unreleased with §99's and §101's).
-
-  **Check (read):** with a `consensus:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization:
-  Bearer TOKEN' 'http://NODE:PORT/consensus/cn/x/award'` answers **200** on an affected node and **403** after
-  upgrading (the slot need not exist); `…/consensus/lock/x` answers 200 before and after. **Check (propose), on an
-  upgraded node only** — on an affected node it is a real proposal: with a `consensus:write` token, `curl -s -X
-  POST -H 'Authorization: Bearer TOKEN' -H 'content-type: application/json' -d
-  '{"slot":"cn/upgrade-check-never-announced/award","value_b64":"","groups":[{"group":"G","quorum":0.5,"veto":false}]}'
-  'http://NODE:PORT/gateway/consensus/cross_group_propose'` answers **403** `protected_slot`. Until every gateway
-  is upgraded, treat `consensus:read` as reading a commitment's award and an electorate's members, and
-  `consensus:write` as able to decide an award's slot and take a lock without the lock route; review who holds
-  them. **Upgrade note:** nothing shipped here reads a component's slot through the route or proposes on one
-  through the cross-group route; a client of yours whose own slot names start with one of the eight prefixes must
-  rename them (§102's table). **Not changed, stated:** the slot *names* are still listed by `GET
-  /gateway/kv/keys?prefix=consensus/` under `kv:read` (critique plan row CR24). The signal routes, which take a
-  caller-chosen *kind*, carried the consensus kinds in both directions when this entry was written — a tap read
-  proposals and commits, an emit sent a commit; they refuse them since `deprecations.md` §103 (the entry above,
-  critique plan row CR25).
-
-- **The log read routes refuse component-owned streams** (critique plan row CR1's follow-up; `deprecations.md`
-  §101). Since 2.27.0 the log *write* routes — append and compact — have refused a stream under `cn/`, `wiki/` or
-  `reason/`; the *read* routes had no such guard, so a token holding only `consensus:read` scanned or subscribed
-  to a commitment's offers, closes, reports and assessments, a wiki's durable proposals, and a reasoning trace
-  without `llm:read` — and `…/log/group/subscribe` proposed a consensus claim and recorded a position under
-  `clog/{stream}/…` for such a stream under that read scope. **Every release from 2.27.0 is affected** (before it
-  `consensus:write` reached them too). Now, by the one table the write routes use (`OWNED_LOG_STREAMS`):
-  - `GET /gateway/overlay/log/scan`, `/log/subscribe` and `/log/group/subscribe` answer **403** `protected_stream`
-    for an owned stream, whatever the scopes and whether or not the stream holds anything, with a JSON body that
-    says how the stream is read (`GET /gateway/reason/trace/{run_id}`, `llm:read`, for a trace; in process for a
-    commitment's and a wiki's). A subscribe is refused before any event is sent, a watcher registered or a claim
-    proposed;
-  - an application stream reads and subscribes as before;
-  - a raw KV read of a key under `log/cn/`, `log/wiki/` or `log/reason/` (403 `protected_key` since §99) names
-    that read in its message and no longer the scan route;
-  - `GET /gateway/kv/keys` leaves out the key names of those streams — everything under `log/cn/`, `log/wiki/`,
-    `log/reason/` and under the same three in `clog/` (a consumer group's claim and position) — and a `prefix`
-    inside one is 403 `protected_key`; an application stream's names stay listed. Derived from
-    `OWNED_LOG_STREAMS`, not a second list;
-  - the SDKs raise `ProtectedStreamError` from `scan_log` / `scanLog`, `subscribe_log` / `subscribeLog` and
-    `subscribe_log_group` / `subscribeLogGroup` (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, both unreleased
-    with §99's); in `mycelium-py` any other refusal of a log subscription at open is now an
-    `httpx.HTTPStatusError`, where it was the SSE reader's content-type error.
-
-  **Check:** with a `consensus:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer
-  TOKEN' 'http://NODE:PORT/gateway/overlay/log/scan?stream=cn/x/offers'` answers **200** on an affected node and
-  **403** after upgrading (the stream need not exist). Until every gateway is upgraded, treat `consensus:read` as
-  reading every log stream and review who holds it. **Upgrade note:** nothing shipped here reads those streams
-  through the log routes; a client of yours that did reads a trace through `/gateway/reason/trace/{run_id}` and
-  the others in process (§101's table). **Not changed here:** `GET /consensus/{slot}` returned a
-  component-owned slot's value under `consensus:read` — a commitment's award (`cn/{requirement}/award`) and a
-  consumer group's claim; the next entry closes that route.
-
-- **The raw KV read routes refuse owned namespaces** (the kv:read decision, 2026-11-12; `deprecations.md` §99). Since
-  2.27.0 the raw KV *write* routes have refused every key in a namespace the substrate or a companion owns; the
-  *read* routes had no such guard, so a token holding only `kv:read` read a grant record without `grant:read`, the
-  audit chain without `audit:read`, a mailbox entry and every other owned key, and `GET
-  /gateway/overlay/consistent/get` did the same under `consensus:read` through its raw-key fallback. **Every release
-  from 2.27.0 is affected** (before it `kv:write` reached them too). Now, by the one table the write routes use
-  (`OWNED_KV_PREFIXES`):
-  - `GET /gateway/kv?key=` and `GET /gateway/overlay/consistent/get?key=` answer **403** `protected_key` for an owned
-    key, whatever the scopes, naming the route that reads the namespace;
-  - `GET /gateway/kv/keys` leaves out the key names under `grant/`, `mailbox/`, `audit/`, `sys/audit/`, `sys/audit-checkpoint/`,
-    `sys/client-cert/`, `mandate/`, `rights/`, `sched/` and `call/`, and a `prefix` inside one of them is 403 `protected_key`; every
-    other namespace's names stay listed (the Ops Console's panels and prefix readiness probes are unaffected) —
-    except a component's log streams', which the entry above hides (§101);
-  - three reads have routes of their own: `GET /gateway/schedules/last?id=` (`schedule:run`; `scheduleLast` /
-    `schedule_last`) for a client's own schedule's last run, `topology_overrides` on `GET /gateway/govern`
-    (`govern:read`), and the `skillrunner` dashboard's invocation panel reads `GET /gateway/audit`, or without
-    `compliance` the binary's own `GET /gateway/skillrunner/invocations`. Both new reads report unsigned records
-    any admitted member can write or tombstone, as the schedule loop and the consensus gate read them;
-  - the SDKs raise `ProtectedKeyError` from `get`, `consistent_get` / `consistentGet`, `scan_prefix` / `scanPrefix`
-    and, for a prefix inside a hidden namespace, `keys` (`mycelium-py` 0.2.16, `mycelium-ts` 0.2.10).
-
-  **Check:** with a `kv:read` token, `curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer TOKEN'
-  'http://NODE:PORT/gateway/kv?key=sys/audit/x'` answers **200** on an affected node and **403** after upgrading
-  (`…/gateway/kv/keys?prefix=grant/` likewise). Until every gateway is upgraded, treat `kv:read` as reading every
-  replicated record and review who holds it. **Upgrade note:** a client or dashboard that read an owned namespace
-  through `/gateway/kv` uses the namespace's own route (§99's table). **Not changed:** the log read routes still read
-  a stream under `cn/`, `wiki/` or `reason/` with `consensus:read` (closed by the entry above, §101); public `/stats` still counts every live key
-  (`store_entries`), the hidden namespaces' included.
-- **`url` 2.5.8 → 2.5.9**, with `form_urlencoded` 1.2.2 → 1.2.3, which `url` 2.5.9 requires (RUSTSEC-2026-0592,
-  GHSA-hrj5-67jp-wqp9, published 2026-11-22; affected `<= 2.5.8`, fixed in 2.5.9). In 2.5.8, `Url::origin()` of a
-  `blob:` URL parses the path as a URL and calls itself on it, one stack frame for each `blob:` prefix, so a URL of
-  some ten thousand nested prefixes, which `Url::parse` accepts, overflows a thread's stack and aborts the process
-  (`catch_unwind` does not catch it). The affected functions are `Url::origin` and `url::quirks::origin`; parsing
-  alone is not affected. **Check whether you are affected:** no. **Not reachable in Mycelium:** no crate in the
-  workspace calls `origin()` on a URL (`grep -rn '\.origin(' --include='*.rs' .` finds nothing, examples, tests and
-  fuzz targets included) or `url::quirks`. Mycelium's own URL parsing — the egress allow-list
-  (`src/capability_config.rs`), the loopback and credential-host checks (`mycelium-core/src/config.rs`), the OIDC
-  exchange endpoint (`src/agent/oidc_exchange.rs`), the developer-consent base URL (`src/dev_consent.rs`), the wasm
-  host's activation egress and object-store source (`mycelium-wasm-host/src/activation_egress.rs`,
-  `object_store_source.rs`) — reads `host()`, `host_str()`, the scheme and the port, never the origin. The other
-  crates in the tree that depend on `url` call neither function either: `reqwest` 0.12.28 and 0.13.5 (a redirect
-  compares `host_str()` and `port_or_known_default()`, `src/redirect.rs`; its one `blob:` branch, in `into_url.rs`,
-  is compiled for `wasm32` only and calls no `origin()`), `tower-http` 0.6.11 (`follow_redirect` parses and joins),
-  `object_store` 0.14.2 and `wasmtime-wasi` 49.0.7. The bump is here because the affected version was linked and
-  CI's audit was failing every PR. **Affected releases:** every tagged release locks `url` 2.5.8, v2.40.1 and v2.40.0
-  included; none reaches the defect. **The fix is on `main`, unreleased.** A lockfile change only, in all three tracked
-  lockfiles: the version and checksum lines of `url` and `form_urlencoded`, nothing else, except in `fuzz/Cargo.lock`,
-  which also gains the `rustix` edges of `mycelium` and `mycelium-core` that their manifests have declared since
-  I7's PR 3a (#813, under `tls`) and that lockfile never recorded (`cargo metadata --locked` refused it before, and
-  accepts it now). No API change.
-  **Check:** `grep -A1 '^name = "url"$' Cargo.lock` shows `2.5.9`, and `cargo audit --deny warnings -f Cargo.lock`
-  (with the ignores CI's `audit` job names) no longer reports RUSTSEC-2026-0592.
-
-- **The Python companions' vulnerable dependency floors are raised** (each on its own tag; no node change). Each
-  advisory's fixed-in version was checked against its OSV record on 2026-11-22.
-  - **`langgraph-checkpoint-mycelium` 0.3.5** (unreleased): `langgraph-checkpoint>=4.1.1` (was `>=2`). Two advisories
-    reach the saver's loads: **GHSA-wwqv-p2pp-99h5** / CVE-2025-64439 (HIGH, code execution through the `"json"`
-    mode's constructor envelope; fixed in 3.0.0) and **GHSA-fjqc-hq36-qh5p** / CVE-2026-48775 (method dispatch in the
-    JSON reviver; fixed in 4.1.1). They are reachable because the saver hands a row's own type tag and the blob it
-    names to `loads_typed` (`_assemble`, `saver.py`), and any admitted member, or any client holding `kv:write`, can write
-    that row. The floor also clears GHSA-mhr3-j7m5-c7c9 / CVE-2026-27794 (`BaseCache` pickle, fixed in 4.0.0), which
-    the saver does not use. The `dev` extra moves to `langgraph>=1.0.10` (GHSA-g48c-2wqr-h844 / CVE-2026-28277,
-    fixed in 1.0.10), `pytest>=9.0.3` and `pytest-asyncio>=1.3.0` (the first that installs beside pytest 9).
-    **The saver's default serializer is now safe against a member-written row.** The floor alone did not do that.
-    Under LangGraph's default `JsonPlusSerializer()` the `"msgpack"` mode imports and calls any type a payload names
-    unless `LANGGRAPH_STRICT_MSGPACK=true` is set: a payload naming `os.system` ran on 4.1.1 and 4.3.2. And the
-    `"json"` mode revives about 146 langchain-core classes from an `lc: 1` constructor (`allowed_objects="core"`): a
-    forged row loaded as a real `PromptTemplate` or `RunnableSequence`. With no `serde` passed, the saver now loads
-    with `default_serde()`: `JsonPlusSerializer` with `allowed_msgpack_modules=None` (LangGraph's strict mode whatever
-    the variable says: only `SAFE_MSGPACK_TYPES` are constructed, any other type loads as its raw arguments, never
-    called), and the `"json"` tag refused with `RefusedCheckpointEncoding`, naming the remedy. The saver writes no
-    `"json"`: langgraph-checkpoint 3.0 and later emit only `msgpack`, `null`, `bytes` and `bytearray`. Only 2.x's
-    fallback after a `UnicodeEncodeError` ever wrote `"json"`, and such an old row now fails to load by name rather
-    than silently. `tests/test_untrusted_rows.py` forges a channel value, a skeleton and a pending write naming
-    `os.system` or `os.mkdir`, and `lc: 1` `PromptTemplate` and `RunnableSequence` rows, through `get_tuple`, `list`,
-    `aget_tuple` and `alist`. Each part was seen failing first: the msgpack cases on 0.3.5's floor alone, the json
-    cases on the msgpack-only default. **Upgrade note:** a graph that checkpoints its own classes (a Pydantic or
-    dataclass state) gets them back as plain dicts, silently. Nothing errors at load; the failure shows later in a
-    node. Name them with `serde=default_serde().with_msgpack_allowlist([MyState, …])`, or set
-    `LANGGRAPH_STRICT_MSGPACK=true`, under which LangGraph adds the compiled graph's state-schema types itself. A
-    `serde` the caller passes is used as given. **Encryption does not authenticate rows:** LangGraph's
-    `EncryptedSerializer` decodes a row whose tag names no cipher with its inner serializer, permissive by default, so
-    build it as `EncryptedSerializer(cipher, default_serde())`. **Not changed:** the rows are still unsigned, so a
-    member can still replace a checkpoint's content with values of the allowed types, a forged `Send` or `Command` in
-    its pending writes included. Owner-signed checkpoint rows are *not built*
-    (`what-is-proven.md#checkpoint-rows-deserialized-unsigned`; the README's *What the serializer trusts*).
-  - **`mycelium-py` 0.2.16** (unreleased; the floors ride in the version already on `main`): the `sign` extra needs
-    `cryptography>=50.0.0` (was `>=42`). That covers **GHSA-jwv3-5hgf-82ww** / CVE-2026-69249 (HIGH, exponential
-    certificate path-building) and **GHSA-m2h6-j472-rp4c** / CVE-2026-69248 (a wildcard DNS name escaping
-    `permittedSubtrees`), both fixed in 49.0.0; **GHSA-g6cj-pr64-35w5** / CVE-2026-69247 (a Bleichenbacher oracle in
-    PKCS#7 decryption, fixed in 50.0.0), which the re-audit found at 49.0.0; and every earlier advisory the audit found
-    against the old floor, including GHSA-537c-gmf6-5ccf (HIGH, the bundled OpenSSL; 48.0.1). The SDK signs with
-    Ed25519 and neither builds a certificate path nor decrypts PKCS#7, so these are reachable only through other
-    uses of the same install. The
-    `typed` extra needs `pydantic>=2.4` (was `>=2`; **GHSA-mr82-8j83-vxmv** / CVE-2024-3772, a regular-expression
-    denial of service in email validation, fixed in 2.4.0). The `dev` extra needs `pytest>=9.0.3` and `pytest-asyncio>=1.3.0`.
-  - **`strands-session-mycelium` 0.1.1** (unreleased): `strands-agents==1.65.0` (was `==1.61.1`) and `mcp>=2.2.0`
-    (new). 1.61.1 caps `mcp<2.2`, so no install could reach a fixed `mcp`; 1.65.0 allows `mcp>=1.23.0,<2.4`, which
-    still admits the vulnerable 1.23–1.29 and 2.0–2.1, so the package states the floor itself. An environment that
-    holds `mcp` 2.1.1 is upgraded to 2.3.0 when the package is installed. That fixes **GHSA-qx49-fqc8-xw99** / CVE-2026-115563 (HIGH: the OAuth client could send credentials
-    to an authorization server the MCP server chose) and four MODERATE advisories: GHSA-84m7-p3x7-pcfv,
-    GHSA-5h93-6whr-6q8j, GHSA-w4fh-qvv9-3v23 and GHSA-rwrf-2pqf-9j8j, all fixed in 2.2.0 and 1.30.0. They are reachable
-    only through a Strands agent's own MCP use: the store makes no MCP call. The store's recorded `SessionRepository`
-    interface is unchanged at 1.65.0 (`tests/test_interface.py`, the pin moved). The `dev` extra needs
-    `pytest>=9.0.3`. The `mycelium-py>=0.2.11` requirement is unchanged.
-  - **`mycelium-ts`** (no version change): `package-lock.json` refreshed by `npm audit fix`. It moves 25 packages,
-    every one dev-only, including the six the audit flagged (`handlebars`, `brace-expansion`, `browserslist`,
-    `js-yaml`, `baseline-browser-mapping`, `@babel/core`), so the published package does not change.
-
-### Added
-
-- **`mycelium_core::ops::kv_set_reporting`** (ER2): `kv_set`'s own write path, which `kv_set` now delegates to,
-  also answering its local-application rung — `Some(Applied)`, `Some(Superseded)` when the key held a newer stamp,
-  `Some(Refused)` at the store's entry cap, `None` for a write refused as oversized. No await and no extra draw; it claims no rung above local application.
-  The schedule's writer reads it so its trace never claims a replacement LWW refused.
-- **The cancel-forward and its reply ride the control lane** (B1, PR 2 of 2; `docs/design/control-lane.md`;
-  `deprecations.md` §169; [feature page](docs/features/mandates.md)). Each attempt of a gateway's cancel-forward
-  (`sys.call-cancel.v1`) goes by the shared path and, as the same encoded frame, on the gateway's lane to the provider
-  (`rpc_call_ctx_control`); the provider answers on its lane back (`rpc_respond_control`) only for a request that passed
-  the receive boundary signed as its own sender — a receive-boundary refusal goes by the shared path only. A cancel can now overtake its
-  call: the provider holds the revocation, answers `NotRegistered`, and refuses the call `revoked`. The lane's yield tick
-  follows the smaller of the live and the start reconnect backoff; the reader's evidence append covers `rpc.result`.
-  The mints test (`under_the_default_mode_…_behind_concurrent_mints`, on main without #824: 460 to 726 mints) passed 28
-  of 30 debug runs and 10 of 10 release runs, the stop 10.8 to 35 ms after the cancel; the two failures were in its
-  setup, before any cancel. *Check:* a fleet that cancels calls opens a second connection per provider; allow 2 per node behind one
-  address in `max_connections_per_source`.
-- **The control lane, the mechanism** (B1, PR 1 of 2; `docs/design/control-lane.md`; `deprecations.md` §126;
-  [feature page](docs/features/signal-mesh.md)). A second connection per peer, beside the data connection, with its own
-  writer, its own 64-frame channel and its own reader at the receiver, for the closed set
-  `mycelium_core::control_lane::CONTROL_KINDS` (`sys.call-cancel.v1` and its reply). `ops::emit_signal_control` encodes
-  a frame once and sends it by the shared path exactly as `emit_signal` does, and offers the same bytes to the lane; the
-  receiver's seen-set drops the second copy. A lane opens only while the peer's data writer is connected (or there is
-  none), yields when the data writer is not connected (at once, or within a quarter of the reconnect backoff, so a
-  data writer is refused at most once under a per-source cap of 1), is never opened to a removed member, and after a
-  refused handshake is not tried for 300 s (a peer that is down waits the reconnect backoff); a
-  relay never puts a received frame on one. At the receiver, a control kind's quorum-evidence append leaves the
-  connection reader. `GossipConfig::control_lane` (default `true`, `GOSSIP_CONTROL_LANE`), nine `SystemStats` fields,
-  `gossip_control_lane_*` metrics and the gauge `gossip_control_lanes_connected` (never in `gossip_peers_connected`).
-  A control kind's request refused as a caller-envelope replay is counted in `control_late_duplicates`, not
-  `caller_envelopes_replayed`. **No kind rides the lane at this release**: B1's second PR moves the cancel-forward onto
-  it. A spike on #824 + #826 passed its gate first: the mints flood test kept I4's bound 1 in 20 of 20 debug and 10 of
-  10 release runs with a lane, against 4 of 10 debug without. *Check:* a `max_connections_per_source` cap allows 2 per
-  node behind one address, or those nodes set `control_lane = false`.
-- **CA succession: the old CA's commitment, a node's pin of it, and the kept-anchor journal's compaction**
-  (identity-and-lifecycle I2, PR 2b-1 of 7; `deprecations.md` §120; [feature page](docs/features/node-identity.md)).
-  `mycelium tls commit --ca-dir <dir> --successor <dir>` has the fleet CA mint its successor (the same fleet, the next
-  generation) and sign `ca-commit.pem`, naming it; a CA commits once. A node pins the commitment its operator places in
-  its certificate directory — assessed against the root it trusts, persisted under `succession/` — and from nowhere
-  else; it refuses to start with a commitment it cannot assess, or with one and no `[persistence]`, and it refuses and
-  counts a second commitment the same CA's key signed. Each node republishes what it pinned at `sys/ca-commit/{node}/{predecessor}`
-  **for detection only**: a copy by the same CA that conflicts with a node's pin is counted
-  (`ca_commitment_conflict`), which is where a stolen CA key shows; a copy no trusted CA signed is counted apart
-  (`ca_commitment_unverified`); a copy is never pinned; and the scan is bounded against a member flooding the prefix
-  (`ca_commitment_scan_skipped`). **A pin is per committing CA** (`succession/pin-{predecessor}.pem`): once a node
-  trusts the successor it pins one commitment from the successor the same way, beside the first, and compares a KV
-  copy with the pin it holds for that copy's CA. Nothing here changes what a node trusts — the successor's record and the phases are the next
-  PR — and **no shipped build makes or reads a commitment yet**: a successor is a generation-1 CA, whose extension's
-  OID is provisional, so `tls commit` refuses by name and writes nothing.
-  - **The kept-anchor budget counts what a node keeps now** (the maintainer's decision of 2026-11-17): the identity
-    journal is compacted — a new file, fsynced, renamed over the journal, the directory fsynced — when the budget is
-    met and the journal holds anchors the node has dropped, so a long-lived node whose peers rotate often keeps
-    journaling its anchors. The last record of a peer the node keeps nothing of stays, so such a peer is still trusted
-    for nothing after a restart (§117). A node keeping more than 32 anchors of one peer at once is still refused by name. `GET
-    /stats` gains `identity_anchor_journal_compacted` and `identity_anchor_compaction_failed`.
-  - **Not built, stated:** the successor-signed record and its gateway door, the phases under `succession/`, the
-    acceptance record, `id.ca_succession_committed` and the profile revisions, the `fleet_ca_path` check (PRs 2b-2 to
-    2b-4; the split is in the plan's §8).
-  - **Check:** `mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2` on a release binary exits 2 naming
-    the provisional OID, and neither `./fleet-ca-2` nor `./fleet-ca/ca-commit.pem` exists afterwards.
-- **The `call:` mandate's soak and its figures — and a defect the soak found** (identity-and-lifecycle I4, PR 4;
-  no behaviour changes, so no `deprecations.md` entry; ledger:
-  [the soak](docs/operations/what-is-proven.md#call-soak),
-  [the costs](docs/operations/what-is-proven.md#call-mandate-carried-checkpoint-cost),
-  [the memory](docs/operations/what-is-proven.md#call-window-memory)). `src/agent/call_soak_tests.rs` runs cancellable
-  calls through a minting gateway to an enforcing provider — six in ten through `/a2a`, two through `/mcp`, two under
-  a grant and a `call:` mandate together — cancels half of them while they run, each through its own door, and
-  reconciles every one: the registrations counted, each cancelled call stopped inside bound 1 (from the gateway's
-  revocation to the provider's confirmed stop), a stop record for every cancelled call and for no other, both nodes'
-  `call:` views and records back to nothing. 10³ calls run on every merge; **10⁵ were run once, over a gateway with
-  no `[persistence]`**, and are dated on the ledger with the costs re-measured on the shipped code (a provider's
-  `assess` of a `call:` mandate 117.5 µs, the gateway's mint 63 µs and its two durable writes 9.14 ms, the worst-case
-  envelope computed at its most against the 8 192 B cap) and the memory a held window takes (about 2.1 KiB per call at a gateway and
-  3.2 KiB per window at a provider, at the 64-byte term cap).
-  **Found, open — a cancel waits its turn at the gateway's WAL.** The WAL's writer syncs one record at a time in
-  arrival order — every append under `sync_mode = "flush"`, every required-sync write under any mode — and a
-  cancel's revocation is a required-sync write that is neither gossiped nor forwarded until its own sync returns. So
-  under `flush` any burst of writes holds a cancel from reaching the provider (the collector's minute pass is how
-  the soak met it: 13.7 s behind 1 000 deletes), and under any mode a cancel queues behind the mints in flight (the
-  reviewer measured 1.7 s behind 300 under `flush`, 1.25 s under the default `async`); a new call's mint waits the
-  same way. The call runs on meanwhile, at most to its mandate's window (`call_mandate_ttl_secs`); work on the
-  gateway node itself stops at once. The 10⁵ soak fails over a `flush` gateway, a test pins the defect (ignored: it
-  fails today). **Decided (the maintainer, 2026-11-20), not in this release's change:** the gateway will forward a
-  cancel at once and hold only the caller's acknowledgement for the durable write — a cancel the disk then refuses has
-  still stopped the call, and the caller is told it was not durable — in a later change; WAL group commit is planned
-  separately ([ledger](docs/operations/what-is-proven.md#call-cancel-behind-collector)). The same queue already serves, in
-  2.40.0, a grant's revocation, grant and use-marker records, `KvHandle`'s required-sync writes and consensus's
-  appends (read, not run).
-  **Fixed — a stopped call could be answered `not_running`** (a race since I4's PR 3a, unreleased; found by #816's
-  review): a cancelled work guard removed its registration before it kept its stop record, and a cancel-forward
-  landing between the two found neither. The record is now kept first, and an uncancelled guard reads its flag and
-  removes its registration in one hold, so no sweep can cancel work that has begun to end and a provider never answers
-  `stopped` for a call that completed (#816's confirm round;
-  `a_stopped_calls_registration_is_removed_only_after_its_stop_record_is_kept`,
-  `a_sweep_never_cancels_ended_work_and_a_cancelled_guard_always_leaves_a_record`). The soak asserts the receipt's
-  class on every lane.
-  **Also found, each a ledger row:** an execution authority never forgets a `grant:` scope it was fed (about 430 B
-  each; [ledger](docs/operations/what-is-proven.md#authority-grant-scopes-not-reclaimed)); and a node's memory for
-  the compliance audit chain grows by 2.6 records a cancellable call at every node until an operator prunes it — most
-  of what the soak's process held ([ledger](docs/operations/what-is-proven.md#audit-chain-grows-per-call); predates
-  I4). `MAX_CALL_WINDOWS`' doc comment said a held scope is under 1 KiB; measured, it is about 1.4 KiB, and the
-  comment says so.
-  *Check:* `cargo test --lib --features compliance,a2a call_soak_tests`.
-
-- **Developer consent certificates: the certificate and its principal** (identity-and-lifecycle I7, PR 1 of 3;
-  `deprecations.md` §112; [feature page](docs/features/consent-certificates.md)). `mycelium tls issue --client <name>
-  --consent --public-key <spki.pem> --grade <grade>` certifies a developer's P-256 key over its public half alone
-  (no key file written), naming `mycelium-consent://{issuer}/{name}` and carrying the grade the enrolment reported in a
-  non-critical extension. The certificate is published through `POST /gateway/identity/client-cert` and folded under
-  its own principal, `consent:{issuer}/{name}`, which never supersedes or is superseded by the same person's `token:`
-  key, is never fed as a possession key, and is refused at the mesh. **A release is blocked on the grade extension's
-  registered IANA PEN arc:** until it arrives the OID is provisional, a build without the test-only feature
-  `provisional-consent-grade` neither issues nor reads a consent certificate (its door refuses one,
-  `consent_grade_oid_provisional`), and the release workflow refuses a tag (`scripts/check-release-blockers.sh
-  --release`). A consent key's point must lie on P-256; `tls issue --node … --consent` is refused.
-  Verifying a consent decision, `gateway_consent_principals`, the grade on the record and `dev`'s key are PRs 2 and 3.
-
-- **Developer consent certificates: the grade in signed decisions** (identity-and-lifecycle I7, PR 2 of 3;
-  `deprecations.md` §118; [feature page](docs/features/consent-certificates.md)). A consent principal decides grants:
-  the node a signed decision is addressed to verifies its P-256 signature (`signed.k` the 65-byte point, `signed.sig`
-  ASN.1 DER ECDSA), checks the grade the body names — inside the signature, `signed.grade` — against the grade of the
-  certificate at the principal's mark, and records `signed_with` on the evidence record and the `ActionEnvelope`: the
-  key's kind, the grade, `grade_source` — `operator` for a consent grade, which is what the issuing operator was told
-  and no node can check — and which certificate the grade was read from. A refusal's and a revocation's KV record
-  carry an unsigned copy; an issue's record, the signed grant, carries none. A service's decision is recorded `service`; a decision naming no
-  grade has the message it had, so a pre-upgrade SDK's decisions verify unchanged. A consent principal holds
-  `grant:issue` only through the new `gateway_consent_principals` table, never a named token's; each entry names the one grade the gateway accepts for the principal (`signed_with`, required), and a decision is admitted only when the
-  signed body, the certificate and the entry agree — so the grade never rests on which certificate reached a node
-  first, and re-certifying a key at another grade means updating the entry; a rule may accept a
-  set of grades (`signed_with` in a unit file, `Rule::accepting_grades`). The message format is pinned with and
-  without a grade in `tests/fixtures/decision/vector.json`, read by the Rust, Python and TypeScript suites. **Still
-  behind the provisional OID:** a shipped build verifies no consent signature, refuses a consent decision by name
-  (`consent_grade_oid_provisional`) and refuses to start with the table. **Upgrade notes:** upgrade verifiers before a
-  signer names a grade (an older node refuses the field); add a `consent:` rule beside a `token:` one;
-  `SignedDecision`, `Rule` and `RuleDecl` each gain a field and become `#[non_exhaustive]` (a struct literal breaks;
-  each has a constructor). `dev`'s signer is PR 3.
-  **Check:** the addressed node's evidence journal — a `Decided` record's `signed_decision.signed_with`; and
-  `consent_grades_unread` on `GET /stats`.
-
-- **The node's own stop at the bridged MCP loop and the SDK serve stream; an SDK subscriber can declare it stops**
-  (identity-and-lifecycle I4, PR 3b; the maintainer's decision (C) of 2026-11-16; `deprecations.md` §116). A call
-  whose authority lapses while a bridged MCP server or an SDK subscriber works on it is no longer waited out: the node
-  answers the requester `cancelled`, sends the server `notifications/cancelled` or the stream a `cancel` event, and
-  discards the late reply — promising nothing about the other agent's work, so the stop is unconfirmed (`Unbounded`).
-  `GET /gateway/rpc/serve/{kind}?stops_on_cancel=true` is a subscriber's declaration that it stops on `cancel`: it is
-  then served a cancellable call (an undeclared one is still refused, as the bridged loop always is), and its
-  `rpc/respond` `"stopped": true` is the only thing a confirmed stop (`Stopped`) is recorded on; its answers past the
-  1 s grace are counted (`rpc_serve_answered_after_lapse`). `mycelium-py` (`rpc_serve(…, stops_on_cancel=True)`,
-  `RpcRequest.cancelled`, `rpc_confirm_stopped`) and `mycelium-ts` (`rpcServe(…, { stopsOnCancel: true })`,
-  `RpcRequest.signal`, `rpcConfirmStopped`) carry it; both bump at release. Each serve stream is named
-  (`Mycelium-Serve-Stream`, `stream` on its events and on `rpc/respond`) and confirms only its own stop (`stream_required`,
-  `not_your_stream`); the SDKs refuse a confirmation their stream was not asked for (`CancelNotReceivedError`). A streamed call's admission is now held
-  with or without a cohort budget (lock-order row 46 retired).
-
-- **Developer consent certificates: `mycelium dev consent`, the developer's side for a software key**
-  (identity-and-lifecycle I7, PR 3a; `deprecations.md` §121; [feature page](docs/features/consent-certificates.md)).
-  `mycelium dev consent key` creates a software P-256 consent key, `0600` in a `0700` directory under the user's home
-  whose real path is in no worktree, and names the grade that describes it: `tty`. `dev consent enrol` takes the
-  certificate the CA's holder issued over its public half and keeps it beside the key. `dev consent approve
-  <request>…` reads each request's record from a gateway, shows it only if its arguments hash to its digest, puts the
-  lines an approval is about last on the screen, and signs what is typed there after the prompt appears (`approve`
-  or `refuse`; anything else signs nothing, and whatever was typed ahead of a prompt is discarded), sending the
-  signed decision under a low-scope bearer (`grant:read`, `grant:relay`). At most 8 requests wait; one more is
-  answered `busy`. `dev` signs with a software key only under a certificate graded `tty`: one certified as
-  `os_presence(macos, unbound)` or `recording` is refused by name (`grade_not_this_keys`), as is a certificate over
-  another key (`enrolled_key_mismatch`) and a key file that is not the user's own private, singly-named file. So a
-  consent decision is now signed outside a test fixture. `tty` still says where the key lives and not that a person
-  typed. **Still behind the provisional OID:** in a shipped build every `dev consent` verb refuses by name
-  (`consent_grade_oid_provisional`) and writes nothing. **A second release blocker:** a consent decision does not
-  yet name the tool, resource and digest its approver was shown, so an approval can be moved to another call and
-  replayed; `scripts/check-release-blockers.sh --release` refuses a tag until the approver signs what it saw.
-  **Not built:** the macOS Secure Enclave key and its Swift shim (PR 3b), Windows, a `recording` signer, reading a
-  macOS ACL. New library surface: `mycelium::dev_consent`, `mycelium_core::consent_key`.
-  **Check:** `mycelium dev consent approve … <request>` prints one `mycelium.dev.consent/1` line per request; a
-  `signed` line quotes the gateway's status, and the addressed node's evidence journal names
-  `consent:{issuer}/{name}` with `signed_with.grade = "tty"`.
-
-- **A gateway's cancel reaches the provider directly, and the doors cancel** (identity-and-lifecycle I4, PR 3a;
-  `deprecations.md` §114). `GossipAgent::cancel_call(term)` revokes a minted call's term, records it on disk and
-  forwards it to the provider the call went to (the cancel-forward, `sys.call-cancel.v1`, accepted only from the
-  issuing gateway — `cancel_not_from_issuer` otherwise — and refused at every gateway raw route). It returns a
-  `CancelReceipt` whose `CancelClass` is the provider's own answer: `Stopped` only where the agent doing the work
-  promised to stop and it ended, `Unbounded` where it made no such promise, `DeliveryUnknown` on no answer (never a
-  negative). A2A `tasks/cancel` revokes the task's call before removing the task, and a cancelled task stays
-  cancelled; `/mcp` answers `notifications/cancelled` `202` and cancels the caller's own `tools/call`; a cancel before
-  the mint sends nothing (`cancelled_before_sent`, -32026). `GET /stats` gains `call_cancel_receipts`,
-  `call_cancel_forwards_refused` and `mcp_cancels`. The bridged MCP loop and the SDK serve stream still refuse a
-  cancellable call (their stop is PR 3b, a decision put to the maintainer).
-- **An inbound KV entry stamped beyond the drift bound is counted** (the external-critique plan's row CR13, step
-  1; `docs/plans/external-critique-2026-11-12.md`). A node clamps its own clock when a peer's stamp is more than
-  `max_clock_drift_ms` ahead of its wall clock, and applies the entry all the same: under last-writer-wins a
-  far-future stamp — `u64::MAX` at the limit — holds its key until the wall clock passes it. Nothing counted how
-  often that happens. Now each such entry is counted at the door it came through — an anti-entropy entry, a `Data`
-  frame, a `SignedData` frame — by the clamp's own condition (`Hlc::observe_reporting`; strict, on physical time,
-  no second clock read): `GET /stats` `kv_future_stamps` and `kv_future_stamps_by_door`,
-  `SystemStats::kv_future_stamps`, and `mycelium_kv_future_stamps_total{door}` under `metrics`. **Nothing else
-  changes**: the entry is applied, forwarded and written to the WAL exactly as before, and with
-  `max_clock_drift_ms = 0` nothing is counted. **The count is evidence that a far-future stamp is in
-  circulation, not of who sent it**: it rises for a sender whose clock is ahead, for a receiver whose own clock
-  is behind, and for honest senders with good clocks once any node has heard a stamp at or past the bound (its
-  clock is left on its limit: its next local write is stamped just past it when the heard stamp's logical
-  counter was full, and on it otherwise, which a peer even a millisecond behind counts); a held entry is recounted by anti-entropy while its
-  bucket differs, and a member can raise the figure at will (`docs/operations/observability.md`). Entries
-  replayed from a node's own WAL or snapshot are not counted. `mycelium_core::hlc` gains `beyond_drift_bound`
-  and `Hlc::observe_reporting`, `mycelium_core::bounds` `StampDoor` (`#[non_exhaustive]`). **`SystemStats`
-  gains the public field `kv_future_stamps`, and the struct is not `#[non_exhaustive]`: code that builds it
-  with a struct literal, or destructures it without `..`, stops compiling until it names the field** — as with
-  every field added to it before. No deprecations entry: no behaviour changes.
-
-- **A model of the acceptor, checked in CI** (critique plan row CR10; `docs/operations/what-is-proven.md` §
-  *Proven in CI*). A new workspace crate, `mycelium-model` — never published, and nothing depends on it — checks
-  the single-decree acceptor's **design at a stated bound** with Stateright 0.31.0: slot reuse after a release or
-  a lapsed lease (*at most one value is decided per slot and life*), the lease's wall-clock end with clocks up to
-  δ apart (*no holder is granted while another is inside its own deadline less δ*), and the electorate migration
-  (*nothing is decided by a successor before the predecessor's retirement is visible*, checked as *the two
-  groups decide one value*). Nine finite configurations, one slot, three or four nodes, each explored in full —
-  about 54 million states, each run's count pinned in its test — and tests that plant one fault per area (a vote
-  counted from outside the electorate, a lease ended with no margin, a successor deciding early) and require a
-  counterexample, so CI shows the model can fail. The model calls the engine's own decision functions — `prepare_slot`, the accept rule, the
-  phase-1 rule, `read_slot`, the vote filter, the electorate's quorum — through a new cargo feature of `mycelium`,
-  `model-internals`, which is off by default and on in no shipped build; the order of a proposer's steps, the gate
-  and the migration's readiness checks are written again in the model, and its crate documentation lists each.
-  **It does not prove the implementation. The lease area checks the holder-side margin row CR11 designs, which
-  is not built:** with a margin of 0 the model finds a second holder granted inside the first's deadline — a trace
-  of the model at a bound, with its own guard and a ballot as one step; in the engine that remains a reading of
-  the code (`what-is-proven.md` § *Not yet shown*). **The model also found one case where the design does
-  not hold (found by the model 2026-11-14 and confirmed on the engine the same day):** between
-  overlapping electorates, the successor's carry can adopt a stale lower-ballot acceptance a shared member made in
-  the predecessor, and decide it while the predecessor decided another value. It needs the predecessor's decision
-  record not yet at the carry's quorum, and the engine counts it afterwards (`commit_conflicts`). The fix is #787,
-  behind a switch (below); the model calls its rule (`carry_hears`, `prepare_slot_tagged`, `claim_envelope_in`) and,
-  with every node recording, holds the two groups to one value where it found the counterexample; with nobody
-  recording, or the stale acceptance unrecorded and a carrier that does not hold the chosen value, the counterexample
-  is pinned as one (`what-is-proven.md`, the model row and the carry row). No behaviour and no
-  public item of a shipped build changes; `Cargo.lock` gains Stateright and its dependencies, for that crate only.
-  CI job `model`.
-- **N5: the agent guide the binary serves** (`docs/plans/identity-and-lifecycle.md` N5). `mycelium skills get fleet`
-  prints a Markdown guide for a coding agent, embedded in the binary with its release tag filled in: the six steps
-  from the binary to a governed fleet, every subcommand with the JSON document it prints, and how to read the output.
-  `mycelium skills list` names the guides; `--format json` prints either as one `mycelium.skills/1` document
-  (additive-stable, goldens `tests/fixtures/cli/skills-*.json`, `docs/reference/cli-json.md`). A root `AGENTS.md`, at
-  most 2 KB, points Codex, Cursor and Orca's workers at the command, and `CLAUDE.md` names both. Tests in
-  `src/agent_guide.rs` hold the guide to the code: its walk is the `one-hour` workflow's commands in order (one
-  stated difference, a virtual-environment line), from an extraction that fails on a workflow line it cannot classify;
-  what each step prints and writes is that step's in the workflow; its subcommand table is `main`'s dispatch and the
-  usage; its schema ids are `cli-json.md`'s and literals in each command's source; both sizes are bounded; nothing
-  served names a machine path or a credential. A subcommand's sub-verbs and flags are not compared. Source:
-  `docs/reference/agent-skills/fleet.md`; feature page `docs/features/agent-guide.md`. Library:
-  `mycelium::agent_guide` (`SKILLS`, `get`, `get_json`, `list_json`). **Not built:** a guide over a gateway route or
-  an MCP resource (N1), an `AGENTS.md` written by `init`.
-- **N3: `--format json` for `explain`, `declare` and `tls`** (`docs/plans/identity-and-lifecycle.md` N3). Each prints one
-  JSON document on stdout, logs to stderr: `explain <trace>` as `mycelium.explain/1`; `explain --correlation` and
-  `--closure` keep the reader's `mycelium.closure/1`, with `view` `chain` or `closure`, full hashes and the closure's
-  `complete`; `declare` one `mycelium.declare/1` object per event (JSON Lines under `--watch`); `tls ca`, `tls issue`
-  (node and client) and `tls pin` as `mycelium.tls/1` — paths and SPKI fingerprints only, never a key. Goldens under
-  `tests/fixtures/cli/`, checked through the binary by `tests/cli_json.rs`; the shapes are
-  `docs/reference/cli-json.md`. `--format text`, the default, prints what each printed before. Library:
-  `decision::explain_json`, `Corpus::chain_json`/`closure_json`/`closure_json_for`, `declare::run_with` with
-  `declare::Format`, `declare::event_json`. The documents are **additive-stable** (the maintainer's decision,
-  2026-11-12, for every `mycelium.*/N` id, `doctor/1`, `test-faults/1` and `closure/1` included): within `/N` fields
-  are added, never removed, renamed or retyped, readers ignore unknown fields, and a breaking change is `/N+1` with a
-  `deprecations.md` entry — `docs/reference/cli-json.md`.
-
 ### Changed
 
 - **The provisional OID features need `--cfg mycelium_unstable_provisional_oids`, and a provisional OID no longer
@@ -1856,8 +2047,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     an older generation. `activate` now returns `Result` and is serialized: it refuses same-CA rotation material built
     over roots the node no longer trusts, and `rotate_identity` rotates over the current roots (`rotation_after`), so a
     rotation after a change of roots cannot split the handshake's trust from `verify_member_cert`'s. A fleet root of two
-    certificates is refused on the `cert_pem` posture's `auto_cert_dir/ca-cert.pem` too. **Nothing drives it yet**: the successor-signed record, the phases under `succession/`, the
-    kept anchors, `firstIssuedMs`, `caGeneration` and `tls succeed` are PRs 2 and 3.
+    certificates is refused on the `cert_pem` posture's `auto_cert_dir/ca-cert.pem` too. **Nothing drives it yet**: the successor-signed record, the phases under `succession/`, `firstIssuedMs` and `tls succeed` are later PRs (the kept anchors and `caGeneration` are PR 2a, below).
 
 - **An enforcing provider decides a hosted capability's kind, `cap.invoke/{ns}/{name}`** (the maintainer's decision
   of 2026-11-14, on #785's review; `deprecations.md` §108). A hosted WASM component is served on that kind through
@@ -2002,7 +2192,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mint, the provider reading `cm` from a call, and every cancel door — until they land, nothing presents a `call:`
   mandate at a live door.
 
-### Changed
 
 - The `call/` key family is owned: the raw KV routes answer it `403 protected_key`. A mandate whose scope begins
   `call:` is never established in the first mandate slot, and no entitlement table entitles one; `offer_checkpoint` keeps a

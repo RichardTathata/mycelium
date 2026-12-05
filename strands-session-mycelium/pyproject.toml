@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name        = "strands-session-mycelium"
-version     = "0.1.1"
+version     = "0.1.2"
 description = "A Strands Agents session store on the Mycelium mesh — an agent's conversation, state and a swarm's shared state in the fleet's KV"
 requires-python = ">=3.10"
 # Pinned to the Strands release whose SessionRepository this implements; `tests/test_interface.py`

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name        = "langgraph-checkpoint-mycelium"
-version     = "0.3.5"
+version     = "0.3.6"
 description = "LangGraph checkpointer backed by the Mycelium mesh — metadata in gossiped KV, payloads in the content-addressed blob tier"
 requires-python = ">=3.10"
 # A security floor (0.3.5): GHSA-wwqv-p2pp-99h5 (fixed in 3.0.0) and GHSA-fjqc-hq36-qh5p (4.1.1) reach the

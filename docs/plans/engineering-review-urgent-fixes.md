@@ -1,10 +1,10 @@
 # The engineering review of 2026-11-26 — the urgent rows, as built
 
-**Status:** **rev 0.4, 2026-11-30 — built and merged, unreleased**, except ER5 PR 2 (built, in review, 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
+**Status:** **rev 0.4, 2026-11-30 — built and merged, released in v2.41.0**, ER5 PR 2 included (#871, merged after 2026-12-01; its closure is in §7): ER8 #839, ER1 #840,
 ER9 #841, ER3 #842, ER5 PR 1 #843, ER2 #844, ER7 #845, ER4 #846, ER6 PR A and B with ER6-T's fence #847 (2026-11-28);
 the follow-ups found while building in #848 (SF-1), #855 (E1: ER4-F1, ER4-F2, ER5-F1–F3, ER10-F3) and #857 (E2:
 ER8-F1, ER9-F2, ER9-F3, ER10-F1, SF-F1, ER3-F1). Each PR was reviewed independently until its finder confirmed the
-fixes; the closures, promise by promise (rule 2), are in the PRs, not yet copied to the rows here. §14's *Nothing was built or run* is the
+fixes; the closures, promise by promise (rule 2), are in the PRs and not yet copied to the rows here, except ER5 PR 2's (§7); the rows' *not built* items are marked in place (ER2's clock step, ER4's D4a, ER9's PR 2). The release owner's decision for v2.41.0 (2026-12-05, §5b): the closures in the PRs are accepted for this tag, provided every *not built* item is marked in place; copying the closures into the rows is a follow-up after the release. §14's *Nothing was built or run* is the
 state at rev 0.3. FL-3 and the soak's bound 1 (§14) are recorded below; the soak's was root-caused and fixed in
 #859. Earlier: **rev 0.3, 2026-11-27 — decisions taken by delegation** (the maintainer delegated §13's decisions, to
 be taken as recommended where consistent with the architectural objectives and a Promise approach; all are taken;
@@ -194,7 +194,7 @@ fn recorded(s: &Schedule, mine: Option<(u64, u64, u64)>, slot: u64, now_slot: Op
   entry is `"{huge} {new_period} {phase}"`: same declaration, far ahead, so `counted` is `None` and the next
   success overwrites it. The poisoned node is the one that keeps running, so it heals within one tick; another
   node's poisoned entry stays ignored by `fleet_last`, as now.
-- The same rule fixes the phase-change slot skip and the clock-step-back re-run of §1. Shortening is unchanged in
+- The same rule fixes the phase-change slot skip. *Not built:* the clock-step-back re-run of §1 (D14b amended, §14; ER2-F1 a stated limit). Shortening is unchanged in
   result. A same-declaration entry within the bound is still never lowered.
 - **The trace:** when an entry is replaced, a clause on the effect text at `:716` — no new reason.
 - **R6-05 is a sentence, not the loop:** `:720` becomes *the runs after it go on; the slot is run again only if no
@@ -221,7 +221,7 @@ lowered" (`src/rules.rs:174`, `:188`), so the rule text changes (D14b).
 | `a_poisoned_entry_is_replaced_by_the_next_run` | seeded `"{huge} 2000 0"`: healed, slots unique | re-runs for good |
 | `stopping_and_restarting_with_a_longer_period_…` | the documented rollout, end to end | duplicates |
 | `a_phase_change_does_not_skip_a_slot` | no slot skipped | skips one |
-| `a_clock_stepped_back_past_the_bound_runs_each_slot_once` | with `step_wall_clock_for_test` | re-runs |
+| `a_clock_corrected_within_the_drift_bound_leaves_the_node_silent_until_it_catches_up` (replaces the planned test; D14b amended) | the node is silent until its clock catches up | — |
 | `shortening_a_period_records_fresh_slots` | control | passes |
 | gateway (`src/agent/http/schedule_run_tests.rs`): a client stream over a poisoned scoped entry | one key per slot | duplicates |
 | `a_failed_late_run_is_run_again_when_nothing_after_it_completes_and_the_trace_says_so` | the new sentence | says "not retried" |
@@ -435,7 +435,7 @@ now (`provisioner.rs:220-222`).
 no upgrade is built, under *Not built*, unless the retire PR lands); a line each on `presence-bands.md` and
 `shadow-acceptance.md`; the rule catalogue; lock-order row 21; `docs/analysis/ratings.md:67-70`.
 
-**Size M, one PR; the retire PR S–M. After ER5 PR 1, before ER20. State: buildable (D4a and D4b).**
+**Size M, one PR; the retire PR S–M. After ER5 PR 1, before ER20. State: buildable (D4a and D4b).** *Not built:* the retire-then-replace PR (D4a) (`demand-provisioning.md` *Not built*).
 **Risk:** a long blob install holds its name for the pull's duration, so a failing first line delays its sibling
 until it fails.
 
@@ -1007,7 +1007,7 @@ corpus includes a governed group was not determined, and is checked before merge
 *Not built*); `capability-discovery.md` where it describes groups; `docs/guide/02-capabilities.md:366-378`;
 `owner-signed-records.md` rows `:215`, `:240`; `src/lib.rs:92-95`; `deprecations.md`.
 
-**Size M, one PR; the readers' check S–M. Independent of every other row. State: buildable (D9a–D9c).**
+**Size M, one PR; the readers' check S–M. Independent of every other row. State: buildable (D9a–D9c).** *Not built:* the second PR (D9b): `wiring_snapshot`/`demand_snapshot` do not check a `gcap/` contributor against `grp/`; `a_projection_from_a_non_member_is_not_a_group_provider` is not written; ER9-F1 waits on it.
 
 ## 12 · What every reviewer checks
 
@@ -1070,7 +1070,7 @@ critique plan's work, not this row's.
   corrections are in each row's *Corrections* paragraph. ER6's are design changes, and ER6 now follows ER3.
 - **ER6-T is confirmed by reading in four forms, and the tuple space's id fence is refuted by reading**; no one has
   reproduced either.
-- **Nothing was built or run.** Every failing-first claim in the tables above is a prediction from reading.
+- *(rev 0.3; superseded by the status line)* **Nothing was built or run.** Every failing-first claim in the tables above is a prediction from reading.
 - **Not determined by reading**, by row: ER1 — (whether a `NodeId` can hold `/` is now determined: it cannot, §3) whether the bare
   `{hlc:016x}` grant request id at `state_machine.rs:602` can collide across nodes; ER2 — whether the replay
   corpus pins `sched.run`'s revision; ER4 — what a second MCP tool registration under one name does to calls in

@@ -16,7 +16,7 @@ services, gateway, tls. It is a **library, not a platform** — no daemon, no co
 a cluster is emergent from network reachability (peer-exchange + CA admission — **not**
 `cluster_name`, which is a cosmetic label).
 
-**Current release:** **v2.40.1 released 2026-11-21** (tag `v2.40.1` — a security PATCH cut from the v2.40.0 tag on `release-2.40.x`, nothing else from `main`): **#819** — the revoke route, the agent's wait and the status route read `grant/{agent}/{request}/issued` only as a grant whose term is the request, whose scope is `grant:{request}` and whose holder is the key's (`gateway_authority::grant_answers_key`); in 2.38.0–2.40.0 a member could copy another genuine grant there and a revoke of the request revoked the other grant's term. Counted on `/stats` `grant_issued_refused`; only the issuing node's signed checkpoint proves a past revoke. A copy, garbage or a tombstone at the key still denies a revoke, by name, until I7-S. **#815** — wasmtime 49.0.7 for RUSTSEC-2026-0566 to -0573 and -0587, none reachable; **quinn-proto 0.11.19 / quinn-udp 0.5.16** for RUSTSEC-2026-0523, -0524, -0538, not compiled into any build; lockfile only. Wire **v12** unchanged; no API change; companions unchanged (`mycelium-py` 0.2.15, `mycelium-ts` 0.2.9, `mycelium-reason` 0.11.1, `mycelium-guardrails` 1.1.1). **Upgrade notes:** none in `deprecations.md`; upgrade every node that issues grants or runs a waiting agent. The previous release is v2.40.0 (2026-11-12, identity and lifecycle wave 1a; `CHANGELOG.md`).
+**Current release:** **v2.41.0 released 2026-12-05** (tag `v2.41.0` — a MINOR cut from `main` at `59863356`): **identity and lifecycle wave 1b, in part** — I4 (cancellation under a `call:` mandate: PRs 1a–4, §9 O10, O13, O14, B1's control lane; not closed, its soak found a defect), I2 PRs 1, 2a, 2b-1 and I7 PRs 1, 2, 3a (both under provisional OIDs a shipped build neither writes nor reads; their features now compile only with `--cfg mycelium_unstable_provisional_oids`, §185), and **I7-S closed**: a decision names what its decider saw (PR 1), and the addressed node keeps its own journal of the answers it gave — a request answered once whatever a member deletes, the start fenced where it cannot remember (PR 2, §186); a copy, garbage or a tombstone at `…/issued` still denies a revoke of that request (#819's residual, which I7-S does not close). **The release gate is narrowed:** `check-release-blockers.sh --release` fails on a release build that enables a provisional OID path; the two OID constants are warnings. **wasmtime 48.0.11** (the LTS line) for fourteen advisories, RUSTSEC-2026-0633 to -0643 and -0646 to -0648, six reachable by a hosted component or treated as such; a wide-arithmetic component is refused (§187). Also **the critique plan's** CR1 and follow-ups, CR2's first PR, CR10, CR12, CR13's counter, CR30's switch; **the engineering review of 2026-11-26's** urgent rows, ER10, tier 2's four buckets and buckets K, T, W; every consensus message a node loses counted and none shed; SO3's attested release assets; N3, N5. Wire **v12** unchanged. **A source break once:** `GossipConfig`, `TlsConfig`, `GatewayTlsConfig`, `OidcConfig` are `#[non_exhaustive]` (§109). Companions `mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, `mycelium-reason` 0.12.0, `langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium` 0.1.2; `mycelium-guardrails` 1.1.1 unchanged. **Upgrade notes:** `deprecations.md` §99–§187 (§125, §127 not used), with the upgrade orders the CHANGELOG lists. The previous release is v2.40.1 (2026-11-21, a security PATCH; `CHANGELOG.md`).
 
 **Earlier releases are not repeated here.** Each release, back to v2.0 (complete 2026-06-21, all 16 milestones), is in
 `CHANGELOG.md` and the delivery ledger [dev/history](docs/wiki/dev/history.md); each release's upgrade notes and
@@ -173,12 +173,15 @@ in the plan files. Every gap that is claimed but not gated, dated, is on `docs/o
 **In progress: identity and lifecycle** (`docs/plans/identity-and-lifecycle.md`, agreed 2026-11-07; its status line
 is the state of play).
 - **Wave 1a, released in v2.40.0:** I0, I1, I3, I5, each closed on evidence in the plan's §8.
-- **Wave 1b (one MINOR), next:** I4 (cancellation under a `call:` mandate), I2 (CA succession), I7 (the developer's
-  identity), each written from its spike note in `docs/plans/spikes/`; and with them, from the critique plan, CR2's
-  first PR (the grant use marker; delivered, unreleased, #786), CR13's counter (delivered, unreleased, #782) and CR12 (`#[non_exhaustive]` on `GossipConfig`). A row is built only once its header (or, for a critique-plan row, its State line) says
-  *buildable*.
-- **Wave 2 (one MINOR), the developer surface:** N1 and N3–N7 (N7 the Orca plugin). N3 (`--format json`) is delivered,
-  unreleased (#767); N5 needs nothing from wave 1; N4's identity half and N7 wait on I7. The examples and records
+- **Wave 1b, in part released in v2.41.0:** I4 (cancellation under a `call:` mandate; PRs 1a–4 out, the row open on
+  the defect its soak found), I2 (CA succession; PRs 1, 2a, 2b-1 of seven) and I7 (the developer's identity; PRs 1, 2,
+  3a of four); I7-S (both PRs) closed. **Before either certificate extension can ship,** the registered IANA PEN arc
+  must replace the provisional OIDs; until then a release build must not enable `provisional-consent-grade` or
+  `provisional-ca-generation`, which `scripts/check-release-blockers.sh` refuses by name. CR2's first PR, CR13's
+  counter and CR12 released in v2.41.0. A row is built only once its header (or, for a critique-plan row, its State
+  line) says *buildable*.
+- **Wave 2 (one MINOR), the developer surface:** N1 and N3–N7 (N7 the Orca plugin). N3 (`--format json`) and N5 (the agent
+  guide) released in v2.41.0; N4's identity half and N7 wait on I7. The examples and records
   E1–E6.
 - **Open items the plan tracks (§9):** O2, a reply to a restarted peer is lost (#746); O3, O5 and O6, counters that
   become refusals one release after they ship. Beside them, issue #753: a bounded retry for `unknown_signer`
@@ -188,7 +191,8 @@ is the state of play).
 - **Adopter surface:** Y9 is paused until a cloud credential is held; each row's stated *not built* items are in the
   plan's §8.
 - **Post-360 hardening:** the *not built* items and the known flakes, `docs/plans/post-360-hardening.md` §3.6.
-- **The third-party critique of 2026-11-12:** agreed 2026-11-12, all sixteen decisions answered (`docs/plans/external-critique-2026-11-12.md` §5): CR1 now (#774), CR2's first PR (delivered, #786), CR13's counter (delivered, #782) and CR12 inside wave 1b, CR3–CR11 and the rest after it; CR10 (the acceptor's model, `mycelium-model`, CI job `model`) is delivered, unreleased (#784) — it found a carry across overlapping electorates deciding a value the predecessor outvoted, confirmed on the engine; the fix is in review (#787).
+- **The third-party critique of 2026-11-12:** agreed 2026-11-12, all sixteen decisions answered (`docs/plans/external-critique-2026-11-12.md` §5): CR1 (#774), CR2's first PR (#786), CR13's counter (#782), CR12 (#793), CR10 (the acceptor's model, `mycelium-model`, CI job `model`, #784) and CR30's carry behind a switch (#787; off by default, so the carry gap CR10 found stands by default — `what-is-proven.md`) released in v2.41.0; CR3–CR11 and the rest after wave 1b.
+- **The engineering review of 2026-11-26** (`docs/plans/external-engineering-review-2026-11-26.md`): tiers 1 and 2 and buckets K, T and W released in v2.41.0; open: bucket K's low batch, tier 3, ER19, ER26 and D1.
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been
   met; AE4's four joint AWS/GCP runs, which need the counterparty; S4, real object-store buckets, which need
   credentials.

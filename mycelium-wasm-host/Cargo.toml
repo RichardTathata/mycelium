@@ -1,6 +1,6 @@
 [package]
 name = "mycelium-wasm-host"
-version = "2.40.0"
+version = "2.41.0"
 edition = "2024"
 rust-version = "1.95"  # wasmtime 48.0.11 declares 1.95.0
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]

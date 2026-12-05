@@ -167,7 +167,7 @@ release assets** (**agreed with the maintainer 2026-11-22**, rev 0.1; decisions 
 rows answering a CISO-style security assessment: **SO1**, the audit chain exported to a SIEM — a JSON-lines file sink
 attached from configuration that refills its gaps from the chain, a cursor on `/gateway/audit` carrying signatures,
 and opt-in credentials on `/metrics` and `/stats` (`metrics:read`) — *planned for the wave 2 MINOR*; **SO2**, the npm
-and PyPI dependencies audited in CI as the Rust ones are (in progress); **SO3**, GitHub artifact attestations (Sigstore,
+and PyPI dependencies audited in CI as the Rust ones are (not built); **SO3**, GitHub artifact attestations (Sigstore,
 SLSA v1 provenance) on every release tarball, `SHA256SUMS` and image, each verified in the workflow before it is
 attached or `latest` moves (built; first proven at the next tag). SO2 and SO3 need no MINOR and land before wave 1b's
 tag; scheduled in [`identity-and-lifecycle.md` § 4](identity-and-lifecycle.md#4--sequence-and-release-shape).
@@ -181,9 +181,8 @@ or run: none is false, several are narrower or already stated limits, three are 
 opt-in in code; `TaskCtx` was not shown to cause the `too_many_arguments` allows; the upgrade notes do state the
 conditions), and the counts hold. Its root cause is the
 owner-signed rule ([wiki](../wiki/dev/owner-signed-records.md), #772), whose inventory the rows are grouped from.
-Rows CR1–CR29 and two questions decided with no row (D4, D5) — CR24–CR29 added 2026-11-13: a component's slot names in the raw listing; the signal routes refusing the substrate's own kinds (CR25, delivered, #780); supervisor signals signed or scoped; the other library kinds on the signal streams; a sender and time bind on a signed consensus frame; a gateway door for a hosted capability outside the `tool` namespace (not buildable until designed). **The agreed order (D11):** CR1 now (#774, in
-review); inside wave 1b, CR2's first PR (the use marker; delivered, #786), CR13's counter (delivered, #782) and CR12; CR3–CR11 and the rest after
-wave 1b, CR10 (a Stateright model) in parallel — built, unreleased (`mycelium-model`, CI job `model`). The rows: the KV read guard (in progress) and the log read doors; grant records (the use marker on a node-local durable record: a KV record alone cannot carry it), the audit
+Rows CR1–CR30 and two questions decided with no row (D4, D5) — CR24–CR29 added 2026-11-13: a component's slot names in the raw listing; the signal routes refusing the substrate's own kinds (CR25, delivered, #780); supervisor signals signed or scoped; the other library kinds on the signal streams; a sender and time bind on a signed consensus frame; a gateway door for a hosted capability outside the `tool` namespace (not buildable until designed). **The agreed order (D11):** CR1 delivered (#774, #777, #778; released in v2.41.0); inside wave 1b, CR2's first PR (the use marker; delivered, #786), CR13's counter (delivered, #782) and CR12 (delivered, #793); CR3–CR11 and the rest after
+wave 1b, CR10 (a Stateright model) in parallel — built, released in v2.41.0 (`mycelium-model`, CI job `model`). CR30 (a carry asks where each acceptance was made): step 1 delivered, released in v2.41.0 (#787), behind a switch that is off by default. The rows: the KV read guard (delivered) and the log read doors; grant records (the use marker on a node-local durable record: a KV record alone cannot carry it), the audit
 head and `cap/`·`req/`·`prov-shed` signed by their owners; one door function for authorization; catalogue version,
 expiry and revocation with provenance before staging; the exclusive verbs refusing without an electorate, and a
 model of the acceptor; `#[non_exhaustive]` on `GossipConfig`; then a counter, and by decision a refusal, of an inbound entry stamped beyond the
@@ -191,7 +190,7 @@ drift bound, and a per-record WAL checksum (an on-disk format change, against th
 
 [`external-engineering-review-2026-11-26.md`](external-engineering-review-2026-11-26.md) — **the third-party
 engineering review of 2026-11-26: verification and the plan that answers it** (**rev 0.4, 2026-11-30 — tier 1, tier 2 and
-rounds 23–28's bucket W merged, unreleased** (#839–#858); open: buckets K and T, the low tiers, ER19, ER26, D1; rev 0.3,
+rounds 23–28's buckets W, T and K released in v2.41.0** (#839–#863); open: bucket K's low batch, tier 3, ER19, ER26, D1; rev 0.3,
 2026-11-27, decisions taken by delegation: the maintainer delegated §5, thirteen decisions taken
 where consistent with the architectural objectives and a Promise approach, D1 open; rev 0.2 took four corrections
 from the design of its tier 1 and added row ER6-T; the triage and designs still to be read by the maintainer). Twenty-two rounds of testing by a third party, 127
@@ -206,8 +205,8 @@ the live log cursor and a governed group's `gcap/`; tier 2 led by one mechanism 
 registrations of one name withdraw each other; tier 3 in batches.
 
 [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) — **the engineering review's urgent
-rows, as built** (**rev 0.4, 2026-11-30 — built and merged, unreleased** (#839–#847; follow-ups #848, #855, #857),
-ER5 PR 2 *not built*; rev 0.3, 2026-11-27, decisions taken by delegation, took the re-check of
+rows, as built** (**rev 0.4, 2026-11-30 — built and merged; released in v2.41.0** (#839–#847; follow-ups #848, #855, #857),
+ER5 PR 2 #871; rev 0.3, 2026-11-27, decisions taken by delegation, took the re-check of
 ER3, ER6 and ER7, which amended ER6's design and refuted the tuple space's id fence). The implementation plan for ER1–ER9 of the plan above: for each row the code as it is at `01bb75b2`, the
 entry points and the grep that found them, one recommended design with what was rejected, compatibility, the
 invariants touched, the fail-first tests and the documents. Designed by reading at rev 0.3, then built. It
@@ -242,7 +241,7 @@ the comparison proposed that already ships is tabled in its §1; a task lifecycl
 dashboard are deferred in §6 with the question each must answer first.
 
 [`identity-and-lifecycle.md`](identity-and-lifecycle.md) — **identity and lifecycle, waves 1b and 2** (wave 1a delivered; see *Shipped*) (proposed 2026-10-31; **agreed
-with the maintainer 2026-11-07**, rev 0.22 (rev 0.22: F1 of #781's review fixed, the built-in `llm.invoke` provider runs the provider check; rev 0.21: I4's PR 1b, the provider's admission — Q9 answered, a `call:` mandate fits only its own envelope; rev 0.20: I4's build opened — the split, the maintainer's Q1, Q2 and H1, the build's defaults, the maintainer's decisions on three differences the build raised, and PR 1a, the execution authority's half; rev 0.19: wave 1b's MINOR also carries the critique plan's CR2 first PR, CR13's counter and CR12; rev 0.18: row I2 written buildable, R1–R4 decided 2026-11-12, with #768's review; rev 0.17: row I4 written buildable, N1–N5 resolved, #766; rev 0.16: row I7 written from S-presence, the maintainer's decisions of 2026-11-12 recorded, P1–P7, buildable, #764); **wave 1a released in v2.40.0** — I0 (#733), I1 (#741–#745), I3 (#750, #754, #756), I5 (#757, #759, #760), each closed on evidence in §8 — and wave 1b's three spikes written (S-cancel #731, S-succeed #732, S-presence #729, #747); **Next:** build wave 1b's rows I4, I2 and I7, all three now written buildable, then wave 2; reviewed five times — rev 0.1 against the decisions, rev 0.3 against the mechanisms, rev 0.4 and
+with the maintainer 2026-11-07**, rev 0.38 (rev 0.38, 2026-12-05: wave 1b in part released in v2.41.0, I7-S closed; rev 0.37: I7-S's PR 2; rev 0.36: the release gate narrowed; revs 0.23–0.35 in the plan's status line; rev 0.22: F1 of #781's review fixed, the built-in `llm.invoke` provider runs the provider check; rev 0.21: I4's PR 1b, the provider's admission — Q9 answered, a `call:` mandate fits only its own envelope; rev 0.20: I4's build opened — the split, the maintainer's Q1, Q2 and H1, the build's defaults, the maintainer's decisions on three differences the build raised, and PR 1a, the execution authority's half; rev 0.19: wave 1b's MINOR also carries the critique plan's CR2 first PR, CR13's counter and CR12; rev 0.18: row I2 written buildable, R1–R4 decided 2026-11-12, with #768's review; rev 0.17: row I4 written buildable, N1–N5 resolved, #766; rev 0.16: row I7 written from S-presence, the maintainer's decisions of 2026-11-12 recorded, P1–P7, buildable, #764); **wave 1a released in v2.40.0** — I0 (#733), I1 (#741–#745), I3 (#750, #754, #756), I5 (#757, #759, #760), each closed on evidence in §8 — and wave 1b's three spikes written (S-cancel #731, S-succeed #732, S-presence #729, #747); **wave 1b in part released in v2.41.0** — I4's PRs 1a–4 with §9 O10, O13 and O14, I2's PRs 1, 2a and 2b-1, I7's PRs 1, 2 and 3a, and I7-S closed (PRs 1 and 2); **Next:** finish wave 1b — I4's exit 14 (§9 O11's PR 2 and the soak under `flush`), I2's PRs 2b-2 to 3 and I7's PR 3b — and the registered PEN arc for the two provisional OIDs (warnings at a release since 2026-12-04; a release build must not enable their features, `scripts/check-release-blockers.sh`), then wave 2; reviewed five times — rev 0.1 against the decisions, rev 0.3 against the mechanisms, rev 0.4 and
 rev 0.5 each against five premises, every premise failure in wave 1 or the developer identity; the fifth, on the merged
 document in #715's thread, corrected thirteen stated facts in place). From a comparative reading of Orca and Eve against
 `main` at `9cbd3b82`. Eight decisions D1–D8: every acting principal keyed by a certificate the fleet CA issues off-node,

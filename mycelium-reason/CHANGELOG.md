@@ -8,8 +8,10 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
-**0.12.0 at release** — `RouteError` gained a variant (a breaking change for an exhaustive `match`). Requires a
-`mycelium` newer than 2.40.0: the router calls `GossipAgent::gateway_sends_to` and `GossipAgent::gateway_note_passed_over`.
+## [0.12.0] — 2026-12-04
+
+On mycelium v2.41.0. `RouteError` gained a variant (a breaking change for an exhaustive `match`). Requires `mycelium`
+2.41.0 or later: the router calls `GossipAgent::gateway_sends_to` and `GossipAgent::gateway_note_passed_over`.
 
 - **A provider reply with no `output` is a failed attempt, not an empty completion** (engineering review ER24, round
   1). The router read such a reply as `Routed { output: "" }` and both façade routes answered a completion with empty
