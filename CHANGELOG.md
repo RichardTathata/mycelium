@@ -76,6 +76,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   repair that does not grow usage was refused when the store stood past its quota (a smaller quota at reopen), leaving
   the damage in place. A failed repair now gives its growth back, and a write that adds nothing is never refused; growth
   past the quota is refused as before.
+- **Federation: a late catalogue sighting no longer replaces a newer one** (engineering review 2026-11-26, §9, R24).
+  `RemoteResolver::observe` kept whichever sighting of a `(partner, observer)` arrived last, so one observed earlier
+  but delivered late brought back an export the partner had withdrawn. The newer sighting is kept, by its own
+  `observed_at`. The built-in client was not affected.
 
 ## [2.41.0] — 2026-12-05
 
