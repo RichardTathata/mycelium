@@ -800,8 +800,7 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
   key, is never fed as a possession key, and is refused at the mesh. **A release is blocked on the grade extension's
   registered IANA PEN arc:** until it arrives the OID is provisional, a build without the test-only feature
   `provisional-consent-grade` neither issues nor reads a consent certificate (its door refuses one,
-  `consent_grade_oid_provisional`), and the release workflow refuses a tag (`scripts/check-release-blockers.sh
-  --release`). A consent key's point must lie on P-256; `tls issue --node … --consent` is refused.
+  `consent_grade_oid_provisional`), and the release workflow refused a tag while the OID was provisional (narrowed 2026-12-04, §185: now a warning; a release build enabling the feature is refused). A consent key's point must lie on P-256; `tls issue --node … --consent` is refused.
   Verifying a consent decision, `gateway_consent_principals`, the grade on the record and `dev`'s key are PRs 2 and 3.
 
 - **Developer consent certificates: the grade in signed decisions** (identity-and-lifecycle I7, PR 2 of 3;
@@ -2048,8 +2047,7 @@ example §126, a `SystemStats` literal; §140, a `match` on `MigrationError`).
     an older generation. `activate` now returns `Result` and is serialized: it refuses same-CA rotation material built
     over roots the node no longer trusts, and `rotate_identity` rotates over the current roots (`rotation_after`), so a
     rotation after a change of roots cannot split the handshake's trust from `verify_member_cert`'s. A fleet root of two
-    certificates is refused on the `cert_pem` posture's `auto_cert_dir/ca-cert.pem` too. **Nothing drives it yet**: the successor-signed record, the phases under `succession/`, the
-    kept anchors, `firstIssuedMs`, `caGeneration` and `tls succeed` are PRs 2 and 3.
+    certificates is refused on the `cert_pem` posture's `auto_cert_dir/ca-cert.pem` too. **Nothing drives it yet**: the successor-signed record, the phases under `succession/`, `firstIssuedMs` and `tls succeed` are later PRs (the kept anchors and `caGeneration` are PR 2a, below).
 
 - **An enforcing provider decides a hosted capability's kind, `cap.invoke/{ns}/{name}`** (the maintainer's decision
   of 2026-11-14, on #785's review; `deprecations.md` §108). A hosted WASM component is served on that kind through

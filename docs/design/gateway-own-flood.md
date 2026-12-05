@@ -1,6 +1,6 @@
 # A gateway's own flood drops its own call requests: design note
 
-**Status:** **agreed 2026-12-01 (maintainer); PR 1 building** — option (C), PR 1 = B-ii plus `not_sent` (§5, §6
+**Status:** **agreed 2026-12-01 (maintainer); PR 1 built and merged (#865, released in 2.41.0, deprecations.md §178); PR 2 and A1 not built** — option (C), PR 1 = B-ii plus `not_sent` (§5, §6
 answered). Issue #864 closes with PR 1; #863 rebases after it. Line numbers are from `origin/main` at `cc0d1fb5`.
 Facts are marked *measured*, *code* or *inferred*.
 
@@ -223,7 +223,7 @@ To verify it:
   (`dispatch_refused`). **A possible follow-up:** answer `503 not_sent` there, so a caller learns a retry is safe.
 - **Not covered, stated:** the shard fallback's own hand-off still drops on a full writer, silently (→ `Timeout`), and
   `bulk_call`'s ticket still goes by `emit_signal`; the grant's use is given back at `/mcp` and `/a2a` only — the LLM
-  doors give back none on any refusal before sending (pre-existing); the room wait does not watch a door's cancel (a call
+  doors give back none on any refusal before sending (pre-existing); since fixed in 2.41.0, deprecations.md §181; the room wait does not watch a door's cancel (a call
   cancelled while it waits is sent once room comes, and stopped by the cancel's forward).
 - **The mints test waits for the flood to reach the provider before round 1** (#865's CI, the maintainer's option
   (a), 2026-12-01). With round 1 forced, CI failed it twice more (runs 46624176186, 46644657320), and the diagnostics
