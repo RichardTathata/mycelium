@@ -41,6 +41,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   §9's low batch, R25). `main.py` carried `PORT = 8300` beside the configuration's `http_port = 8300`; moving the port
   in `node.toml` left the program polling the old one for a minute and reporting that the node never became healthy.
   `mycelium-py/tests/test_template_governed_call_py.py` runs the template against a stand-in node on a moved port.
+- **`scatter_gather`'s docstring names what it returns** (`mycelium-py`; R26): each reply is
+  `{"sender": …, "result": bytes}`, decoded — not `result_b64`, which the docstring said.
 
 ## [2.41.0] — 2026-12-05
 

@@ -1577,7 +1577,8 @@ class MyceliumAgent:
                           below 1 (0.2.10; the gateway replaced a fraction with its 10 s default).
 
         Returns:
-            List of ``{"sender": "IP:PORT", "result_b64": "…"}`` dicts.
+            List of ``{"sender": "IP:PORT", "result": b"…"}`` dicts — ``result`` is the reply's
+            payload, decoded from the gateway's base64.
 
         Raises:
             TimeoutError: Fewer than ``min_ok`` replies arrived.
