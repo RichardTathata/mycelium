@@ -320,21 +320,6 @@ pub struct HealthReport {
     /// Live entries — tombstones are not entries (until `deprecations.md` §188 this was the slot count, both).
     pub store_entries:  usize,
     pub written_at_ms:  u64,
-    /// Tombstones held, beside `store_entries`. Appended last, so a node before §188 reads the record's first two
-    /// fields and ignores it (the KV codec reads a prefix).
-    pub store_tombstones: usize,
-}
-
-impl HealthReport {
-    /// Decode a report — this version's, or a node's before §188 (two fields; its tombstones read as `0`).
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Before188 { store_entries: usize, written_at_ms: u64 }
-        mycelium_core::serde_fixint::from_slice::<HealthReport>(bytes).ok().or_else(|| {
-            let r = mycelium_core::serde_fixint::from_slice::<Before188>(bytes).ok()?;
-            Some(HealthReport { store_entries: r.store_entries, written_at_ms: r.written_at_ms, store_tombstones: 0 })
-        })
-    }
 }
 
 /// Cross-node store-convergence view assembled from the fresh `sys/health/` reports this node holds.
@@ -354,7 +339,7 @@ pub fn store_convergence(kv_state: &crate::store::KvState, now: u64, max_age_ms:
     let mut max = 0usize;
     let mut n = 0usize;
     for (_key, bytes) in scan_prefix_kv(kv_state, HEALTH_PREFIX) {
-        let Some(r) = HealthReport::decode(&bytes) else { continue };
+        let Ok(r) = mycelium_core::serde_fixint::from_slice::<HealthReport>(&bytes) else { continue };
         if now.saturating_sub(r.written_at_ms) > max_age_ms {
             continue;
         }
@@ -371,11 +356,9 @@ pub fn store_convergence(kv_state: &crate::store::KvState, now: u64, max_age_ms:
 
 /// Publish this node's `sys/health/{node}` store self-report. Called each detector tick.
 fn publish_health(ctx: &TaskCtx, now: u64) {
-    let report = HealthReport {
-        store_entries:    ctx.kv_state.live_count.load(Ordering::SeqCst),
-        written_at_ms:    now,
-        store_tombstones: crate::store::tombstone_count(&ctx.kv_state),
-    };
+    // Live entries (deprecations §188). No tombstone figure on the wire: `store_convergence`, the one reader, compares
+    // live entries only.
+    let report = HealthReport { store_entries: ctx.kv_state.live_count.load(Ordering::SeqCst), written_at_ms: now };
     if let Ok(bytes) = mycelium_core::serde_fixint::to_vec(&report) {
         let key: std::sync::Arc<str> = std::sync::Arc::from(format!("{HEALTH_PREFIX}{}", ctx.node_id).as_str());
         mycelium_core::ops::kv_set(&ctx.core, key, bytes.into());
@@ -1852,7 +1835,8 @@ mod tests {
     /// fleet snapshot (`/gateway/fleet`, `diagnose_fleet`'s input), the `sys/health/` self-report and (pinned beside
     /// this, in the gateway's tests) `/stats` and `gossip_store_entries`, while `SystemStats::store_entries` counted
     /// live entries. The figure is **live entries** everywhere, and the tombstones held are their own figure beside
-    /// it. Seen failing first: `store_entries` was 5 for 2 live entries and 3 tombstones.
+    /// it — except on the gossiped `sys/health/` record, which nothing would read it from. Seen failing first:
+    /// `store_entries` was 5 for 2 live entries and 3 tombstones.
     #[test]
     fn the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it() {
         let agent = crate::GossipAgent::new(NodeId::new("127.0.0.1", 1).unwrap(), crate::GossipConfig::default());
@@ -1874,13 +1858,7 @@ mod tests {
         let key = format!("{HEALTH_PREFIX}{}", ctx.node_id);
         let bytes = mycelium_core::ops::kv_get(&ctx.core, &key).expect("published");
         let r: HealthReport = mycelium_core::serde_fixint::from_slice(&bytes).unwrap();
-        assert_eq!((r.store_entries, r.store_tombstones), (2, 3), "the self-report: counted before it is written");
-
-        // A report from a node before this change (two fields) still reads, its tombstones unknown (0).
-        #[derive(Serialize)]
-        struct Legacy { store_entries: usize, written_at_ms: u64 }
-        let old = mycelium_core::serde_fixint::to_vec(&Legacy { store_entries: 7, written_at_ms: 1 }).unwrap();
-        assert_eq!(HealthReport::decode(&old), Some(HealthReport { store_entries: 7, store_tombstones: 0, written_at_ms: 1 }));
+        assert_eq!(r.store_entries, 2, "the self-report counts live entries, counted before it is written");
     }
 
     /// Phase 2 — store-convergence reports the spread of fresh `sys/health/` entry counts; a stale
@@ -1891,7 +1869,7 @@ mod tests {
         let hlc = Hlc::new();
         let now = 1_000_000_000_000;
         let put = |node: &str, entries: usize, at: u64| {
-            let r = HealthReport { store_entries: entries, written_at_ms: at, store_tombstones: 0 };
+            let r = HealthReport { store_entries: entries, written_at_ms: at };
             let key: Arc<str> = Arc::from(format!("sys/health/{node}").as_str());
             let n = NodeId::new("127.0.0.1", 9000).unwrap();
             apply_and_notify(&kv, &make_gossip_update(

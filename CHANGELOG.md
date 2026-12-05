@@ -92,8 +92,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
   `deprecations.md` §188). `gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot's `store_entries` and
   the `sys/health/` report counted tombstones (`SystemStats::store_entries` did not); each now counts live entries,
-  with `gossip_store_tombstones` / `store_tombstones` beside it. `SystemStats`, `FleetSnapshot` and `HealthReport` gain
-  `store_tombstones`.
+  with `gossip_store_tombstones` / `store_tombstones` beside it. `SystemStats` and `FleetSnapshot` gain `store_tombstones`.
 - **`gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are exported as histograms** (engineering review
   2026-11-26, §9, R27; `deprecations.md` §189). With no buckets configured the recorder exported them as summaries, so
   the Grafana RPC-latency panel's `_bucket` query read nothing.

@@ -139,10 +139,10 @@ the notice.
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
-| 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats`, `FleetSnapshot` or `HealthReport` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held |
-| 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear |
-| 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard |
-| 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes |
+| 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats` or `FleetSnapshot` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held ([§188](#188-the-entry-figure-counts-live-entries-and-tombstones-are-counted-beside-it-unreleased-engineering-review-2026-11-26-9-r27)) |
+| 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear ([§189](#189-the-two-latency-metrics-are-prometheus-histograms-unreleased-engineering-review-2026-11-26-9-r27)) |
+| 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-unreleased-engineering-review-2026-11-26-9-r25)) |
+| 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -3227,7 +3227,8 @@ from 2.27.0 is affected. The read routes now follow the same table as the write 
     names are themselves the record: a grant's agent and request, a mailbox's recipient, the audit chain's length
     and its checkpoints' positions, a certificate's principal, a mandate's or a right's holder, a gateway
     client's principal in `sched/{id}~{principal}/…`, and a call's gateway and term in `call/{gateway}/{term}/…`. **A limit:** `/stats` is public and its `store_entries` is
-    the count of every live key, hidden ones included, so a watcher can still see that *some* record was added.
+    the count of every live key, hidden ones included, so a watcher can still see that *some* record was added — and,
+    since §188, its `store_tombstones` that some record was deleted.
   - **Three reads moved to routes of their own.** A schedule's last run: `GET /gateway/schedules/last?id=ID`
     (`schedule:run`), which answers the caller's own schedule's entries. The topology overrides in force: the
     `topology_overrides` array on `GET /gateway/govern` (`govern:read`). The `skillrunner` dashboard's invocation
@@ -7800,22 +7801,25 @@ many keys read as holding them. Now every one counts **live entries**, and the t
 - **`SystemStats`**: `store_entries` unchanged (already live); new field **`store_tombstones`**.
 - **The fleet snapshot** (`FleetSnapshot`, `/gateway/fleet`, the input of `diagnose_fleet`): `store_entries` live; new
   field **`store_tombstones`**.
-- **The `sys/health/{node}` self-report** (`HealthReport`): `store_entries` live; a third field, **`store_tombstones`**,
-  appended to the record. A node before this change reads the new record's first two fields and ignores the third (the
-  KV codec reads a prefix); this node reads an old two-field record with its tombstones `0`
-  (`HealthReport::decode`).
+- **The `sys/health/{node}` self-report** (`HealthReport`): `store_entries` live. The record's shape is unchanged: it
+  carries no tombstone figure, since its one reader (`store_convergence`) compares live entries only, and a wire field
+  nothing reads is not added.
 
 **What you see.** The figure reads lower by the tombstones held — until the GC sweep collects them
 (`propagation_window_secs`), possibly by a large margin on a node that deletes. During a rolling upgrade the
 `store_convergence` spread (`min_entries`/`max_entries`) compares old nodes' slot counts with new nodes' live counts, and
 can show a spread that is only the difference; it closes when the fleet runs one version.
 
-**Will the compiler tell me?** **Yes**, for a `SystemStats`, `FleetSnapshot` or `HealthReport` built by struct
-expression (none is `#[non_exhaustive]`; as in §182) — add `store_tombstones`. No, for the figure.
+**A limit it widens.** `/stats` is public, and `store_entries` already showed that *some* record was added under a
+hidden namespace (§99's limit); `store_tombstones` shows that some record was deleted
+([rbac](../operations/rbac.md)).
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats` or `FleetSnapshot` built by struct expression (neither is
+`#[non_exhaustive]`; as in §182) — add `store_tombstones`. No, for the figure.
 
 - ***Check:*** after `delete` of a key, `GET /stats` shows `store_entries` one lower and `store_tombstones` one higher.
 - **Code:** `mycelium-core/src/store.rs` (`tombstone_count`, the gauges), `src/agent/http/node.rs` (`/stats`),
-  `src/agent/introspect.rs`, `src/agent/emergent.rs` (`HealthReport`, `compute_fleet_snapshot`), `src/agent/tasks.rs`
+  `src/agent/introspect.rs`, `src/agent/emergent.rs` (`publish_health`, `compute_fleet_snapshot`), `src/agent/tasks.rs`
   (the GC sweep). Tests: `stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside`
   (`src/agent/http/http_tests.rs`), `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it`
   (`src/agent/emergent.rs`).
@@ -7827,7 +7831,9 @@ docs called them histograms, but the recorder had no buckets configured, so it e
 (`{quantile="0.5"}` … series, `_sum`, `_count`). The bundled Grafana panel's
 `histogram_quantile(…, gossip_rpc_latency_ms_bucket)` queried a series that never existed, and drew nothing. The
 recorder the node installs now exports both as histograms, with buckets at 1, 2, 5, 10, 25, 50, 100, 250, 500 ms,
-1, 2.5, 5, 10 and 30 s (`LATENCY_BUCKETS_MS`).
+1, 2.5, 5, 10 and 30 s (`mycelium::metrics_buckets::LATENCY_BUCKETS_MS`). That is the recorder the library installs; an
+application that installs its own `PrometheusBuilder` applies `LATENCY_BUCKETS_MS` to each of
+`mycelium::metrics_buckets::HISTOGRAM_METRICS` itself (`set_buckets_for_metric`), or it still gets summaries.
 
 **What you see.** `<name>_bucket{le=…}` series where `<name>{quantile=…}` series were; `_sum` and `_count` are as
 before. A histogram aggregates across nodes (`sum by (le)`), which a summary's quantiles cannot.
@@ -7835,7 +7841,7 @@ before. A histogram aggregates across nodes (`sum by (le)`), which a summary's q
 **Will the compiler tell me?** No: a change in what `/metrics` exports.
 
 - ***Check:*** `curl -s :<http_port>/metrics | grep gossip_rpc_latency_ms_bucket` after one RPC.
-- **Code:** `src/agent/http/mod.rs` (`prometheus_builder`). Test: `the_latency_metrics_are_exported_as_histograms`
+- **Code:** `src/agent/http/mod.rs` (`prometheus_builder`), `src/lib.rs` (`metrics_buckets`). Test: `the_latency_metrics_are_exported_as_histograms`
   (`src/agent/http/http_tests.rs`).
 
 ## 190. No staleness sample while no peer is heard (unreleased, engineering review 2026-11-26, §9, R25)
@@ -7843,7 +7849,9 @@ before. A histogram aggregates across nodes (`sum by (le)`), which a summary's q
 **What changes.** `mycelium_emergent_max_staleness_ms` was exported as `0` when this node heard no peer inside the
 window — an isolated node looked the freshest in the fleet, and no staleness alert could fire for it. With no peer
 heard, staleness is unknown (`ViewConfidence::staleness_known()` is `false`), and `/metrics` now carries **no sample**
-of the gauge, nor its `# HELP`/`# TYPE` lines; the detector tick no longer sets it then. `/gateway/fleet` already said
+of the gauge, nor its `# HELP`/`# TYPE` lines; the detector tick no longer sets it then. When a peer is heard, the
+scrape sets the gauge from the same view it decided on, so the first scrape after a node hears a peer again exports
+the fresh age, not the value held from before it was isolated. `/gateway/fleet` already said
 so (`staleness_known: false`). The diagnosis caveat (`/gateway/diagnose`, `diagnose_fleet`) said "heard 0 of 4 peers (stalest 0 ms)" for the
 same node; it now says "(staleness unknown)". The JSON keeps `max_staleness_ms: 0` beside `staleness_known: false`
 (the documented placeholder, a field's shape that does not change on 2.x).
@@ -7857,6 +7865,7 @@ isolated node. A panel shows a gap where it showed `0`.
   `mycelium_emergent_max_staleness_ms`.
 - **Code:** `src/agent/http/node.rs` (`metrics_handler`, `without_metric`), `src/agent/emergent.rs` (the detector
   tick, `diagnose_fleet`'s caveat). Tests: `an_isolated_node_exports_no_staleness_sample` (`src/lib_tests.rs`),
+  `the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness` (`src/lib_tests.rs`),
   `the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard` (`src/agent/emergent.rs`).
 
 ## 191. Every local KV write and delete is counted (unreleased, engineering review 2026-11-26, §9, R27)

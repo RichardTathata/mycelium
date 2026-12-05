@@ -4,8 +4,8 @@ The engineering review of 2026-11-26, §9 "Low — one batch", its Rust items (R
 
 **A figure names what it counts, and nothing more** (deprecations §188–§191). Four `/metrics` and `/stats` figures
 said more than they measured: the entry figure counted tombstones in four places and not in a fifth (now live entries
-everywhere, with `store_tombstones` / `gossip_store_tombstones` beside it, also on the gossiped `sys/health/` record,
-appended last so an older reader ignores it); the latency "histograms" were summaries, because the Prometheus recorder
+everywhere, with `store_tombstones` / `gossip_store_tombstones` beside it — but not on the gossiped `sys/health/` record, whose
+one reader compares live entries: a wire field nothing reads is not added); the latency "histograms" were summaries, because the Prometheus recorder
 exports a `histogram!` with no buckets configured as a summary (now `prometheus_builder` lists every `histogram!`);
 the staleness gauge read `0` — "fresh" — when it was unknown (now no sample: the recorder cannot unset a gauge, so the
 scrape leaves it out); and the write counters missed every writer that applies to the store directly (now

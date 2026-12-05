@@ -13,11 +13,17 @@ use super::*;
 pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     #[cfg(feature = "metrics")]
     {
+        // The staleness gauge is shown, and valued, from one view taken now (deprecations §190). With no peer heard,
+        // staleness is unknown and the `0` a gauge holds would read as the freshest view in the fleet; the recorder
+        // cannot unset a gauge, so the sample is left out of the scrape. With a peer heard, the gauge is set from this
+        // view before rendering — the last detector tick's value may be from before the node was isolated (#902's
+        // review).
+        let vc = crate::agent::emergent::compute_view_confidence(&ctx.agent_ctx);
+        if vc.staleness_known() {
+            metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+        }
         let mut body = ctx.prometheus.render();
-        // No sample of the staleness gauge while this node hears no peer: staleness is then unknown, and the `0` a
-        // gauge holds would read as the freshest view in the fleet (engineering review 2026-11-26, §9; deprecations
-        // §190). The recorder cannot unset a gauge, so the sample is left out of the scrape.
-        if !crate::agent::emergent::compute_view_confidence(&ctx.agent_ctx).staleness_known() {
+        if !vc.staleness_known() {
             body = without_metric(&body, "mycelium_emergent_max_staleness_ms");
         }
         (

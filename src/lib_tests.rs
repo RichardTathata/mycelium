@@ -7767,6 +7767,36 @@ async fn an_isolated_node_exports_no_staleness_sample() {
     a.shutdown().await;
 }
 
+/// #902's review: the scrape decides from a fresh view whether the staleness sample shows, but the value came from the
+/// last detector tick — so the first scrape after a node hears a peer again exported the value it held before it was
+/// isolated. Shown and valued from one view: the scrape sets the gauge from the view it decided on. Seen failing first:
+/// the stale `987654` was exported.
+#[cfg(all(feature = "gateway", feature = "metrics"))]
+#[tokio::test]
+async fn the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness() {
+    let port = alloc_port();
+    let http = alloc_port();
+    let mut c = GossipConfig::default();
+    c.bind_port = port;
+    c.http_port = Some(http);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), c);
+    a.start().await.expect("a starts");
+    let url = format!("http://127.0.0.1:{http}/metrics");
+    // A first scrape: the process's recorder is installed by the gateway, so a gauge set before it would be lost.
+    let _ = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    // The value a tick set before this node was isolated.
+    metrics::gauge!("mycelium_emergent_max_staleness_ms").set(987_654.0);
+    // A peer is heard now: staleness is known, and fresh.
+    a.task_ctx.peers.pin().insert(NodeId::new("127.0.0.1", alloc_port()).unwrap(), std::time::Instant::now());
+    assert!(a.fleet_snapshot().view_confidence.staleness_known());
+
+    let text = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    let value = text.lines().find(|l| l.starts_with("mycelium_emergent_max_staleness_ms"))
+        .and_then(|l| l.split_whitespace().last()).and_then(|v| v.parse::<f64>().ok());
+    assert!(value.is_some_and(|v| v < 30_000.0), "the fresh view's age, not the held 987654: {value:?}\n{text}");
+    a.shutdown().await;
+}
+
 /// Audit 2026-07-15 pass 4 (#21 Operational Readiness): `/ready` reflects STARTUP COMPLETION, not
 /// soft-state advertisement. A node that advertises no capability (a pure KV/signal node) is ready
 /// as soon as it has started — previously it returned 503 forever, so a k8s readiness gate never
