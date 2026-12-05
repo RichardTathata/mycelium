@@ -271,12 +271,36 @@ fn prometheus_handle(cluster_name: Option<&str>) -> metrics_exporter_prometheus:
     // (WS-ops cluster-name). One-agent-per-process is the production case; if several agents share a
     // process (tests) the first one's label wins — harmless.
     HANDLE.get_or_init(|| {
-        let mut builder = metrics_exporter_prometheus::PrometheusBuilder::new();
-        if let Some(name) = cluster_name.filter(|n| !n.is_empty()) {
-            builder = builder.add_global_label("cluster", name);
-        }
-        builder.install_recorder().expect("Prometheus recorder install failed")
+        prometheus_builder(cluster_name).install_recorder().expect("Prometheus recorder install failed")
     }).clone()
+}
+
+/// The bucket bounds of the latency histograms, in ms: 1 ms to 30 s.
+#[cfg(feature = "metrics")]
+const LATENCY_BUCKETS_MS: [f64; 14] =
+    [1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 30_000.0];
+
+/// The metrics recorded with `histogram!` and exported as Prometheus **histograms** — with `_bucket` series, which
+/// `histogram_quantile` reads and which aggregate across nodes. A `histogram!` without buckets configured is exported
+/// as a summary, and the dashboard's `_bucket` query read nothing (engineering review 2026-11-26, §9, R27;
+/// `deprecations.md` §189). Every `histogram!` in the workspace is listed here.
+#[cfg(feature = "metrics")]
+const HISTOGRAMS_MS: [&str; 2] = ["gossip_rpc_latency_ms", "gossip_control_lane_connect_ms"];
+
+/// The recorder's configuration: the `cluster` global label when one is named, and the latency histograms' buckets.
+#[cfg(feature = "metrics")]
+fn prometheus_builder(cluster_name: Option<&str>) -> metrics_exporter_prometheus::PrometheusBuilder {
+    use metrics_exporter_prometheus::Matcher;
+    let mut builder = metrics_exporter_prometheus::PrometheusBuilder::new();
+    for name in HISTOGRAMS_MS {
+        builder = builder
+            .set_buckets_for_metric(Matcher::Full(name.to_string()), &LATENCY_BUCKETS_MS)
+            .expect("a non-empty bucket list");
+    }
+    if let Some(name) = cluster_name.filter(|n| !n.is_empty()) {
+        builder = builder.add_global_label("cluster", name);
+    }
+    builder
 }
 
 /// Starts the axum HTTP server on `addr`. Returns when the agent shuts down

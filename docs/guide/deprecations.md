@@ -140,6 +140,7 @@ the notice.
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
 | 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats`, `FleetSnapshot` or `HealthReport` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held |
+| 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7816,3 +7817,21 @@ expression (none is `#[non_exhaustive]`; as in §182) — add `store_tombstones`
   (the GC sweep). Tests: `stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside`
   (`src/agent/http/http_tests.rs`), `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it`
   (`src/agent/emergent.rs`).
+
+## 189. The two latency metrics are Prometheus histograms (unreleased, engineering review 2026-11-26, §9, R27)
+
+**What changes.** `gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are recorded with `histogram!`, and the
+docs called them histograms, but the recorder had no buckets configured, so it exported them as **summaries**
+(`{quantile="0.5"}` … series, `_sum`, `_count`). The bundled Grafana panel's
+`histogram_quantile(…, gossip_rpc_latency_ms_bucket)` queried a series that never existed, and drew nothing. The
+recorder the node installs now exports both as histograms, with buckets at 1, 2, 5, 10, 25, 50, 100, 250, 500 ms,
+1, 2.5, 5, 10 and 30 s (`LATENCY_BUCKETS_MS`).
+
+**What you see.** `<name>_bucket{le=…}` series where `<name>{quantile=…}` series were; `_sum` and `_count` are as
+before. A histogram aggregates across nodes (`sum by (le)`), which a summary's quantiles cannot.
+
+**Will the compiler tell me?** No: a change in what `/metrics` exports.
+
+- ***Check:*** `curl -s :<http_port>/metrics | grep gossip_rpc_latency_ms_bucket` after one RPC.
+- **Code:** `src/agent/http/mod.rs` (`prometheus_builder`). Test: `the_latency_metrics_are_exported_as_histograms`
+  (`src/agent/http/http_tests.rs`).

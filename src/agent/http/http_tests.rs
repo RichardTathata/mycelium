@@ -3569,6 +3569,28 @@ async fn the_raw_route_gate_decides_before_the_handlers_extractor() {
     agent.shutdown().await;
 }
 
+/// The engineering review of 2026-11-26, §9 (R27): the two latency metrics are recorded with `histogram!`, and the
+/// recorder exported them as Prometheus **summaries** (no buckets were configured) — so the dashboard's
+/// `histogram_quantile(…, gossip_rpc_latency_ms_bucket)` panel queried a series that never existed. The recorder
+/// the node installs now exports both as histograms, with `_bucket` series. Seen failing first: `# TYPE … summary`.
+#[cfg(feature = "metrics")]
+#[test]
+fn the_latency_metrics_are_exported_as_histograms() {
+    let recorder = super::prometheus_builder(None).build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        metrics::histogram!("gossip_rpc_latency_ms").record(12.0);
+        metrics::histogram!("gossip_control_lane_connect_ms").record(3.0);
+    });
+    let text = handle.render();
+    for name in ["gossip_rpc_latency_ms", "gossip_control_lane_connect_ms"] {
+        assert!(text.contains(&format!("# TYPE {name} histogram")), "{name} is a histogram:\n{text}");
+        assert!(text.lines().any(|l| l.starts_with(&format!("{name}_bucket{{le=\"25\"}} 1"))),
+            "{name} has `_bucket` series a `histogram_quantile` can read:\n{text}");
+        assert!(text.lines().any(|l| l.starts_with(&format!("{name}_count 1"))), "{name} counts its sample:\n{text}");
+    }
+}
+
 /// The engineering review of 2026-11-26, §9 (R27): `/stats` `store_entries` and the `gossip_store_entries` gauge
 /// counted tombstones (`store.len()`); `SystemStats::store_entries` did not. Both now count live entries, and
 /// `store_tombstones` / `gossip_store_tombstones` stand beside them. Seen failing first: `/stats` counted the three
