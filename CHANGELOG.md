@@ -988,7 +988,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   supported with security fixes for two years, and declares 1.95.0. 51.0.1 was also built against the host, on
   1.97.0, with no source change, so moving to the current line later needs only the toolchain bump. 48.0.11 builds
   the host with no source change either. Its `default` feature set is the one 49.0.7 has, so the host's explicit
-  feature list (every default but `cache`) is unchanged. No API change; no behaviour change the host relies on.
+  feature list (every default but `cache`) is unchanged. No API change. Two behaviour changes come with the
+  version, both from wasmtime's defaults:
+  - **A component that uses wide arithmetic is refused at compile** (`deprecations.md` §187). wasmtime 49 turned the
+    proposal on by default; 48 has it off, at its Tier 2, which wasmtime's security policy does not cover. The host
+    leaves it off rather than enable it for components it did not write. Test:
+    `host::tests::the_engine_refuses_wide_arithmetic`.
+  - **`memory.grow` no longer costs fuel per page** on a metered host. 49 charged one unit per page grown, after a
+    successful grow; 48 charges none. 48's knob for it (`OperatorCost::variable.memory_grow_per_page`) charges before
+    the grow, so a grow the memory cap refuses would still cost its page count and could end the call out of fuel
+    instead of answering -1; the host leaves it at 48's default. The memory cap (256 MiB by default) and the call
+    deadline still bound a grow. Pinned by `host::tests::memory_grow_costs_no_fuel_per_page`.
+  `mycelium-wasm-host`'s `rust-version` is now 1.95, what wasmtime 48.0.11 declares (it said 1.94, already below 49.0.7's
+  1.96); the co-op examples crate, whose `wasm` feature links the host, says 1.95 too, and the fuzz crate says 1.89, its
+  `mycelium` dependency's (it said 1.76).
   A lockfile change in `Cargo.lock` only: wasmtime is in neither `examples/conway-gpu/Cargo.lock` nor
   `fuzz/Cargo.lock`. Also: the zstd advisories the manifest's comment called unfixed (RUSTSEC-2026-0391, -0398,
   -0403, -0410) are fixed upstream now. CI never ignored them, because `cache` is off and zstd is not in the tree,
@@ -1000,7 +1013,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   build (`panic = "abort"`), and four are Cranelift, fuel or Spectre defects that a crafted component can reach. On a node that installs only
   what `[hosts].trusted_publishers` signed, a hosted component is one of those publishers' components. **Affected
   releases:** every tagged release links a wasmtime that at least the Cranelift advisories (-0634, -0637, -0638,
-  -0639; no unaffected range) affect, v2.40.1 included; -0647 does not reach wasmtime before 46.0.0, -0636 and -0643
+  -0639; no unaffected range) affect, v2.40.1 included; -0635 and -0647 do not reach wasmtime before 46.0.0, -0636 and -0643
   not before 47.0.0, -0641 not before 47.0.2 (the advisories' stated ranges). **The fix is on `main`, unreleased.** After upgrading,
   `grep -A1 '^name = "wasmtime"$' Cargo.lock` in the build shows `48.0.11`, and `cargo audit --deny warnings -f
   Cargo.lock` (with the ignores CI's `audit` job names) reports none of the fourteen.

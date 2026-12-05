@@ -825,4 +825,44 @@ mod tests {
 
         agent.shutdown().await;
     }
+
+    /// #896, `deprecations.md` §187: the host's engine refuses the wide-arithmetic proposal. wasmtime 49 turned it on
+    /// by default; 48, the LTS line the host runs on, has it off and at its Tier 2, outside wasmtime's security policy
+    /// (only Tier 1 bugs are security vulnerabilities), so the host leaves it off rather than run untrusted guests on
+    /// it. A component built with `+wide-arithmetic` that installed on v2.40.1 fails to compile here, by name. Seen
+    /// failing first with `cfg.wasm_wide_arithmetic(true)` added to the engine's `Config`.
+    #[test]
+    fn the_engine_refuses_wide_arithmetic() {
+        let host = WasmHost::new().expect("engine");
+        let plain = r#"(module (func (export "f") (param i64 i64) (result i64) local.get 0 local.get 1 i64.add))"#;
+        wasmtime::Module::new(host.engine(), plain).expect("the control: a module without the proposal compiles");
+        let wide = r#"(module (func (export "f") (param i64 i64 i64 i64) (result i64 i64)
+            local.get 0 local.get 1 local.get 2 local.get 3 i64.add128))"#;
+        let err = wasmtime::Module::new(host.engine(), wide).expect_err("a wide-arithmetic module compiled");
+        let msg = format!("{err:?}");
+        assert!(msg.contains("wide arithmetic"), "refused for another reason: {msg}");
+    }
+
+    /// #896: on a metered host, `memory.grow` costs the same fuel whatever the page count. wasmtime 49 charged one unit
+    /// per page grown, after the grow succeeded; 48 charges none, and 48's per-page knob
+    /// (`OperatorCost::variable.memory_grow_per_page`) would charge *before* the grow, so a grow the memory cap
+    /// refuses would still cost its whole page count and could end the call out of fuel instead of answering -1. The
+    /// host leaves it at 48's default; the memory cap and the call deadline bound a grow's work. This pins it, so a
+    /// bump that changes the charge is seen. Seen failing first with the knob set to 1 on the engine's `Config`.
+    #[test]
+    fn memory_grow_costs_no_fuel_per_page() {
+        let host = WasmHost::metered().expect("engine");
+        let wat = r#"(module (memory 1) (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let spent = |pages: i32| {
+            let mut store = Store::new(host.engine(), ());
+            store.set_fuel(1_000_000).expect("metered");
+            store.set_epoch_deadline(u64::MAX / 2);
+            let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+            let grow = instance.get_typed_func::<i32, i32>(&mut store, "grow").expect("export");
+            assert_eq!(grow.call(&mut store, pages).expect("call"), 1, "the grow from one page succeeded");
+            1_000_000 - store.get_fuel().expect("metered")
+        };
+        assert_eq!(spent(1), spent(64), "memory.grow's fuel depends on the page count");
+    }
 }

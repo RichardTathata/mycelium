@@ -107,7 +107,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - The Rust goal to bring `wasm32-wasip3` to tier 2 ([goal](https://goals.rust-lang.org/2026/wasm-components.html)):
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
-  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:454`,
+  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
     `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 48, the LTS line (`mycelium-wasm-host/Cargo.toml`), since
     2026-12-05: 50.x and 51.x need Rust 1.97.0, above the pinned 1.96.0.
   - Guest calls run off the async workers, under fuel, a call deadline and a memory cap.
@@ -127,7 +127,8 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - Fourteen more, RUSTSEC-2026-0633 to -0643 and -0646 to -0648 (published 2026-12-04, no 49.x fix), are answered by
     moving to the 48 LTS line, 48.0.11, on `main`, unreleased. Six are reachable by a hosted component or treated as
     reachable (CHANGELOG, Unreleased, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
-    component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each.
+    component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
+    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release.
   - Async components change the confinement model: streams that cross components need new answers for the fuel
     budget, the call deadline and the memory cap. This is interface and host design, not a dependency bump.
 - **Next:** `spike` when `wasm32-wasip3` is tier 2 on stable. The spike's question: what fuel, deadline and memory

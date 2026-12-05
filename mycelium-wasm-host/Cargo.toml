@@ -2,7 +2,7 @@
 name = "mycelium-wasm-host"
 version = "2.40.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"  # wasmtime 48.0.11 declares 1.95.0
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]
 description = "WASM Component host for Mycelium (v2.0 WS-E M12): pull + instantiate sandboxed capability components that talk to the local node through a capability-scoped WIT world — the runtime code-mobility / OSGi-bundle analogue, built on Mycelium's public API"
 license = "AGPL-3.0-only"
@@ -33,7 +33,8 @@ mycelium-sim = { path = "../mycelium-sim", optional = true }
 # bump is its own PR), and 48 is wasmtime's long-term-support release (patched for two years), with
 # `rust-version = 1.95.0`. 51.0.1 was built against this crate on 1.97.0 with no source change, so leaving the
 # LTS line is a toolchain bump and a version bump, nothing more. Each advisory and whether the host as configured
-# reaches it: CHANGELOG.md, Unreleased, Security. On the next bump, stay on 48.x (`^48`) unless the toolchain
+# reaches it: CHANGELOG.md, Unreleased, Security. Two defaults differ from 49: wide arithmetic is off (deprecations.md
+# §187) and `memory.grow` costs no fuel per page; the host keeps 48's defaults for both (see the tests in src/host.rs). On the next bump, stay on 48.x (`^48`) unless the toolchain
 # has moved to what the newer line declares.
 wasmtime = { version = "48.0.11", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling",

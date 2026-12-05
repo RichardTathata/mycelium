@@ -457,6 +457,11 @@ jobs:
       - run: cargo check -p mycelium-wasm-host --bin mycelium-stem --bin mycelium-artifact --features stem
       # And with the published set (release.yml's STEM_FEATURES), linted, so a release build is not the first to compile it.
       - run: cargo clippy -p mycelium-wasm-host --bin mycelium-stem --bin mycelium-artifact --features stem,gateway,llm,object_store,compliance -- -D warnings
+      # Every target with every feature the test steps build (2026-12-05, #896): no line linted the crate's tests with
+      # `gateway`, `llm` or `compliance`. The step above lints the bins only, the `--all-targets` lines use the default set
+      # or `object_store,stem`, and a test step's warnings do not fail it, so a dropped `#[must_use]` in a gateway test
+      # (`src/gateway.rs`) compiled with a warning and passed every job.
+      - run: cargo clippy -p mycelium-wasm-host --all-targets --features stem,gateway,llm,object_store,compliance -- -D warnings
       # The published set, run: a stem built with release.yml's STEM_FEATURES by `cargo build` — no dev-dependencies, so
       # nothing turns `compliance` on that the set does not — starts with a token table and `[authority]`, refuses an
       # anonymous request and reads the authority guarantees enforced (#749's review, finding 2: the test-built stem
