@@ -190,7 +190,7 @@ drift bound, and a per-record WAL checksum (an on-disk format change, against th
 
 [`external-engineering-review-2026-11-26.md`](external-engineering-review-2026-11-26.md) — **the third-party
 engineering review of 2026-11-26: verification and the plan that answers it** (**rev 0.4, 2026-11-30 — tier 1, tier 2 and
-rounds 23–28's buckets W, T and K released in v2.41.0** (#839–#863); open: bucket K's low batch, tier 3, ER19, ER26, D1; rev 0.3,
+rounds 23–28's buckets W, T and K released in v2.41.0** (#839–#863); closures in the rows, promise by promise, since 2026-12-05 (ER33 only partly delivered: R10-06 not built); open: §9's low batch, tier 3, ER19, ER26, D1, D4's reproduction; rev 0.3,
 2026-11-27, decisions taken by delegation: the maintainer delegated §5, thirteen decisions taken
 where consistent with the architectural objectives and a Promise approach, D1 open; rev 0.2 took four corrections
 from the design of its tier 1 and added row ER6-T; the triage and designs still to be read by the maintainer). Twenty-two rounds of testing by a third party, 127
@@ -206,7 +206,7 @@ registrations of one name withdraw each other; tier 3 in batches.
 
 [`engineering-review-urgent-fixes.md`](engineering-review-urgent-fixes.md) — **the engineering review's urgent
 rows, as built** (**rev 0.4, 2026-11-30 — built and merged; released in v2.41.0** (#839–#847; follow-ups #848, #855, #857),
-ER5 PR 2 #871; rev 0.3, 2026-11-27, decisions taken by delegation, took the re-check of
+ER5 PR 2 #871; closures in the rows, promise by promise, since 2026-12-05; rev 0.3, 2026-11-27, decisions taken by delegation, took the re-check of
 ER3, ER6 and ER7, which amended ER6's design and refuted the tuple space's id fence). The implementation plan for ER1–ER9 of the plan above: for each row the code as it is at `01bb75b2`, the
 entry points and the grep that found them, one recommended design with what was rejected, compatibility, the
 invariants touched, the fail-first tests and the documents. Designed by reading at rev 0.3, then built. It

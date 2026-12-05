@@ -51,7 +51,9 @@ answered, run in CI. That a dropped gateway stream loses only what it had handed
   it; a durable delete — the delete of a consumed event is handed to the WAL's queue, not synced, so the mailbox is
   at-least-once: a consumed event can return after a crash before the delete reaches disk; exactly-once delivery — an in-process receiver dropped with events queued loses them, because the
   event was deleted when it entered the channel; events carry no expiry of their own, so an event for a node that never returns stays in every replica until it is
-  deleted; delivery is to a node, not to an identity that moves.
+  deleted; delivery is to a node, not to an identity that moves; two in-process `open_mailbox` calls on one kind both
+  deliver each event; a restarted target can redeliver an event before a peer's tombstone of it arrives (a window
+  narrower since the delete reaches the WAL).
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md#mailbox-sender-keyed) row for ER1 (two senders at
   one stamp, the foreign suffix, the delete after an abrupt exit); the row E fixes are in
   [post-360 hardening](../plans/post-360-hardening.md).
