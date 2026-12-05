@@ -107,8 +107,9 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - The Rust goal to bring `wasm32-wasip3` to tier 2 ([goal](https://goals.rust-lang.org/2026/wasm-components.html)):
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
-  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:454`,
-    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 49 (`mycelium-wasm-host/Cargo.toml:26`).
+  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
+    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 48, the LTS line (`mycelium-wasm-host/Cargo.toml`), since
+    2026-12-05: 50.x and 51.x need Rust 1.97.0, above the pinned 1.96.0.
   - Guest calls run off the async workers, under fuel, a call deadline and a memory cap.
 - **What it buys:** capabilities that stream through several components while Mycelium controls their permitted
   external actions; portable, composable capability packages.
@@ -123,6 +124,11 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     as configured (CHANGELOG, [2.40.1], Security; -0587 is Windows-only and the host preopens no directory). One of
     them (-0572) is in component-model async, which is already compiled in and on in the engine; what this row would
     add is the host's use of it.
+  - Fourteen more, RUSTSEC-2026-0633 to -0643 and -0646 to -0648 (published 2026-12-04, no 49.x fix), are answered by
+    moving to the 48 LTS line, 48.0.11, on `main`, unreleased. Six are reachable by a hosted component or treated as
+    reachable (CHANGELOG, Unreleased, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
+    component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
+    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release.
   - Async components change the confinement model: streams that cross components need new answers for the fuel
     budget, the call deadline and the memory cap. This is interface and host design, not a dependency bump.
 - **Next:** `spike` when `wasm32-wasip3` is tier 2 on stable. The spike's question: what fuel, deadline and memory
@@ -265,3 +271,4 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 | 2026-11-22 | Claude | No row: `url` 2.5.8 → 2.5.9 for RUSTSEC-2026-0592 (`Url::origin()` recursion on nested `blob:` URLs, published 2026-11-22, which CI's audit was failing on), a security bump that rule 5 leaves to the audit job; not reachable (no crate in the tree calls `Url::origin` or `url::quirks::origin`; CHANGELOG, Unreleased, Security); on `main`, unreleased. No state change. |
 | 2026-11-22 | maintainer + Claude | **W1:** `plan` now has its row, [security-operations SO3](security-operations.md) (release attestations, verified in the workflow before upload; D10). Built in SO3's PR; `adopted` at the first attested tag. |
 | 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
+| 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; on `main`, unreleased. No state change. |

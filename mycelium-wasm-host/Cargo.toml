@@ -2,7 +2,7 @@
 name = "mycelium-wasm-host"
 version = "2.40.0"
 edition = "2024"
-rust-version = "1.94"
+rust-version = "1.95"  # wasmtime 48.0.11 declares 1.95.0
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]
 description = "WASM Component host for Mycelium (v2.0 WS-E M12): pull + instantiate sandboxed capability components that talk to the local node through a capability-scoped WIT world — the runtime code-mobility / OSGi-bundle analogue, built on Mycelium's public API"
 license = "AGPL-3.0-only"
@@ -20,10 +20,23 @@ mycelium-sim = { path = "../mycelium-sim", optional = true }
 # WASM Component Model runtime. component-model is the WIT/canonical-ABI half.
 # Every default feature but `cache`: the on-disk compilation cache is never configured here (no
 # `cache_config` / `Config::cache` call in the crate), and it is the only path by which `zstd` enters the
-# tree — RUSTSEC-2026-0391, -0398, -0403, -0410, unfixed upstream as of wasmtime 50.0.0.
+# tree. RUSTSEC-2026-0391, -0398, -0403 and -0410 (zstd, zstd-safe, zstd-sys) are fixed upstream now (zstd
+# 0.13.4, zstd-safe 7.4.0, zstd-sys 2.1.2, all within the cache's `zstd ^0.13` requirement); `cache` stays off
+# because nothing here uses it. CI's audit step never ignored those four ids, so there is no entry to remove.
 # On every wasmtime bump, re-diff this list against that release's `default` (minus `cache`): a
-# default feature added upstream is not picked up here.
-wasmtime = { version = "49", default-features = false, features = [
+# default feature added upstream is not picked up here. Re-diffed 2026-12-05 against 48.0.11, 50.0.4 and
+# 51.0.1: all three have the same `default` as 49.0.7.
+#
+# 2026-12-05: 49.0.7 → 48.0.11, the **48 LTS line**. Fourteen advisories dated 2026-12-04 (RUSTSEC-2026-0633
+# to -0643 and -0646 to -0648) have no 49.x fix: the fixed releases are 51.0.1, 50.0.4, 48.0.11 and 36.0.24. 50.x
+# and 51.x declare `rust-version = 1.97.0`, above the workspace's pinned 1.96.0 (`rust-toolchain.toml`, whose
+# bump is its own PR), and 48 is wasmtime's long-term-support release (patched for two years), with
+# `rust-version = 1.95.0`. 51.0.1 was built against this crate on 1.97.0 with no source change, so leaving the
+# LTS line is a toolchain bump and a version bump, nothing more. Each advisory and whether the host as configured
+# reaches it: CHANGELOG.md, Unreleased, Security. Two defaults differ from 49: wide arithmetic is off (deprecations.md
+# §187) and `memory.grow` costs no fuel per page; the host keeps 48's defaults for both (see the tests in src/host.rs). On the next bump, stay on 48.x (`^48`) unless the toolchain
+# has moved to what the newer line declares.
+wasmtime = { version = "48.0.11", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling",
     "parallel-compilation", "cranelift", "pooling-allocator", "demangle", "addr2line", "coredump",
     "debug-builtins", "runtime", "component-model", "component-model-async", "threads",
@@ -32,7 +45,7 @@ wasmtime = { version = "49", default-features = false, features = [
 # WASI host implementation. Real components (std-based guests) import wasi:* from libc
 # init; the host provides a *restricted, deny-by-default* WASI context (no fs/net/env/stdio)
 # as part of the sandbox — a component's only doors are our scoped imports + minimal WASI.
-wasmtime-wasi = "49"
+wasmtime-wasi = "48.0.11"
 
 anyhow   = "1"
 # The ArtifactRuntime kind-dispatch trait (docs/design/artifact-library.md §4) is async —

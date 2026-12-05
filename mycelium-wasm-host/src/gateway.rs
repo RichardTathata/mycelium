@@ -215,7 +215,9 @@ mod tests {
         cfg.bind_port = mycelium::test_util::alloc_port();
         cfg.max_store_entries = 1;
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg));
-        agent.kv().set("app/fill", b"x".to_vec());
+        // `set` answers whether the write was queued for gossip, which this test does not depend on (the node has no
+        // peer). The precondition is that the local store holds the entry, and the next line asserts exactly that.
+        let _ = agent.kv().set("app/fill", b"x".to_vec());
         assert!(agent.kv().get("app/fill").is_some(), "the one live entry is taken");
         let gw = Arc::new(ArtifactGateway { agent: Arc::clone(&agent), trusted: vec![key.verifying_key().to_bytes()], librarian_publisher: None });
         let entry = InstallableEntry::new(Capability::new("route", "full"), ArtifactId::of(b"full")).signed_by(&key);

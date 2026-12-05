@@ -979,6 +979,99 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **`wasmtime` / `wasmtime-wasi` 49.0.7 → 48.0.11, the 48 long-term-support line**, with the cranelift family
+  0.136.7 → 0.135.11, pulley and wiggle 49.0.7 → 48.0.11, the wasm-tools family (`wasmparser`, `wasm-encoder`,
+  `wit-parser` and four more) 0.258.3 → 0.254.2 and `object` 0.40.0 → 0.39.1. These answer fourteen advisories published 2026-12-04,
+  RUSTSEC-2026-0633 to -0643 and -0646 to -0648, which CI's audit was failing every PR on. None has a 49.x fix; the
+  fixed releases are 51.0.1, 50.0.4, 48.0.11 and 36.0.24. 50.x and 51.x declare `rust-version = 1.97.0`, above the
+  workspace's pinned 1.96.0 (`rust-toolchain.toml`, which is bumped in its own PR). 48 is wasmtime's LTS release,
+  supported with security fixes for two years, and declares 1.95.0. 51.0.1 was also built against the host, on
+  1.97.0, with no source change, so moving to the current line later needs only the toolchain bump. 48.0.11 builds
+  the host with no source change either. Its `default` feature set is the one 49.0.7 has, so the host's explicit
+  feature list (every default but `cache`) is unchanged. No API change. Two behaviour changes come with the
+  version, both from wasmtime's defaults:
+  - **A component that uses wide arithmetic is refused at compile** (`deprecations.md` §187). wasmtime 49 turned the
+    proposal on by default; 48 has it off, at its Tier 2, which wasmtime's security policy does not cover. The host
+    leaves it off rather than enable it for components it did not write. Test:
+    `host::tests::the_engine_refuses_wide_arithmetic`.
+  - **`memory.grow` no longer costs fuel per page** on a metered host. 49 charged one unit per page grown, after a
+    successful grow; 48 charges none. 48's knob for it (`OperatorCost::variable.memory_grow_per_page`) charges before
+    the grow, so a grow the memory cap refuses would still cost its page count and could end the call out of fuel
+    instead of answering -1; the host leaves it at 48's default. The memory cap (256 MiB by default) and the call
+    deadline still bound a grow. Pinned by `host::tests::memory_grow_costs_no_fuel_per_page`.
+  `mycelium-wasm-host`'s `rust-version` is now 1.95, what wasmtime 48.0.11 declares (it said 1.94, already below 49.0.7's
+  1.96); the co-op examples crate, whose `wasm` feature links the host, says 1.95 too, and the fuzz crate says 1.89, its
+  `mycelium` dependency's (it said 1.76).
+  A lockfile change in `Cargo.lock` only: wasmtime is in neither `examples/conway-gpu/Cargo.lock` nor
+  `fuzz/Cargo.lock`. Also: the zstd advisories the manifest's comment called unfixed (RUSTSEC-2026-0391, -0398,
+  -0403, -0410) are fixed upstream now. CI never ignored them, because `cache` is off and zstd is not in the tree,
+  so there is no ignore entry to remove. `cache` stays off because the host never configures a cache.
+
+  **Check whether you are affected:** a node links wasmtime only if it hosts WASM components, that is if it runs
+  `mycelium-stem` or a binary that links `mycelium-wasm-host`. **Six of the fourteen are reachable by a hosted
+  component, or treated as reachable**: two are guest-triggered host panics, which abort the process in a release
+  build (`panic = "abort"`), and four are Cranelift, fuel or Spectre defects that a crafted component can reach. On a node that installs only
+  what `[hosts].trusted_publishers` signed, a hosted component is one of those publishers' components. **Affected
+  releases:** every tagged release links a wasmtime that at least the Cranelift advisories (-0634, -0637, -0638,
+  -0639; no unaffected range) affect, v2.40.1 included; -0635 and -0647 do not reach wasmtime before 46.0.0, -0636 and -0643
+  not before 47.0.0, -0641 not before 47.0.2 (the advisories' stated ranges). **The fix is on `main`, unreleased.** After upgrading,
+  `grep -A1 '^name = "wasmtime"$' Cargo.lock` in the build shows `48.0.11`, and `cargo audit --deny warnings -f
+  Cargo.lock` (with the ignores CI's `audit` job names) reports none of the fourteen.
+
+  Each was read from the upstream advisory and checked against the host's code (`mycelium-wasm-host/src/host.rs`,
+  `wit/host.wit`, `Cargo.toml`). How the host is configured: one `Config`, which sets the component model, fuel
+  (on a metered host) and epoch interruption, and nothing else. Wasmtime's defaults are therefore on: the
+  WebAssembly 3.0 set (GC, function references, memory64), threads, and component-model async. There is one `Store`
+  per instance, and one component is instantiated in it. The imports are the WIT world's `kv`, `mesh` and `log`
+  (strings, byte lists, options; no resources) and WASI p2, linked synchronously, with
+  `WasiCtxBuilder::new().build()`. There are no call hooks, and no host import calls back into WebAssembly. The host
+  never names `Module`, `WasmBacktrace`, `WasmCoreDump` or a GC reference type.
+  - **RUSTSEC-2026-0634** (critical; GHSA-grwg-pjfq-cww7): Cranelift spill-slot indices wrap past 2^24 in a very
+    large function, a miscompile that can give a guest memory access outside its sandbox. **Reachable in
+    principle.** The host compiles every installed component with Cranelift, and the advisory states that no
+    limit on code size is a reliable mitigation.
+  - **RUSTSEC-2026-0637** (critical; GHSA-wpp4-fx5c-2pjv): Cranelift branch offsets wrap near 2 GiB of code, so a
+    branch can land 4 GiB from its target. **Reachable in principle**, for the same reason; the advisory states
+    that a crafted module could produce that much machine code from far less WebAssembly.
+  - **RUSTSEC-2026-0638** (high; GHSA-pv4f-cfmc-gph7): Cranelift's loop-invariant code motion hoists work out of the
+    fuel accounting, so a component can do far more work than its fuel pays for. **Reachable on a metered host**,
+    where fuel bounds a call. The wall-clock call deadline (5 s by default, `[hosts].call_deadline_ms`) still stops
+    such a call, unless an embedder sets no deadline.
+  - **RUSTSEC-2026-0639** (high; GHSA-2w65-gj86-pqc2): `memory.copy` and `memory.fill` lack Spectre guards when bounds
+    are checked explicitly. Explicit checks are not the default for a 32-bit memory on a 64-bit host, but a memory64
+    memory is checked explicitly, and memory64 is on. WASI p2's monotonic clock is linked, and a node hosts several
+    components in one process. **Treated as reachable**: a component could read memory outside its own. This
+    needs a working Spectre gadget; it was not exercised here.
+  - **RUSTSEC-2026-0646** (medium; GHSA-6gh3-x826-qmwh): a component that instantiates a component exported from one
+    of its own nested instances, and passes it a resource, panics the host. **Reachable**: this is a component's own
+    structure, with no host involvement. A release build aborts the process.
+  - **RUSTSEC-2026-0647** (medium; GHSA-5gh2-8r5m-vwxm): a guest reuses a cancelled subtask's id and panics the
+    host. **Reachable in principle**: component-model async is compiled in and on, and subtasks can be made between a
+    component's own nested components. It was not exercised here. A release build aborts the process.
+  - **RUSTSEC-2026-0633** (medium; GHSA-m52w-cccm-qw7c): instantiating a component's non-exported core module,
+    taken from a backtrace, a core dump or the debug API, gives the guest host memory access. Not reachable: the
+    embedder has to make that instantiation, and the host never takes a `Module` from any of those APIs. It
+    instantiates components only, through the generated bindings.
+  - **RUSTSEC-2026-0635** (medium; GHSA-f3r3-8j58-f227): a cancelled partial stream write panics a host-side stream
+    consumer, such as WASI 0.3's `write-via-stream`. Not reachable: WASI is linked as p2 only
+    (`wasmtime_wasi::p2::add_to_linker_sync`), and the WIT world has no `stream` type, so no host code consumes a
+    component-model stream.
+  - **RUSTSEC-2026-0641** (medium; GHSA-ww46-ggg6-p7m4) and **RUSTSEC-2026-0636** (low; GHSA-3w86-2w25-m799): a guest
+    segfaults the host through a call hook that captures a backtrace or fails. Not reachable: the host installs no
+    call hook (`Store::call_hook` is not called in the crate).
+  - **RUSTSEC-2026-0642** (low; GHSA-6f38-8qp3-g7gf): a stale stack limit when a host function re-enters WebAssembly on
+    another native stack. Not reachable: no host import (`kv`, `mesh`, `log`, WASI p2) calls into WebAssembly.
+  - **RUSTSEC-2026-0643** (low; GHSA-68w3-gjjh-vrrc): a host resource destructor that calls into a component and
+    swallows its trap lets a guest panic the host. Not reachable: the WIT world declares no resource, and WASI p2's
+    resource destructors are host code that never calls into WebAssembly. There is also one component per `Store`,
+    and the advisory needs two.
+  - **RUSTSEC-2026-0640** (low; GHSA-5465-gf7f-ghgp): wrong roots from the host API's struct and array downcasts of an
+    `OwnedRooted` reference. Not reachable: the host uses no GC reference API, and a guest cannot trigger it (the
+    advisory).
+  - **RUSTSEC-2026-0648** (low; GHSA-fc7q-w4mv-833p): a list whose elements lift to a zero-sized Rust type costs no
+    hostcall fuel, so a guest can stall a host thread. Not reachable: the host's WIT types are strings, byte lists,
+    options and records of those, and WASI has no such type (the advisory).
+
 - **Release assets carry build provenance, verified before they are attached** (security-operations SO3;
   [published node](docs/features/published-node.md); `RELEASING.md` § 8). The release workflow attests the three
   tarballs, `SHA256SUMS`, the image index and both per-architecture images with GitHub artifact attestations

@@ -136,6 +136,7 @@ the notice.
 | 182 | code that builds `SystemStats` with a struct literal; a dashboard or alert on `gossip_signals_rejected_total` (the Grafana panel's `rate(...)`) tuned to its old near-zero reading | unreleased (#873; provisional, compacted at merge) | add the five fields (`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued`, `consensus_signal_drops`); re-baseline the rate against a loaded node — it now counts every load-shed | Yes for the literal; no for the metric's meaning |
 | 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | unreleased (stacked on #873; provisional, compacted at merge) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
+| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | unreleased (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-unreleased-896)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7646,3 +7647,31 @@ failed connects and evictions were uncounted.
 - **Code:** `mycelium-core/src/writer.rs` (`run_peer_writer`, `claim_or_spawn`, `WriterEntry::takes_frames`),
   `mycelium-core/src/outbound.rs` (`CountedRx::close`), `mycelium-core/src/bounds.rs`. Tests: the `#867's
   enumeration` tests in `mycelium-core/src/writer.rs`, one per row.
+
+## 187. A hosted component that uses wide arithmetic is refused at compile (unreleased, #896)
+
+*Numbered after #885's §185 and #886's §186, which are not merged yet.*
+
+**What changes.** The WASM host moved from wasmtime 49.0.7 to 48.0.11, the 48 long-term-support line, for fourteen
+advisories with no 49.x fix (CHANGELOG, Unreleased, Security). wasmtime 49 turned the wide-arithmetic proposal on by
+default; 48 has it off. A component whose code uses it (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`,
+`i64.mul_wide_u`; in Rust, a guest built with `-C target-feature=+wide-arithmetic`) installed and ran on v2.40.1, and
+now fails to compile.
+
+**Why not turn it back on.** `Config::wasm_wide_arithmetic(true)` exists in 48, but there the proposal is at wasmtime's
+Tier 2, and wasmtime treats only bugs in Tier 1 features as security vulnerabilities
+(`docs/security-what-is-considered-a-security-vulnerability.md` at v48.0.11). The host runs components it did not
+write, so it does not enable a feature that the line's security fixes do not cover. It returns when the host moves to
+wasmtime 49 or later, where the proposal is Tier 1 and on by default (`docs/plans/rust-ecosystem-watch.md`, W4).
+
+**What you see.** The install or `WasmHost::instantiate` fails with `WasmHostError::Instantiate`, whose message names
+the proposal (`wide arithmetic support is not enabled`). Components that do not use it (no Rust target enables it by
+default) are unaffected.
+
+**Will the compiler tell me?** No: a behaviour change at install.
+
+**Migration.** Rebuild the component without `+wide-arithmetic`.
+
+- ***Check:*** `wasm-tools validate --features=-wide-arithmetic component.wasm` passes for a component the host will
+  compile.
+- **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.

@@ -254,6 +254,7 @@ check-full: check
 	cargo test  -p mycelium-core --features tls   # erasure (crypto-shred), key extraction, framing's TLS cases
 	cargo test  -p mycelium-core          # the substrate suite (codec/framing/hlc/store/swim) + the wire back-compat gate
 	cargo clippy -p mycelium-wasm-host --all-targets -- -D warnings
+	cargo clippy -p mycelium-wasm-host --all-targets --features stem,gateway,llm,object_store,compliance -- -D warnings   # its tests with every feature (CI's line, #896)
 
 ## test-federation — item 2's release gate with **process isolation and a real network severance**
 ## (v3 item 2 PR 10b): two meshes under two CAs, one container per node, the consumer disconnected
