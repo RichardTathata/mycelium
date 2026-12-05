@@ -66,6 +66,10 @@ pub(crate) mod gateway_authority;
 pub(crate) mod provider_enforcement;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 pub(crate) mod grant_use;
+/// Identity-and-lifecycle I7-S, PR 2: the addressed node's own record of the answers it gave to grant requests — the
+/// spent-decision memory, and the start fence where it cannot remember.
+#[cfg(all(feature = "gateway", feature = "tls"))]
+pub(crate) mod grant_spent;
 /// Identity-and-lifecycle I4, PR 2: the gateway's mint of a `call:` mandate, its records, the revoke, the
 /// re-assertion and the collector of the `call/` and `grant/` families.
 #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -1243,6 +1247,10 @@ pub(crate) struct TaskCtx {
     /// `[persistence]` and its fold (`grant_use::GrantUseLedger`, lock-order row 79).
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) grant_uses: Arc<grant_use::GrantUseLedger>,
+    /// Identity-and-lifecycle I7-S, PR 2: the answers this node gave to grant requests — the journal under
+    /// `[persistence]`, its fold, and the start fence (`grant_spent::SpentDecisions`, lock-order row 85).
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    pub(crate) grant_decisions_spent: Arc<grant_spent::SpentDecisions>,
     /// Identity-and-lifecycle I4, PR 2: the calls this gateway minted a `call:` mandate for, and its counters.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     pub(crate) call_issuer: call_issuer::CallIssuer,
@@ -1947,6 +1955,8 @@ impl GossipAgent {
             execution_authority: std::sync::OnceLock::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_uses: Arc::new(grant_use::GrantUseLedger::default()),
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            grant_decisions_spent: Arc::new(grant_spent::SpentDecisions::default()),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             call_issuer: call_issuer::CallIssuer::default(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

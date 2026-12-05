@@ -664,7 +664,8 @@ the signer against its certificate before it signs — never taken from the cert
 nothing else.** A signed grant decision names the request's id and terms, not the tool, resource or digest, and the
 node issues from an unsigned record: one approval was moved to another tool and digest, and admitted twice after the
 answer was tombstoned ("a replay finds the request already answered" rested on a deletable KV record). Row I7-S
-closes it; until then `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` blocks a release. **When a person is shown
+closed it: PR 1 the rewrite, PR 2 the replay (the addressed node's own journal of its answers, and a start fence where
+it has none); `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `false`. **When a person is shown
 something and signs, ask of every shown field: is it in the signed bytes? If not, who can change it afterwards?**
 (2) **Check a record against itself before showing it**: `dev` now recomputes the arguments' digest and refuses a
 record whose arguments do not hash to it, or whose resource is not its tool at its node. (3) **A prompt's decisive

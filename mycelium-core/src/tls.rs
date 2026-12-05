@@ -614,22 +614,26 @@ pub const CONSENT_GRADE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 7, 1];
 /// maintainer's decision of 2026-12-04, narrowing decision (e); RELEASING.md § 2).
 pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;
 
-/// **A release blocker that is not an OID** (the maintainer's decision of 2026-11-18, on #813's review, F1): a consent
-/// decision's signature names the request's id, its holder and the decision's terms — **not the tool, the resource or
-/// the arguments' digest the approver was shown** — and the addressed node issues the grant from its own copy of an
-/// unsigned request record. So an approval can be applied to another tool, digest, resource or expiry by rewriting
-/// that record, and the same signed decision can be admitted again within the freshness window by tombstoning the
-/// answer. It is closed by the approver signing what it saw (the plan's row *I7-S*, its own PR after I7's PR 3a; the
-/// signed request record, I4a, closes the requester's half). **While this is `true` no release may carry consent
-/// decisions**: `scripts/check-release-blockers.sh --release` refuses the tag. It gates nothing at run time — the
-/// provisional gate does that for consent decisions; it is the mechanical form of a sentence in the plan. It is not
-/// behind `provisional-consent-grade`, and the replay it marks reaches a service decider's decision in every release
-/// build, so the narrowing of 2026-12-04 (the OID constants became warnings) left it a blocker by itself.
+/// **A release blocker that is not an OID** (the maintainer's decision of 2026-11-18, on #813's review, F1): a signed
+/// grant decision's signature — **every decider's, service and consent alike** (the maintainer, 2026-11-20) — named
+/// the request's id, its holder and the decision's terms, **not the tool, the resource or the arguments' digest the
+/// decider was shown**, and the addressed node issued the grant from its own copy of an unsigned request record. So a
+/// decision could be applied to another tool, digest, resource or expiry by rewriting that record, and the same signed
+/// decision admitted again within the freshness window by tombstoning the answer. Closed by the decider signing what
+/// it saw and the addressed node remembering what it answered (the plan's row *I7-S*; the signed request record, I4a,
+/// closes the requester's half). **While this is `true` no release may carry signed grant decisions**:
+/// `scripts/check-release-blockers.sh --release` refuses the tag. It gates nothing at run time; it is the mechanical form
+/// of a sentence in the plan. It is not behind `provisional-consent-grade`, and the replay it marked reached a service
+/// decider's decision in every release build, so the narrowing of 2026-12-04 (the OID constants became warnings) left
+/// it a blocker by itself until I7-S's second PR set it `false`.
 ///
-/// **Half closed** (I7-S's first PR, 2026-11-20): a decision now names the tool, resource, digest and expiry it was
-/// made on, and the addressed node refuses one its record contradicts — the rewrite. The replay, a tombstoned answer
-/// re-admitting the same body, is I7-S's second PR; this stays `true` until it lands.
-pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = true;
+/// **Closed** (`false`, I7-S's second PR): the first PR (2026-11-20) closed the rewrite — a decision names the tool,
+/// resource, digest and expiry it was made on, and the addressed node refuses one its record contradicts. The second
+/// closed the replay — the addressed node keeps its own record of the answers it gave (a journal under
+/// `[persistence]`, never gossiped, folded at start) and refuses a decision for a request it answered whatever the KV
+/// holds; a node that cannot remember (no journal) fences its start, refusing every signed decision an earlier process
+/// could have admitted. The name is kept: the release check reads it.
+pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;
 
 /// Whether this build may issue and read a consent certificate under [`CONSENT_GRADE_OID`]: always once the OID is
 /// registered; while it is provisional, only in a test build — `cfg(test)` (mycelium-core's own tests) or the

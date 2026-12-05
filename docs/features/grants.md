@@ -177,14 +177,53 @@ This feature is turned on in code.
     policy; the issuing node's evidence journal keeps the signed body with its block, which re-verifies from the
     record alone. The listings (`pending`, the stream, A2A's open-request watch) read the KV and are availability: a
     rewritten or tombstoned record is listed as the KV says, and the node then refuses to apply a decision to it.
-  - A replay of a signed decision inside its window finds the request already answered, or the grant already revoked
-    (one at a time or concurrent, above) — **for as long as that answer is on record**. No nonce cache is kept, and
-    the answer (`…/issued`) is a KV record any member can tombstone: with it gone, the same signed body is admitted
-    again, for the same request now, inside its window — up to **900 s of node time** at the default drift (300 s
-    plus the drift behind the decider's clock, the drift ahead of it) — two `grant.issue` records from one signature
-    (#813's review, F1, the replay half). Closed by I7-S's second PR (a spent-decision memory that is not a deletable
-    KV record) — **not built**; `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` stays `true`, so a release is blocked
-    until then. Dated on [what is proven](../operations/what-is-proven.md#signed-decision-moved-and-replayed).
+  - **The node remembers what it answered** (identity-and-lifecycle I7-S, PR 2; #813's review, F1, the replay half).
+    Before, a replay found the request answered only in the KV (`…/issued`, `…/refused`, `…/revoked`), records any
+    member can tombstone — with one gone, the same signed body was admitted again inside its window, up to **900 s of
+    node time** at the default drift. Now the addressed node keeps **its own record of the answers it gave**: a journal
+    under `[persistence]` (`grants/decisions.journal`, stream `grant/decisions`, never gossiped), appended and fsynced
+    before the answer's KV record is written, folded back at start. An issue or refusal of a request it answered is
+    `409 already_answered` **whatever the KV holds**; when the KV no longer holds the answer the refusal says so and is
+    counted (`/stats` `grant_decision_memory.answered_off_record`, `mycelium_grant_decision_memory_refusals_total{reason}`).
+    The KV may lack it because a member tombstoned it, the collector removed it, or the node stopped between the
+    journal's fsync and the KV write — then the request is answered, with no KV record, until the answer's bound. Every
+    decider is covered — a service's signed decision, a consent decider's, a bearer's unsigned one. The signature is
+    checked fresh again under the per-request claim, at the instant the memory is read.
+    - **A revocation is on the denial side, and the memory never blocks one.** A revocation of a grant this node
+      revoked whose `…/revoked` is still in the KV is `409 already_revoked`, as before; one whose `…/revoked` was removed
+      is **written again** (counted `revocations_restated`). A revocation is journaled **best-effort**, after it is offered
+      to the execution authority and swept: a journal that will not take it is counted
+      (`revocation_journal_failures`) and `…/checkpoint` and `…/revoked` are written all the same, the route answering
+      as the KV write does — the revocation's promise is to reach the agent's node and the provider, and a re-issue is
+      already refused by the issue's answer and the verified sequence-2 checkpoint.
+    - **How long:** an answer is held until the latest of its signature's admission span (`t` plus 300 s plus the
+      drift behind, plus 1 ms), the request's expiry, and — for an issue or a revocation — the grant's `valid_until`;
+      **capped at an hour after it is recorded**, or at the signature's admission span when a large `max_clock_drift_ms`
+      makes that longer (the request's expiry is the record's, which a member can rewrite).
+      The memory is pruned past that, and the journal compacted, when it has doubled since its last prune.
+    - **Where it cannot remember — the start fence.** A node with no `[persistence]`, a journal **that did not exist
+      before this start** (a node's first start, or one deleted with the WAL kept), or a journal holding an entry that
+      did not decode, cannot vouch for an earlier process's answers. It refuses a signed **issue** an earlier process
+      could have admitted (signed before this start plus the drift bound ahead) `409 decision_predates_start`, counted
+      (`before_start`). A decider signs again once the fence has passed: **at most `max_clock_drift_ms` after the
+      start, 300 s at the default** — so a gateway's first start under `[persistence]` pays one fence window too. A
+      refusal and a revocation are not fenced (replaying either is idempotent or on the denial side), nor is a bearer's
+      unsigned decision (no signature to replay). A memory whose start was never marked fences every signed issue.
+      `/stats` `grant_decision_memory.remembers` says which a node is.
+    - **An answer whose KV write fails is withdrawn** from the memory in this process, so the retry the route asks for
+      is admitted. The withdrawal is journaled only when the write is known never to reach the disk (`store_full`, a
+      rejected write): a write whose durability was not established may still be in the WAL and come back at a
+      restart, so its answer stays on the journal and a restart remembers it.
+    - **`…/checkpoint` is read only as this node's**: an issue refuses `already_revoked` on a checkpoint beside the
+      request only when it is signed by a key of this node, for this request's scope; a copy of another grant's or a
+      forgery is read as absent and counted (`checkpoints_unverified`; #819's review).
+    - **What the journal does not change:** a member who writes a copy, garbage or a tombstone to `…/issued` still
+      stops this node revoking that request (`unreadable_grant` / `not_issued`) — the revoke route needs the grant's
+      own signed body to sign the revoking checkpoint, and the journal holds no grant body. That denial (v2.40.1's
+      note) stands; the grant lapses at its `valid_until`.
+    - **Not built:** two gateways answering one request each remember only their own answer (the claim serialises one
+      node's decisions); a journal entry corrupted inside a complete frame is skipped, counted
+      (`journal_undecoded`), and raises the start fence.
   - From the SDKs: `grant_decide(record, decision, …, signer=…)` / `grantDecide(record, decision, { signer })`, the
     record as `grants_pending()` / `grantsPending()` lists it or the stream reports it, naming its block
     (`shown_from_record` / `shownFromRecord`); the ids-only form is kept for one release, deprecated (a gateway after
@@ -205,7 +244,18 @@ This feature is turned on in code.
     each field over gossip), `a_record_that_disagrees_with_itself_is_refused_signed_or_not` and
     `a_decision_naming_nothing_is_refused_by_default_and_admitted_counted_under_the_opt_out` and
     `an_answered_decision_re_sent_after_the_window_is_told_it_was_answered`; the vector's
-    `the_shown_decision_vector_is_the_same_in_every_language`.
+    `the_shown_decision_vector_is_the_same_in_every_language`; I7-S's second PR's in
+    [`src/agent/grant_spent_tests.rs`](../../src/agent/grant_spent_tests.rs):
+    `a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and_counted` (a second member tombstones each
+    answer over gossip), `the_memory_survives_a_restart_and_the_start_fence_holds_where_it_cannot_remember` and
+    `an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request`,
+    `a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_holds` and
+    `an_answer_whose_durability_was_not_established_stays_on_the_journal_across_a_restart`,
+    `a_revocation_the_journal_will_not_take_is_written_all_the_same` and `a_gateways_first_start_fences_signed_issues`;
+    in [`src/agent/http/grants.rs`](../../src/agent/http/grants.rs)
+    `a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim`; and in
+    [`src/agent/grant_spent.rs`](../../src/agent/grant_spent.rs) `the_memory_is_bounded_and_pruned_past_its_window` and
+    `the_start_fence_stands_only_where_the_memory_cannot_remember`.
   - **Not built:** M-of-N decisions; an `oidc:` decider (key-less); a decider whose scopes come from anything but this
     gateway's named tokens (OIDC groups, positional tokens); a relay at an un-upgraded gateway, which refuses
     `grant:relay` as an insufficient scope and so admits nothing.

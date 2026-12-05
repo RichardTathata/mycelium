@@ -196,9 +196,18 @@ pub const CALLER_CONTEXT_MAX_AGE_MS: u64 = 300_000;
 /// with a skewed clock is refused before a grant it presents is spent.
 #[cfg(feature = "tls")]
 pub(crate) fn client_issue_time_fresh(ctx: &TaskCtx, issued_at_ms: u64, now_ms: u64) -> bool {
+    let (behind, ahead) = client_issue_time_window(ctx);
+    now_ms.saturating_sub(issued_at_ms) <= behind && issued_at_ms.saturating_sub(now_ms) <= ahead
+}
+
+/// The window [`client_issue_time_fresh`] admits an issue time in, as `(behind, ahead)` of this node's clock:
+/// [`CALLER_CONTEXT_MAX_AGE_MS`] plus the drift bound behind, the drift bound ahead (the age bound when there is none).
+/// The spent-decision memory keeps an answer, and fences a start, by the same two numbers (identity-and-lifecycle
+/// I7-S, PR 2).
+#[cfg(feature = "tls")]
+pub(crate) fn client_issue_time_window(ctx: &TaskCtx) -> (u64, u64) {
     let drift = ctx.config.max_clock_drift_ms;
-    let ahead_bound = if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift };
-    now_ms.saturating_sub(issued_at_ms) <= CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift) && issued_at_ms.saturating_sub(now_ms) <= ahead_bound
+    (CALLER_CONTEXT_MAX_AGE_MS.saturating_add(drift), if drift == 0 { CALLER_CONTEXT_MAX_AGE_MS } else { drift })
 }
 
 // ── Public types ─────────────────────────────────────────────────────────────

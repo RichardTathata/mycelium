@@ -839,9 +839,13 @@ class MyceliumAgent:
           ``unreadable_request`` (the node's record disagrees with itself);
         - the policy: 403 with the evaluator's reason (the actor — the decider of a signed decision — is not
           permitted), or 403 ``no_evaluator`` (no evaluator attached);
+        - the node's memory of its answers (I7-S): 409 ``already_answered`` also when the node's own journal holds the
+          answer and the KV no longer does; 409 ``decision_predates_start`` (a signed issue, at a node that cannot
+          vouch for an earlier process's answers — no ``[persistence]``, a journal created at this start, or one it
+          could not read — signed before its start plus ``max_clock_drift_ms``: sign again then);
         - the answer: 403 ``no_identity`` (the node cannot sign a grant); 409 ``already_revoked`` (a later checkpoint
-          stands beside the request); 503 ``not_durable`` (the answer is not on disk; the request is still pending —
-          retry); 500 ``serialise``.
+          of this node's stands beside the request); 503 ``not_durable`` (the answer is not on disk — the WAL's or the
+          node's decision journal; the request is still pending — retry); 500 ``serialise``.
         """
         from .client_sig import shown_from_record
 
@@ -934,8 +938,11 @@ class MyceliumAgent:
           one is written;
         - a signed revocation: the signed-decision refusals :meth:`grant_decide` lists;
         - the policy: 403 with the evaluator's reason, or 403 ``no_evaluator``;
-        - the answer: 403 ``no_identity`` (the node cannot sign the revoking checkpoint); 503 ``not_durable`` (the
-          revocation stands in this process only — retry); 500 ``serialise``.
+        - the answer: 403 ``no_identity`` (the node cannot sign the revoking checkpoint); 503 ``not_durable`` (the WAL
+          did not take it; the revocation stands in this process only — retry; the node's decision journal is written
+          best-effort and never refuses a revocation); 500
+          ``serialise``. A revocation is never fenced at a node's start, and one whose ``…/revoked`` was removed from the
+          KV is written again (I7-S).
         """
         body: Dict[str, Any] = {}
         if reason is not None:

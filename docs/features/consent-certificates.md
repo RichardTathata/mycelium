@@ -246,12 +246,11 @@ gateway.
     (`PromptRecord::shown`). The addressed node compares them with its own copy of the request record and refuses a
     difference by name (`decision_names_another_request`), so a member who rewrites the record after the person typed
     `approve` — after `dev`'s second read included — no longer moves the approval onto another tool, digest, resource
-    or expiry; a consent decision naming no block is refused `decision_shown_missing`. **Still open:** a member who
-    tombstones the answer (`…/issued`) can have **the same signed decision admitted again**, for the same request,
-    while it is fresh — up to 900 s of node time at the default drift. That is closed by I7-S's second PR (a
-    spent-decision memory at the addressed node), **not built**; until it is, no release carries consent decisions:
-    `scripts/check-release-blockers.sh --release` refuses the tag (`CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`
-    stays `true`).
+    or expiry; a consent decision naming no block is refused `decision_shown_missing`. And a member who tombstones
+    the answer (`…/issued`) can no longer have the same signed decision admitted again: since I7-S's second PR the
+    addressed node answers from its own record of the answers it gave — a journal, never gossiped — and a node without
+    one fences its start (`decision_predates_start`; [grants](grants.md)). **So `mycelium dev consent approve` against a newly created gateway is fenced** — refused `decision_predates_start` for up to the gateway's `max_clock_drift_ms` after its first start under `[persistence]` (300 s at the default), and approved once that has passed; `dev` signs afresh on each approval. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`
+    is `false`; the grade OID still blocks a release (`scripts/check-release-blockers.sh --release`).
   - *That the decision was admitted.* `dev` reports that it signed and sent, and quotes the gateway's answer.
 - **No grade, no consent.** A consent certificate with no grade, a grade outside the set, or the grade twice never
   counts.
@@ -304,7 +303,7 @@ gateway.
   external issuers. `client_key_standing`, which the `cs` check and the doors read, answers `Unknown` for a consent
   principal. The mesh refuses the certificate for its key ("a mesh certificate must carry an Ed25519 identity key"),
   and refuses the consent scheme on an Ed25519 certificate too.
-- **Not built yet:** the spent-decision memory (row I7-S, PR 2, a release blocker); the macOS Secure Enclave key
+- **Not built yet:** the macOS Secure Enclave key
   and its Swift shim (I7's last PR), so nothing in this tree signs at `os_presence(macos, unbound)` and no person's
   Touch ID run has produced a decision; a software key on Windows; reading a macOS ACL; a `recording` signer for a
   `sim` build; a lock between two `dev` processes on one terminal; how another process hands a running `dev` a

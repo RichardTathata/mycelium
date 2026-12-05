@@ -49,8 +49,8 @@
 #   but the replay it marks (a signed grant decision admitted again for the same request once its answer, `…/issued`,
 #   is tombstoned) is reachable through a *service* decider's decision (`token:`, Ed25519) in a build without either
 #   provisional feature — every release build, which enables `tls` — and identity-and-lifecycle row I7-S covers every
-#   decider. So it still blocks `--release` by itself, as before; I7-S's second PR (the node's own
-#   record of answered requests) sets it `false`.
+#   decider. So it still blocks `--release` by itself, as before, while it is `true`. I7-S's second PR (the addressed
+#   node's own journal of the answers it gave) closed the replay and set it `false`.
 #
 #   A GATED WRITER (identity-and-lifecycle I2, PR 2b-1). `mycelium tls commit` (`commit_successor`) is a new path
 #   that would write the generation extension: a successor is a generation-1 CA. While
@@ -348,9 +348,9 @@ for constant in CONSENT_GRADE_OID_IS_PROVISIONAL CA_GENERATION_OID_IS_PROVISIONA
   fi
   if [[ "$line" == *"= true;"* ]]; then
     if [[ "$constant" == CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN ]]; then
-      # Not narrowed (2026-12-04): the replay it marks is reachable through a service decider's decision in every
-      # release build, so it still blocks a release by itself (see THE THIRD CONSTANT above).
-      msg="release blocked: ${constant} is true in $file — a signed grant decision can be replayed for the same request once its answer (…/issued) is removed, until the node keeps its own record of answered requests (identity-and-lifecycle I7-S, PR 2; RELEASING.md § 2)"
+      # Not narrowed (2026-12-04): the replay it marked was reachable through a service decider's decision in every
+      # release build, so while `true` it blocks a release by itself (see THE THIRD CONSTANT above).
+      msg="release blocked: ${constant} is true in $file — a signed grant decision, any decider's (service or consent), does not name what its decider saw or can be admitted again once its answer (…/issued) is removed (identity-and-lifecycle I7-S; RELEASING.md § 2)"
       if [[ $release == 1 ]]; then
         echo "::error::$msg"
         blocked=1

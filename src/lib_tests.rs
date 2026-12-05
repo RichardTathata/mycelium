@@ -286,6 +286,8 @@ fn spawn_handler_with(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_uses: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_decisions_spent: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
         call_issuer: crate::agent::call_issuer::CallIssuer::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         rpc_rx_late_answers: papaya::HashMap::new(),
@@ -5052,6 +5054,8 @@ async fn test_subscribe_notified_via_gossip() {
         execution_authority: std::sync::OnceLock::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_uses: Default::default(),
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        grant_decisions_spent: Default::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         call_issuer: crate::agent::call_issuer::CallIssuer::default(),
         #[cfg(all(feature = "gateway", feature = "tls"))]

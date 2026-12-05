@@ -329,6 +329,25 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             // Entries of this node's grant-use journal that did not decode at start: each is a use it has forgotten.
             body["grant_use_journal_undecoded"] = json!(g.undecoded.load(std::sync::atomic::Ordering::Relaxed));
         }
+        // Identity-and-lifecycle I7-S, PR 2: the spent-decision memory — decisions refused because this node's own record
+        // holds the answer the KV no longer does, and signed decisions refused at the start fence; copies of a grant's
+        // checkpoint an issue read as absent; journal entries that did not decode; whether the memory remembers every
+        // earlier answer (a journal, every entry decoded) and how many answers it holds. Counters in memory.
+        {
+            let m = &ctx.agent_ctx.grant_decisions_spent;
+            let n = |v: &std::sync::atomic::AtomicU64| v.load(std::sync::atomic::Ordering::Relaxed);
+            body["grant_decision_memory"] = json!({
+                "answered_off_record": n(&m.answered_off_record),
+                "before_start": n(&m.before_start),
+                "checkpoints_unverified": n(&m.checkpoints_unverified),
+                "journal_undecoded": n(&m.undecoded),
+                "compactions_failed": n(&m.compactions_failed),
+                "revocations_restated": n(&m.restated),
+                "revocation_journal_failures": n(&m.revocation_journal_failures),
+                "remembers": m.remembers(),
+                "held": m.len(),
+            });
+        }
         // Identity-and-lifecycle I4: copies of a `call:` checkpoint read from the KV and treated as absent — unparsed,
         // misplaced, or not signed by the gateway their key names.
         body["call_checkpoints_refused"] = json!(a.map_or(0, |a| a.call_checkpoints_refused()));

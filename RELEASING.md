@@ -48,13 +48,12 @@ code, and every shipped build refuses such a certificate or root by name. When t
 its constant to `false`, and update its golden (`the_grade_extensions_oid_and_each_grades_der_are_pinned`,
 `the_provisional_ca_generation_oid_and_its_encoding_are_pinned`) in one PR.
 
-**Still a blocker by itself:** `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, in the same file, is behind neither
-feature. A signed grant decision can still be replayed for the same request once its answer (`…/issued`) is removed,
-and that is reachable through a service decider's decision in every release build (the maintainer's decision of
-2026-11-18; identity-and-lifecycle row I7-S — its first PR made a decision name what its decider saw, so it can no
-longer be moved to another call). `--release` fails while it is `true`; I7-S's second PR, the node's own record of
-answered requests, sets it `false`. The release workflow's `version` job runs the same check on the tag push and refuses
-the release by name.
+**A blocker by itself while `true`:** `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, in the same file, is behind
+neither feature (the maintainer's decision of 2026-11-18; identity-and-lifecycle row I7-S, covering every decider's
+signed grant decision, which reaches a service decider in every release build). I7-S's first PR made a decision name
+what its decider saw, so it can no longer be moved to another call; its second PR, the addressed node's own journal of
+the answers it gave, closed the replay and set it `false`. `--release` fails while it is `true`. The release workflow's
+`version` job runs the same check on the tag push and refuses the release by name.
 
 ## 2b. CI on the branch you are releasing **from**
 
@@ -240,7 +239,7 @@ release below it.
 
 **Not while a release blocker stands.** Run `scripts/check-release-blockers.sh --release` first; while it fails (§ 2:
 a release build that enables a provisional OID path, or `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `true`,
-I7-S — today the latter), do not publish by hand with `gh release create` — the release workflow's `version` job
+I7-S — `false` since I7-S's second PR), do not publish by hand with `gh release create` — the release workflow's `version` job
 refuses such a tag, and a hand-run publish would go around that refusal. The two provisional OID constants
 (`CONSENT_GRADE_OID_IS_PROVISIONAL`, I7; `CA_GENERATION_OID_IS_PROVISIONAL`, I2) are warnings, not blockers, since
 2026-12-04.

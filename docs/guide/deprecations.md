@@ -137,6 +137,7 @@ the notice.
 | 183 | a reader of `consensus_signal_drops` or `signals_shed_*` that expected consensus kinds to be shed under load; a test that forced a consensus shed | unreleased (stacked on #873; provisional, compacted at merge) | nothing: consensus messages are no longer shed; a full channel still drops one, counted (`handler_full`, `forward_full`, `outbound_unqueued`) | No |
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#867's enumeration; numbered after the merged 180–181 and the open PRs that hold 182–183, compacted at merge) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | unreleased (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-unreleased)) |
+| 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | unreleased (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | unreleased (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-unreleased-896)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -5667,11 +5668,9 @@ gateways: an unnamed decision is then admitted, counted (`/stats` `grant_decisio
 the one that adds it**; unset it once the counter stays flat. A consent decider's decision names its block whatever
 the field says.
 
-**What this does not close.** The replay half of #813's review, F1: the node still remembers an answer only in the
-KV, so a member who tombstones `…/issued` can have the same signed body admitted again for the same request, while
-it is fresh — up to 900 s of node time at the default `max_clock_drift_ms` (`CALLER_CONTEXT_MAX_AGE_MS` plus the
-drift behind the decider's clock, the drift ahead of it). That is I7-S's second PR (a spent-decision memory, a start
-fence), not built; `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` stays `true` and blocks a release until then.
+**What this did not close.** The replay half of #813's review, F1: the node remembered an answer only in the KV, so
+a member who tombstoned `…/issued` could have the same signed body admitted again for the same request, while it was
+fresh — up to 900 s of node time at the default `max_clock_drift_ms`. I7-S's second PR closes it (§186).
 
 - Test: in `src/agent/grant_shown_tests.rs`,
   `a_record_another_member_rewrote_after_the_decider_read_it_is_refused_naming_the_field`,
@@ -7693,6 +7692,66 @@ so a per-step cfg builds the dependency graph twice. Do not enable either featur
   check-cfg), `scripts/check-release-blockers.sh` (THE RELEASE BUILDS), `scripts/check-provisional-oid-cfg.sh`;
   `RELEASING.md` § 2 and § 8. Tests: `scripts/check-release-blockers.sh --self-test` (the planted release builds) and
   `scripts/check-provisional-oid-cfg.sh` (four builds), both in CI's Clippy job.
+
+## 186. A grant decision is answered once at the node it is addressed to, from its own journal; a node without one fences its start (unreleased, identity-and-lifecycle I7-S, PR 2)
+
+**What changes.** The node a grant decision is addressed to (the gateway serving `POST /gateway/grants/{agent}/{request}`
+and `…/revoke`) knew a request was answered only from `…/issued`, `…/refused` and `…/revoked` in the gossip KV, which
+any member can tombstone. With one gone, the same signed body — any decider's, service or consent — was admitted again
+while fresh (#813's review, F1, the replay half). Now it keeps **its own record of the answers it gave**:
+- **With `[persistence]`**: a journal, `<base_path>/<node>/grants/decisions.journal` (stream `grant/decisions`,
+  never gossiped), appended and fsynced before the answer's KV record, folded back at start. An issue or refusal of a
+  request it answered is `409 already_answered` whatever the KV holds — refused, and counted when the KV no longer
+  holds the answer. A revocation is never blocked by it: one whose `…/revoked` was removed is written again
+  (`revocations_restated`), and a revocation is journaled best-effort — a journal that will not take it is counted
+  (`revocation_journal_failures`) and the revocation's records are written all the same. An answer is held until the latest of its signature's
+  admission span, the request's window and, for an issue or revocation, the grant's `valid_until`, capped at an hour (or the admission span, if longer).
+  A journal that will not take an issue or refusal refuses it `503 not_durable`; an answer whose KV write then fails
+  is withdrawn in this process, so the retry is admitted — and from the journal only when the write cannot have
+  reached the disk.
+- **Where it cannot vouch for an earlier process's answers** — no `[persistence]`, a journal created at this start (a
+  gateway's **first** start under `[persistence]`, or a journal deleted with the WAL kept), or a journal entry that
+  does not decode — it **fences its start**: every signed **issue** signed before the start plus `max_clock_drift_ms`
+  (the drift bound ahead) is refused `409 decision_predates_start`. For up to `max_clock_drift_ms` after such a start
+  (300 s at the default) the node admits no signed issue; the decider signs again after that. Refusals and
+  revocations are not fenced, nor is a bearer's unsigned decision (no signature to replay).
+- **An issue reads `…/checkpoint` only as this node's signature for that request's scope.** A copy of another grant's
+  checkpoint, or a forgery, is read as absent and counted; before, a member's forged sequence ≥ 2 refused the issue
+  `already_revoked` (#819's review).
+
+**What you see.** A replay that was answered `200` is now `409 already_answered` / `already_revoked`, its detail saying
+the node's own record holds the answer; `/stats` gains `grant_decision_memory` (`answered_off_record`, `before_start`,
+`checkpoints_unverified`, `journal_undecoded`, `compactions_failed`, `revocations_restated`,
+`revocation_journal_failures`, `remembers`, `held`) and the metric
+`mycelium_grant_decision_memory_refusals_total{reason}`. A request whose answer was deleted is no longer answered
+again at that node while the answer is held — a new request is.
+
+**Will the compiler tell me?** No: wire v12 and the API are unchanged. The release check's constant
+`mycelium_core::tls::CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is now `false`.
+
+**Migration.** Nothing for an honest decider beyond re-signing a fenced issue. A gateway that answers signed decisions
+should have `[persistence]`; without it, expect `decision_predates_start` for up to `max_clock_drift_ms` after each
+start, and with it after the first start under this release (the journal does not exist yet). Do not delete
+`grants/decisions.journal`. The replay corpus `tests/replay-corpus/y2-schedule-run/` was re-recorded (a start reads the
+clock once more). Released
+versions (v2.40.0, v2.40.1) admitted a service decider's replay; the CHANGELOG entry of this change says what an
+operator does until upgrading.
+
+- ***Check:*** `curl -s $GATEWAY/stats | jq .grant_decision_memory` — `remembers` is `true` on a gateway with
+  `[persistence]`; `answered_off_record` rising is a member deleting answers (or a decider re-sending after its own
+  cleanup); `before_start` rising after a restart of a gateway without `[persistence]` is the fence.
+- **Code:** `src/agent/grant_spent.rs` (`SpentDecisions`), `src/agent/http/grants.rs` (`decide_grant`, `revoke_grant`,
+  `checkpoint_seq_held`, `fence`), `src/agent/lifecycle.rs` (the fold at start). Tests:
+  `a_decision_replayed_after_a_member_tombstones_its_answer_is_refused_and_counted`,
+  `the_memory_survives_a_restart_and_the_start_fence_holds_where_it_cannot_remember`,
+  `an_issue_reads_a_checkpoint_only_as_this_nodes_for_this_request`,
+  `a_journal_deleted_with_the_wal_kept_remembers_nothing_and_the_fence_holds`,
+  `an_answer_whose_durability_was_not_established_stays_on_the_journal_across_a_restart`,
+  `a_revocation_the_journal_will_not_take_is_written_all_the_same`, `a_gateways_first_start_fences_signed_issues`
+  (`src/agent/grant_spent_tests.rs`); `a_signature_at_the_edge_of_its_window_is_held_past_it_and_rechecked_under_the_claim`
+  (`src/agent/http/grants.rs`);
+  `the_memory_is_bounded_and_pruned_past_its_window`, `the_start_fence_stands_only_where_the_memory_cannot_remember`
+  (`src/agent/grant_spent.rs`).
 
 ## 187. A hosted component that uses wide arithmetic is refused at compile (unreleased, #896)
 

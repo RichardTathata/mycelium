@@ -9,8 +9,8 @@
 //! holder and request the same as the route's path — else `decision_retargeted`; the addressed node itself — else
 //! `not_addressed_here`; the clock inside the caller envelope's window — else `stale`. The decision routes take one
 //! claim per request on this node (`http/grants.rs`), so concurrent copies are answered once, and a replay of a signed
-//! decision inside its window finds the request already answered or already revoked **while that answer is on
-//! record**. No nonce cache is kept.
+//! decision inside its window finds the request already answered or already revoked — in this node's own record of
+//! its answers (`grant_spent`, I7-S's second PR), whatever the KV holds.
 //!
 //! **What the signature names** (identity-and-lifecycle I7-S, PR 1; the maintainer's decisions of 2026-11-20). Since
 //! I7-S a decision names **what its decider saw**: the request's tool, resource, arguments digest and expiry, in one
@@ -22,11 +22,13 @@
 //! `gateway_accept_unnamed_decisions`, one release, counted, `deprecations.md` §123). A decision with no block has
 //! exactly the bytes it had before, so every earlier signature stands.
 //!
-//! **What still does not hold** (#813's review, F1, 2026-11-19; true since I3): the answer a replay "finds" is
-//! `…/issued`, a KV record any member can tombstone — with it gone, the same signed body is admitted again within
-//! the freshness window (up to 900 s of node time at the default drift: 300 s plus drift behind, the drift ahead),
-//! now only for the request it names. Closed by I7-S's second PR (a spent-decision memory that is not a deletable KV
-//! record); `mycelium_core::tls::CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` blocks a release until then.
+//! **The replay** (#813's review, F1, 2026-11-19; open from I3 until I7-S's second PR): the answer a replay "found"
+//! was `…/issued`, a KV record any member can tombstone — with it gone, the same signed body was admitted again within
+//! the freshness window (up to 900 s of node time at the default drift: 300 s plus drift behind, the drift ahead).
+//! Since I7-S's second PR the addressed node answers from its own record of the answers it gave
+//! ([`grant_spent`](super::grant_spent): a journal under `[persistence]`, never gossiped, folded at start), so a
+//! tombstone re-opens nothing; a node with no journal fences its start (`decision_predates_start`), and
+//! `mycelium_core::tls::CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `false`.
 //!
 //! ## The grade (identity-and-lifecycle I7: P1, P2, P4 as H2 revised it, P7)
 //!

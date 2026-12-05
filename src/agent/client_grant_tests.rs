@@ -74,6 +74,17 @@ fn config(dir: &Path, http_port: u16, n: &Node) -> (NodeId, GossipConfig) {
         tls
     });
     cfg.persistence = Some(PersistenceConfig { base_path: dir.join("persist"), sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600, on_unreadable: OnUnreadable::Refuse });
+    // Identity-and-lifecycle I7-S, PR 2: a node whose grant-decision journal did not exist before it started cannot
+    // vouch for an earlier process's answers, and fences signed issues for the drift bound (#886's review, finding 1).
+    // These tests decide at once, so a node's first start is as one that ran before and answered nothing: its journal
+    // exists, empty. Only a node directory that does not exist yet is seeded, so a later start finds what the earlier
+    // one left (`grant_spent_tests.rs` deletes it).
+    let node_dir = dir.join("persist").join(format!("127.0.0.1:{port}"));
+    let journal = node_dir.join("grants").join("decisions.journal");
+    if !node_dir.exists() {
+        std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+        std::fs::write(&journal, b"").unwrap();
+    }
     cfg.gateway_identity_issuer = Some(ISSUER.into());
     cfg.gateway_named_tokens = vec![
         GatewayNamedToken { name: "forecaster".into(), token: "fc-secret".into(), scopes: vec!["mcp:invoke".into()] },
@@ -1371,6 +1382,9 @@ fn a_node_without_an_identity_cannot_verify_a_signed_decision() {
 /// concurrent copy of an issue could write the first checkpoint (sequence 1) after a revocation wrote the second, and
 /// the KV keeps the later write. With the claim no route reaches that order, so it is posed directly: a revocation's
 /// checkpoint placed beside a pending request, then the issue — refused `already_revoked`, the checkpoint unchanged.
+/// Since I7-S, PR 2 the checkpoint is read only as this node's signature for this request's scope (#819's review), so
+/// the one placed is that: the revocation checkpoint an earlier revocation of this request would have left, re-signed
+/// for its scope (`grant_spent_tests.rs` shows a copied and a forged one read as absent).
 /// Seen failing first with the guard removed (the issue answered and the checkpoint lowered to 1). The refused issue's
 /// `Decided` record is followed by its execution, `None` — nothing ran: the guard stands before the checkpoint is
 /// offered or written (#754's confirm round, residual b; #756's review, M1 and L5) — seen failing first with the guard
@@ -1385,7 +1399,12 @@ async fn an_issue_never_lowers_a_later_checkpoint() {
     let revoke = serde_json::json!({"reason": "r", "signed": signed_at(&treasurer, &node, &requests[0], "revoke", None, Some("r"), now)});
     let revoked = post_revoke(http_port, "relay-secret", &requests[0], revoke).await;
     let segment_hex = crate::agent::gateway_authority::grant_holder_segment(FORECASTER);
-    let later = mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}/checkpoint", requests[0])).unwrap();
+    let earlier: crate::mandate::authority::SignedRevocationCheckpoint = serde_json::from_slice(&mycelium_core::ops::kv_get(&a.task_ctx, &format!("grant/{segment_hex}/{}/checkpoint", requests[0])).unwrap()).unwrap();
+    let mut cp = earlier.checkpoint;
+    cp.scope = format!("{}{}", crate::mandate::grant::GRANT_SCOPE_PREFIX, requests[1]);
+    cp.revoked = std::iter::once(crate::mandate::TermId::new(&requests[1]).unwrap()).collect();
+    let signature = mycelium_core::tls::sign_bytes(&a.task_ctx.tls.get().unwrap().signing_key(), &cp.canonical_bytes()).to_vec();
+    let later = bytes::Bytes::from(serde_json::to_vec(&crate::mandate::authority::SignedRevocationCheckpoint { checkpoint: cp, signature }).unwrap());
     let beside = format!("grant/{segment_hex}/{}/checkpoint", requests[1]);
     assert!(a.kv().set(beside.clone(), later));
     let answer = post_decision(http_port, "relay-secret", &requests[1], issue(&requests[1])).await;
@@ -1486,3 +1505,8 @@ mod consent_decision;
 /// record. A child module, for this file's fleet and decision helpers.
 #[path = "grant_shown_tests.rs"]
 mod grant_shown;
+
+/// Identity-and-lifecycle I7-S, PR 2: the spent-decision memory and the start fence. A child module, for this file's
+/// fleet and decision helpers.
+#[path = "grant_spent_tests.rs"]
+mod grant_spent;
