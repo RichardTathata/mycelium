@@ -26,12 +26,12 @@ echo "mode,n,decisions,considered,nones,mean_us,p50_us,p95_us,p99_us,mean_stalen
 echo "▶ Building release binary…"
 cargo build --release --example coordinator_comparison 2>/dev/null
 
-# Ports: the band 10100..11499, below 16000 and below the three-arm runner's 11500 (testing.md § Ports). Run k uses
+# Ports: the band 10100..11399, below 16000 and below Ollama's 11434 (testing.md § Ports). Run k uses
 # PORT_BASE..PORT_BASE+N+1 with PORT_BASE = 10100 + 200k, taken before the run starts, so a failed run's ports are
 # never reused by the next. The default N_VALUES use 10100..11141. A sweep that would leave the band is refused.
 PORT_FIRST=10100
 PORT_STEP=200
-PORT_LAST=11499
+PORT_LAST=11399
 runs=0
 for n in $N_VALUES; do
     [ "$n" -le $((PORT_STEP - 2)) ] || { echo "coordinator_comparison_runner: N=$n needs more than $PORT_STEP ports per run" >&2; exit 2; }

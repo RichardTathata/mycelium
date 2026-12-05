@@ -522,7 +522,7 @@ had come back across tests, companions, examples and scripts.
 | Ports | Used by |
 |---|---|
 | 7101–9343 | CI's live suites |
-| 10100–11499 | `coordinator_comparison_runner.sh` (the default sweep uses 10100–11141; a sweep past 11499 is refused) |
+| 10100–11399 | `coordinator_comparison_runner.sh` (the default sweep uses 10100–11141; a sweep past 11399 is refused) |
 | 11500–13499 | `three_arm_runner.sh`, walked |
 | 14090 | CI's Keycloak |
 | 14434 | the community smoke's mock LLM |
