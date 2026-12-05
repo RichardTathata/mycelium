@@ -37,6 +37,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The Ops Console's Fleet and Integrity tabs show what the node said** (the engineering review of 2026-11-26, §9's
+  low batch, R25 ×3). The Integrity tab counted a `fleetView.nodes` that `/gateway/fleet` never carried, so every
+  node showed `0` members; it now shows the roster (`view_confidence.peers_known`) plus the node. A node that hears no
+  peer showed its placeholder staleness as `0 ms`; it now reads `unknown (no peer heard)` (`staleness_known: false`).
+  The `u64` store hash went through `r.json()` and lost its low digits past 2^53; the page now keeps every integer
+  literal no JavaScript number holds as its decimal string. `scripts/ops-console-render.sh` gains `values-fleet` and
+  `values-stub` (a fixed-answer node, `scripts/ops-console-stub-node.py`): the render job checks values, not only that
+  panels render. The gauge `mycelium_emergent_max_staleness_ms`, exported as `0` when no peer is heard, is the Rust
+  half of this row and is not changed here.
 - **The `governed-call-py` template reads its gateway port from `node.toml`** (the engineering review of 2026-11-26,
   §9's low batch, R25). `main.py` carried `PORT = 8300` beside the configuration's `http_port = 8300`; moving the port
   in `node.toml` left the program polling the old one for a minute and reporting that the node never became healthy.

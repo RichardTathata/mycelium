@@ -37,7 +37,10 @@ The [example index](../../examples/README.md#the-capability-matrix) lists
 [`ops_console`](../../examples/README.md#the-capability-matrix). It is not a binary, so CI renders it in a headless
 Chrome against [`observed_fleet`](../../examples/README.md#the-capability-matrix), tab by tab, and checks each tab
 reads `ok` and that a page served from an origin the nodes do not list reads `blocked`
-(`scripts/ops-console-render.sh`).
+(`scripts/ops-console-render.sh`). It also checks what the Fleet and Integrity tabs say, not only that they rendered:
+on the fleet, an age for each node's staleness and three members in each view; against a stub node
+(`scripts/ops-console-stub-node.py`) that hears no peer and holds a store hash past 2^53, staleness `unknown` and the
+hash with every digit.
 
 ## What it guarantees, and what it does not
 
@@ -46,6 +49,10 @@ reads `ok` and that a page served from an origin the nodes do not list reads `bl
   `mandate/`, `rights/`, `sched/` or `call/` — `/gateway/kv/keys` leaves those names out for every caller ([rbac](../operations/rbac.md)).
   Nor has it a component's log streams (`log/cn/`, `log/wiki/`, `log/reason/` and the same three under `clog/`): the map's `log/` and `clog/` counts
   are application streams only.
+- **What a value means:** a node that hears no peer has no staleness to report — `/gateway/fleet` sends `0` with
+  `staleness_known: false` — and the Fleet tab says `unknown (no peer heard)`, never `0 ms`. The store hash is a
+  `u64`, read from the answer's text so a hash past 2^53 keeps every digit (a JavaScript number would round it), and
+  the Integrity tab's member count is the node's roster (`view_confidence.peers_known`) plus itself.
 - **Not built:** a server, a proxy or a server-side poller, by decision (D16, D28); history; a write of any kind; telling an
   unreachable node from one that does not list the page's origin — both read `blocked`.
 - **Evidence:** the [what-is-proven](../operations/what-is-proven.md) ledger has no row for the console on its own.

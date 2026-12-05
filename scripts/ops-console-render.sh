@@ -20,6 +20,11 @@
 #                   typed bearer goes to;
 #   viz-link-refused a node advertising `ui/viz = javascript:…`: the page makes no link of it;
 #   viz-link-shown  the same key set to an http: URL: the page links it.
+#   values-fleet    what the panels say, not only that they rendered: on every node of the live fleet, the Fleet tab's
+#                   staleness is an age in ms (each node hears its peers) and the Integrity tab counts the three members;
+#   values-stub     the same tabs against a stub node (scripts/ops-console-stub-node.py) that hears no peer and holds a
+#                   store hash past 2^53: the staleness reads unknown, never `0 ms`, the hash keeps every digit, and the
+#                   member count is the stub's roster plus itself.
 # The fleet binary is built with `metrics` and `compliance`, so the Metrics and Audit tabs read a mounted route.
 # The browser is $CHROME, else the first of google-chrome, chromium, chromium-browser, or macOS's Chrome.
 set -euo pipefail
@@ -36,6 +41,8 @@ if [[ "${1:-}" == "--list" ]]; then
   echo "@@case-list@@ $suite::typed-bearer"
   echo "@@case-list@@ $suite::viz-link-refused"
   echo "@@case-list@@ $suite::viz-link-shown"
+  echo "@@case-list@@ $suite::values-fleet"
+  echo "@@case-list@@ $suite::values-stub"
   exit 0
 fi
 
@@ -76,9 +83,9 @@ for i in range(16000):
     if len(out)==n: break
 print(*out)' "$1"
 }
-ports=$(free_ports 2) || ports=""
-read -r listed_port unlisted_port <<<"$ports"
-[[ -n "${unlisted_port:-}" ]] || { echo "ops-console-render: no two free loopback ports" >&2; exit 2; }
+ports=$(free_ports 3) || ports=""
+read -r listed_port unlisted_port stub_port <<<"$ports"  # the stub node (values-stub) takes the third
+[[ -n "${stub_port:-}" ]] || { echo "ops-console-render: no three free loopback ports" >&2; exit 2; }
 listed="http://127.0.0.1:$listed_port"
 token="ops-console-ci"
 OBSERVED_FLEET_CORS="$listed" OBSERVED_FLEET_TOKEN="$token" target/debug/examples/observed_fleet >"$work/fleet.log" 2>&1 &
@@ -137,4 +144,21 @@ echo "@@case@@ $suite::viz-link-shown"
 set_viz "http://127.0.0.1:9999/viz"
 render "$listed" "once&nodes=$nodes&tab=Overview" "token=$token" "$work/viz-shown.html"
 python3 "$here/check-ops-console-render.py" --viz "$work/viz-shown.html" "http://127.0.0.1:9999/viz" || fail=1
+echo "@@case@@ $suite::values-fleet"
+for n in ${nodes//,/ }; do
+  python3 "$here/check-ops-console-render.py" --values "$work/Fleet.html" Fleet "$n" 'max_staleness~[0-9]+ ms' || fail=1
+  python3 "$here/check-ops-console-render.py" --values "$work/Integrity.html" Integrity "$n" 'fleet_members=3' || fail=1
+done
+echo "@@case@@ $suite::values-stub"
+python3 "$here/ops-console-stub-node.py" "$stub_port" "$listed" >"$work/stub.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 40); do curl -sf -o /dev/null "http://127.0.0.1:$stub_port/stats" && break; sleep 0.25; done
+stub="127.0.0.1:$stub_port"
+render "$listed" "once&nodes=$stub&tab=Fleet" "" "$work/stub-Fleet.html"
+python3 "$here/check-ops-console-render.py" --check "$readme" Fleet ok "$stub" "$work/stub-Fleet.html" || fail=1
+python3 "$here/check-ops-console-render.py" --values "$work/stub-Fleet.html" Fleet "$stub" \
+  'max_staleness=unknown (no peer heard)' 'store_hash=18446744073709551557' || fail=1
+render "$listed" "once&nodes=$stub&tab=Integrity" "" "$work/stub-Integrity.html"
+python3 "$here/check-ops-console-render.py" --check "$readme" Integrity ok "$stub" "$work/stub-Integrity.html" || fail=1
+python3 "$here/check-ops-console-render.py" --values "$work/stub-Integrity.html" Integrity "$stub" 'fleet_members=5' || fail=1
 exit $fail
