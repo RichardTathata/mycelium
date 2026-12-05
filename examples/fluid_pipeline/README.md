@@ -195,7 +195,7 @@ plain processes; the short version:
 
 ```bash
 cargo build --example three_node_demo
-MYCELIUM_ROLE=node MYCELIUM_PORT=57400 MYCELIUM_HTTP_PORT=58400 \
+MYCELIUM_ROLE=node MYCELIUM_PORT=15400 MYCELIUM_HTTP_PORT=15500 \
   MYCELIUM_TUPLE_ROLE=primary MYCELIUM_TUPLE_NS=pipeline \
   ./target/debug/examples/three_node_demo &
 # … worker nodes with MYCELIUM_TUPLE_ROLE=client, then worker.py / coordinator.py

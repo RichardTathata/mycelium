@@ -6,7 +6,10 @@ ephemeral range (32768–60999). Between modes, any outbound connection on the r
 source port: curl's health polls, the worker nodes dialling the seeder, or the pull-mode workers. Those workers
 outlived their mode, because `cleanup` killed each worker's subshell and not python, so two were left behind every
 run (20 after 10 runs on Linux). While such a socket holds the port, the restarted node's gateway bind fails with
-`AddrInUse`, even with `SO_REUSEADDR`. Linux will even connect a socket to itself on a closed port in that range (2
+`AddrInUse`, even with `SO_REUSEADDR`. So it does after the socket closes normally: the client side sits in TIME_WAIT
+for up to 60 s, and Linux lets a `SO_REUSEADDR` bind past a TIME_WAIT socket only if that socket also had
+`SO_REUSEADDR`, which outbound sockets do not (reproduced by #894's reviewer). Every process can be dead and the port
+still blocked; only the port move fixes that. Linux will even connect a socket to itself on a closed port in that range (2
 in 60 000 connects in a container).
 
 Evidence:
@@ -17,7 +20,8 @@ Evidence:
 - The nodes themselves restart cleanly: both listeners set `SO_REUSEADDR`, and a node that cannot bind exits
   non-zero, naming the address.
 
-Fixed in the script, the same rule as `test_util::alloc_port` (analysis Run 27):
+Fixed in the script, the same rule as `test_util::alloc_port` (analysis Run 27), now stated for shell harnesses in
+[testing.md § Ports](../testing.md):
 - the ports move to 15400–15502, below every OS ephemeral floor and below `alloc_port`'s range;
 - the workers are `exec`'d, so the recorded PID is python's (0 left behind);
 - every failure path prints the tail of every node, worker and coordinator log of its mode.

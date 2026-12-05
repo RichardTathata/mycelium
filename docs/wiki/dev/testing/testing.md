@@ -488,6 +488,14 @@ guard's lifetime (added Run 28 after exactly this race).
 Use `crate::test_util::alloc_port` (process-unique, bind-verified, confined below the OS
 ephemeral floor — PR #110 retired the parallel-suite flake family). Never hardcode.
 
+**A shell harness that hard-codes ports keeps them below 16000** (below the ephemeral floor and below
+`alloc_port`'s 16000..32000). A port inside the ephemeral range can be taken as the *source* port of any outbound
+connection on the host — curl, an SDK's HTTP client, a node's own gossip writer. While that socket is open, and for up
+to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bind fails with `AddrInUse`:
+`SO_REUSEADDR` gets a bind past a TIME_WAIT socket only if that socket also had it, and outbound sockets do not. So
+the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
+(`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
+
 ## Replay — its own page
 
 Determinism, the nondeterminism inventory, the seams, scenarios A/B/C, the checked-in corpus and

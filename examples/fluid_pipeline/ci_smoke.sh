@@ -33,11 +33,13 @@ LOG_DIR="$SCRIPT_DIR/logs"
 BIN="$REPO_ROOT/target/debug/examples/three_node_demo"
 ITEMS=24
 
-# Distinct from every other harness's ports so local runs never collide, and **below the OS ephemeral floor**
-# (Linux 32768, macOS 49152) and `test_util::alloc_port`'s 16000..32000, for the reason `alloc_port` gives: these
-# were 57400-58402, inside Linux's ephemeral range, so any outbound connection on the runner — a pull-mode worker's
-# retries, curl's health polls, the worker nodes dialling the seeder — could be handed one of them as its source port
-# while a node was down between modes, and the restarted node's bind failed with AddrInUse (#893).
+# Distinct from every other harness's ports so local runs never collide, and **below 16000**: under the OS ephemeral
+# floor (Linux 32768, macOS 49152) and `test_util::alloc_port`'s 16000..32000 (testing.md § Ports). These were
+# 57400-58402, inside Linux's ephemeral range, so any outbound connection on the runner — curl's health polls, the SDK's
+# httpx connections, a node's own gossip writers, a pull-mode worker's retries — could take one as its source port.
+# While that socket is open, or for up to 60 s in client-side TIME_WAIT after it closes normally, the restarted
+# node's bind fails with AddrInUse: Linux lets a SO_REUSEADDR bind past a TIME_WAIT socket only if that socket also
+# had SO_REUSEADDR, and outbound sockets do not. Every process can be dead and the port still blocked (#893).
 SEED_GOSSIP=15400; SEED_HTTP=15500
 W1_GOSSIP=15401;   W1_HTTP=15501
 W2_GOSSIP=15402;   W2_HTTP=15502
@@ -124,6 +126,8 @@ run_mode() {
     echo "@@case@@ examples/fluid_pipeline/ci_smoke.sh::$mode"
     echo "── mode: $mode ──────────────────────────────────────────────"
     CURRENT_MODE="$mode"
+    # A previous run's logs would otherwise be printed as this run's on a failure.
+    rm -f "$LOG_DIR/worker1_$mode.log" "$LOG_DIR/worker2_$mode.log" "$LOG_DIR/coordinator_$mode.log"
     PIDS=()
     start_nodes
     pass "$mode: 3 nodes healthy"
@@ -142,7 +146,7 @@ run_mode() {
 
     local coord_log="$LOG_DIR/coordinator_${mode}.log"
     if ( cd "$SCRIPT_DIR/coordinator" && \
-         PIPELINE_MODE="$mode" MYCELIUM_HTTP_PORT=$SEED_HTTP MYCELIUM_TUPLE_NS=pipeline \
+         exec env PIPELINE_MODE="$mode" MYCELIUM_HTTP_PORT=$SEED_HTTP MYCELIUM_TUPLE_NS=pipeline \
          ITEM_COUNT=$ITEMS MIN_WORKERS=2 PIPELINE_TIMEOUT_SECS=180 \
          "$PY" coordinator.py > "$coord_log" 2>&1 ); then
         grep -q "pipeline complete: $ITEMS/$ITEMS" "$coord_log" \
