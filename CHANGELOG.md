@@ -9,6 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus
+  recorder applies, public so an application that installs its own `PrometheusBuilder` can apply them too (otherwise
+  it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates
+  to the list.
+
 ### Fixed
 
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the

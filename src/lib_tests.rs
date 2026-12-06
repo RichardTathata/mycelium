@@ -7797,6 +7797,49 @@ async fn the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness() {
     a.shutdown().await;
 }
 
+/// #902's review: every `histogram!` the workspace records is in `metrics_buckets::HISTOGRAM_METRICS`, the list the
+/// node's recorder gives buckets to — a metric recorded with `histogram!` and missing from it is exported as a
+/// Prometheus summary, with no `_bucket` series, and nothing else would say so. Reads the library crates' sources
+/// (`src/`, `mycelium-*/src/`). Seen failing first with one name removed from the list.
+#[test]
+fn every_histogram_the_workspace_records_has_its_buckets() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    for e in std::fs::read_dir(root).unwrap().flatten() {
+        if e.file_name().to_string_lossy().starts_with("mycelium-") {
+            walk(&e.path().join("src"), &mut files);
+        }
+    }
+    let marker = concat!("histogram!", "(\"");
+    let mut found = std::collections::BTreeSet::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        for (i, _) in text.match_indices(marker) {
+            let rest = &text[i + marker.len()..];
+            if let Some(end) = rest.find('"') {
+                found.insert((rest[..end].to_string(), f.strip_prefix(root).unwrap_or(f).display().to_string()));
+            }
+        }
+    }
+    assert!(found.iter().any(|(n, _)| n == "gossip_rpc_latency_ms"), "the scan finds the known histograms: {found:?}");
+    let missing: Vec<_> = found.iter()
+        .filter(|(n, _)| !crate::metrics_buckets::HISTOGRAM_METRICS.contains(&n.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "recorded with `histogram!` but given no buckets (exported as a summary): {missing:?}");
+}
+
 /// Audit 2026-07-15 pass 4 (#21 Operational Readiness): `/ready` reflects STARTUP COMPLETION, not
 /// soft-state advertisement. A node that advertises no capability (a pure KV/signal node) is ready
 /// as soon as it has started — previously it returned 503 forever, so a k8s readiness gate never
