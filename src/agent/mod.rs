@@ -834,6 +834,13 @@ pub struct SystemStats {
     /// during the reconnect backoff. Rising for one peer means it is not reading.
     pub outbound_stalls: u64,
 
+    /// Cumulative outbound dials (a peer data writer's or a control lane's) refused because the socket connected to
+    /// itself: on a dial to a closed port on this host, the kernel's ephemeral source port can equal the destination
+    /// port, and TCP's simultaneous open joins the socket to itself (#895). The socket is dropped before a byte is
+    /// written, which releases the port the down peer must bind to come back; the dial fails as a connect failure.
+    /// Any value = a peer on this host was down while this node dialled it.
+    pub outbound_self_connects_refused: u64,
+
     /// Control lanes (B1, `docs/design/control-lane.md`) whose writer is live now — a second connection
     /// per peer for the closed set of control kinds. **Not** in
     /// [`cached_connections`](Self::cached_connections) or `gossip_peers_connected`, which count data
