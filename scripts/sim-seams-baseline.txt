@@ -19,8 +19,9 @@
 3 mycelium-core/src/stall.rs
 2 mycelium-core/src/swim_membership.rs
 10 mycelium-core/src/swim.rs
-40 mycelium-core/src/tls.rs
+35 mycelium-core/src/tls.rs
 5 mycelium-core/src/writer.rs
+1 mycelium-wasm-host/src/activation_egress.rs
 16 mycelium-wasm-host/src/activation_sandbox.rs
 6 mycelium-wasm-host/src/activation.rs
 8 mycelium-wasm-host/src/artifact.rs
@@ -45,7 +46,6 @@
 2 src/agent/http/authz.rs
 2 src/agent/http/caps.rs
 3 src/agent/http/listener.rs
-1 src/agent/http/mesh.rs
 2 src/agent/http/mod.rs
 8 src/agent/http/overlay.rs
 12 src/agent/journal.rs

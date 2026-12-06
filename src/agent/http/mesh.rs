@@ -341,7 +341,7 @@ fn new_stream_id() -> u128 {
         #[cfg(feature = "tls")]
         let id = {
             let mut bytes = [0u8; 16];
-            rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut bytes);
+            mycelium_core::sim_seam::os_random_fill(&mut bytes);
             u128::from_be_bytes(bytes)
         };
         #[cfg(not(feature = "tls"))]

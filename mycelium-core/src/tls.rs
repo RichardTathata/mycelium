@@ -2028,13 +2028,13 @@ mod imp {
         ));
         // I2: a minted CA's subject names its fleet and its generation (0: no predecessor), so two
         // fleets' CAs never share a name and a node certificate's issuer is its own CA's.
-        let fleet = fleet.unwrap_or_else(|| rand_core::RngCore::next_u64(&mut rand_core::OsRng));
+        let fleet = fleet.unwrap_or_else(crate::sim_seam::os_random_u64);
         let (ca_cert_der, ca_key_pair) = generate_ca(Some(super::fleet_ca_subject(fleet, generation)), generation)?;
         // Both files written in full under names of this call's own, then published by hard link, which fails when
         // the name exists — so the check above is a courtesy and the link is the guard: two concurrent mints
         // publish one CA, and the other is refused rather than replacing it (#695's review, finding 4). The key is
         // published first and withdrawn if its certificate's name is taken, so the pair is one CA's or neither.
-        let tag = format!("{}-{:x}", std::process::id(), rand_core::RngCore::next_u64(&mut rand_core::OsRng));
+        let tag = format!("{}-{:x}", std::process::id(), crate::sim_seam::os_random_u64());
         let (tmp_key, tmp_cert) = (ca_dir.join(format!(".ca-key.mint-{tag}")), ca_dir.join(format!(".ca-cert.mint-{tag}")));
         let result = (|| {
             write_private(&tmp_key, ca_key_pair.serialize_pem().as_bytes()).map_err(|e| err(format!("TLS: write CA key: {e}")))?;
@@ -2118,7 +2118,7 @@ mod imp {
         let successor_der = pem_cert_to_der(&pem)?;
         let commitment = super::CaCommitment::sign(ca_cert_der.as_ref(), &ca_key, successor_der.as_ref())
             .map_err(|e| err(format!("TLS: the commitment could not be made: {e}; {}", undo())))?;
-        let tmp = ca_dir.join(format!(".ca-commit.tmp-{}-{:x}", std::process::id(), rand_core::RngCore::next_u64(&mut rand_core::OsRng)));
+        let tmp = ca_dir.join(format!(".ca-commit.tmp-{}-{:x}", std::process::id(), crate::sim_seam::os_random_u64()));
         // The promise is durable before it is handed to anyone (#812's review F5): the successor's key and certificate
         // and their directory, then the commitment's bytes, then its name (a hard link, which fails when the name
         // exists), then the directory holding the name.
@@ -2456,8 +2456,7 @@ mod imp {
     }
 
     fn generate_key() -> Result<SigningKey, GossipError> {
-        use rand_core::OsRng;
-        Ok(SigningKey::generate(&mut OsRng))
+        Ok(crate::sim_seam::generate_signing_key())
     }
 
     fn save_key_raw(key: &SigningKey, path: &Path) -> Result<(), GossipError> {
