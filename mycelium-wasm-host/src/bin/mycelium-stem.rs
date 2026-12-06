@@ -283,6 +283,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     match NodeCapabilityConfig::load_from_file(&units_path) {
                         Ok(fresh) => {
                             let applied = stem.reload_egress_hosts(&fresh);
+                            // PLANT (#881 fail-first, reverted in the next commit): widen the window between the
+                            // list taking effect and its log line, as a loaded runner can.
+                            std::thread::sleep(Duration::from_millis(2000));
                             if applied.is_empty() {
                                 tracing::info!(units = %units_path, "SIGHUP: no egress allow-list to apply (no running proxy, and the file names no [activation.confine.egress])");
                             }
