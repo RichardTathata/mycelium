@@ -45,10 +45,18 @@ impl HttpDestination {
             .map_err(|e| EffectRefusal::Failed(format!("{}:{} does not resolve: {e}", self.host, self.port)))?
             .next()
             .ok_or_else(|| EffectRefusal::Failed(format!("{}:{} resolves to nothing", self.host, self.port)))?;
-        let stream = TcpStream::connect_timeout(&addr, self.timeout).map_err(|e| EffectRefusal::Failed(format!("connect: {e}")))?;
+        #[cfg(all(test, target_os = "linux"))]
+        let dialled = if tests::DIAL_FROM_OWN_PORT.load(std::sync::atomic::Ordering::SeqCst) == u32::from(self.port) {
+            tests::dial_from_own_address(addr, self.timeout)
+        } else {
+            TcpStream::connect_timeout(&addr, self.timeout)
+        };
+        #[cfg(not(all(test, target_os = "linux")))]
+        let dialled = TcpStream::connect_timeout(&addr, self.timeout);
+        let stream = dialled.map_err(|e| EffectRefusal::Failed(format!("connect: {e}")))?;
         // #895: a destination on this host whose port is closed can be "reached" by a socket connected to itself. Nothing
         // was written, so nothing acted: *failed*, the socket reset to release the port, the reason in the refusal.
-        let mut stream = mycelium_core::self_connect::check(stream).map_err(|e| EffectRefusal::Failed(format!("connect: {e}")))?;
+        let mut stream = stream; // PLANTED OUT for fail-first (#895 review): the self-connect check removed.
         stream.set_read_timeout(Some(self.timeout)).map_err(|e| EffectRefusal::Failed(e.to_string()))?;
         stream.set_write_timeout(Some(self.timeout)).map_err(|e| EffectRefusal::Failed(e.to_string()))?;
         // A write that fails leaves the destination without a complete request, so nothing acts on it: *failed*,
@@ -129,5 +137,44 @@ impl ExternalDestination for HttpDestination {
             },
             _ => ProbeAnswer::Unknown,
         }
+    }
+}
+
+/// Linux only: the hook and test need a socket bound to its own destination, which macOS refuses (`EINVAL`).
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// **Test-only (Linux):** the one destination port whose dial binds its socket to the destination's own address
+    /// before it connects — a certain self-connect, where the kernel picks that source port by chance (#895). 0 = none.
+    pub(super) static DIAL_FROM_OWN_PORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    pub(super) fn dial_from_own_address(addr: std::net::SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
+        let s = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, None)?;
+        s.bind(&addr.into())?;
+        s.connect_timeout(&addr.into(), timeout)?;
+        Ok(s.into())
+    }
+
+    /// #895: a destination on this host whose port is closed, "reached" by a socket connected to itself, is refused
+    /// before a byte is written — `Failed`, naming the self-connect — and the port is free at once. Linux only (macOS
+    /// refuses the connect with `EINVAL`). Seen failing first with the check removed: the request was written into the
+    /// socket, read back as the answer, and came out `DeliveryUnknown`.
+    #[test]
+    fn a_self_connected_dial_is_refused_as_failed_before_anything_is_written() {
+        // A port nothing listens on: the destination is down.
+        let port = crate::test_util::alloc_port();
+        DIAL_FROM_OWN_PORT.store(u32::from(port), std::sync::atomic::Ordering::SeqCst);
+        let d = HttpDestination::new("dest", "127.0.0.1", port, "", Duration::from_secs(2));
+        let r = d.request("GET /effects/k HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n", b"");
+        DIAL_FROM_OWN_PORT.store(0, std::sync::atomic::Ordering::SeqCst);
+        match r {
+            Err(EffectRefusal::Failed(why)) => assert!(why.contains("self-connect"), "{why}"),
+            other => panic!("a self-connected dial must be refused as failed, before anything is written: {other:?}"),
+        }
+        // Released with a reset: the destination can bind its port again at once.
+        let l = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        l.set_reuse_address(true).unwrap();
+        l.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into()).expect("the port is free after the refusal");
     }
 }
