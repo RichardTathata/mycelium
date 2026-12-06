@@ -61,6 +61,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   *Check:* none.
 
+- **The C7 bypass matrix now fails when a revocation does not reach a member's doors**
+  (`test_c7_the_bypass_matrix_no_door_runs_revoked_work`). It gave a client and a member two different grants for one
+  scope and epoch on one node, and `GrantVerifier::check` answers the second `ConflictingAppointments`: a member's
+  direct call and the SDK serve stream were refused on that conflict, revoked or not, so the test passed with the
+  revoking checkpoint taken out. Each appointment is now verified on its own node; every revocation row has a plant;
+  a control arm offers the same checkpoint seq revoking nothing, and every revocation row runs; under the revocation
+  each refusal names the verdict `the appointment is revoked`. Rows refused at the route whatever the mandate (C1)
+  are asserted in both arms and labelled as such; `scatter`, `mailbox/deliver`, `shard/emit`,
+  `overlay/emit_reliable`, `GET /gateway/mailbox/{kind}`, `GET /gateway/rpc/serve/mcp.invoke` and the gateway half of
+  `/gateway/federation/call` are added, and `/gateway/llm/*` is probed absent in a build without `llm`. The closure
+  plan's C7 row and `what-is-proven.md` carry a dated correction.
+
+  Test only; no library change. *Check:* none.
+
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
   OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so
   in the v2.41.0 release gates.
