@@ -55,7 +55,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The grace now steps on `sim_seam::SleepGrid` (`sleep_grid_ms`): step k ends `k·100` ms after the chain began,
     however late the steps before it were. It records the same `sleep(100ms)` entries.
   - In a shipped build the grace's 5 s bound is now 5 s from its start, not 5 s plus every step's lateness.
-  - The other fixed-step chains are enumerated in the replay inventory's §3.1.5. None is on a recorded path.
+  - The other fixed-step chains are enumerated in the replay inventory's §3.1.5. One is on a recorded path:
+    `shutdown-flush`, whose 2 ms steps keep its drift small.
+  - Not fixed here: a grace step racing shutdown (#892's second symptom), split out as #913.
 
   *Check:* none.
 

@@ -15,8 +15,9 @@ saw on main.
 Fixed with `sim_seam::SleepGrid` (`sleep_grid_ms`). Each step waits to `anchor + k·step` and records `sleep(step)`, so
 the trace reads as before. The grace uses it. Unit pin: `a_chain_of_waits_on_a_grid_replays_whatever_its_recording_lost_to_lateness`
 (written against the chained form first; it diverged with the issue's shape, `recorded one sleep(2500ms)`, `replayed
-chain sleep(100ms)`), plus its plant. The other fixed-step chains, which no recorded run takes, are enumerated in the
-inventory's §3.1.5.
+chain sleep(100ms)`), plus its plant. The other fixed-step chains are enumerated in the
+inventory's §3.1.5; of them only `shutdown-flush` (2 ms steps) is on a recorded path. The grace racing shutdown
+(#892's second symptom) is split out as #913.
 
 Durable knowledge: the [replay page](../replay.md) § The scheduler seam's first arm, and
 `docs/design/replay-nondeterminism-inventory.md` §3.1.5.

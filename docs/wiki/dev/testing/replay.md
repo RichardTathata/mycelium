@@ -168,8 +168,12 @@ patience is about 64 ms of paused time (`ARBITER_STALL_ROUNDS`, 1 ms steps every
 fall due **together**. It cannot absorb a whole step of drift. The tally heartbeat's 100 ms grace chain against the
 replay class's 2.5 s settle was the case (1 in 75 runs; 20 of 20 with each step held 40 ms). The grace now steps on
 `sim_seam::SleepGrid` (`sleep_grid_ms`), whose k-th step ends at `anchor + k·step`. The rule: **a fixed-step loop on a
-recorded node takes its steps on a `SleepGrid`, or a `Ticker` when there is work between steps, not on one `sleep_ms`
-after another.** The inventory's §3.1.5 lists the chains still left and why none is on a recorded path. To reproduce
+recorded node takes its steps on a `SleepGrid`, or a `Burst` `Ticker` when there is work between steps, not on one
+`sleep_ms` after another.** A `Skip` or `Delay` `Ticker` does not keep the recording's grid: its replay computes the next
+deadline from the replay's paused `now` (`next_deadline`), so a recording whose ticks ran late diverges (130 ms held
+per tick diverged under both, and passed under `Burst`). Either form tolerates a step's lateness only up to the
+arbiter's ~64 ms stall window. The inventory's §3.1.5 lists the chains still left; the one on a recorded path,
+`shutdown-flush`, steps 2 ms at a time. The grace racing shutdown is #913. To reproduce
 such a drift, hold the thread for a fraction of a step after each step, in both runs. The plant moves only the
 recording's wall.
 

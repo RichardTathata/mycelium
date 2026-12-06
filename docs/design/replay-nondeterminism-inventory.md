@@ -399,8 +399,8 @@ follows with sends. **Still direct, enumerated 2026-12-04.** The grep: tokio's `
 modules, `*_tests.rs` files and `sim_seam.rs` itself. It does not see a wait behind a re-export or a helper, and the
 companion crates and `mycelium-wasm-host` are outside it (the latter's loops are in the seam baseline). What it finds:
 - **the node's start, run and stop:** `agent/tasks.rs:108,118` (the listener's retry delay and restart backoff),
-  `agent/tasks.rs:1209` (the listener's TLS handshake bound), `agent/lifecycle.rs:937` (the start-up wait for a first
-  peer), `agent/lifecycle.rs:1564,1573` (the shutdown drains), `agent/mod.rs:3009` (identity rotation's propagation wait);
+  `agent/tasks.rs:1209` (the listener's TLS handshake bound), `agent/lifecycle.rs:983-988` (the start-up wait for a first
+  peer, the caller-context marker's 200 ms chain), `agent/lifecycle.rs:1617,1626` (the shutdown drains), `agent/mod.rs:3009` (identity rotation's propagation wait);
 - **the mesh:** `mycelium-core/src/writer.rs:312,423` (reconnect backoff, connect bound), `connection.rs:502`
   (reconnect wait), `stall.rs:108`, `swim.rs:398,430` (probe acks), `mesh_handle.rs:139,169` (a request's deadline),
   `kv_handle.rs:620` (a log cursor's idle poll);
@@ -456,7 +456,12 @@ and its plant, `…counted_from_each_end_diverges_once_lateness_adds_up_to_a_ste
 
 **The other chains, enumerated 2026-12-06** with `grep -rnE 'sim_seam::sleep_ms\(' src mycelium-core/src
 mycelium-*/src`, outside `sim_seam.rs` and test code, keeping the sites that re-arm a fixed step after the previous one
-ended. A `Ticker` is not one: its replay keeps the recording's deadline grid (ER45).
+ended. A `Ticker` under `MissedTickBehavior::Burst` is not one: its replay keeps the recording's deadline grid (ER45).
+Under `Skip` or `Delay` it is: the replay moves its next deadline by `next_deadline` from the replay's own paused `now`
+(`sim_seam.rs` `Ticker::tick`), not the recording's, so a recording whose ticks ran late by more than the 5 ms tolerance
+replays them on a grid the recording never had. Seen in review: 130 ms held per tick on a 25-step chain against a 2.5 s
+wait diverged under `Skip` and `Delay` and passed under `Burst`. The production `Delay` tickers, `rate.rs` `rate/decide`
+and `writer.rs`'s, are on no recorded path.
 - **25 ms convergence polls with a step-counted 1 s budget:** `consensus_handle.rs` `elect/converge` and
   `lock/converge`, `fleet_history.rs` `ae/seat-converge`. They run only after a commit, and no recorded run takes them.
 - **Periodic loops with work between steps:** `call_issuer.rs` `authority/collect`, `membership_ops.rs`
@@ -465,14 +470,24 @@ ended. A `Ticker` is not one: its replay keeps the recording's deadline grid (ER
   node configure none. These drift by the work's wall time as well. A grid would make a late loop catch up in a burst,
   so the form for them is a `Ticker`, not a `SleepGrid`.
 - **Bounded by a recorded clock read:** `faults.rs` `faults/poll` (the harness's `until`, not in the replay class's
-  run) and `lifecycle.rs` `shutdown-flush` (it steps only while frames are unsent; a peerless node has none).
+  run) and `lifecycle.rs` `shutdown-flush`, which **is** on a recorded path: it steps only while frames are unsent, and
+  `tests/replay-corpus/y2-schedule-run/choices.trace:132` records `n1 timer shutdown-flush sleep(2ms)` on n1, a peerless
+  node whose grace ran 18 steps until shutdown. Its 2 ms steps keep the drift small, and each step is followed by a
+  recorded clock read.
+- **Fixed-step chains in the WASM host and the gateway, on no recorded path:** `mycelium-wasm-host/src/activation_egress.rs:871`
+  `activation_egress.tunnel_idle` (a tunnel's idle check, `idle_ms / 4` each pass), `activation_egress.rs:606`
+  `activation_egress.accept` (a 50 ms retry after a failed accept) and `src/agent/http/mesh.rs:527` `rpc-serve/window`
+  (a full window looked at again each second). Each re-arms a fixed step after the last; no recording runs a hosted
+  activation's egress proxy or a served call's full window.
 
 Not chained (one wait, or a step derived from a deadline each pass): the debounce windows, the jitters and defers, the
 expiry sleeps, the cancel-forward and grant waits (`left`/`remaining` from a deadline), the doubling backoffs. **What the
 grid does not remove:** the recording's own wall order near a tie. In #892's second symptom, one `y2-schedule-run`
 re-record in three took one more grace step before `shutdown-flush`. Whether a step ends before shutdown is still a
-wall-time race in the recording, now within one step's lateness rather than the chain's. A replay follows whichever
-order was recorded.
+wall-time race in the recording, now within one step's lateness rather than the chain's. Not tested: on the replay side,
+a grace step can be inside `wait_turn` on the paused clock when shutdown fires, and the grace's `biased` select then
+drops a step the recording kept. Both are open as #913 (split from #892): stop the grace at shutdown through the seam.
+The grid also tolerates a step's lateness only up to the arbiter's patience, about 64 ms of paused time.
 
 ## 4. Sleeps whose duration is a correctness assumption
 
