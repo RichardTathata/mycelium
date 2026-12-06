@@ -425,7 +425,21 @@ pub async fn run_peer_writer(
                 };
                 #[cfg(not(all(test, target_os = "linux")))]
                 let dialled = TcpStream::connect(peer.to_socket_addr()).await;
-                let s = dialled.map_err(|e| format!("Connect to {peer} failed: {e}"))?;
+                let dialled = dialled.map_err(|e| format!("Connect to {peer} failed: {e}"))?;
+                // #895: a dial to a closed port on this host can connect to itself (TCP simultaneous open with its own
+                // ephemeral port). Kept, it would hold the port the peer must bind to come back. This node promises only
+                // about its own socket: one whose two ends are one address is never the peer, so it is dropped before a
+                // byte is written, counted, and the dial fails as a connect failure — the same backoff, and for a lane a
+                // down peer, not a refusal (`tcp_up` stays false). Closed with a reset, so the port is free at once.
+                let s = match crate::self_connect::check(dialled) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if let Some(c) = timing.self_connects.as_ref() { c.fetch_add(1, Ordering::Relaxed); }
+                        #[cfg(feature = "metrics")]
+                        metrics::counter!("gossip_outbound_self_connects_total").increment(1);
+                        return Err(format!("Connect to {peer} refused: {e}"));
+                    }
+                };
                 tcp_up.store(true, Ordering::Relaxed);
                 let _ = s.set_nodelay(true);
                 #[cfg(unix)]
