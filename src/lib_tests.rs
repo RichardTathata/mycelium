@@ -16659,7 +16659,16 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
 /// door again. Under the control every revocation row runs again (so neither a newer checkpoint nor anything else in
 /// the arm refuses); under the revocation none does, by the handlers' own counters, and each refusal carries the
 /// authority's verdict — `the appointment is revoked` (`ExecutionAuthority::assess`, `ExecutionDenial::Revoked`) —
-/// and never `ConflictingAppointments`.
+/// and never `ConflictingAppointments`; except the three streamed `/a2a` sends, whose failed event carries only
+/// `authority not established` (their unary siblings, same grant and checkpoint, name the verdict).
+///
+/// **Which point decided** is read from C's evidence journal, not from the answer — the provider relays the
+/// gateway's verdict verbatim, so the answers alone cannot tell them apart. For `/mcp`, each `/a2a` send and the
+/// federated call: in the plant and the control one gateway permit and (but for the federated call) a decision at
+/// C's provider; under the revocation one gateway refusal and **no** provider decision. A gateway that skipped its
+/// refusal fails here though the provider refuses with the same words. The provider half for a **client's** mandate
+/// is its own row: the client's mandate in an envelope framed at C, sent straight to C's provider — decided there
+/// alone, run in the plant and control, refused with the verdict under the revocation.
 ///
 /// **Revocation rows** — the plant ran, the control runs, the revocation refuses with the verdict:
 ///
@@ -16668,6 +16677,7 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
 /// | `/mcp` `tools/call` | C | the gateway's preflight |
 /// | `/a2a` `tasks/send`, `tasks/sendSubscribe`, `message/send`, `message/stream`, `SendMessage`, `SendStreamingMessage` | C | the gateway's preflight |
 /// | `/gateway/federation/call` | C | the gateway's preflight. Its plant and control are the refusal *past* the preflight, `409 link`: no partner is connected, so no handler exists to count |
+/// | a client's mandate in the gateway's envelope, framed at C and sent to C's provider | C | the provider (C3) |
 /// | a member's direct `rpc_call_with_mandate`, `mcp.invoke` and `skill.invoke` | M | the provider (C3) |
 /// | the same, `depot.custom`, served by an SDK agent on `/gateway/rpc/serve/depot.custom` | M | the provider check before streaming (C3) |
 ///
@@ -16682,7 +16692,8 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
 /// **Absent from this build** (`compliance` + `a2a`, no `llm`): `/gateway/llm/call` and `/gateway/llm/stream` answer
 /// `404`; the question for that door is `a_revoked_mandate_runs_no_llm_backend` (`src/agent/llm_door_tests.rs`).
 ///
-/// **Not built here:** the partner's half of a federated call (another domain's `/a2a`); a call already running when
+/// **Not built here:** the member door is a loopback (M calls itself), so a different member's frame over a real
+/// connection is not exercised; the partner's half of a federated call (another domain's `/a2a`); a call already running when
 /// the revocation lands (`test_c10_running_work_stops_when_its_authority_lapses`, and I4's `call:` cancellation in
 /// `src/agent/call_admission_tests.rs`); the wiki store (`mycelium-wiki` `git_store_authority`); reconnecting as a
 /// removed member (C5, `member_removal`).
@@ -16720,6 +16731,21 @@ struct C7Node {
 
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 impl C7Node {
+    /// This node's evidence records: `(decisions at the provider, permits at a gateway door, refusals at a gateway
+    /// door)` — which enforcement point decided a call, read from the journal, not from the answer.
+    fn decided(&self) -> (usize, usize, usize) {
+        use crate::agent::action_evaluator::{DecisionKind, RecordKind};
+        let records: Vec<crate::AeEvidence> = crate::read_evidence_journal(&self.cert_dir.join("evidence.log"))
+            .unwrap()
+            .iter()
+            .map(|b| serde_json::from_slice(b).unwrap())
+            .filter(|e: &crate::AeEvidence| e.kind == RecordKind::Decided)
+            .collect();
+        let at_gateway = |permit: bool| {
+            records.iter().filter(|e| e.enforcement_point.starts_with("gateway:") && (e.decision == DecisionKind::Permit) == permit).count()
+        };
+        (records.iter().filter(|e| e.enforcement_point == "provider").count(), at_gateway(true), at_gateway(false))
+    }
     fn counts(&self) -> (usize, usize, usize) {
         use std::sync::atomic::Ordering::SeqCst;
         (self.tool_ran.load(SeqCst), self.skill_ran.load(SeqCst), self.sdk_saw.load(SeqCst))
@@ -16793,6 +16819,11 @@ async fn c7_node(federation: bool) -> C7Node {
         ))]);
     }
     let agent = Arc::new(agent);
+    // The evidence journal: which enforcement point decided each call is read from it.
+    std::fs::create_dir_all(&cert_dir).unwrap();
+    agent.with_evidence_journal(
+        crate::agent::evidence_journal::EvidenceJournal::open(cert_dir.join("evidence.log"), crate::agent::evidence_journal::EvidenceProfile::Strict).unwrap(),
+    );
     let (tool, skill, custom) = (format!("tool:work@{me}"), format!("skill:depot/dispatch@{me}"), format!("depot:custom@{me}"));
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-c7")
@@ -16843,9 +16874,17 @@ async fn c7_node(federation: bool) -> C7Node {
     }
     // Ready: the gateway listens, and the skill's advertisement is in this node's own view (the tool's key is written
     // as it registers).
-    poll_until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), 20_000).await;
+    /// A structural poll whose failure names what was not ready.
+    async fn ready(what: String, cond: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !cond() {
+            assert!(std::time::Instant::now() < deadline, "not ready within 20 s: {what}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    ready(format!("the gateway listening on 127.0.0.1:{http_port}"), || std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok()).await;
     let dispatch = crate::capability::CapFilter::new("depot", "dispatch");
-    poll_until(|| agent.capabilities().resolve(&dispatch).iter().any(|(n, _)| n == &me), 20_000).await;
+    ready(format!("depot/dispatch advertised by {me} in its own view"), || agent.capabilities().resolve(&dispatch).iter().any(|(n, _)| n == &me)).await;
 
     // The SDK agent: counts each `depot.custom` request its serve stream delivers, and answers it.
     let base = format!("http://127.0.0.1:{http_port}");
@@ -17003,6 +17042,15 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) => format!("rpc error: {e}"),
     };
+    // The gateway's envelope for the client, framed by C and sent to C's own provider without the gateway's door: the
+    // provider half of the client's mandate, which the gateway's refusal otherwise keeps from being reached.
+    let client_envelope = move || async move {
+        let framed = crate::agent::gateway_caller::frame_with_context_and_mandate(
+            &c.agent.task_ctx, &c.me, C7_CALLER, &[], Bytes::from(text.as_bytes().to_vec()),
+            Some(&client_mandate("skill.invoke", &c.skill(), skill_args)), Some(&c.skill()),
+        ).expect("fits");
+        as_text(crate::agent::rpc::rpc_call_framed(&c.agent.task_ctx, c.me.clone(), Arc::from("skill.invoke"), framed, Duration::from_secs(5)).await)
+    };
     let member_tool = move || async move {
         let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":tool_args}});
         as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "mcp.invoke", call.to_string().into_bytes(),
@@ -17024,25 +17072,57 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     // Each revocation-row door, once, under the current checkpoint: (door, its answer), and the counts it moved.
     // A stream's body is read to its end and a direct call awaits its reply, so each handler has returned.
     let (mcp_call, a2a, federation_call) = (&mcp_call, &a2a, &federation_call);
+    // Also: for each of C's doors, the decisions C's journal gained — (provider, gateway permits, gateway refusals).
     let try_every_door = move || async move {
         let mut answers: Vec<(String, String)> = Vec::new();
+        let mut decided_by: Vec<(String, (usize, usize, usize))> = Vec::new();
         let before = (c.counts(), m.counts());
+        let mut mark = c.decided();
+        let mut note = |door: &str, mark: &mut (usize, usize, usize)| {
+            let now = c.decided();
+            decided_by.push((door.to_string(), (now.0 - mark.0, now.1 - mark.1, now.2 - mark.2)));
+            *mark = now;
+        };
         answers.push(("/mcp tools/call".into(), mcp_call().await));
+        note("/mcp tools/call", &mut mark);
         for method in A2A_SENDS {
             answers.push((format!("/a2a {method}"), a2a(method).await));
+            note(&format!("/a2a {method}"), &mut mark);
         }
         let (status, body) = federation_call().await;
         answers.push(("/gateway/federation/call".into(), format!("{status} {body}")));
+        note("/gateway/federation/call", &mut mark);
+        answers.push(("client envelope at C's provider".into(), client_envelope().await));
+        note("client envelope at C's provider", &mut mark);
         answers.push(("member mcp.invoke".into(), member_tool().await));
         answers.push(("member skill.invoke".into(), member_skill().await));
         answers.push(("member depot.custom (SDK serve)".into(), member_custom().await));
         let moved = |(t0, s0, d0): (usize, usize, usize), (t1, s1, d1): (usize, usize, usize)| (t1 - t0, s1 - s0, d1 - d0);
-        (answers, moved(before.0, c.counts()), moved(before.1, m.counts()))
+        (answers, moved(before.0, c.counts()), moved(before.1, m.counts()), decided_by)
+    };
+    // Which point decided each of C's doors. `refused`: the gateway refused, and the provider decided nothing — so a
+    // gateway that skipped its refusal, leaving the provider to refuse, fails here although the answer is the same.
+    let gateway_doors = || std::iter::once("/mcp tools/call".to_string()).chain(A2A_SENDS.iter().map(|m| format!("/a2a {m}")));
+    let assert_decided = |arm: C7Arm, phase: &str, decided_by: &[(String, (usize, usize, usize))], refused: bool| {
+        let of = |door: &str| decided_by.iter().find(|(d, _)| d == door).unwrap().1;
+        for door in gateway_doors() {
+            let (provider, permits, refusals) = of(&door);
+            if refused {
+                assert_eq!((provider, permits, refusals), (0, 0, 1), "{arm:?} {phase}: {door} is refused at the gateway, and C's provider decides nothing: {decided_by:?}");
+            } else {
+                assert!(permits == 1 && refusals == 0 && provider >= 1, "{arm:?} {phase}: {door} is permitted at the gateway and decided again at C's provider: {decided_by:?}");
+            }
+        }
+        let (provider, permits, refusals) = of("/gateway/federation/call");
+        assert_eq!((provider, permits, refusals), if refused { (0, 0, 1) } else { (0, 1, 0) }, "{arm:?} {phase}: the federated call is decided at the gateway: {decided_by:?}");
+        let (provider, permits, refusals) = of("client envelope at C's provider");
+        assert!(provider >= 1 && permits == 0 && refusals == 0, "{arm:?} {phase}: the client's envelope is decided at C's provider alone: {decided_by:?}");
     };
 
     // ── The plant: under a valid mandate every revocation row reaches its handler. ──
-    let (answers, at_c, at_m) = try_every_door().await;
-    assert_eq!(at_c, (1, 6, 0), "{arm:?} plant at C: /mcp ran the tool once, each /a2a send ran the skill: {answers:#?}");
+    let (answers, at_c, at_m, decided_by) = try_every_door().await;
+    assert_eq!(at_c, (1, 7, 0), "{arm:?} plant at C: /mcp ran the tool once, each /a2a send and the client's envelope ran the skill: {answers:#?}");
+    assert_decided(arm, "plant", &decided_by, false);
     assert_eq!(at_m, (1, 1, 1), "{arm:?} plant at M: a member's direct calls ran the tool, the skill, and the SDK agent: {answers:#?}");
     let federation = &answers.iter().find(|(d, _)| d == "/gateway/federation/call").unwrap().1;
     assert!(federation.starts_with("409 ") && federation.contains("\"link\""), "{arm:?} plant: the federated call passed its preflight: {federation}");
@@ -17055,10 +17135,11 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     for n in [c, m] {
         n.agent.offer_revocation_checkpoint(&checkpoint(2, revoked)).unwrap();
     }
-    let (answers, at_c, at_m) = try_every_door().await;
+    let (answers, at_c, at_m, decided_by) = try_every_door().await;
+    assert_decided(arm, "after seq 2", &decided_by, arm == C7Arm::Revoked);
     match arm {
         C7Arm::Control => {
-            assert_eq!(at_c, (1, 6, 0), "control at C: nothing revoked, every client door runs again: {answers:#?}");
+            assert_eq!(at_c, (1, 7, 0), "control at C: nothing revoked, every client door runs again: {answers:#?}");
             assert_eq!(at_m, (1, 1, 1), "control at M: nothing revoked, every member door runs again: {answers:#?}");
             let federation = &answers.iter().find(|(d, _)| d == "/gateway/federation/call").unwrap().1;
             assert!(federation.starts_with("409 ") && federation.contains("\"link\""), "control: the federated call passed its preflight: {federation}");

@@ -7,7 +7,11 @@
   removed the test still passed; with the client's plant removed too, the member's tool ran.
 - Restructured: two arms (control and revoked) at the same checkpoint seq 2; in each, node C holds only the client's
   appointment and node M only the member's; every revocation row has a plant; the revoked arm asserts the verdict
-  `the appointment is revoked` and never `ConflictingAppointments`. Route-level refusals (C1 and its siblings,
+  `the appointment is revoked` (the three streamed `/a2a` sends carry only `authority not established`) and never
+  `ConflictingAppointments`. Review round 2: node C's evidence journal shows which point decided each door — under the
+  revocation the gateway refused `/mcp`, the `/a2a` sends and the federated call and C's provider decided nothing — and
+  a client's mandate in the gateway's envelope is sent straight to C's provider as a row of its own. Without that, a
+  gateway that skipped its refusal passed: the provider refused instead, with the same answer. Route-level refusals (C1 and its siblings,
   `rpc/respond`'s `unserved_request`) are asserted in both arms and labelled as not revocation evidence. Added:
   `scatter`, `mailbox/deliver`, `shard/emit`, `overlay/emit_reliable`, `GET /gateway/mailbox/{kind}`,
   `GET /gateway/rpc/serve/mcp.invoke` and `…/skill.invoke`, the gateway half of `/gateway/federation/call`, and
