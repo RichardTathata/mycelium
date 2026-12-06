@@ -122,6 +122,30 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   §9, R27; `deprecations.md` §191): the gateway's zero-ack `PUT`/`DELETE` and every other writer that applies to the
   store directly were uncounted (`mycelium_core::ops::count_local_write`).
 
+### Security
+
+- **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
+  `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
+  reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source
+  break:** every public function that takes an `ed25519_dalek` type (`mycelium_core::tls::sign_bytes`,
+  `CaCommitment::sign`, `PresentedCall::sign`, the audit and role-claim `sign`s, the companions' signers) now takes
+  3.x's, so a caller depends on `ed25519-dalek = "3"`. **No byte changes:** a golden fixture written by 2.2.0 before the
+  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, every signing site, the verifying keys and the PKCS#8
+  key encoding) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
+  `from_bytes`, `is_weak`, `verify_strict` and `verify` on both versions. Key generation draws 32 bytes from the OS
+  through one seam, `mycelium_core::sim_seam::os_random_fill` (getrandom 0.4, already in the tree), and the direct
+  `rand_core` 0.6 dependency is gone. `check-sim-seams` now names `SysRng` and `getrandom::` beside `OsRng`.
+- **The GPU demo is on wgpu 31, so `paste` (RUSTSEC-2024-0436, unmaintained) has left the tree** (rust-ecosystem-watch
+  W11). wgpu 29 moved its Metal backend from `metal` to `objc2-metal` (gfx-rs/wgpu#5641); `examples/conway-gpu` moves
+  from wgpu 22, and its lockfile's ignore is gone.
+- **The advisories CI still accepts are watched mechanically** (rust-ecosystem-watch W9, "Watched advisories").
+  `scripts/check-advisory-exits.py` checks, for each id the `audit` job ignores, whether RustSec lists a patched version
+  or the crate that pulls it in has released without it. It fails when an ignored id has no row. The new CI job
+  `advisory-exits` runs it on every push to `main` and weekly, never on a pull request, and goes red with a warning
+  naming the advisory when its exit opens. Two rows today: `chrono` (RUSTSEC-2026-0543, #908) and `humantime`
+  (RUSTSEC-2026-0542, #909), both through `object_store` 0.14.2. Upstream has merged humantime's removal
+  (apache/arrow-rs-object-store#938) but not yet released it.
+
 ### Changed
 
 - **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
