@@ -554,8 +554,10 @@ async fn forward_bridged(
     false
 }
 
-/// What the bridge task's loop does next.
+/// What the bridge task's loop does next. One value on the loop's stack per message, consumed at once — boxing the
+/// large variant would allocate per call for nothing.
 #[cfg(feature = "gateway")]
+#[allow(clippy::large_enum_variant)]
 enum Next {
     Stop,
     Received(Signal),
