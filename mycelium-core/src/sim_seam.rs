@@ -895,6 +895,96 @@ impl Ticker {
     }
 }
 
+// The third form: a chain of fixed waits (#892).
+//
+// A loop that calls `sleep_ms(stream, step)` again after each wait completes counts its steps from
+// *whenever the last one ended*. On the paused clock of a replay that is exactly `k·step` after the
+// chain began; on a recording's wall it is `k·step` plus every step's overshoot and every delay
+// before the next one began, which accumulate. Each recorded entry still says `sleep(step)`, so a
+// replay cannot see the drift, and after enough steps the replay's chain is a whole step ahead of
+// the recording's: the k-th step completes on the paused clock while the recording's next choice is
+// another task's wait that is still up to one step away. The arbiter (§3.1.2) orders choices due at
+// one instant; it cannot hold a wait for a whole step, and is not meant to. The tally heartbeat's
+// 100 ms grace chain against the replay class's 2.5 s settle was the case (`faults/settle` recorded,
+// `ae/tally-heartbeat-grace` replayed, at seq 66).
+//
+// A `SleepGrid` takes each step to a deadline on a grid anchored where the chain begins — `anchor +
+// k·step`, as a `Burst` interval would — so a late step does not move the next one, the recording's
+// k-th step ends within one step's lateness of `k·step` and not `k` steps' worth, and the replay,
+// on the paused clock, ends it at `k·step` as well. Each step records `sleep(step)`, the entry the
+// chained form wrote, so a trace reads the same.
+
+/// A chain of fixed waits on a grid anchored at its creation, without the kernel.
+#[cfg(not(feature = "sim"))]
+pub struct SleepGrid {
+    step: std::time::Duration,
+    next_due: tokio::time::Instant,
+}
+
+/// A chain of `step_ms` waits whose k-th step ends `k·step_ms` after this call, however late the
+/// steps before it ended. See the comment above [`SleepGrid`] for why a loop of [`sleep_ms`] is not
+/// this.
+#[cfg(not(feature = "sim"))]
+#[inline]
+pub fn sleep_grid_ms(_stream: impl Into<String>, step_ms: u64) -> SleepGrid {
+    let step = std::time::Duration::from_millis(step_ms);
+    SleepGrid { step, next_due: tokio::time::Instant::now() + step }
+}
+
+#[cfg(not(feature = "sim"))]
+impl SleepGrid {
+    /// Wait for the next step's deadline. Cancel-safe: a step cancelled by a `select!` sibling is
+    /// waited for again, to the same deadline.
+    #[inline]
+    pub async fn step(&mut self) {
+        tokio::time::sleep_until(self.next_due).await;
+        self.next_due += self.step;
+    }
+}
+
+/// A chain of fixed waits on a grid anchored at its creation, through the kernel.
+#[cfg(feature = "sim")]
+pub struct SleepGrid {
+    stream: String,
+    step_ms: u64,
+    next_due: tokio::time::Instant,
+}
+
+/// A chain of `step_ms` waits whose k-th step ends `k·step_ms` after this call, through the kernel.
+#[cfg(feature = "sim")]
+pub fn sleep_grid_ms(stream: impl Into<String>, step_ms: u64) -> SleepGrid {
+    SleepGrid { stream: stream.into(), step_ms, next_due: tokio::time::Instant::now() + std::time::Duration::from_millis(step_ms) }
+}
+
+#[cfg(feature = "sim")]
+impl SleepGrid {
+    /// Wait for the next step's deadline and record it as `sleep(step)`. `Record` waits on the wall
+    /// to the grid's deadline; `Replay` under a paused clock waits to the same deadline on that clock
+    /// (a deadline already passed is taken at once, as the [`Ticker`]'s is) and then takes its turn
+    /// at the arbiter; an unpaused replay yields once, as [`sleep_ms`] does. The deadline moves only
+    /// after the step checks in, so a step cancelled by a `select!` sibling is asked again.
+    pub async fn step(&mut self) {
+        match installed::mode() {
+            None => tokio::time::sleep_until(self.next_due).await,
+            Some(mycelium_sim::Mode::Record) => {
+                tokio::time::sleep_until(self.next_due).await;
+                installed::timer_record("sleep", &self.stream, self.step_ms);
+            }
+            Some(mycelium_sim::Mode::Replay) => {
+                if installed::clock_paused() {
+                    if self.next_due > tokio::time::Instant::now() {
+                        tokio::time::sleep_until(self.next_due).await;
+                    }
+                    wait_turn("sleep", &self.stream, self.step_ms).await;
+                } else {
+                    replay_timer("sleep", &self.stream, self.step_ms).await;
+                }
+            }
+        }
+        self.next_due += std::time::Duration::from_millis(self.step_ms);
+    }
+}
+
 // ── Randomness ───────────────────────────────────────────────────────────────────────────────
 //
 // Five named streams, from the inventory §2.2: `nonce`, `shed`, `jitter`, `select`, `govern`.
@@ -1610,6 +1700,65 @@ mod tests {
         let ctx = installed::take().expect("installed");
         assert!(ctx.kernel.is_exhausted(), "every recorded tick was consumed");
         assert_eq!(replayed, recorded, "the replay checks in in the recorded order, not the spawn order");
+    }
+
+    /// A chain of 25 steps of 100 ms against one 2.5 s wait begun at the same instant — the tally heartbeat's grace
+    /// chain against the replay class's settle (#892). `hold_ms` blocks the thread after each step, as a loaded
+    /// runner's lateness does, in both runs; it moves the recording's wall and not the replay's paused clock.
+    /// `grid` takes the steps on a [`SleepGrid`]; without it, each step is a fresh [`sleep_ms`], the form the
+    /// heartbeat had.
+    async fn chain_against_one_wait(grid: bool, hold_ms: u64) {
+        let one = tokio::spawn(async { sleep_ms("one", 2_500).await });
+        let chain = tokio::spawn(async move {
+            let mut g = sleep_grid_ms("chain", 100);
+            for _ in 0..25 {
+                if grid {
+                    g.step().await;
+                } else {
+                    sleep_ms("chain", 100).await;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+            }
+        });
+        for h in [one, chain] {
+            if let Err(e) = h.await {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        }
+    }
+
+    /// **#892: a chain of fixed waits replays as it was recorded however late its steps ran.** Each step held
+    /// 10 ms: a chain that counted from each step's end would reach its 23rd step only after the long wait in the
+    /// recording, 200 ms before it on the replay's paused clock — the sibling below. On a grid the 25th step and
+    /// the long wait fall due at one paused instant, and the arbiter orders them as the recording did, whichever
+    /// that was. Written against the chained form first, and seen diverging.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_chain_of_waits_on_a_grid_replays_whatever_its_recording_lost_to_lateness() {
+        install_recording();
+        chain_against_one_wait(true, 10).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+        assert_eq!(trace.len(), 26, "25 steps and the one wait: {}", trace.len());
+
+        install_replaying_trace(trace);
+        pause_clock_for_replay();
+        chain_against_one_wait(true, 10).await;
+        let ctx = installed::take().expect("installed");
+        assert!(ctx.kernel.is_exhausted(), "every recorded choice was consumed");
+    }
+
+    /// The plant for the test above: the same chain as one `sleep_ms` after another, the form the tally heartbeat's
+    /// grace had. The recording's steps drift 10 ms each against the long wait, the replay's do not, and the replay
+    /// takes a step the recording had not reached when the long wait ended.
+    #[tokio::test(flavor = "current_thread")]
+    #[should_panic(expected = "replay diverged")]
+    async fn a_chain_of_waits_counted_from_each_end_diverges_once_lateness_adds_up_to_a_step() {
+        install_recording();
+        chain_against_one_wait(false, 10).await;
+        let trace = installed::take().expect("installed").kernel.trace().clone();
+
+        install_replaying_trace(trace);
+        pause_clock_for_replay();
+        chain_against_one_wait(false, 10).await;
     }
 
     fn install_replaying_trace(trace: mycelium_sim::trace::Trace) {
