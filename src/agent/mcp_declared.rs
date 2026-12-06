@@ -5,15 +5,20 @@
 //! (`mcp::run_mcp_client_task`) serves the tools: the gateway's auth, `mcp:invoke` scope and action preflight, the
 //! caller-context check at the receive boundary, provider enforcement where it is on, and the node's own stop
 //! (`door_cannot_stop` under a cancellable rule, `cancelled` with `data.door` `bridged_mcp` when authority lapses).
-//! The node writes `tools/{name}/{node}` from what the server lists; the server only answers HTTP requests the node
-//! sends it, so nothing about the bridge lets it write `tools/` or receive `mcp.invoke` itself. The node promises only
+//! **The server proposes names; the node decides** (#905's review, A): a name the server lists is registered only if
+//! no other source on this node holds it — a native tool, another bridge — so a bridge never displaces another
+//! source, the first registered keeps a name, and a name it skips is counted (`names_refused`) and logged once. At most
+//! `MAX_BRIDGED_TOOLS` names of at most `MAX_BRIDGED_TOOL_NAME` bytes are registered. The node writes
+//! `tools/{name}/{node}` itself; the server only answers HTTP requests the node sends it, so nothing about the bridge
+//! lets it write `tools/` or receive `mcp.invoke` itself. The node promises only
 //! its own behaviour about the server: it claims the server's tools while the server answers, withdraws them when it
 //! does not, and claims them again when it does.
 //!
 //! **The supervisor** (one task per entry, [`run`]): connect (`initialize`, `tools/list`, register, serve); while
 //! connected, ask the server for its tools every `probe_interval_secs` — a failed answer withdraws the bridged tools
-//! (the handle is dropped) and re-bridges with backoff, [`BACKOFF_FIRST_MS`] doubling to [`BACKOFF_MAX_MS`]; a list
-//! that differs from the one bridged re-bridges at once (the new registration before the old is dropped, so a name
+//! (the handle is dropped; a forward parked at the server is abandoned and its caller answered, #905's review, C) and
+//! re-bridges with backoff, [`BACKOFF_FIRST_MS`] doubling to [`BACKOFF_MAX_MS`]; a list that differs from the one
+//! bridged — compared as a set keyed by name, so a reordered list is the same list — re-bridges at once (the new registration before the old is dropped, so a name
 //! both carry is never withdrawn — ER10). A failed connect waits the same backoff. Every wait goes through the timer
 //! seam (`sim_seam::sleep_ms`); shutdown ends the task and the bridge task withdraws the tools.
 //!
@@ -21,7 +26,12 @@
 //! handshake, the list, each probe, each forward, each cancel notice — carries the binding's placeholder and is sent
 //! through the egress gate, which attaches the value on a request the binding authorises and refuses it anywhere
 //! else ([`BridgeTransport`](super::mcp::BridgeTransport)). What the server answers is masked of the value before the
-//! node reads it, so an echo reaches neither a gossiped `tools/` value nor a caller.
+//! node reads it — as written and as a JSON string carries it — so an echo reaches neither a gossiped `tools/` value
+//! nor a caller. A credential under eight bytes is refused at start: masking it would rewrite ordinary text. A value
+//! the server encoded otherwise (base64, percent-encoding) is not masked.
+//!
+//! **The URL's path and query are treated as secret-bearing**: a log line, a caller's error and `/stats` name the
+//! server by `scheme://host:port` only, and a failure by its class.
 //!
 //! **What this is not.** A restart of the server between two probes that leaves its tool list unchanged is not seen
 //! (the bridge is stateless HTTP and needs nothing re-established; an MCP session id is not kept, as
@@ -29,13 +39,14 @@
 //! withdrawn and re-bridged as often, each re-bridge a fresh write of its `tools/` keys. Read once, at `start()`: a
 //! changed section takes a restart.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::mcp::{await_shutdown, BridgeTransport, McpError};
+use super::mcp::{await_shutdown, url_origin, BridgeFailure, BridgeTransport, McpClientHandle};
 use super::mcp_handle::McpHandle;
 use super::TaskCtx;
 use crate::config::McpBridgeConfig;
@@ -46,55 +57,35 @@ pub(crate) const BACKOFF_FIRST_MS: u64 = 1_000;
 pub(crate) const BACKOFF_MAX_MS: u64 = 60_000;
 /// The longest a handshake or a probe waits for the server, in seconds (shorter when the probe interval is).
 const REQUEST_TIMEOUT_MAX_SECS: u64 = 10;
+/// The most distinct refused names a bridge remembers so as to log each once; past it, refusals are counted, not logged.
+const REFUSED_LOGGED_MAX: usize = 1_024;
+/// The shortest credential value a declared bridge accepts: masking a shorter one in the server's answers would
+/// rewrite ordinary text (#905's review, 5).
+pub(crate) const MIN_BRIDGE_CREDENTIAL_BYTES: usize = 8;
 
 const CONNECTING: u8 = 0;
 const UP: u8 = 1;
 const DOWN: u8 = 2;
 const REFUSED: u8 = 3;
 
-/// Why the last connect or probe failed — a class, never the error's text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-enum Failure {
-    None = 0,
-    /// No answer: refused, reset, timed out, or an HTTP error.
-    Unreachable = 1,
-    /// An answer that is not JSON.
-    NotJson = 2,
-    /// A JSON answer with no `result.tools` array.
-    NoToolList = 3,
-    /// The egress allow-list refused the URL or a redirect hop.
-    EgressDenied = 4,
-    /// The egress gate refused to attach the credential (the binding does not authorise the URL or a hop).
-    CredentialRefused = 5,
-}
+const FAILURES: [BridgeFailure; 7] = [
+    BridgeFailure::Unreachable,
+    BridgeFailure::TimedOut,
+    BridgeFailure::Unreadable,
+    BridgeFailure::NotJson,
+    BridgeFailure::NoToolList,
+    BridgeFailure::EgressDenied,
+    BridgeFailure::CredentialRefused,
+];
 
-impl Failure {
-    fn name(code: u8) -> Option<&'static str> {
-        match code {
-            1 => Some("unreachable"),
-            2 => Some("not_json"),
-            3 => Some("no_tool_list"),
-            4 => Some("egress_denied"),
-            5 => Some("credential_refused"),
-            _ => None,
-        }
-    }
-
-    fn of(e: &McpError) -> Failure {
-        match e {
-            McpError::Transport(m) if m.starts_with("egress denied") || m.starts_with("egress: ") => Failure::EgressDenied,
-            McpError::Transport(m) if m.starts_with("egress credential") => Failure::CredentialRefused,
-            McpError::SerdeJson(_) => Failure::NotJson,
-            _ => Failure::Unreachable,
-        }
-    }
+fn failure_code(f: BridgeFailure) -> u8 {
+    FAILURES.iter().position(|x| *x == f).map_or(0, |i| i as u8 + 1)
 }
 
 /// One declared bridge's state, read by `/stats` (`mcp_bridges`). Counters and a class — never a credential, a
-/// request or an error's text.
+/// request, the URL's path or query, or an error's text.
 pub(crate) struct BridgeStatus {
-    /// The entry's URL without its query or fragment.
+    /// `scheme://host:port` of the entry's URL.
     url: String,
     state: AtomicU8,
     tools: AtomicU64,
@@ -102,34 +93,30 @@ pub(crate) struct BridgeStatus {
     connects: AtomicU64,
     downs: AtomicU64,
     rebridges: AtomicU64,
+    /// Names the server listed that the latest connect did not register (another source holds them, or past the caps).
+    names_refused: AtomicU64,
     last_failure: AtomicU8,
 }
 
 impl BridgeStatus {
     fn new(url: &str) -> Self {
-        let url = match url::Url::parse(url) {
-            Ok(mut u) => {
-                u.set_query(None);
-                u.set_fragment(None);
-                u.to_string()
-            }
-            Err(_) => String::new(),
-        };
         Self {
-            url,
+            url: url_origin(url),
             state: AtomicU8::new(CONNECTING),
             tools: AtomicU64::new(0),
             connect_attempts: AtomicU64::new(0),
             connects: AtomicU64::new(0),
             downs: AtomicU64::new(0),
             rebridges: AtomicU64::new(0),
-            last_failure: AtomicU8::new(Failure::None as u8),
+            names_refused: AtomicU64::new(0),
+            last_failure: AtomicU8::new(0),
         }
     }
 
     /// What `/stats` shows for this bridge.
     pub(crate) fn to_json(&self) -> Value {
         let n = |v: &AtomicU64| v.load(Ordering::Relaxed);
+        let last = self.last_failure.load(Ordering::Relaxed);
         json!({
             "url": self.url,
             "state": match self.state.load(Ordering::Relaxed) { UP => "up", DOWN => "down", REFUSED => "refused", _ => "connecting" },
@@ -138,7 +125,8 @@ impl BridgeStatus {
             "connects": n(&self.connects),
             "downs": n(&self.downs),
             "rebridges": n(&self.rebridges),
-            "last_failure": Failure::name(self.last_failure.load(Ordering::Relaxed)),
+            "names_refused": n(&self.names_refused),
+            "last_failure": (last > 0).then(|| FAILURES.get(usize::from(last) - 1).map(|f| f.class())).flatten(),
         })
     }
 
@@ -149,9 +137,9 @@ impl BridgeStatus {
         gauge(index, 1.0);
     }
 
-    fn failed(&self, index: usize, why: Failure) {
+    fn failed(&self, index: usize, why: BridgeFailure) {
         self.tools.store(0, Ordering::Relaxed);
-        self.last_failure.store(why as u8, Ordering::Relaxed);
+        self.last_failure.store(failure_code(why), Ordering::Relaxed);
         if self.state.swap(DOWN, Ordering::Relaxed) == UP {
             self.downs.fetch_add(1, Ordering::Relaxed);
         }
@@ -174,6 +162,14 @@ fn count_attempt(index: usize, outcome: &'static str) {
 
 #[cfg(not(feature = "metrics"))]
 fn count_attempt(_index: usize, _outcome: &'static str) {}
+
+#[cfg(feature = "metrics")]
+fn count_refused(index: usize, n: usize) {
+    metrics::counter!("mycelium_mcp_bridge_names_refused_total", "bridge" => index.to_string()).increment(n as u64);
+}
+
+#[cfg(not(feature = "metrics"))]
+fn count_refused(_index: usize, _n: usize) {}
 
 /// Start one supervisor per `[[mcp_bridge]]` — once per node: a second call finds the statuses set and starts nothing.
 pub(crate) fn start(ctx: &Arc<TaskCtx>) {
@@ -207,43 +203,94 @@ pub(crate) fn statuses(ctx: &TaskCtx) -> Vec<Value> {
     ctx.mcp_bridges.get().map(|s| s.iter().map(|b| b.to_json()).collect()).unwrap_or_default()
 }
 
+/// A tool list as a set keyed by name: sorted `(name, the entry)` pairs, so a reordered list compares equal.
+fn canonical(tools: &[Value]) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> =
+        tools.iter().map(|t| (t["name"].as_str().unwrap_or_default().to_string(), t.to_string())).collect();
+    v.sort();
+    v
+}
+
+/// One bridge's supervisor state, kept across its connects.
+struct Supervisor {
+    ctx: Arc<TaskCtx>,
+    index: usize,
+    decl: McpBridgeConfig,
+    status: Arc<BridgeStatus>,
+    transport: BridgeTransport,
+    origin: String,
+    timeout: Duration,
+    /// The names the current connect registered, with their registration ids — what a re-bridge may keep.
+    own: Vec<(Arc<str>, u64)>,
+    /// Refused names already logged (bounded).
+    logged: HashSet<String>,
+}
+
+/// A connect that registered a tool list: its handle and the list, as a set keyed by name.
+struct Live {
+    /// Held, never read: dropping it withdraws the bridge's tools.
+    _handle: McpClientHandle,
+    tools: Vec<(String, String)>,
+}
+
+impl Supervisor {
+    /// Connect (or re-bridge, keeping the names `own` holds); `Ok` with the handle when the server gave a tool list.
+    async fn connect(&mut self) -> Result<Live, BridgeFailure> {
+        let mcp = McpHandle { ctx: Arc::clone(&self.ctx) };
+        let b = mcp.connect_bridged(self.decl.url.clone(), self.transport.clone(), Some(self.timeout), Some(&self.own)).await?;
+        self.status.names_refused.store(b.refused.len() as u64, Ordering::Relaxed);
+        count_refused(self.index, b.refused.len());
+        for name in &b.refused {
+            if self.logged.len() < REFUSED_LOGGED_MAX && self.logged.insert(name.clone()) {
+                tracing::warn!(bridge = self.index, server = %self.origin, tool = %name,
+                    "declared MCP bridge: the server lists a name this node does not register for it (another source \
+                     serves it here, or past the bridge's caps)");
+            }
+        }
+        let Some(tools) = b.tools else { return Err(BridgeFailure::NoToolList) };
+        self.own = b.registered;
+        Ok(Live { _handle: b.handle, tools: canonical(&tools) })
+    }
+}
+
 /// One declared bridge, for the node's life (the module doc says what it does and does not do).
 async fn run(ctx: Arc<TaskCtx>, index: usize, decl: McpBridgeConfig, status: Arc<BridgeStatus>, transport: BridgeTransport) {
     let mut shutdown = ctx.shutdown_tx.subscribe();
-    let mcp = McpHandle { ctx: Arc::clone(&ctx) };
-    let host = url::Url::parse(&decl.url).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
     let probe_ms = decl.probe_interval_secs.saturating_mul(1_000);
     let timeout = Duration::from_secs(decl.probe_interval_secs.min(REQUEST_TIMEOUT_MAX_SECS));
+    let origin = url_origin(&decl.url);
+    let mut sup = Supervisor { ctx, index, decl, status, transport, origin, timeout, own: Vec::new(), logged: HashSet::new() };
     let mut backoff = BACKOFF_FIRST_MS;
     loop {
-        status.connect_attempts.fetch_add(1, Ordering::Relaxed);
+        sup.status.connect_attempts.fetch_add(1, Ordering::Relaxed);
         let connected = tokio::select! { biased;
             _ = await_shutdown(&mut shutdown) => return,
-            c = mcp.connect_bridged(decl.url.clone(), transport.clone(), Some(timeout)) => c,
+            c = sup.connect() => c,
         };
         let why = match connected {
-            Ok(b) => match b.tools {
-                Some(tools) => {
-                    count_attempt(index, "connected");
-                    status.up(index, tools.len());
-                    tracing::info!(bridge = index, %host, tools = tools.len(), "declared MCP bridge: bridged");
-                    backoff = BACKOFF_FIRST_MS;
-                    match keep(&mcp, &decl, &status, &transport, &mut shutdown, b.handle, tools, probe_ms, timeout).await {
-                        Some(why) => why,
-                        None => return,
-                    }
+            Ok(live) => {
+                count_attempt(index, "connected");
+                sup.status.up(index, sup.own.len());
+                tracing::info!(bridge = index, server = %sup.origin, tools = sup.own.len(), "declared MCP bridge: bridged");
+                backoff = BACKOFF_FIRST_MS;
+                match keep(&mut sup, &mut shutdown, live, probe_ms).await {
+                    Some(why) => why,
+                    None => return,
                 }
-                None => Failure::NoToolList,
-            },
-            Err(e) => Failure::of(&e),
+            }
+            Err(why) => why,
         };
+        // Nothing of this bridge is held now: a later connect keeps no name.
+        sup.own.clear();
         count_attempt(index, "failed");
-        let was_up = status.state.load(Ordering::Relaxed) == UP;
-        status.failed(index, why);
-        if was_up || status.connect_attempts.load(Ordering::Relaxed) == 1 {
-            tracing::warn!(bridge = index, %host, failure = ?why, retry_ms = backoff, "declared MCP bridge: server not bridged; retrying with backoff");
+        let was_up = sup.status.state.load(Ordering::Relaxed) == UP;
+        sup.status.failed(index, why);
+        if was_up || sup.status.connect_attempts.load(Ordering::Relaxed) == 1 {
+            tracing::warn!(bridge = index, server = %sup.origin, failure = why.class(), retry_ms = backoff,
+                "declared MCP bridge: server not bridged; retrying with backoff");
         } else {
-            tracing::debug!(bridge = index, %host, failure = ?why, retry_ms = backoff, "declared MCP bridge: retry failed");
+            tracing::debug!(bridge = index, server = %sup.origin, failure = why.class(), retry_ms = backoff,
+                "declared MCP bridge: retry failed");
         }
         tokio::select! { biased;
             _ = await_shutdown(&mut shutdown) => return,
@@ -255,18 +302,7 @@ async fn run(ctx: Arc<TaskCtx>, index: usize, decl: McpBridgeConfig, status: Arc
 
 /// Keep a connected bridge until its server fails a probe (`Some(why)`; the tools are withdrawn when the handle drops
 /// on return) or the node shuts down (`None`).
-#[allow(clippy::too_many_arguments)]
-async fn keep(
-    mcp: &McpHandle,
-    decl: &McpBridgeConfig,
-    status: &BridgeStatus,
-    transport: &BridgeTransport,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    mut handle: super::mcp::McpClientHandle,
-    mut tools: Vec<Value>,
-    probe_ms: u64,
-    timeout: Duration,
-) -> Option<Failure> {
+async fn keep(sup: &mut Supervisor, shutdown: &mut tokio::sync::watch::Receiver<bool>, mut live: Live, probe_ms: u64) -> Option<BridgeFailure> {
     loop {
         tokio::select! { biased;
             _ = await_shutdown(shutdown) => return None,
@@ -274,32 +310,28 @@ async fn keep(
         }
         let listed = tokio::select! { biased;
             _ = await_shutdown(shutdown) => return None,
-            l = super::mcp::list_tools(transport, &decl.url, Some(timeout)) => l,
+            l = super::mcp::list_tools(&sup.transport, &sup.decl.url, Some(sup.timeout)) => l,
         };
         match listed {
-            Ok(Some(now)) if now == tools => {}
+            Ok(Some(now)) if canonical(&now) == live.tools => {}
             Ok(Some(_)) => {
                 // A changed list: bridge it anew, and only then drop the old registration (ER10 — a name both carry
                 // keeps its key; a name only the old one carried is withdrawn).
                 let fresh = tokio::select! { biased;
                     _ = await_shutdown(shutdown) => return None,
-                    c = mcp.connect_bridged(decl.url.clone(), transport.clone(), Some(timeout)) => c,
+                    c = sup.connect() => c,
                 };
                 match fresh {
-                    Ok(b) => match b.tools {
-                        Some(now) => {
-                            drop(std::mem::replace(&mut handle, b.handle));
-                            status.tools.store(now.len() as u64, Ordering::Relaxed);
-                            status.rebridges.fetch_add(1, Ordering::Relaxed);
-                            tools = now;
-                        }
-                        None => return Some(Failure::NoToolList),
-                    },
-                    Err(e) => return Some(Failure::of(&e)),
+                    Ok(next) => {
+                        drop(std::mem::replace(&mut live, next));
+                        sup.status.tools.store(sup.own.len() as u64, Ordering::Relaxed);
+                        sup.status.rebridges.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(why) => return Some(why),
                 }
             }
-            Ok(None) => return Some(Failure::NoToolList),
-            Err(e) => return Some(Failure::of(&e)),
+            Ok(None) => return Some(BridgeFailure::NoToolList),
+            Err(why) => return Some(why),
         }
     }
 }

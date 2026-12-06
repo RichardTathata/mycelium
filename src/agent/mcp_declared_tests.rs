@@ -171,7 +171,7 @@ async fn a_declared_bridge_is_listed_and_forwards_only_an_admitted_call() {
     let b = &s["mcp_bridges"][0];
     assert_eq!(b["state"], "up", "{s}");
     assert_eq!(b["tools"], 1, "{s}");
-    assert_eq!(b["url"], Stub::url(stub_port), "{s}");
+    assert_eq!(b["url"], format!("http://127.0.0.1:{stub_port}"), "the origin only (#905's review, B): {s}");
     assert!(b["connects"].as_u64().unwrap_or(0) >= 1, "{s}");
 
     agent.shutdown().await;

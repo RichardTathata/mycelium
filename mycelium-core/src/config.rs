@@ -1055,7 +1055,11 @@ pub fn validate_mcp_bridges(
         if !(1..=MAX_MCP_BRIDGE_PROBE_SECS).contains(&b.probe_interval_secs) {
             return Err(refuse(i, format!("probe_interval_secs must be 1..={MAX_MCP_BRIDGE_PROBE_SECS}")));
         }
-        if let Some(j) = bridges[..i].iter().position(|o| o.url == b.url) {
+        // One server however its URL is spelled (#905's review, 6): scheme and host lowercased, the default port
+        // elided, the query and fragment dropped — the parser's own normal form.
+        let same = |u: &str| url::Url::parse(u).ok().map(|mut u| { u.set_query(None); u.set_fragment(None); u.to_string() });
+        let this = same(&b.url);
+        if let Some(j) = bridges[..i].iter().position(|o| same(&o.url) == this) {
             return Err(refuse(i, format!("the same url as mcp_bridge[{j}] — a node bridges one server once")));
         }
     }

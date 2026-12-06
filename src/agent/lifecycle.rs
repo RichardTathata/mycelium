@@ -259,6 +259,26 @@ impl GossipAgent {
             let gate = super::egress_credentials::EgressCredentials::load(&self.config.egress_credentials, &self.config.egress)?;
             let _ = self.task_ctx.egress_credentials.set(Arc::new(gate));
         }
+        // A declared MCP bridge masks its credential's value in every answer it reads; a value under eight bytes would
+        // rewrite ordinary text there, so it is refused by name (#905's review, 5). The length only — never the value.
+        #[cfg(feature = "gateway")]
+        if let Some(gate) = self.task_ctx.egress_credentials.get() {
+            for (i, b) in self.config.mcp_bridge.iter().enumerate() {
+                if let Some(name) = &b.credential
+                    && gate.value_len(name).is_some_and(|n| n < super::mcp_declared::MIN_BRIDGE_CREDENTIAL_BYTES)
+                {
+                    return Err(GossipError::InvalidField {
+                        field: "mcp_bridge",
+                        reason: format!(
+                            "[{i}] the value of its credential binding is shorter than {} bytes; the bridge masks it in \
+                             every answer the server sends, and masking a value that short would rewrite ordinary text — \
+                             use a longer credential",
+                            super::mcp_declared::MIN_BRIDGE_CREDENTIAL_BYTES
+                        ),
+                    });
+                }
+            }
+        }
         #[cfg(not(feature = "gateway"))]
         if !self.config.egress_credentials.is_empty() {
             return Err(GossipError::InvalidField {

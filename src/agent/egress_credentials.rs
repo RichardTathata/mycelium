@@ -250,6 +250,35 @@ impl EgressCredentials {
         Redactor { needles }
     }
 
+    /// [`redactor`](Self::redactor), also masking each value **as a JSON string carries it** (#905's review, 5): the
+    /// form `serde_json` escapes it to (`"` as `\"`, `\` as `\\`, a control character as `\uXXXX`) and that form with
+    /// every `/` written `\/`. For an answer that is read as JSON — a bridged MCP server's — where the raw bytes of a
+    /// value holding one of those characters never appear. A value the sender encoded otherwise (base64, percent-
+    /// encoding, `\u`-escaping of ordinary characters) is not masked.
+    pub fn json_redactor(&self, names: &[String]) -> Redactor {
+        let mut r = self.redactor(names);
+        let mut extra = Vec::new();
+        for n in &r.needles {
+            let Ok(text) = std::str::from_utf8(n) else { continue };
+            let quoted = serde_json::to_string(text).unwrap_or_default();
+            let escaped = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default().to_string();
+            for form in [escaped.clone(), escaped.replace('/', "\\/")] {
+                if !form.is_empty() && form.as_bytes() != &n[..] && !extra.iter().any(|e: &Vec<u8>| e == form.as_bytes()) {
+                    extra.push(form.into_bytes());
+                }
+            }
+        }
+        r.needles.extend(extra);
+        r.needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        r
+    }
+
+    /// The length in bytes of the binding `name`'s value (its bare value; for `basic`, the password) — never the value.
+    /// What a caller checks before masking it in text it reads (a declared MCP bridge refuses one under eight bytes).
+    pub fn value_len(&self, name: &str) -> Option<usize> {
+        self.bound.iter().find(|b| b.cfg.name == name).and_then(|b| b.secrets.first()).map(Vec::len)
+    }
+
     /// Is the binding `name` bound to `host` (any port, any scheme)? What an activation's egress proxy asks
     /// before it opens a tunnel it cannot see into to a host that receives a value.
     pub fn binds_host(&self, name: &str, host: &str) -> bool {
