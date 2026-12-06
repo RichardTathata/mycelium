@@ -72,7 +72,8 @@
 //! ## The provisional gate
 //!
 //! Everything here refuses [`Refusal::ProvisionalOid`] in a build that reads no consent certificate
-//! (`mycelium_core::tls::consent_grade_oid_open`), before a directory is resolved or a file touched.
+//! (`mycelium_core::tls::consent_grade_oid_open`), before a directory is resolved or a file touched. Since the
+//! registered PEN 67762 every build reads them, so only a test's switch closes the gate.
 //!
 //! ## Not built
 //!

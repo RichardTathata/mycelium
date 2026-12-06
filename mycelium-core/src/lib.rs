@@ -14,21 +14,25 @@
 #![deny(unsafe_code)]
 
 // The provisional OID features cannot be enabled by accident (the maintainer's decision of 2026-12-04; RELEASING.md
-// § 2). Each lets a build issue and read certificates under a documentation-PEN placeholder OID (`tls::CONSENT_GRADE_OID`,
-// `tls::CA_GENERATION_OID`) that is permanent once a certificate carries it. This is a library, so a downstream crate
-// could turn either feature on; it must also build with `--cfg mycelium_unstable_provisional_oids` (in RUSTFLAGS and
-// RUSTDOCFLAGS), which nothing else reads. `scripts/check-provisional-oid-cfg.sh` shows both sides in CI.
+// § 2). Until the registered IANA PEN 67762 each let a build issue and read certificates under a documentation-PEN
+// placeholder OID; since it, both OIDs (`tls::CONSENT_GRADE_OID`, `tls::CA_GENERATION_OID`) are open to every build
+// and each feature is a test build's switch only — it exposes the thread-local switch that closes an OID's gate and,
+// for the consent grade, a signer that signs a consent decision with no person at a device. Neither belongs in a
+// shipped build. This is a library, so a downstream crate could turn either feature on; it must also build with
+// `--cfg mycelium_unstable_provisional_oids` (in RUSTFLAGS and RUSTDOCFLAGS), which nothing else reads. Kept after the
+// registration as the conservative choice, pending the maintainer's decision whether to retire it (deprecations.md
+// §196). `scripts/check-provisional-oid-cfg.sh` shows both sides in CI.
 #[cfg(all(feature = "provisional-consent-grade", not(mycelium_unstable_provisional_oids)))]
 compile_error!(
     "mycelium-core's feature `provisional-consent-grade` needs `--cfg mycelium_unstable_provisional_oids` \
-     (RUSTFLAGS and RUSTDOCFLAGS): it issues and reads consent certificates under a provisional placeholder OID \
-     (tls::CONSENT_GRADE_OID) that no shipped build may carry — test builds only"
+     (RUSTFLAGS and RUSTDOCFLAGS): it exposes the consent grade's test switches (a gate closed on one thread, a \
+     signer with no person at a device) that no shipped build may carry — test builds only"
 );
 #[cfg(all(feature = "provisional-ca-generation", not(mycelium_unstable_provisional_oids)))]
 compile_error!(
     "mycelium-core's feature `provisional-ca-generation` needs `--cfg mycelium_unstable_provisional_oids` \
-     (RUSTFLAGS and RUSTDOCFLAGS): it mints and reads CA roots under a provisional placeholder OID \
-     (tls::CA_GENERATION_OID) that no shipped build may carry — test builds only"
+     (RUSTFLAGS and RUSTDOCFLAGS): it exposes the caGeneration gate's test switch (closed on one thread) that no \
+     shipped build may carry — test builds only"
 );
 
 pub mod codec;

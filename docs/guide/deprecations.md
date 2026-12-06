@@ -146,6 +146,7 @@ the notice.
 | 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
 | 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | unreleased (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)) |
+| 196 | a fleet holding a consent certificate whose grade sits under `1.3.6.1.4.1.32473.7.1`, or a CA certificate carrying `caGeneration` under `1.3.6.1.4.1.32473.2.1` (minted by a test build with `provisional-consent-grade` or `provisional-ca-generation`, or written by hand); an operator who relied on a shipped binary refusing `tls issue --consent`, a `gateway_consent_principals` table, a consent decision, `mycelium dev consent` or `tls commit` | unreleased (identity-and-lifecycle I7 and I2; the registered IANA PEN 67762) | re-issue such a certificate under the registered arc (`tls issue --consent`; a successor from a fresh CA with `tls commit`); leave `gateway_consent_principals` empty where no consent principal should decide | **Yes**, only for an exhaustive `match` on `CaGenerationError` (a new variant, `Retired`); otherwise **no** — a behaviour change: a certificate under the retired arc is refused by name in every build, and every build now issues and reads the registered one ([§196](#196-the-consent-grade-and-cageneration-extensions-are-issued-and-read-under-the-registered-iana-pen-67762-a-certificate-under-the-documentation-pen-arc-32473-is-refused-unreleased-identity-and-lifecycle-i7-and-i2)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
@@ -4602,7 +4603,8 @@ Nothing is removed or renamed.
 **A developer's consent certificate is new** — `mycelium tls issue --client <name> --consent --public-key <spki.pem>
 --grade <grade>`, a P-256 key's certificate naming `mycelium-consent://{issuer}/{name}`, with the grade in a
 non-critical extension ([consent certificates](../features/consent-certificates.md)). **Not issued by a shipped
-binary yet:** the extension's OID is provisional until the registered IANA Private Enterprise Number arc arrives, and
+binary yet** (*superseded by §196: the OID is now `1.3.6.1.4.1.67762.7.1`, under the registered PEN 67762, and every
+build issues and reads it*)**:** the extension's OID is provisional until the registered IANA Private Enterprise Number arc arrives, and
 until then the issuer refuses outside a test build (`CONSENT_GRADE_OID_IS_PROVISIONAL`). A release is blocked on that
 arc, and the release workflow refuses a tag while `CONSENT_GRADE_OID_IS_PROVISIONAL` is `true`
 (`scripts/check-release-blockers.sh --release`, `RELEASING.md` § 2). **A shipped node also reads none:** a consent
@@ -5005,7 +5007,8 @@ under such a key still verifies as history; nothing live is admitted under it. T
 procedure and on one first started on a successor's files. It does not reach a fleet that has never succeeded (every
 root generation 0: §39's window is unchanged).
 
-**A CA's generation, and a provisional OID.** A CA certificate may carry a non-critical `caGeneration` extension (a
+**A CA's generation, and a provisional OID** (*superseded by §196: the OID is now `1.3.6.1.4.1.67762.2.1`, and every
+build reads it*). A CA certificate may carry a non-critical `caGeneration` extension (a
 DER `INTEGER`). Its OID is **provisional** — `1.3.6.1.4.1.32473.2.1`, under the documentation PEN, until the registered
 IANA PEN arc replaces it — so a shipped build mints no CA carrying it and **refuses, by name, a root carrying it** at
 start, at a change of roots and when issuing; a malformed one is refused everywhere, never read as generation 0. `tls
@@ -5276,7 +5279,8 @@ never read as a commitment already made. The sync order is read from the code; n
 - Test: `tls_commit_commits_once_and_a_second_run_changes_nothing`,
   `a_commitment_is_the_old_cas_signature_over_its_successor_and_every_other_is_refused_by_name`,
   `a_closed_provisional_gate_refuses_tls_commit_and_a_commitment_and_writes_nothing` (`mycelium-core/src/tls.rs`),
-  `tls_commit_is_refused_by_the_binary_as_it_ships_and_writes_nothing` (`src/main.rs`), and CI's
+  `tls_commit_is_refused_by_the_binary_as_it_ships_and_writes_nothing` (`src/main.rs`; since §196
+  `tls_commit_in_the_binary_as_it_ships_commits_under_the_registered_arc`), and CI's
   `scripts/check-shipped-ca-generation-refusal.sh` against the release's binary.
 
 **A node pins the commitment its operator places, and only that.** An operator copies `ca-commit.pem` into the node's
@@ -7973,6 +7977,83 @@ that was never a connection to the peer.
   refusal and the peer then binds its port
   (`writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port`).
 - **Code:** `mycelium-core/src/self_connect.rs`; the dial in `mycelium-core/src/writer.rs` (`run_peer_writer`).
+
+## 196. The consent grade and `caGeneration` extensions are issued and read under the registered IANA PEN 67762; a certificate under the documentation-PEN arc 32473 is refused (unreleased, identity-and-lifecycle I7 and I2)
+
+*Numbered 196: §193–§195 were reserved for sibling pull requests at the time of writing.*
+
+**The OIDs.** IANA has registered the project's Private Enterprise Number, **67762**
+(https://www.iana.org/assignments/enterprise-numbers/). The two extensions keep their sub-arcs and move to it (the
+maintainer confirmed the layout on 2026-11-24):
+
+| Extension | Before (provisional, documentation PEN, RFC 5612) | Now |
+|---|---|---|
+| consent grade (`CONSENT_GRADE_OID`, I7) | `1.3.6.1.4.1.32473.7.1` | `1.3.6.1.4.1.67762.7.1` |
+| `caGeneration` (`CA_GENERATION_OID`, I2) | `1.3.6.1.4.1.32473.2.1` | `1.3.6.1.4.1.67762.2.1` |
+
+The registry of the sub-arcs under 67762, who allocates the next and the rule that an arc is never reused:
+[`docs/reference/oid-arcs.md`](../reference/oid-arcs.md).
+
+**Every build issues and reads them.** `CONSENT_GRADE_OID_IS_PROVISIONAL` and `CA_GENERATION_OID_IS_PROVISIONAL` are
+`false`, so a binary built without the test-only features — every shipped binary, example and Docker image — now
+issues consent certificates (`tls issue --consent`), reads them at the fold and the door, verifies a consent
+principal's signed decision, starts with a `gateway_consent_principals` table, runs every `mycelium dev consent`
+verb, mints and reads a CA's generation, and runs `tls commit` and pins a `ca-commit.pem` (§112, §117, §118, §120 and
+§121 described these as refused outside a test build; that is superseded). No release before this one carried either
+extension in a shipped path. `scripts/check-release-blockers.sh --release` over the tree now reports **no blocker**:
+both OID constants are `false` and I7-S's constant has been `false` since §186.
+
+**A certificate under the retired arc is not honoured, in any build** — it fails closed, never read as a grade or a
+generation:
+- a consent certificate whose grade sits under `32473.7.1` is no consent identity. The fold ignores it and counts it
+  (`consent_certificates_provisional` on `GET /stats`), and `POST /gateway/identity/client-cert` refuses it by name
+  (`422 consent_grade_oid_provisional`); a consent principal whose only certificate is one is a principal with no
+  current key;
+- a CA certificate carrying `caGeneration` under `32473.2.1` reads `CaGenerationError::Retired` — never generation 0,
+  which would leave legacy open on a node that trusts only a successor (R1) — and is refused by name at start, at a
+  change of roots and by the issuer (`tls issue`, `tls commit`);
+- a `ca-commit.pem` whose successor carries `caGeneration` under `32473.2.1` is refused by name
+  (`SuccessorGeneration(Retired)`) and nothing is pinned, even when the old CA's key signed it.
+
+Such certificates exist only where a test build (with `provisional-consent-grade` or `provisional-ca-generation`)
+minted them before this change, or where someone holding the CA key wrote the extension by hand.
+
+**The test switches and their opt-in stay** (the conservative choice; the maintainer's to revisit). `provisional-consent-grade`
+and `provisional-ca-generation` remain test-only, off by default, and still need `--cfg mycelium_unstable_provisional_oids`
+(§185): they no longer open any OID path, but they expose `with_provisional_consent_grade_closed` /
+`with_provisional_ca_generation_closed` (close a gate on one thread, whatever the constant says, so the refusals a
+provisional OID would arm stay tested) and the test signer `sign_consent_p256_in_test_build`, which signs a consent
+decision with no person at a device. The release check still refuses a release build that enables either.
+
+**Who is affected.** An operator who held certificates minted by a test build under the old arcs (re-issue them); an
+operator who relied on a shipped binary refusing the consent paths or `tls commit` (a `gateway_consent_principals`
+table now takes effect: leave it empty where no consent principal should decide). A fleet that never ran a test build
+holds neither arc and has nothing to do.
+
+**Will the compiler tell me?** Only for an exhaustive `match` on `CaGenerationError`, which gains `Retired`; the rest
+is a behaviour change at run time.
+
+**Migration.** Re-issue a consent certificate with `mycelium tls issue --client <name> --consent …`; mint a test
+successor again with `tls commit` from a fresh CA (a CA commits once).
+
+- ***Check:*** `GET /stats`' `consent_certificates_provisional` is 0 on every node; `openssl x509 -noout -text` on any
+  consent certificate or successor CA you hold shows `1.3.6.1.4.1.67762.…`, not `32473`; `scripts/check-release-blockers.sh
+  --release` prints `no blocker`.
+- **Mixed versions.** A node of an earlier release ignores a `67762` extension (an unknown non-critical extension: a
+  consent certificate with no grade it reads is no consent certificate, and a successor reads as generation 0 there,
+  which closes no legacy class); it refused `32473` outside a test build. After this change `32473` is refused by name
+  everywhere. No build ever reads one arc's extension as the other's.
+- **API.** mycelium-core (`tls`): `RETIRED_CONSENT_GRADE_OID`, `RETIRED_CA_GENERATION_OID`, `CaGenerationError::Retired`
+  (the enum is not `#[non_exhaustive]`: an exhaustive `match` on it gains an arm to write);
+  `consent_identity_closed_by_provisional_oid` is also `true` for a certificate under the retired arc.
+- **Code:** `mycelium-core/src/tls.rs` (`CONSENT_GRADE_OID`, `CA_GENERATION_OID`, `ca_generation`,
+  `consent_identity_closed_by_provisional_oid`). Tests: `the_grade_extensions_oid_and_each_grades_der_are_pinned`,
+  `the_registered_ca_generation_oid_and_its_encoding_are_pinned`, `a_consent_certificate_under_the_retired_arc_is_not_read_as_a_grade`,
+  `a_ca_under_the_retired_arc_is_not_read_as_a_generation`, `a_commitment_to_a_successor_under_the_retired_arc_is_refused_by_name`
+  (`mycelium-core/src/tls.rs`), `tls_commit_in_the_binary_as_it_ships_commits_under_the_registered_arc` (`src/main.rs`),
+  `tls_commit_as_json_matches_its_golden_and_carries_no_secret` (`tests/cli_json.rs`, the golden
+  `tests/fixtures/cli/tls-commit.json`); `scripts/check-release-blockers.sh --self-test` (the tree reports no blocker); the shipped binary,
+  `scripts/check-shipped-consent-refusal.sh` and `scripts/check-shipped-ca-generation-refusal.sh` (CI's Eve fleet job).
 
 ## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (unreleased)
 

@@ -101,10 +101,10 @@ impl GossipAgent {
             if !mycelium_core::tls::consent_grade_oid_open() {
                 return Err(GossipError::InvalidField {
                     field: "gateway_consent_principals",
-                    reason: "consent certificates are not read by this build: the grade extension's OID is provisional \
-                             until the registered IANA Private Enterprise Number arc arrives (identity-and-lifecycle I7), \
-                             so this table would be accepted and never honoured. Remove it until a release reads consent \
-                             certificates"
+                    reason: "consent certificates are not read by this build: its gate for the grade extension's OID \
+                             1.3.6.1.4.1.67762.7.1 is closed, as for a provisional OID (identity-and-lifecycle I7), \
+                             so this table would be accepted and never honoured. Remove it, or run a build that reads \
+                             consent certificates"
                         .into(),
                 });
             }

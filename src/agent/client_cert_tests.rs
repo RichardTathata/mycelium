@@ -756,8 +756,9 @@ mod consent {
         assert_eq!(standing, ClientKeyStanding::Current);
     }
 
-    /// **A shipped node fails closed on a provisional-OID consent certificate** (#800's review, finding 1). With the
-    /// provisional gate closed, as in a build without `provisional-consent-grade`: the door refuses the certificate by
+    /// **A node fails closed on a consent certificate whose grade's gate is closed** (#800's review, finding 1). With
+    /// the gate closed, as a shipped build had it while the OID was provisional (since the registered PEN 67762 only
+    /// this test's switch closes it): the door refuses the certificate by
     /// name (`consent_grade_oid_provisional`) and writes nothing; a record a member writes directly is not counted —
     /// `consent_key_standing` answers `Unknown` and `provisional_grade` counts it. The plant: the same certificate
     /// published with the gate open is `Current`. Seen failing first with `consent_identity` ungated (published, and

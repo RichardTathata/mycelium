@@ -504,7 +504,13 @@ struct TbsWalk {
 /// Never panics.
 #[cfg(feature = "tls")]
 fn tbs_walk(der: &[u8]) -> Option<TbsWalk> {
-    let grade_oid = consent_grade_oid_der();
+    tbs_walk_reading_grade_under(der, &consent_grade_oid_der())
+}
+
+/// [`tbs_walk`], reading the grade extension under `grade_oid` (DER content octets): the registered arc for every
+/// reader, the retired one only to name a certificate that carries it ([`consent_identity_closed_by_provisional_oid`]).
+#[cfg(feature = "tls")]
+fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk> {
     let (tag, cert, _) = der_tlv(der)?;
     if tag != 0x30 { return None; }
     let (tag, tbs, _) = der_tlv(cert)?;
@@ -550,7 +556,7 @@ fn tbs_walk(der: &[u8]) -> Option<TbsWalk> {
             let (tag, oid, mut e) = der_tlv(ext)?;
             if tag != 0x06 { return None; }
             let san = oid == [0x55, 0x1D, 0x11]; // 2.5.29.17 subjectAltName
-            let grade = oid == grade_oid.as_slice();
+            let grade = oid == grade_oid;
             if !san && !grade { continue; }
             let (mut tag, mut value, mut n2) = der_tlv(e)?;
             if tag == 0x01 {
@@ -593,26 +599,35 @@ pub fn consent_uri(issuer: &str, name: &str) -> String {
     format!("{CONSENT_URI_SCHEME}{issuer}/{name}")
 }
 
-/// **PROVISIONAL — no certificate carrying it may ship.** The arcs of the consent grade extension's OID
-/// (identity-and-lifecycle I7, H2): a non-critical X.509 extension whose value is a DER `UTF8String` holding the
-/// grade's exact text ([`ConsentGrade::as_str`]).
-///
-/// The row planned a `2.25` UUID OID; rcgen's `CustomExtension::from_oid_content` takes `u64` arcs and cannot write a
-/// 128-bit UUID arc. The maintainer decided (2026-11-15) that such identifiers go under a **registered IANA Private
-/// Enterprise Number** arc, which is requested and not yet held. Until it is, this constant sits under PEN **32473**,
-/// the number IANA reserves for documentation (RFC 5612) — so it can collide with no one's real extension — and the
-/// issuer refuses to write it outside a test build ([`CONSENT_GRADE_OID_IS_PROVISIONAL`]). No release build may enable
-/// the test build's switch (`provisional-consent-grade`, which also needs `--cfg mycelium_unstable_provisional_oids`):
-/// the OID is permanent once a certificate carries it.
-pub const CONSENT_GRADE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 7, 1];
+// ── The registered arc: IANA Private Enterprise Number 67762 ─────────────────────────────────────
+//
+// Every object identifier this tree writes into a certificate sits under 1.3.6.1.4.1.67762, the Private Enterprise
+// Number IANA registered for the project. Its sub-arcs, who allocates the next, and the rule that an arc is never
+// reused: `docs/reference/oid-arcs.md`. A new OID constant here adds its row there in the same change.
 
-/// Whether [`CONSENT_GRADE_OID`] is still the provisional documentation-PEN arc. While it is, a build that is not a
-/// test build ([`consent_grade_oid_open`]) neither issues nor reads a consent certificate: the issuer refuses, and
-/// [`consent_identity`] reads none (#800's review, finding 1 — anyone holding the CA key can mint one with openssl, so
-/// an ungated reader would give a placeholder OID standing in a shipped node). `scripts/check-release-blockers.sh`
-/// names it as a warning while it is `true`, and refuses a release whose builds enable `provisional-consent-grade` (the
-/// maintainer's decision of 2026-12-04, narrowing decision (e); RELEASING.md § 2).
-pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;
+/// The arcs of the consent grade extension's OID, **1.3.6.1.4.1.67762.7.1** (identity-and-lifecycle I7, H2): a
+/// non-critical X.509 extension whose value is a DER `UTF8String` holding the grade's exact text
+/// ([`ConsentGrade::as_str`]). Under the project's registered IANA Private Enterprise Number, 67762 (its sub-arcs:
+/// `docs/reference/oid-arcs.md`). The row planned a `2.25` UUID OID; rcgen's `CustomExtension::from_oid_content`
+/// takes `u64` arcs and cannot write a 128-bit UUID arc, so the maintainer decided (2026-11-15) that such identifiers
+/// go under a registered PEN arc. Permanent: a certificate that carries it is never re-read under another meaning.
+pub const CONSENT_GRADE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 67762, 7, 1];
+
+/// The grade extension's **retired** provisional arc, `1.3.6.1.4.1.32473.7.1` under the documentation PEN (RFC 5612),
+/// which test builds (`provisional-consent-grade`) wrote before the registered arc. No build reads a grade under it: a consent certificate carrying
+/// it reads as no consent identity, and [`consent_identity_closed_by_provisional_oid`] names it so the door refuses
+/// it by name and the fold counts it. Never reused.
+pub const RETIRED_CONSENT_GRADE_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 7, 1];
+
+/// Whether [`CONSENT_GRADE_OID`] is provisional. **`false` since the registered arc** (IANA PEN 67762; the layout
+/// confirmed by the maintainer 2026-11-24, switched for v2.42.0): every build issues and reads consent certificates.
+/// While it was `true` (the documentation-PEN arc), a build that was not a test build ([`consent_grade_oid_open`])
+/// neither issued nor read one: the issuer refused, and [`consent_identity`] read none (#800's review, finding 1 —
+/// anyone holding the CA key can mint one with openssl, so an ungated reader would give a placeholder OID standing in
+/// a shipped node). The gate is kept: it is what a provisional OID is put behind. `scripts/check-release-blockers.sh`
+/// names this as a warning while it is `true`, and refuses a release whose builds enable `provisional-consent-grade`
+/// (the maintainer's decision of 2026-12-04; RELEASING.md § 2).
+pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = false;
 
 /// **A release blocker that is not an OID** (the maintainer's decision of 2026-11-18, on #813's review, F1): a signed
 /// grant decision's signature — **every decider's, service and consent alike** (the maintainer, 2026-11-20) — named
@@ -635,12 +650,14 @@ pub const CONSENT_GRADE_OID_IS_PROVISIONAL: bool = true;
 /// could have admitted. The name is kept: the release check reads it.
 pub const CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN: bool = false;
 
-/// Whether this build may issue and read a consent certificate under [`CONSENT_GRADE_OID`]: always once the OID is
-/// registered; while it is provisional, only in a test build — `cfg(test)` (mycelium-core's own tests) or the
-/// non-default feature `provisional-consent-grade`, which only the test lines that exercise consent certificates turn
-/// on (never `test-support`, an example, a Docker image or a shipped binary: #800's review, finding 2).
+/// Whether this build may issue and read a consent certificate under [`CONSENT_GRADE_OID`]: always while the OID is
+/// registered (as it is: [`CONSENT_GRADE_OID_IS_PROVISIONAL`] is `false`); were it provisional, only in a test build —
+/// `cfg(test)` (mycelium-core's own tests) or the non-default feature `provisional-consent-grade` (never
+/// `test-support`, an example, a Docker image or a shipped binary: #800's review, finding 2). In a test build,
+/// [`with_provisional_consent_grade_closed`] closes it on one thread, so the refusals behind it stay tested.
 pub fn consent_grade_oid_open() -> bool {
-    consent_grade_oid_open_when(CONSENT_GRADE_OID_IS_PROVISIONAL, provisional_build_open())
+    consent_grade_oid_open_when(CONSENT_GRADE_OID_IS_PROVISIONAL, cfg!(any(test, feature = "provisional-consent-grade")))
+        && !provisional_gate_closed_here()
 }
 
 /// The rule [`consent_grade_oid_open`] applies: a registered OID is open to every build; a provisional one only to a
@@ -654,10 +671,10 @@ thread_local! {
     static PROVISIONAL_GATE_CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn provisional_build_open() -> bool {
+fn provisional_gate_closed_here() -> bool {
     #[cfg(any(test, feature = "provisional-consent-grade"))]
     {
-        !PROVISIONAL_GATE_CLOSED.with(|c| c.get())
+        PROVISIONAL_GATE_CLOSED.with(|c| c.get())
     }
     #[cfg(not(any(test, feature = "provisional-consent-grade")))]
     {
@@ -665,8 +682,10 @@ fn provisional_build_open() -> bool {
     }
 }
 
-/// Run `f` on this thread as a shipped build would: the provisional gate closed (#800's review, finding 1's tests).
-/// Only in a build that has the gate open to close.
+/// Run `f` on this thread with the consent grade's gate closed, as a shipped build had it while the OID was
+/// provisional (#800's review, finding 1's tests): the switch closes the gate whatever
+/// [`CONSENT_GRADE_OID_IS_PROVISIONAL`] says, so the refusals a provisional OID would arm stay tested. It is no longer
+/// how a shipped build behaves — a shipped build is open. Test builds only.
 #[cfg(any(test, feature = "provisional-consent-grade"))]
 #[doc(hidden)]
 pub fn with_provisional_consent_grade_closed<R>(f: impl FnOnce() -> R) -> R {
@@ -694,9 +713,9 @@ pub fn p256_point_on_curve(point: &[u8; 65]) -> bool {
 /// SHA-256 of `msg`. It sits beside [`verify_bytes`], which stays Ed25519-only, and is called where a consent record
 /// is checked (a signed grant decision) and nowhere else.
 ///
-/// **`false` in every build where [`consent_grade_oid_open`] is false**: a shipped build neither issues nor reads a
-/// consent certificate while the grade OID is provisional, so it verifies no consent signature either — there is no
-/// ungated P-256 verification in this tree. `false` too for a point off the curve. The encoding is not canonical in
+/// **`false` in every build where [`consent_grade_oid_open`] is false**: a build that neither issues nor reads a
+/// consent certificate (the grade OID provisional) verifies no consent signature either — there is no ungated P-256
+/// verification in this tree. Since the registered arc every build is open. `false` too for a point off the curve. The encoding is not canonical in
 /// the ECDSA sense (`(r, n − s)` verifies where `(r, s)` does); nothing keys on a decision's signature bytes.
 #[cfg(feature = "tls")]
 pub fn verify_consent_p256(point: &[u8; 65], msg: &[u8], sig_der: &[u8]) -> bool {
@@ -747,33 +766,41 @@ fn oid_der(arcs: &[u64]) -> Vec<u8> {
 
 // ── The CA generation (identity-and-lifecycle I2, R1) ─────────────────────────────────────────────
 
-/// **PROVISIONAL — no certificate carrying it may ship.** The arcs of the `caGeneration` extension's OID
-/// (identity-and-lifecycle I2, R1): a non-critical extension on a **CA** certificate whose value is a DER `INTEGER`,
-/// the CA's generation — `tls ca` mints generation 0 (and writes no extension: a CA certificate without it, which
-/// covers every CA before I2, is generation 0), and a successor is its predecessor's generation plus one.
+/// The arcs of the `caGeneration` extension's OID, **1.3.6.1.4.1.67762.2.1** (identity-and-lifecycle I2, R1): a
+/// non-critical extension on a **CA** certificate whose value is a DER `INTEGER`, the CA's generation — `tls ca` mints
+/// generation 0 (and writes no extension: a CA certificate without it, which covers every CA before I2, is generation
+/// 0), and a successor is its predecessor's generation plus one.
 ///
 /// The row planned a `2.25` UUID OID, which rcgen cannot write (its arcs are `u64`). The maintainer decided
-/// (2026-11-15, decision (e)) that such identifiers go under a **registered IANA Private Enterprise Number** arc, which
-/// is requested and not yet held; I7's grade took the first sub-arc of the documentation PEN **32473** (RFC 5612),
-/// `32473.7`, and this takes its own, `32473.2`. Until the registered arc arrives, a build that is not a test build
-/// neither writes nor reads it ([`CA_GENERATION_OID_IS_PROVISIONAL`]), and no release build may enable the test
-/// build's switch (`provisional-ca-generation`, which also needs `--cfg mycelium_unstable_provisional_oids`;
-/// `scripts/check-release-blockers.sh`): the OID is permanent once a certificate carries it.
-pub const CA_GENERATION_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 2, 1];
+/// (2026-11-15, decision (e)) that such identifiers go under a registered IANA Private Enterprise Number arc: this is
+/// sub-arc `2` of PEN 67762, beside [`CONSENT_GRADE_OID`]'s `7` (`docs/reference/oid-arcs.md`). Permanent once a
+/// certificate carries it.
+pub const CA_GENERATION_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 67762, 2, 1];
 
-/// Whether [`CA_GENERATION_OID`] is still the provisional documentation-PEN arc. While it is, a build that is not a
-/// test build ([`ca_generation_oid_open`]) mints no CA carrying it and reads none: a root carrying it is refused by name
-/// at start, at a change of roots and by the issuer ([`ca_generation`] answers [`CaGenerationError::Provisional`]),
-/// never read as generation 0 — which would leave legacy open on a node that trusts only a successor (R1). Anyone
-/// holding a CA key can write the extension with openssl, so the gate is on the reader as well as the writer (I7's
-/// #800 review, finding 1, applied here).
-pub const CA_GENERATION_OID_IS_PROVISIONAL: bool = true;
+/// The `caGeneration` extension's **retired** provisional arc, `1.3.6.1.4.1.32473.2.1` under the documentation PEN
+/// (RFC 5612), which test builds (`provisional-ca-generation`) wrote before the registered arc. No build reads a generation under it, and none reads
+/// a CA carrying it as generation 0 either — that would leave legacy open on a node that trusts only a successor (R1):
+/// [`ca_generation`] answers [`CaGenerationError::Retired`], so such a root is refused by name at start, at a change
+/// of roots and by the issuer. Never reused.
+pub const RETIRED_CA_GENERATION_OID: &[u64] = &[1, 3, 6, 1, 4, 1, 32473, 2, 1];
 
-/// Whether this build may write and read [`CA_GENERATION_OID`]: always once it is registered; while it is
-/// provisional, only `cfg(test)` (mycelium-core's own tests) or the non-default feature `provisional-ca-generation`,
-/// which only the test lines that exercise a succession turn on (never a shipped binary, an example or an image).
+/// Whether [`CA_GENERATION_OID`] is provisional. **`false` since the registered arc** (IANA PEN 67762, switched for
+/// v2.42.0): every build mints and reads it, and `tls commit` commits in a shipped binary. While it was `true`, a build that was not a
+/// test build ([`ca_generation_oid_open`]) minted no CA carrying it and read none: a root carrying it was refused by
+/// name ([`CaGenerationError::Provisional`]), never read as generation 0. Anyone holding a CA key can write the
+/// extension with openssl, so the gate was on the reader as well as the writer (I7's #800 review, finding 1, applied
+/// here). The gate is kept for what a provisional OID is put behind: `scripts/check-release-blockers.sh` names this as
+/// a warning while it is `true`, refuses a release whose builds enable `provisional-ca-generation`, and holds
+/// `tls commit`'s writers to the gate (RELEASING.md § 2).
+pub const CA_GENERATION_OID_IS_PROVISIONAL: bool = false;
+
+/// Whether this build may write and read [`CA_GENERATION_OID`]: always while it is registered (as it is); were it
+/// provisional, only `cfg(test)` (mycelium-core's own tests) or the non-default feature `provisional-ca-generation`
+/// (never a shipped binary, an example or an image). In a test build, [`with_provisional_ca_generation_closed`]
+/// closes it on one thread.
 pub fn ca_generation_oid_open() -> bool {
-    consent_grade_oid_open_when(CA_GENERATION_OID_IS_PROVISIONAL, provisional_ca_generation_build_open())
+    consent_grade_oid_open_when(CA_GENERATION_OID_IS_PROVISIONAL, cfg!(any(test, feature = "provisional-ca-generation")))
+        && !provisional_ca_generation_closed_here()
 }
 
 #[cfg(any(test, feature = "provisional-ca-generation"))]
@@ -781,10 +808,10 @@ thread_local! {
     static PROVISIONAL_CA_GENERATION_CLOSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn provisional_ca_generation_build_open() -> bool {
+fn provisional_ca_generation_closed_here() -> bool {
     #[cfg(any(test, feature = "provisional-ca-generation"))]
     {
-        !PROVISIONAL_CA_GENERATION_CLOSED.with(|c| c.get())
+        PROVISIONAL_CA_GENERATION_CLOSED.with(|c| c.get())
     }
     #[cfg(not(any(test, feature = "provisional-ca-generation")))]
     {
@@ -792,8 +819,9 @@ fn provisional_ca_generation_build_open() -> bool {
     }
 }
 
-/// Run `f` on this thread as a shipped build would: the `caGeneration` gate closed (the I2 tests of the shipped
-/// refusal). Only in a build that has the gate open to close.
+/// Run `f` on this thread with the `caGeneration` gate closed, as a shipped build had it while the OID was
+/// provisional (the I2 tests of that refusal): the switch closes the gate whatever
+/// [`CA_GENERATION_OID_IS_PROVISIONAL`] says. It is no longer how a shipped build behaves. Test builds only.
 #[cfg(any(test, feature = "provisional-ca-generation"))]
 #[doc(hidden)]
 pub fn with_provisional_ca_generation_closed<R>(f: impl FnOnce() -> R) -> R {
@@ -833,8 +861,12 @@ pub enum CaGenerationError {
     /// The certificate cannot be walked, carries the extension twice, or its value is not one minimal non-negative
     /// DER `INTEGER` that fits a `u64`. Never read as 0 (R1: a successor read as generation 0 would leave legacy open).
     Malformed,
-    /// The extension is present under the provisional OID and this is no test build ([`ca_generation_oid_open`]).
+    /// The extension is present and this build's gate for its OID is closed ([`ca_generation_oid_open`]): only a
+    /// provisional OID, or a test's [`with_provisional_ca_generation_closed`], closes it.
     Provisional,
+    /// The extension is present under the retired documentation-PEN arc [`RETIRED_CA_GENERATION_OID`], which no build
+    /// reads. Never read as 0.
+    Retired,
 }
 
 impl std::fmt::Display for CaGenerationError {
@@ -844,8 +876,13 @@ impl std::fmt::Display for CaGenerationError {
                 "its caGeneration extension is malformed (present twice, or not one minimal non-negative DER INTEGER)",
             ),
             CaGenerationError::Provisional => f.write_str(
-                "it carries the caGeneration extension under the provisional OID 1.3.6.1.4.1.32473.2.1, which this build \
-                 does not read until the registered IANA PEN arc replaces it (identity-and-lifecycle I2)",
+                "it carries the caGeneration extension (OID 1.3.6.1.4.1.67762.2.1), and this build's gate for that OID is \
+                 closed: it is read only where the OID is not provisional (identity-and-lifecycle I2)",
+            ),
+            CaGenerationError::Retired => f.write_str(
+                "it carries a caGeneration extension under the retired documentation-PEN arc 1.3.6.1.4.1.32473.2.1, which \
+                 no build reads: the extension's OID is 1.3.6.1.4.1.67762.2.1 (IANA PEN 67762), so a CA minted by a test \
+                 build under the old arc is not honoured (identity-and-lifecycle I2)",
             ),
         }
     }
@@ -853,9 +890,14 @@ impl std::fmt::Display for CaGenerationError {
 
 /// A CA certificate's **generation** (identity-and-lifecycle I2, R1): `Ok(0)` when it carries no `caGeneration`
 /// extension (every CA before I2, and every CA `tls ca` mints), `Ok(n)` for one well-formed extension, and an error —
-/// never 0 — for a malformed one or, outside a test build, one under the provisional OID. Never panics.
+/// never 0 — for a malformed one, one under the retired documentation-PEN arc ([`CaGenerationError::Retired`], beside
+/// the registered one or not), or one whose gate is closed. Never panics.
 #[cfg(feature = "tls")]
 pub fn ca_generation(der: &[u8]) -> Result<u64, CaGenerationError> {
+    let retired = tbs_extension_values(der, &oid_der(RETIRED_CA_GENERATION_OID)).ok_or(CaGenerationError::Malformed)?;
+    if !retired.is_empty() {
+        return Err(CaGenerationError::Retired);
+    }
     let oid = ca_generation_oid_der();
     let values = tbs_extension_values(der, &oid).ok_or(CaGenerationError::Malformed)?;
     let value = match values.as_slice() {
@@ -1033,10 +1075,10 @@ impl ConsentIdentity {
 /// Read a consent certificate's [`ConsentIdentity`]: a **P-256** key (`id-ecPublicKey` over `prime256v1`, an
 /// uncompressed point), exactly one `mycelium-consent://{issuer}/{name}` URI with two valid segments and a name not in
 /// [`RESERVED_CLIENT_NAMES`], no `mycelium://` or `mycelium-client://` URI beside it, and exactly one grade extension
-/// naming a [`ConsentGrade`], over a point on the curve. `None` otherwise — **no grade, no consent** — and `None` in
-/// every build where [`consent_grade_oid_open`] is false, so a shipped node fails closed on a certificate carrying the
-/// provisional OID ([`consent_identity_closed_by_provisional_oid`] tells that case apart, for a counter and a named
-/// refusal). Says nothing about who issued it: judge the chain with [`NodeTls::verify_member_cert`] first. Never
+/// naming a [`ConsentGrade`] under [`CONSENT_GRADE_OID`], over a point on the curve. `None` otherwise — **no grade, no
+/// consent**: a grade under the retired arc [`RETIRED_CONSENT_GRADE_OID`] is no grade — and `None` in every build
+/// where [`consent_grade_oid_open`] is false ([`consent_identity_closed_by_provisional_oid`] tells both cases apart,
+/// for a counter and a named refusal). Says nothing about who issued it: judge the chain with [`NodeTls::verify_member_cert`] first. Never
 /// panics.
 #[cfg(feature = "tls")]
 pub fn consent_identity(der: &[u8]) -> Option<ConsentIdentity> {
@@ -1046,17 +1088,26 @@ pub fn consent_identity(der: &[u8]) -> Option<ConsentIdentity> {
     consent_identity_ungated(der)
 }
 
-/// Whether `der` is a consent certificate this build does not read **only** because the grade OID is provisional and
-/// this is not a test build (#800's review, finding 1): what the fold counts and the door refuses by name.
+/// Whether `der` is a consent certificate this build does not read **only** because of its grade's OID (#800's
+/// review, finding 1): its grade sits under the retired documentation-PEN arc [`RETIRED_CONSENT_GRADE_OID`] (in every
+/// build), or the gate is closed ([`consent_grade_oid_open`]). What the fold counts and the door refuses by name.
 #[cfg(feature = "tls")]
 pub fn consent_identity_closed_by_provisional_oid(der: &[u8]) -> bool {
-    !consent_grade_oid_open() && consent_identity_ungated(der).is_some()
+    let read_as_registered = consent_identity_reading_grade_under(der, &consent_grade_oid_der()).is_some();
+    let under_retired_arc =
+        !read_as_registered && consent_identity_reading_grade_under(der, &oid_der(RETIRED_CONSENT_GRADE_OID)).is_some();
+    under_retired_arc || (!consent_grade_oid_open() && read_as_registered)
 }
 
 #[cfg(feature = "tls")]
 fn consent_identity_ungated(der: &[u8]) -> Option<ConsentIdentity> {
+    consent_identity_reading_grade_under(der, &consent_grade_oid_der())
+}
+
+#[cfg(feature = "tls")]
+fn consent_identity_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<ConsentIdentity> {
     let point = imp::p256_point_from_cert_der(der)?;
-    let walk = tbs_walk(der)?;
+    let walk = tbs_walk_reading_grade_under(der, grade_oid)?;
     if walk.uris.iter().any(|u| u.starts_with("mycelium://") || u.starts_with(CLIENT_URI_SCHEME)) {
         return None;
     }
@@ -1662,14 +1713,14 @@ mod imp {
 
     /// A fresh self-signed Ed25519 CA: its certificate and key pair, written nowhere. `subject` is its
     /// commonName ([`super::fleet_ca_subject`] for `mycelium tls ca`); `None` keeps rcgen's default, which
-    /// a node's own CA has. `generation` above 0 writes the `caGeneration` extension (I2, R1), refused by name while its
-    /// OID is provisional outside a test build; generation 0 writes none (absent reads as 0).
+    /// a node's own CA has. `generation` above 0 writes the `caGeneration` extension (I2, R1) under the registered arc,
+    /// refused by name were its gate closed; generation 0 writes none (absent reads as 0).
     fn generate_ca(subject: Option<String>, generation: u64) -> Result<(CertificateDer<'static>, KeyPair), GossipError> {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         if generation > 0 && !super::ca_generation_oid_open() {
             return Err(err(format!(
-                "TLS: a generation-{generation} CA is not minted by this build: the caGeneration extension's OID is \
-                 provisional until the registered IANA PEN arc replaces it (identity-and-lifecycle I2)"
+                "TLS: a generation-{generation} CA is not minted by this build: its gate for the caGeneration extension's \
+                 OID 1.3.6.1.4.1.67762.2.1 is closed, as for a provisional OID (identity-and-lifecycle I2)"
             )));
         }
         let ca_key_pair = KeyPair::generate_for(&PKCS_ED25519).map_err(|e| err(format!("TLS: generate CA key: {e}")))?;
@@ -2101,8 +2152,8 @@ mod imp {
         let next = generation.checked_add(1).ok_or_else(|| err("TLS: the CA's generation has no successor".into()))?;
         if !super::ca_generation_oid_open() {
             return Err(err(format!(
-                "TLS: `tls commit` is refused by this build: a successor is a generation-{next} CA, and the caGeneration \
-                 extension's OID 1.3.6.1.4.1.32473.2.1 is provisional until the registered IANA PEN arc replaces it \
+                "TLS: `tls commit` is refused by this build: a successor is a generation-{next} CA, and this build's gate \
+                 for the caGeneration extension's OID 1.3.6.1.4.1.67762.2.1 is closed, as for a provisional OID \
                  (identity-and-lifecycle I2). Nothing was written"
             )));
         }
@@ -2859,7 +2910,7 @@ mod imp {
     /// A **consent** certificate for the principal `consent:{issuer}/{name}` (identity-and-lifecycle I7, H1, H2): the
     /// P-256 `point`'s certificate, signed by the fleet CA, naming `mycelium-consent://{issuer}/{name}` and nothing
     /// else, dated in its serial like a client's, and carrying `grade` in the non-critical grade extension. Refused
-    /// while the extension's OID is provisional, outside a test build.
+    /// by name were the gate for the extension's OID closed.
     pub(super) fn consent_cert_under(
         issuer: &str,
         name: &str,
@@ -2872,8 +2923,8 @@ mod imp {
         let err = |reason: String| GossipError::InvalidField { field: "tls", reason };
         if !may_write_consent_grade() {
             return Err(err(
-                "TLS: consent certificates are not issued by this build: the grade extension's OID is provisional until \
-                 the registered IANA Private Enterprise Number arc arrives (identity-and-lifecycle I7)"
+                "TLS: consent certificates are not issued by this build: its gate for the grade extension's OID \
+                 1.3.6.1.4.1.67762.7.1 is closed, as for a provisional OID (identity-and-lifecycle I7)"
                     .into(),
             ));
         }
@@ -4383,14 +4434,18 @@ mod ca_race_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **I7 exit 1's goldens.** The grade extension's OID — **provisional**, the documentation PEN 32473 until the
-    /// registered arc arrives — and each grade's DER, an `UTF8String` of the grade's exact text, read back from an issued
-    /// certificate by the walk in `cert_identity`'s reader. The OID's encoding is checked against the bytes rcgen wrote.
+    /// **I7 exit 1's goldens.** The grade extension's OID — `1.3.6.1.4.1.67762.7.1`, under the registered IANA PEN
+    /// 67762 (`docs/reference/oid-arcs.md`), so open to every build — and each grade's DER, an `UTF8String` of the
+    /// grade's exact text, read back from an issued certificate by the walk in `cert_identity`'s reader. The OID's
+    /// encoding is checked against the bytes rcgen wrote. Seen failing first with the documentation-PEN arc (32473)
+    /// and `CONSENT_GRADE_OID_IS_PROVISIONAL = true` planted back.
     #[test]
     fn the_grade_extensions_oid_and_each_grades_der_are_pinned() {
-        const { assert!(super::CONSENT_GRADE_OID_IS_PROVISIONAL, "the placeholder until the registered PEN arc replaces this OID") };
-        assert_eq!(super::CONSENT_GRADE_OID, &[1, 3, 6, 1, 4, 1, 32473, 7, 1]);
-        assert_eq!(super::consent_grade_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xFD, 0x59, 0x07, 0x01]);
+        assert!(super::consent_grade_oid_open_when(super::CONSENT_GRADE_OID_IS_PROVISIONAL, false),
+            "the registered arc is open to a shipped build");
+        assert_eq!(super::CONSENT_GRADE_OID, &[1, 3, 6, 1, 4, 1, 67762, 7, 1]);
+        assert_eq!(super::consent_grade_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x84, 0x91, 0x32, 0x07, 0x01]);
+        assert_eq!(super::RETIRED_CONSENT_GRADE_OID, &[1, 3, 6, 1, 4, 1, 32473, 7, 1]);
         let golden: [(super::ConsentGrade, &str, &str); 3] = [
             (super::ConsentGrade::OsPresenceMacosUnbound, "os_presence(macos, unbound)", "0c1b6f735f70726573656e6365286d61636f732c20756e626f756e6429"),
             (super::ConsentGrade::Tty, "tty", "0c03747479"),
@@ -4416,10 +4471,10 @@ mod ca_race_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **A shipped build fails closed on the provisional OID** (#800's review, finding 1). With the gate closed — as in
-    /// a build without `cfg(test)` or `provisional-consent-grade` — a consent certificate carrying the provisional OID
-    /// reads as no consent identity, `consent_identity_closed_by_provisional_oid` names why, and the issuer refuses;
-    /// with it open the same certificate reads. Seen failing first with `consent_identity` ungated (the certificate read
+    /// **A closed gate fails closed** (#800's review, finding 1). With the gate closed — as a shipped build had it
+    /// while the OID was provisional, and as the test switch closes it now — a consent certificate reads as no consent
+    /// identity, `consent_identity_closed_by_provisional_oid` names why, and the issuer refuses; with it open the same
+    /// certificate reads. Seen failing first with `consent_identity` ungated (the certificate read
     /// as `consent:fleet/richard` with the gate closed).
     #[test]
     fn a_closed_provisional_gate_reads_no_consent_certificate_and_issues_none() {
@@ -4436,16 +4491,47 @@ mod ca_race_tests {
             super::imp::generate_consent_cert("fleet", "richard", &point, super::ConsentGrade::Tty, &ca_key, 10),
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(read, None, "READ: a provisional-OID consent certificate with the gate closed");
+        assert_eq!(read, None, "READ: a consent certificate with the gate closed");
         assert!(named, "the closed gate is named as the reason");
         assert!(issued.is_err_and(|e| e.to_string().contains("provisional")), "ISSUED with the gate closed");
         assert!(super::consent_identity(cert.as_ref()).is_some(), "the gate reopens after the closure");
     }
 
+    /// **A consent certificate under the retired arc is no consent identity, in every build** (the registered PEN
+    /// 67762, 2026-11-24). A certificate that a test build minted before the registration — its grade under the
+    /// documentation-PEN arc `1.3.6.1.4.1.32473.7.1` — reads as no consent identity with the gate open, and
+    /// `consent_identity_closed_by_provisional_oid` names it, so the door refuses it by name and the fold counts it;
+    /// the same mint under the registered arc reads, and is not named. Seen failing first with the retired arc's
+    /// check removed from `consent_identity_closed_by_provisional_oid` (the old certificate was not named), and with
+    /// `CONSENT_GRADE_OID` planted back at the old arc (the old certificate read as a consent identity).
+    #[test]
+    fn a_consent_certificate_under_the_retired_arc_is_not_read_as_a_grade() {
+        let dir = fresh_dir("consent-retired");
+        let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+        let (_, ca_key) = load_or_create_ca(&cfg).unwrap();
+        let (p256, _, _) = p256_key();
+        let consent = super::consent_uri("fleet", "richard");
+        let tty = super::ConsentGrade::Tty.extension_der();
+        let retired = |v: Vec<u8>| rcgen::CustomExtension::from_oid_content(super::RETIRED_CONSENT_GRADE_OID, v);
+        let registered = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![grade_ext(tty.clone())], 3);
+        let old = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![retired(tty.clone())], 3);
+        let both = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![retired(super::ConsentGrade::Recording.extension_der()), grade_ext(tty.clone())], 3);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(super::consent_grade_oid_open(), "plant: the gate is open");
+        assert_eq!(super::consent_identity(&registered).map(|i| i.grade), Some(super::ConsentGrade::Tty), "plant: the registered arc reads");
+        assert!(!super::consent_identity_closed_by_provisional_oid(&registered), "the registered arc is not named");
+        assert_eq!(super::consent_identity(&old), None, "READ: a grade under the retired arc");
+        assert!(super::consent_identity_closed_by_provisional_oid(&old), "the retired arc is named, for the door and the fold");
+        assert!(super::client_identity(&old).is_none(), "nor read as a client");
+        assert!(super::cert_identity(&old).is_none(), "nor as a mesh identity");
+        // Beside the registered grade, the retired one is never what is read.
+        assert_eq!(super::consent_identity(&both).map(|i| i.grade), Some(super::ConsentGrade::Tty), "the registered grade, not the retired one");
+    }
+
     /// **The one P-256 verifier, and its gate** (I7, P2; #800's review finding 1, at the verifier). An ASN.1 DER ECDSA
     /// signature by a consent key verifies under its point over the message, and not over another message, under
-    /// another point, for a truncated signature or a point off the curve. With the provisional gate closed — a
-    /// shipped build — the same signature verifies under nothing. Seen failing first with the gate check removed
+    /// another point, for a truncated signature or a point off the curve. With the gate closed — as a shipped build had
+    /// it while the OID was provisional — the same signature verifies under nothing. Seen failing first with the gate check removed
     /// (verified with the gate closed).
     #[test]
     fn the_p256_verifier_verifies_a_consent_signature_and_nothing_with_the_gate_closed() {
@@ -4493,11 +4579,11 @@ mod ca_race_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **No shipped binary writes or reads the provisional OID: the rule.** While `CONSENT_GRADE_OID_IS_PROVISIONAL`
-    /// holds, only a test build may; once the registered arc replaces it, any build may. The wiring is
-    /// `a_closed_provisional_gate_reads_no_consent_certificate_and_issues_none`; the shipped binary's refusal is a run
-    /// against a `cargo build` binary (no `provisional-consent-grade`), recorded in the plan's §8. Seen failing first
-    /// with the rule returning `true` whatever the build.
+    /// **No shipped binary writes or reads a provisional OID: the rule.** While an OID is provisional only a test build
+    /// may; once registered, any build may — as both are since PEN 67762 (the goldens pin that, and
+    /// `scripts/check-shipped-consent-refusal.sh` runs the shipped binary issuing under it). The wiring is
+    /// `a_closed_provisional_gate_reads_no_consent_certificate_and_issues_none`. Seen failing first with the rule
+    /// returning `true` whatever the build.
     #[test]
     fn a_provisional_grade_oid_is_written_only_by_a_test_build() {
         assert!(!super::consent_grade_oid_open_when(true, false), "WRITTEN: the provisional OID by a shipped build");
@@ -5054,15 +5140,17 @@ mod ca_generation_tests {
         p.self_signed(&key).unwrap().der().to_vec()
     }
 
-    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). Provisional until the
-    /// registered PEN arc replaces it, and this test changes with it; meanwhile no release build may enable
-    /// `provisional-ca-generation` (the maintainer's decision of 2026-12-04).
+    /// **The OID and the encoding, pinned** (decision (e): a golden, as I7 pins its grade). `1.3.6.1.4.1.67762.2.1`,
+    /// under the registered IANA PEN 67762 (`docs/reference/oid-arcs.md`), so open to every build. Seen failing first
+    /// with the documentation-PEN arc (32473) and `CA_GENERATION_OID_IS_PROVISIONAL = true` planted back.
     #[test]
-    fn the_provisional_ca_generation_oid_and_its_encoding_are_pinned() {
-        const { assert!(super::CA_GENERATION_OID_IS_PROVISIONAL, "the placeholder until the registered PEN arc replaces this OID") };
-        assert_eq!(super::CA_GENERATION_OID, &[1, 3, 6, 1, 4, 1, 32473, 2, 1]);
+    fn the_registered_ca_generation_oid_and_its_encoding_are_pinned() {
+        assert!(super::consent_grade_oid_open_when(super::CA_GENERATION_OID_IS_PROVISIONAL, false),
+            "the registered arc is open to a shipped build");
+        assert_eq!(super::CA_GENERATION_OID, &[1, 3, 6, 1, 4, 1, 67762, 2, 1]);
         assert_ne!(super::CA_GENERATION_OID, super::CONSENT_GRADE_OID, "its own sub-arc, not I7's");
-        assert_eq!(super::ca_generation_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xFD, 0x59, 0x02, 0x01]);
+        assert_eq!(super::ca_generation_oid_der(), vec![0x2B, 0x06, 0x01, 0x04, 0x01, 0x84, 0x91, 0x32, 0x02, 0x01]);
+        assert_eq!(super::RETIRED_CA_GENERATION_OID, &[1, 3, 6, 1, 4, 1, 32473, 2, 1]);
         assert_eq!(super::ca_generation_extension_der(0), vec![0x02, 0x01, 0x00]);
         assert_eq!(super::ca_generation_extension_der(1), vec![0x02, 0x01, 0x01]);
         assert_eq!(super::ca_generation_extension_der(127), vec![0x02, 0x01, 0x7F]);
@@ -5102,9 +5190,38 @@ mod ca_generation_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// **The shipped build's refusal, by name** (decision (e), I7's #800 precedent). With the gate closed, as in a build
-    /// without `cfg(test)` or `provisional-ca-generation`: a CA under the provisional OID reads `Provisional` — never 0
-    /// — and is refused at load naming the OID; no generation above 0 is minted; a generation-0 CA, which carries no
+    /// **A CA under the retired arc is read as no generation — not 0 — in every build** (the registered PEN 67762,
+    /// 2026-11-24). A CA that a test build minted before the registration — its `caGeneration` under the
+    /// documentation-PEN arc `1.3.6.1.4.1.32473.2.1` — reads `Retired` with the gate open, alone or beside the
+    /// registered extension: read as 0 it would leave legacy open on a node that trusts only a successor (R1), read as
+    /// its value it would honour the old arc. It closes no legacy class, and it is refused at load naming the retired
+    /// arc. Seen failing first with the retired arc's check removed from `ca_generation` (the old CA read `Ok(0)`), and
+    /// with `CA_GENERATION_OID` planted back at the old arc (the registered-arc plant no longer read).
+    #[test]
+    fn a_ca_under_the_retired_arc_is_not_read_as_a_generation() {
+        assert!(super::ca_generation_oid_open(), "plant: the gate is open");
+        let registered = ca_with(vec![(super::CA_GENERATION_OID, super::ca_generation_extension_der(1))]);
+        assert_eq!(super::ca_generation(&registered), Ok(1), "plant: the registered arc reads");
+        let old = ca_with(vec![(super::RETIRED_CA_GENERATION_OID, super::ca_generation_extension_der(1))]);
+        assert_eq!(super::ca_generation(&old), Err(CaGenerationError::Retired), "READ: a generation under the retired arc");
+        let both = ca_with(vec![
+            (super::RETIRED_CA_GENERATION_OID, super::ca_generation_extension_der(2)),
+            (super::CA_GENERATION_OID, super::ca_generation_extension_der(1)),
+        ]);
+        assert_eq!(super::ca_generation(&both), Err(CaGenerationError::Retired), "beside the registered arc");
+        assert!(!super::roots_close_legacy(std::slice::from_ref(&old)), "closes no legacy class");
+        assert!(super::roots_close_legacy(std::slice::from_ref(&registered)), "plant: the registered successor closes it");
+        let base = fresh_dir("retired");
+        let path = base.join("ca-cert.pem");
+        std::fs::write(&path, super::imp::cert_der_to_pem(&old)).unwrap();
+        let refused = super::imp::ca_cert_to_der(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap_err().to_string();
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(refused.contains("1.3.6.1.4.1.32473.2.1") && refused.contains("retired"), "{refused}");
+    }
+
+    /// **A closed gate's refusal, by name** (decision (e), I7's #800 precedent). With the gate closed, as a shipped build
+    /// had it while the OID was provisional: a CA carrying the extension reads `Provisional` — never 0 — and is refused
+    /// at load naming the OID; no generation above 0 is minted; a generation-0 CA, which carries no
     /// extension, is read and minted as before. Seen failing first with the reader ignoring the gate: the successor read
     /// as generation 1 in a closed build.
     #[test]
@@ -5117,7 +5234,7 @@ mod ca_generation_tests {
             assert!(!super::ca_generation_oid_open());
             assert_eq!(super::ca_generation(g1.as_ref()), Err(CaGenerationError::Provisional));
             let refused = super::imp::ca_cert_to_der(&std::fs::read_to_string(&path).unwrap(), &path, true).unwrap_err().to_string();
-            assert!(refused.contains("1.3.6.1.4.1.32473.2.1") && refused.contains("provisional"), "{refused}");
+            assert!(refused.contains("1.3.6.1.4.1.67762.2.1") && refused.contains("provisional"), "{refused}");
             let minted = super::mint_ca_at(&base.join("succ"), Some(7), 1).unwrap_err().to_string();
             assert!(minted.contains("not minted by this build"), "{minted}");
             assert!(!base.join("succ").join("ca-cert.pem").exists(), "nothing written");
@@ -5334,7 +5451,8 @@ mod ca_commit_tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// **Decision (e): nothing new ships under the provisional OID.** With the gate closed, as a shipped build has it,
+    /// **Decision (e): nothing is written under a closed gate.** With the gate closed, as a shipped build had it while
+    /// the OID was provisional,
     /// `tls commit` is refused by name before it writes anything — no successor directory, no commitment — and a node
     /// given a commitment made by a test build refuses it by name and pins nothing. Seen failing first with
     /// `tls commit`'s own gate check removed: the refusal came from the mint, after the successor's directory was made.
@@ -5344,7 +5462,7 @@ mod ca_commit_tests {
         let d1 = base.join("ca1");
         let old = der_of(&super::imp::mint_ca(&d1).unwrap());
         let err = super::with_provisional_ca_generation_closed(|| super::imp::commit_successor(&d1, &base.join("ca2"))).expect_err("closed");
-        assert!(err.to_string().contains("1.3.6.1.4.1.32473.2.1") && err.to_string().contains("provisional") && err.to_string().contains("tls commit"), "{err}");
+        assert!(err.to_string().contains("1.3.6.1.4.1.67762.2.1") && err.to_string().contains("provisional") && err.to_string().contains("tls commit"), "{err}");
         assert!(!base.join("ca2").exists(), "no successor directory");
         assert!(!d1.join(super::CA_COMMIT_FILE).exists(), "no commitment");
 
@@ -5353,6 +5471,42 @@ mod ca_commit_tests {
         std::fs::copy(&file, cfg.auto_cert_dir.join(super::CA_COMMIT_FILE)).unwrap();
         let err = super::with_provisional_ca_generation_closed(|| super::imp::pin_ca_commitment(&cfg, std::slice::from_ref(&old))).expect_err("closed");
         assert!(err.to_string().contains("provisional") && err.to_string().contains("ca-commit.pem"), "{err}");
+        assert!(!cfg.auto_cert_dir.join(super::SUCCESSION_DIR).exists(), "nothing pinned");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A commitment to a successor under the retired arc is refused, in every build** (the registered PEN 67762; I2's
+    /// PR 2b-1 surface). A successor whose `caGeneration` sits under the documentation-PEN arc `1.3.6.1.4.1.32473.2.1`
+    /// — a test build's mint before the registration, or anyone's with openssl — is named `Retired` by the promisee's
+    /// assessment even when the old CA's key signed it, so the old CA cannot sign it and a node pins nothing; the same
+    /// successor under the registered arc is assessed as generation 1 (the plant). Seen failing first with the retired
+    /// arc's check removed from `ca_generation` (the retired successor read as generation 0: `WrongGeneration`).
+    #[test]
+    fn a_commitment_to_a_successor_under_the_retired_arc_is_refused_by_name() {
+        let base = fresh_dir("retired");
+        let (d1, old, c) = committed(&base);
+        let key = ca_key(&d1);
+        let successor_with = |oid: &[u64]| {
+            let k = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+            let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+            p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(oid, super::ca_generation_extension_der(1))];
+            p.self_signed(&k).unwrap().der().to_vec()
+        };
+        let signed = |successor: &[u8]| CaCommitment { predecessor: c.predecessor, successor_der: successor.to_vec(), sig: super::sign_bytes(&key, &CaCommitment::message(&c.predecessor, successor)) };
+        let registered = successor_with(super::CA_GENERATION_OID);
+        assert_eq!(signed(&registered).verify(std::slice::from_ref(&old)), Ok(1), "plant: the registered arc is assessed");
+        let retired = successor_with(super::RETIRED_CA_GENERATION_OID);
+        assert_eq!(
+            signed(&retired).verify(std::slice::from_ref(&old)),
+            Err(CaCommitError::SuccessorGeneration(super::CaGenerationError::Retired)),
+            "ASSESSED: a successor under the retired arc"
+        );
+        assert!(CaCommitment::sign(&old, &key, &retired).is_err(), "the old CA signs no commitment to it");
+        let cfg = node_cfg(&base.join("node"));
+        std::fs::write(cfg.auto_cert_dir.join(super::CA_COMMIT_FILE), signed(&retired).to_pem()).unwrap();
+        let err = super::imp::pin_ca_commitment(&cfg, std::slice::from_ref(&old)).expect_err("refused");
+        assert!(err.to_string().contains("1.3.6.1.4.1.32473.2.1") && err.to_string().contains("retired"), "{err}");
         assert!(!cfg.auto_cert_dir.join(super::SUCCESSION_DIR).exists(), "nothing pinned");
         let _ = std::fs::remove_dir_all(&base);
     }

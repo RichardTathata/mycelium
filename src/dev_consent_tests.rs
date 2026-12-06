@@ -12,9 +12,10 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// **With the provisional gate closed, `dev consent` refuses by name before it touches anything** (a shipped build):
-/// the directory is not resolved, no store is opened, no certificate is checked, and nothing is created. In a build
-/// without `provisional-consent-grade` the gate is closed as built; with it, this thread closes it.
+/// **With the provisional gate closed, `dev consent` refuses by name before it touches anything** (as a shipped build
+/// did while the grade OID was provisional): the directory is not resolved, no store is opened, no certificate is
+/// checked, and nothing is created. With `provisional-consent-grade` this thread closes the gate; without it the gate
+/// cannot be closed, and is open — the registered PEN arc (2026-11-24) opens it in every build.
 #[test]
 fn with_the_provisional_gate_closed_dev_consent_refuses_by_name_before_touching_anything() {
     let root = scratch("gate");
@@ -29,7 +30,10 @@ fn with_the_provisional_gate_closed_dev_consent_refuses_by_name_before_touching_
     #[cfg(feature = "provisional-consent-grade")]
     mycelium_core::tls::with_provisional_consent_grade_closed(closed);
     #[cfg(not(feature = "provisional-consent-grade"))]
-    closed();
+    {
+        let _ = closed;
+        assert!(mycelium_core::tls::consent_grade_oid_open(), "a build without the test switch is open: the arc is registered");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

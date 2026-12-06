@@ -609,15 +609,20 @@ principal was a P-256 certificate superseding a `token:` key that `feed_client_k
 fold a consent key is known by SHA-256 of its point (the path names the 130-digit point), so the journal form is
 unchanged. `client_key_standing` is `Unknown` for `consent:` and `feed_client_keys` feeds `token:` only, so no Ed25519
 check (`cs`, possession) can be answered for a consent key. **The grade is the enrolment's claim, signed by the CA, not
-a property any verifier can check** (S-presence): write it so everywhere. The grade OID is provisional until the
-registered PEN arc arrives: outside a test build (`cfg(test)` or the test-only feature `provisional-consent-grade`, never
-`test-support`) the issuer refuses and the reader reads none. **The release rule (2026-12-04, narrowing decision
-(e)):** the provisional OID is a warning at a release, not a blocker; what blocks is a release build, or a published
-crate's default, that enables `provisional-consent-grade` or `provisional-ca-generation` (`scripts/check-release-blockers.sh`
+a property any verifier can check** (S-presence): write it so everywhere. **The grade OID is registered**
+(`1.3.6.1.4.1.67762.7.1`, IANA PEN 67762; `caGeneration` is `…67762.2.1`; the sub-arc registry is
+`docs/reference/oid-arcs.md`; `deprecations.md` §196): every build issues and reads it. Until then it sat under the
+documentation PEN 32473 and only a test build issued or read it. **The retired arcs fail closed in every build**: a
+grade under `32473.7.1` is no consent identity (the door refuses it by name, the fold counts it), and a `caGeneration`
+under `32473.2.1` reads `CaGenerationError::Retired`, never generation 0 — never reinterpreted, since an OID is
+permanent once a certificate carries it. **The release rule (2026-12-04, narrowing decision (e), kept after the
+registration):** a provisional OID constant would be a warning at a release, not a blocker; what blocks is a release
+build, or a published crate's default, that enables `provisional-consent-grade` or `provisional-ca-generation` (now
+test switches only: a gate closed on one thread, and the consent test signer) (`scripts/check-release-blockers.sh`
 follows each release build through the workspace's feature graph), and mycelium-core refuses to compile either feature
 without `--cfg mycelium_unstable_provisional_oids` (a `compile_error!`; `scripts/check-provisional-oid-cfg.sh`), so a
-downstream crate cannot turn one on by accident. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) still blocks a
-release by itself. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
+downstream crate cannot turn one on by accident. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) would block a
+release by itself while `true`; it is `false` since I7-S's second PR, so `--release` over the tree reports no blocker. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
 **A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, unreleased).
 `grant_decision::verify` (`src/agent/grant_decision.rs`) decodes a decision's key by its kind — 32 bytes Ed25519 for a
 `token:` decider, a 65-byte P-256 point for a `consent:` one, the kind bound to the principal — and checks a consent

@@ -1,0 +1,9 @@
+{
+  "schema": "mycelium.tls/1",
+  "command": "commit",
+  "commitment": "${CA}/ca-commit.pem",
+  "successor_cert": "${OUT}/ca-cert.pem",
+  "successor_key": "${OUT}/ca-key.pem",
+  "warnings": [],
+  "successor_spki_sha256": "<sha256>"
+}

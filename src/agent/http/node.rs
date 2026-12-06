@@ -322,8 +322,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["grant_decisions_naming_another"] = json!(u.decisions_naming_another.load(std::sync::atomic::Ordering::Relaxed));
         body["provider_actions_unsigned"] = json!(u.at_provider.load(std::sync::atomic::Ordering::Relaxed));
     }
-    // Identity-and-lifecycle I7 (#810's review, finding 4): consent certificates this node did not read because the
-    // grade extension's OID is provisional, and decisions it refused because a current consent key's certificate —
+    // Identity-and-lifecycle I7 (#810's review, finding 4): consent certificates this node did not read because of
+    // their grade's OID (the retired documentation-PEN arc, or a closed gate), and decisions it refused because a current consent key's certificate —
     // the one its principal's mark names — was not at the key's path, so its grade could not be read. The second is
     // the sign that an older certificate was written back over a newer one at a node holding the newer mark; the third,
     // decisions refused because the certificate's grade is not the one `gateway_consent_principals` accepts, is the

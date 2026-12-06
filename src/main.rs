@@ -1096,8 +1096,9 @@ fn tls_ca(args: Vec<String>, json: bool) -> i32 {
 /// its successor (identity-and-lifecycle I2): a successor CA is minted into `<successor>` (the same fleet, the next
 /// generation) and `<ca-dir>/ca-commit.pem` is written, signed with the **old** CA's key. An operator copies that one
 /// file into each node's certificate directory; a node pins the first commitment it is given and refuses another, so a
-/// CA commits once and a second run is refused. Neither CA key ever goes to a node. Exits 2 on usage or a refusal —
-/// which is every run of a build that ships while the `caGeneration` OID is provisional: it writes nothing.
+/// CA commits once and a second run is refused. Neither CA key ever goes to a node. Exits 2 on usage or a refusal (a
+/// refusal writes nothing). The successor carries `caGeneration` under the registered arc `1.3.6.1.4.1.67762.2.1`, so a
+/// shipped build commits (`deprecations.md` §196).
 fn tls_commit(args: Vec<String>, json: bool) -> i32 {
     const USAGE: &str = "Usage: mycelium tls commit --ca-dir <dir> --successor <dir> [--format text|json]";
     let (mut ca_dir, mut successor) = (None, None);
@@ -1668,26 +1669,33 @@ mod tls_cli_tests {
         d
     }
 
-    /// Identity-and-lifecycle I2 (PR 2b), decision (e): **`tls commit`, in the binary as it ships, is refused by name
-    /// and writes nothing** — no successor directory, no `ca-commit.pem` — while the `caGeneration` OID is provisional;
-    /// a usage error is exit 2 too. (With the test-only `provisional-ca-generation` feature the same call commits; the
-    /// library's tests cover that path, and this test is not built there.) Seen failing first with `tls commit`'s own
-    /// gate check removed: the successor's directory was made before the mint refused.
-    #[cfg(not(feature = "provisional-ca-generation"))]
+    /// Identity-and-lifecycle I2 (PR 2b), decision (e), since the registered PEN arc (2026-11-24): **`tls commit`, in
+    /// the binary as it ships, commits** — the successor's directory and the old CA's `ca-commit.pem` are written, and
+    /// the successor carries the `caGeneration` extension under `1.3.6.1.4.1.67762.2.1` (generation 1), never the
+    /// retired documentation-PEN arc; a second commit, and a usage error, are exit 2. Built with and without the
+    /// test-only `provisional-ca-generation` alike: the gate is open in both. Seen failing first with
+    /// `CA_GENERATION_OID_IS_PROVISIONAL = true` planted back (refused, exit 2, nothing written).
     #[test]
-    fn tls_commit_is_refused_by_the_binary_as_it_ships_and_writes_nothing() {
+    fn tls_commit_in_the_binary_as_it_ships_commits_under_the_registered_arc() {
+        use rustls::pki_types::{pem::PemObject, CertificateDer};
         let (ca, successor) = (scratch("commit-ca"), scratch("commit-successor"));
         assert_eq!(tls_ca(vec!["--out".into(), ca.display().to_string()], false), 0);
         let args = |ca: &std::path::Path, s: &std::path::Path| vec!["--ca-dir".to_string(), ca.display().to_string(), "--successor".to_string(), s.display().to_string()];
-        assert_eq!(tls_commit(args(&ca, &successor), false), 2, "refused");
-        assert_eq!(tls_commit(args(&ca, &successor), true), 2, "and as JSON: no document, exit 2");
-        assert!(!successor.exists(), "no successor directory");
-        assert!(!ca.join("ca-commit.pem").exists(), "no commitment");
-        let err = mycelium::commit_successor(&ca, &successor).expect_err("refused").to_string();
-        assert!(err.contains("tls commit") && err.contains("1.3.6.1.4.1.32473.2.1") && err.contains("provisional"), "{err}");
+        assert_eq!(tls_commit(args(&ca, &successor), false), 0, "committed");
+        assert!(successor.join("ca-cert.pem").exists(), "the successor CA");
+        assert!(ca.join("ca-commit.pem").exists(), "the commitment");
+        let der = CertificateDer::from_pem_file(successor.join("ca-cert.pem")).unwrap();
+        assert_eq!(mycelium_core::tls::ca_generation(der.as_ref()), Ok(1), "generation 1");
+        let has = |oid: &[u8]| der.as_ref().windows(oid.len()).any(|w| w == oid);
+        // `06 0A` + the arcs' DER: 1.3.6.1.4.1.67762.2.1, and the retired 1.3.6.1.4.1.32473.2.1.
+        assert!(has(&[0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x84, 0x91, 0x32, 0x02, 0x01]), "the registered arc");
+        assert!(!has(&[0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xFD, 0x59, 0x02, 0x01]), "WRITTEN: the retired arc");
+        let again = scratch("commit-successor-2");
+        assert_eq!(tls_commit(args(&ca, &again), false), 2, "a CA commits once");
+        assert!(!again.exists(), "no second successor");
         assert_eq!(tls_commit(vec!["--ca-dir".into(), ca.display().to_string()], false), 2, "usage: no successor");
         assert_eq!(tls_commit(vec!["--successor".into()], false), 2, "usage: a flag without its value");
-        let _ = std::fs::remove_dir_all(&ca);
+        let _ = (std::fs::remove_dir_all(&ca), std::fs::remove_dir_all(&successor));
     }
 
     /// `tls ca` mints a CA `tls issue` can sign with, and refuses a second over it; `tls pin` of the issued

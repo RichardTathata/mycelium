@@ -33,7 +33,8 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
-    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
+    # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
     # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
@@ -50,8 +51,8 @@ jobs:
       # real frames with (`agent::lock_lifecycle_tests`, `agent::lock_lifecycle_review_tests`). Only lib
       # test runs enable it — never `test-support` — so examples and demo images do not compile it.
       - run: ./scripts/ci-retest.sh --lib --features test-frame-filter
-      # `provisional-consent-grade` (I7, #800's review) and `provisional-ca-generation` (I2, PR 2a): the test-only switches that let the consent-certificate and
-      # change-of-roots tests issue and read under the provisional OIDs; no example, image or shipped binary enables them.
+      # `provisional-consent-grade` (I7, #800's review) and `provisional-ca-generation` (I2, PR 2a): test-only switches. Since the registered PEN arc (67762) every
+      # build issues and reads both extensions; the features expose the switch that closes a gate on one thread and the test signer, and select the tests that use them.
       - run: ./scripts/ci-retest.sh --lib --features tls,metrics,a2a,llm,test-frame-filter,provisional-consent-grade,provisional-ca-generation
       # STRICT, no retry: the shutdown-delivery tests (the shutdown-sweep flake, #650), by name. They also
       # run in the flake tier above, by discovery; here a failure is never retried. Seven hold one place on
@@ -195,7 +196,8 @@ jobs:
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
-    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
+    # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
     # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
@@ -216,7 +218,7 @@ jobs:
       # Full feature matrix — `--lib --tests` alone misses code behind
       # #[cfg(feature = "tls")] etc. (same set CLAUDE.md mandates locally).
       - run: cargo clippy --lib --tests --features tls,metrics,a2a,llm -- -D warnings
-      # The consent-certificate and change-of-roots tests behind the test-only `provisional-consent-grade` and `provisional-ca-generation` (I7, #800's review; I2, PR 2a).
+      # The consent-certificate and change-of-roots tests behind the test-only switches `provisional-consent-grade` and `provisional-ca-generation` (I7, #800's review; I2, PR 2a).
       - run: cargo clippy --lib --bins --tests --features tls,metrics,a2a,llm,compliance,provisional-consent-grade,provisional-ca-generation -- -D warnings
       # Compliance-gated code (WS1–WS5) is invisible to the line above; `make check` has
       # linted it since 2026-07-22 but CI never did (2026-09-04 wiki-lint finding).
@@ -278,9 +280,9 @@ jobs:
       # the gate to name each.
       - run: ./scripts/check-kv-namespaces.sh
       - run: ./scripts/check-kv-namespaces.sh --self-test
-      # Release blockers (RELEASING.md § 2): a provisional OID constant is a warning; a release build that enables a
-      # provisional OID path is an error here and on the tag push; the I7-S constant is a warning here and an error on
-      # the release workflow's tag push. The self-test plants each.
+      # Release blockers (RELEASING.md § 2): a provisional OID constant is a warning (both are registered, PEN 67762); a
+      # release build that enables a provisional feature is an error here and on the tag push; the I7-S constant is a
+      # warning here and an error on the release workflow's tag push. The self-test plants each, and reads the tree.
       - run: ./scripts/check-release-blockers.sh
       - run: ./scripts/check-release-blockers.sh --self-test
       # …and the provisional OID features cannot be enabled by accident: mycelium-core with either feature and without
@@ -1414,7 +1416,8 @@ jobs:
     # what the test-coverage job reads as listed rather than executed.
     name: Test universe (listed, not run)
     runs-on: ubuntu-latest
-    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`): without
+    # The opt-in the provisional OID features need (`provisional-consent-grade`, `provisional-ca-generation`; test-only
+    # switches since the registered PEN 67762): without
     # `--cfg mycelium_unstable_provisional_oids` mycelium-core refuses to compile either (RELEASING.md § 2). Set for the
     # whole job, not per step, so every step shares one build (cargo keys its artifacts by RUSTFLAGS) — it changes
     # nothing but that refusal. No other job sets it, so the shipped-binary checks build without it.
@@ -1558,9 +1561,9 @@ jobs:
       - run: cargo build --example eve_fleet_node --features compliance,llm
       # The release's NODE_FEATURES (release.yml), so the exit run's gateway is the binary as it ships, in debug.
       - run: cargo build --bin mycelium --features cli,tls,compliance,a2a,llm,metrics
-      # That binary, as it ships, refuses a consent certificate while the grade OID is provisional (I7, #800's review).
+      # That binary, as it ships, issues and reads consent certificates under the registered arc 1.3.6.1.4.1.67762.7.1 (I7; PEN 67762).
       - run: ./scripts/check-shipped-consent-refusal.sh ./target/debug/mycelium
-      # …and a CA carrying the caGeneration extension while its OID is provisional (I2, PR 2a; decision (e)).
+      # …commits to a successor under 1.3.6.1.4.1.67762.2.1, and refuses by name a CA under the retired arc 32473.2.1 (I2; decision (e)).
       - run: ./scripts/check-shipped-ca-generation-refusal.sh ./target/debug/mycelium
       - uses: actions/setup-node@v4
         with:

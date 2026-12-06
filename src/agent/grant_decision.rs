@@ -52,7 +52,8 @@
 //! body's grade is the certificate's. `service` is read from the kind of certificate the key is in
 //! (`grade_source: "certificate_scheme"`).
 //!
-//! **The provisional gate.** While the grade extension's OID is provisional
+//! **The provisional gate.** While the grade extension's OID is provisional — it is not since the registered PEN
+//! 67762, so the gate is open in every build, closed only by a test's switch —
 //! (`mycelium_core::tls::consent_grade_oid_open`), a build that is not a test build refuses a consent decider's
 //! decision by name (`consent_grade_oid_provisional`) before it reads a key or checks a signature, and
 //! `mycelium_core::tls::verify_consent_p256` verifies nothing.
@@ -613,7 +614,7 @@ impl DecisionRefusal {
             Self::Unsigned => "a bearer holding only grant:relay carries a decision a decider signed (`signed`)".into(),
             Self::Unverifiable => "this node has no identity ([tls]) and cannot judge a client certificate".into(),
             Self::IssuerUnset => "a signed decision needs this gateway's gateway_identity_issuer set: without it principals are qualified by the node id, which no client certificate names".into(),
-            Self::ConsentUnread => "consent decisions are not read by this build: the grade extension's OID is provisional until the registered IANA Private Enterprise Number arc arrives (identity-and-lifecycle I7)".into(),
+            Self::ConsentUnread => "consent decisions are not read by this build: its gate for the grade extension's OID 1.3.6.1.4.1.67762.7.1 is closed, as for a provisional OID (identity-and-lifecycle I7)".into(),
             Self::GradeEmpty => "signed.grade is empty: a decision names a grade or leaves the field out".into(),
             Self::GradeMissing => "a consent principal's decision names its grade (signed.grade), inside the signature".into(),
             Self::GradeMismatch(why) => why.clone(),

@@ -61,7 +61,8 @@ which needs two processes and lives in the Docker suites.
   leaves only when they fail the roots the node trusts now, never because its record left the store; a node left with
   no anchor trusts nothing, never reverting to legacy — in-process and under `[persistence]`; without `[persistence]` a
   restart forgets the dropped anchor, and with legacy open that peer is legacy again. A node whose every root is generation 1 or later (a CA's
-  `caGeneration`, under a **provisional** OID a shipped build refuses by name) has no legacy class. Live mesh sessions
+  `caGeneration`, under the registered arc `1.3.6.1.4.1.67762.2.1`; one under the retired documentation-PEN arc
+  `1.3.6.1.4.1.32473.2.1` is refused by name in every build, never read as generation 0) has no legacy class. Live mesh sessions
   are re-judged before their next frame and closed when the new roots refuse the peer (`sessions_closed_by_roots`).
 - **A CA commits to its successor, and a node pins that** (plan row I2, PR 2b-1; `deprecations.md` §120): on the
   issuer's host `mycelium tls commit --ca-dir <dir> --successor <dir>` mints the successor CA and writes
@@ -74,10 +75,12 @@ which needs two processes and lives in the Docker suites.
   beside the first. It pins from that file only: nodes republish what they pinned at `sys/ca-commit/{node}/{predecessor}`
   so that a conflicting commitment — a mistake, or a stolen CA key — is seen and counted, and a copy there is never
   pinned. A node holding a commitment refuses to start without `[persistence]`. The commitment changes nothing a node
-  trusts, and no shipped build makes or reads one while the `caGeneration` OID is provisional: only the test-only
-  feature `provisional-ca-generation` opens it, which compiles only with `--cfg mycelium_unstable_provisional_oids`
-  and which no release build may enable (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2; since 2026-12-04 the
-  provisional OID is a warning at a release, not a blocker; `deprecations.md` §185).
+  trusts. Since the registered IANA PEN 67762 (`deprecations.md` §196; [`docs/reference/oid-arcs.md`](../reference/oid-arcs.md))
+  a shipped build makes and reads one: the successor carries `caGeneration` under `1.3.6.1.4.1.67762.2.1` (CI's
+  `scripts/check-shipped-ca-generation-refusal.sh` runs the binary as it ships through `tls commit`), and a
+  commitment to a successor under the retired arc `1.3.6.1.4.1.32473.2.1` is refused by name and nothing pinned. The
+  test-only feature `provisional-ca-generation` (which compiles only with `--cfg mycelium_unstable_provisional_oids`,
+  §185) now only exposes the switch that closes the gate on one thread; no release build may enable it.
 - **The kept anchors' journal is compacted** (the same PR): its budget — 32 certificates per peer — counts the
   anchors a node keeps now, so anchors it has dropped stop counting; the last record of a peer it keeps nothing of
   stays, as its memory that the peer was anchored; a crash before the compaction's rename leaves the journal as it

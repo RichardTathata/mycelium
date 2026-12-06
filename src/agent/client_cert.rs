@@ -248,8 +248,9 @@ pub(crate) struct ClientCertLedger {
     pub(crate) chain_checks: AtomicU64,
     /// Records ignored because their certificate carried no readable issuance.
     pub(crate) no_issuance: AtomicU64,
-    /// Consent certificates ignored because the grade extension's OID is provisional and this is no test build
-    /// (identity-and-lifecycle I7, #800's review finding 1): a shipped node fails closed on them, and counts.
+    /// Consent certificates ignored only because of their grade's OID (identity-and-lifecycle I7, #800's review finding
+    /// 1): the retired documentation-PEN arc, which no build reads, or a closed gate. A node fails closed on them, and
+    /// counts.
     pub(crate) provisional_grade: AtomicU64,
     /// Decisions refused because a current consent key's certificate — the one its principal's mark names — was not
     /// at the key's path, so its grade could not be read (identity-and-lifecycle I7; `consent_key_grade`).
@@ -498,7 +499,7 @@ fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der:
         None => {
             if mycelium_core::tls::consent_identity_closed_by_provisional_oid(der) {
                 ledger.provisional_grade.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!("consent certificate under the provisional grade OID: ignored (this build reads none until the registered arc)");
+                tracing::warn!("consent certificate whose grade this build does not read (the retired documentation-PEN arc, or a closed gate): ignored");
             }
             (tls.roots_generation(), None)
         }
@@ -748,8 +749,9 @@ pub enum PublishRefusal {
     NoReadableIssuance,
     /// A newer certificate for the principal has already been read: publishing this one would change nothing.
     Superseded,
-    /// A consent certificate under the grade extension's provisional OID, which this build does not read
-    /// (identity-and-lifecycle I7, #800's review finding 1): it is not published until the registered arc arrives.
+    /// A consent certificate this build does not read only because of its grade's OID (identity-and-lifecycle I7,
+    /// #800's review finding 1): its grade under the retired documentation-PEN arc `1.3.6.1.4.1.32473.7.1`, which no
+    /// build reads, or a gate closed for the registered one. It is not published.
     ProvisionalConsentGrade,
 }
 

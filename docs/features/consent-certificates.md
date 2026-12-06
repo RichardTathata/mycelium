@@ -18,24 +18,23 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
   operator wants that authority kept apart from the person's service key.
 - **Not when** the key is to sign calls, hold grants or join the mesh: a consent key does none of these (I7's
   [*Not built*](../plans/identity-and-lifecycle.md)).
-- **Not in a shipped build yet.** The grade extension's OID is provisional until the registered IANA Private Enterprise
-  Number arc arrives ([`CONSENT_GRADE_OID_IS_PROVISIONAL`](../../mycelium-core/src/tls.rs)). Until then:
-  - only a build with the test-only feature `provisional-consent-grade` issues or reads a consent certificate, and that
-    feature compiles only with `--cfg mycelium_unstable_provisional_oids` in RUSTFLAGS and RUSTDOCFLAGS (a
-    `compile_error!` names the cfg otherwise; `deprecations.md` §185), so a crate that depends on Mycelium cannot turn it
-    on by accident;
-  - a binary built without that feature (every shipped binary, example and Docker
-    image) neither issues nor reads a consent certificate. Its fold ignores one and counts it, and its door refuses one
-    (`consent_grade_oid_provisional`);
-  - the same binary verifies no consent signature: it refuses a consent principal's decision by name
-    (`422 consent_grade_oid_provisional`) before it reads a key, and it refuses to start with a
-    `gateway_consent_principals` table rather than accept one it would never honour;
-  - the same binary creates no consent key, enrols no certificate and signs nothing: each `mycelium dev consent`
-    verb refuses by name (`consent_grade_oid_provisional`) before it resolves a directory;
-  - the release workflow refuses a tag whose builds, or a published crate's default, enable `provisional-consent-grade`
-    or the cfg (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2), and, separately, while a consent decision does
-    not name what its approver was shown. Since 2026-12-04 the provisional OID alone is a warning at a release, not a
-    blocker: a release may carry this code, off.
+- **In every build since the registered arc** (`deprecations.md` §196). The grade extension's OID is
+  `1.3.6.1.4.1.67762.7.1`, under the project's registered IANA Private Enterprise Number 67762 (its sub-arcs:
+  [`docs/reference/oid-arcs.md`](../reference/oid-arcs.md); [`CONSENT_GRADE_OID`](../../mycelium-core/src/tls.rs),
+  [`CONSENT_GRADE_OID_IS_PROVISIONAL`](../../mycelium-core/src/tls.rs) `false`). A shipped binary issues consent
+  certificates, reads them at the fold and the door, verifies a consent principal's decision, starts with a
+  `gateway_consent_principals` table and runs every `mycelium dev consent` verb (CI's
+  `scripts/check-shipped-consent-refusal.sh` runs the binary as it ships through each).
+  - **The retired arc fails closed in every build.** Until v2.42.0 the OID was a provisional placeholder under the
+    documentation PEN 32473 (RFC 5612), written only by test builds. A consent certificate whose grade sits under
+    `1.3.6.1.4.1.32473.7.1` is no consent identity: the fold ignores it and counts it
+    (`consent_certificates_provisional` on `GET /stats`) and the door refuses it by name
+    (`422 consent_grade_oid_provisional`). Re-issue such a certificate.
+  - **The test switch stays.** The test-only feature `provisional-consent-grade` (which still compiles only with
+    `--cfg mycelium_unstable_provisional_oids`, `deprecations.md` §185) now opens no OID path: it exposes the switch
+    that closes the grade's gate on one thread, so the refusals behind it stay tested, and the test signer. The
+    release workflow still refuses a tag whose builds, or a published crate's default, enable it
+    (`scripts/check-release-blockers.sh`, `RELEASING.md` § 2).
 
 ## Turn it on
 

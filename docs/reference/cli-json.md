@@ -143,9 +143,9 @@ write (on stderr in the text form).
   certificate's; not a pin, since no gateway presents the CA's key).
 - `commit` (identity-and-lifecycle I2, additive) — `commitment` (the path of `ca-commit.pem`, the one file copied to
   nodes), `successor_cert`, `successor_key` (the path of the successor's `ca-key.pem`, which stays on this host) and
-  `successor_spki_sha256`. **It has no golden yet**: while the `caGeneration` OID is provisional the binary
-  `tests/cli_json.rs` runs refuses `tls commit` by name with exit 2 and no document, which
-  `tls_commit_is_refused_by_the_binary_as_it_ships_and_writes_nothing` (`src/main.rs`) holds.
+  `successor_spki_sha256`. Golden `tests/fixtures/cli/tls-commit.json`
+  (`tls_commit_as_json_matches_its_golden_and_carries_no_secret`, `tests/cli_json.rs`): since the registered IANA PEN
+  67762 (`deprecations.md` §196) the binary as it ships commits; until then it refused with exit 2 and no document.
 - `issue`, `kind: "node"` — `node`, `cert`, `key`, `spki_sha256` (the value `tls pin` prints for this certificate,
   the one a partner pins), `ca_cert`, `ca_spki_sha256`.
 - `issue`, `kind: "client"` — `principal` (`token:{issuer}/{name}`), `issuer`, `name`, `cert`, `key`, `spki_sha256`
