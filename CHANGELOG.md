@@ -35,6 +35,43 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tuple-space id assumption names ER3-F1's discriminator; `StateMachine::state`'s doc no longer calls the KV key
   durable. No behaviour change.
 
+### Fixed
+
+- **The Ops Console's Fleet and Integrity tabs show what the node said** (the engineering review of 2026-11-26, §9's
+  low batch, R25 ×3). The Integrity tab counted a `fleetView.nodes` that `/gateway/fleet` never carried, so every
+  node showed `0` members; it now shows the roster (`view_confidence.peers_known`) plus the node. A node that hears no
+  peer showed its placeholder staleness as `0 ms`; it now reads `unknown (no peer heard)` (`staleness_known: false`).
+  The `u64` store hash went through `r.json()` and lost its low digits past 2^53; the page now keeps every integer
+  literal no JavaScript number holds as its decimal string. `scripts/ops-console-render.sh` gains `values-fleet` and
+  `values-stub` (a fixed-answer node, `scripts/ops-console-stub-node.py`): the render job checks values, not only that
+  panels render. The Rust half of this row is not changed here: the gauge `mycelium_emergent_max_staleness_ms`, exported
+  as `0` when no peer is heard, and the Diagnose caveat (`src/agent/emergent.rs`), which tells an isolated node's
+  reader "stalest 0 ms" (shown as it is on the console's Diagnose tab) — both for the Rust low-batch PR.
+- **The `governed-call-py` template reads its gateway port from `node.toml`** (the engineering review of 2026-11-26,
+  §9's low batch, R25). `main.py` carried `PORT = 8300` beside the configuration's `http_port = 8300`; moving the port
+  in `node.toml` left the program polling the old one for a minute and reporting that the node never became healthy.
+  `GOSSIP_HTTP_PORT`, which the node takes over `http_port`, comes first, as it does for the node (empty reads as
+  unset); a configuration with neither, or a variable that is not a port number, is refused by name rather than with
+  a traceback. `mycelium-py/tests/test_template_governed_call_py.py`
+  runs the template against a stand-in node on a moved port, under the variable, and with no port at all.
+- **`scatter_gather`'s docstring names what it returns** (`mycelium-py`; R26): each reply is
+  `{"sender": …, "result": bytes}`, decoded — not `result_b64`, which the docstring said.
+- **`call_typed` returns the first span that parses as a JSON object** (`mycelium-py` 0.2.17; R25). The scanner
+  returned the first balanced `{…}`, so a skill whose prose carried a `{name}` placeholder or a set `{a, b}` before
+  its answer failed validation on that span every attempt. Each balanced span is now tried in order and one that
+  does not parse is skipped whole, and a `{` never closed (a truncated answer) ends the search, so an object nested in
+  a malformed or truncated answer is never returned; one linear pass, and a
+  nesting too deep to decode is a failed attempt, not a `RecursionError` (`mycelium-py/tests/test_typed_extract.py`,
+  node-free).
+- **`call_typed`'s `context` is typed `dict[str, str]`** (`mycelium-py` 0.2.17; R25), as `PromptSkillClient.call`'s
+  is: the gateway reads the context as `HashMap<String, String>` (`LlmCallBody`) and refuses a body carrying any
+  other value, which `dict[str, Any]` invited.
+- **Chapter 24's award example compiles and awards on the checked path** (R26, into ER35). The block mixed `?` on an
+  `Option` and a `Result`, and planned with `plan_award_from` over a forgeable close; it is now a whole function that
+  closes signed and awards with `plan_award_verified`, quoted byte for byte from
+  `mycelium-commitment/tests/guide_award.rs`, which compiles it, runs it against a forged offer, and fails when the
+  chapter's block and the source part.
+
 ## [2.41.0] — 2026-12-05
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, and a **source break once**

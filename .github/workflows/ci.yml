@@ -1501,7 +1501,9 @@ jobs:
     # browser. Chrome (on the runner image) renders it against a three-node fleet, every tab, and the DOM is checked
     # against the README's table: each node `ok`, from exactly the routes the row names. Then the same page from an
     # origin no node lists (every node `blocked` — the browser withholds the answers) and without the bearer (every
-    # node `unauthorized`). The gateway's own CORS refusals are the lib tests' `cors_tests`.
+    # node `unauthorized`). It reads values too: the Fleet and Integrity tabs on the fleet, and against a stub node that
+    # hears no peer and holds a store hash past 2^53 (staleness `unknown`, every digit of the hash). The gateway's own
+    # CORS refusals are the lib tests' `cors_tests`.
     name: Ops Console (a static page, rendered against a fleet)
     runs-on: ubuntu-latest
     steps:

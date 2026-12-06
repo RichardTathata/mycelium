@@ -147,7 +147,14 @@ async function nodeFetch(node, route){
   if(r.status===404) return {state:"absent", status:404};
   if(!r.ok) return {state:"error", status:r.status, detail:await r.text()};
   const ct = r.headers.get("content-type")||"";
-  return {state:"ok", body: ct.includes("json") ? await r.json() : await r.text()};
+  return {state:"ok", body: ct.includes("json") ? parseExact(await r.text()) : await r.text()};
+}
+
+// JSON with every integer kept: a node's `u64` (the store hash) past 2^53 loses digits as a JavaScript number, so an
+// integer literal no number holds exactly is read as its decimal string. String literals are copied as they are.
+function parseExact(text){
+  return JSON.parse(text.replace(/"(?:[^"\\]|\\.)*"|(?<![\d.eE+-])-?\d{16,}(?![\d.eE])/g,
+    m => m[0]==='"' || Number.isSafeInteger(Number(m)) ? m : `"${m}"`));
 }
 
 const RANK = {blocked:4, unauthorized:3, error:2, absent:1, ok:0};
@@ -213,21 +220,27 @@ function overviewMerged(ns, rs){
 }
 
 // ── Fleet: /gateway/fleet (each node's own view of the fleet) ───────────────
+function staleness(vc){
+  if(vc.max_staleness_ms==null) return "—";
+  if(vc.staleness_known===false || (vc.staleness_known==null && vc.peers_heard===0)) return "unknown (no peer heard)";
+  return vc.max_staleness_ms+" ms";
+}
 function fleet(f){
   const vc = f.view_confidence||{};
   const tiles = [
     ["observer",f.observer||"—"],["peers heard",`${vc.peers_heard??"—"} / ${vc.peers_known??"—"}`],
-    ["max staleness", (vc.max_staleness_ms!=null? vc.max_staleness_ms+" ms":"—")],
+    // With no peer heard there is no age to report: the node sends 0 as a placeholder and says `staleness_known: false`.
+    ["max staleness", staleness(vc)],
     ["opaque nodes", (f.opaque_node_pct!=null? f.opaque_node_pct+"%":"—")],
     ["store entries", f.store_entries??"—"],["commit conflicts", f.commit_conflicts??0],
-  ].map(([l,v])=>`<div class="tile"><div class="v" style="font-size:1.2rem">${esc(v)}</div><div class="l">${l}</div></div>`).join("");
+  ].map(([l,v])=>`<div class="tile"><div class="v" style="font-size:1.2rem" data-v="${l.replace(/ /g,'_')}">${esc(v)}</div><div class="l">${l}</div></div>`).join("");
   const flags = [
     ["self-degraded", !!vc.self_degraded],["membership flaps", (f.membership_flaps||0)>0],
     ["opacity oscillations",(f.opacity_oscillations||0)>0],["coverage gaps",(f.capability_coverage_gaps||[]).length>0],
   ].map(([l,bad])=>`<span class="badge ${bad?'bad':'ok'}">${l}: ${bad?'⚠':'ok'}</span>`).join(" ");
   const conv = f.store_convergence||{};
   return `<div class="tiles">${tiles}</div><div class="card">${flags}</div>
-    <div class="card muted">nodes reporting: ${esc(conv.nodes_reporting??0)} · min/max entries: ${esc(conv.min_entries??0)} / ${esc(conv.max_entries??0)} · store hash: <code>${esc(f.store_hash??"—")}</code></div>`;
+    <div class="card muted">nodes reporting: ${esc(conv.nodes_reporting??0)} · min/max entries: ${esc(conv.min_entries??0)} / ${esc(conv.max_entries??0)} · store hash: <code data-v="store_hash">${esc(f.store_hash??"—")}</code></div>`;
 }
 
 // ── Diagnose: /gateway/diagnose (the narrative) ─────────────────────────────
@@ -325,6 +338,8 @@ function metrics(t){
 }
 
 // ── Integrity: preconditions of the refusals (composed from routes the console reads) ─
+// `/gateway/fleet` names no member list: its roster count is `view_confidence.peers_known`, and the node is one more.
+function members(f){ const k = (f.view_confidence||{}).peers_known; return k==null ? "—" : Number(k)+1; }
 function integrity(stats, grp, ids, fleetView){
   const grpKeys = grp.keys||[], idKeys = ids.keys||[];
   const rosters = {};
@@ -341,7 +356,7 @@ function integrity(stats, grp, ids, fleetView){
   return `<div class="card"><h3>Electorates — can this fleet decide?</h3><table><thead><tr><th>group</th><th>members visible here</th></tr></thead><tbody>${grpRows}</tbody></table></div>
   <div class="card"><h3>Sealed identity coverage</h3><div class="trip"><div class="row"><span>sealed records</span><b>${sealed}</b></div><div class="row"><span>legacy entries</span><b>${legacy}</b></div><div class="row"><span>safe to require proofs?</span><b class="${idState[0]}">${idState[1]}</b></div></div></div>
   <div class="card"><h3>Role concentration (P10)</h3><div class="trip"><div class="row"><span>role_concentration_pct</span><b class="${pct>=60?'bad':''}">${pct==null?'—':esc(pct)+'%'}</b></div></div>
-    <p class="muted">fleet members in this node's view: ${esc((fleetView.nodes||[]).length)}</p></div>
+    <p class="muted">fleet members in this node's view: <b data-v="fleet_members">${esc(members(fleetView))}</b></p></div>
   <div class="card"><h3>Tripwires — detection, not prevention</h3><div class="trip">${trip.map(([k,why])=>`<div class="row"><span><code>${k}</code><br><span class="muted">${why}</span></span><b class="${stats[k]>0?'bad':'ok'}">${esc(stats[k]??'—')}</b></div>`).join("")}</div></div>
   <div class="card muted">Trust non-transitivity and leadership fencing are refusals at a boundary, not fleet state, so they have no panel: they are demonstrated by <code>federation_trust_is_not_transitive</code> and <code>coordination_integrity</code>.</div>`;
 }

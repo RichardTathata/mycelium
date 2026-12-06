@@ -200,6 +200,19 @@ def test_scatter_gather_waits_for_one_reply_by_default(port):
     assert _last_body()["min_ok"] == 1
 
 
+def test_scatter_gather_returns_the_keys_its_docstring_names(port):
+    # The engineering review's §9 low batch (R26): the docstring promised `result_b64`, the verb returns the
+    # decoded bytes under `result`.
+    import base64
+    import re
+    _Stub.reply = {**REPLY, "replies": [{"sender": "127.0.0.1:1", "result_b64": base64.b64encode(b"hi").decode()}]}
+    got = MyceliumAgent("127.0.0.1", port).scatter_gather(["127.0.0.1:1"], "echo")
+    returns = MyceliumAgent.scatter_gather.__doc__.split("Returns:")[1].split("Raises:")[0]
+    named = set(re.findall(r'"(\w+)":', returns))
+    assert got == [{"sender": "127.0.0.1:1", "result": b"hi"}]
+    assert named == set(got[0]), f"the docstring names {sorted(named)}, the verb returns {sorted(got[0])}"
+
+
 # ── Adversarial review of #595 ───────────────────────────────────────────────
 
 BAD_SECONDS = [-1, -0.5, float("inf"), float("-inf"), float("nan"), 2**64]

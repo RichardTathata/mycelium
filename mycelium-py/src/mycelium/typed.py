@@ -3,9 +3,10 @@ mycelium.typed — typed (schema-validated) calls to prompt skills on the mesh.
 
 Wraps :meth:`~mycelium.prompt_skill.PromptSkillClient.call` with a
 pydantic-validated output contract and a validation-feedback retry loop:
-the skill's output is scanned for the first balanced JSON object (LLMs wrap
-JSON in prose), validated against the caller's model, and on failure the call
-is retried with the validation error handed back to the skill via
+the skill's output is scanned for the first span that parses as a JSON
+object (LLMs wrap JSON in prose, and prose has braces of its own),
+validated against the caller's model, and on failure the call is retried
+with the validation error handed back to the skill via
 ``context["validation_feedback"]``.
 
 Scope note: this helper is for skills called *through the mesh* (the gateway's
@@ -36,7 +37,8 @@ Example::
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Optional
+import json
+from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -58,17 +60,15 @@ class TypedCallError(Exception):
         self.last_error = last_error
 
 
-def _extract_json_object(text: str) -> Optional[str]:
-    """Return the first balanced ``{…}`` object in ``text``, or ``None``.
+def _brace_matches(text: str) -> dict[int, int]:
+    """Map each ``{`` to the index of the ``}`` that closes it, in one string-aware pass.
 
-    A small brace scanner rather than a regex: it tracks JSON string literals
-    (including escapes) so braces inside strings don't unbalance the scan —
-    both LLMs and the EchoBackend wrap JSON in surrounding prose.
+    A ``"`` opens or closes a string literal only inside braces (prose quotes do not), and a brace inside a
+    string literal is not a brace. A ``{`` that is never closed has no entry.
     """
-    depth = 0
-    start = -1
-    in_string = False
-    escaped = False
+    matches: dict[int, int] = {}
+    stack: list[int] = []
+    in_string = escaped = False
     for i, ch in enumerate(text):
         if in_string:
             if escaped:
@@ -77,17 +77,38 @@ def _extract_json_object(text: str) -> Optional[str]:
                 escaped = True
             elif ch == '"':
                 in_string = False
-            continue
-        if depth > 0 and ch == '"':
+        elif ch == '"' and stack:
             in_string = True
         elif ch == "{":
-            if depth == 0:
-                start = i
-            depth += 1
-        elif ch == "}" and depth > 0:
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
+            stack.append(i)
+        elif ch == "}" and stack:
+            matches[stack.pop()] = i
+    return matches
+
+
+def _extract_json_object(text: str) -> Optional[str]:
+    """Return the first ``{…}`` span in ``text`` that parses as a JSON object, or ``None``.
+
+    Both LLMs and the EchoBackend wrap JSON in prose, and prose has braces of its own — a ``{name}``
+    placeholder, a set written ``{a, b}`` — so the first balanced brace is not the answer. Each balanced span is
+    tried in order; one that does not parse is skipped **whole**, so nothing inside a failed candidate (a nested
+    object of a malformed answer) is ever returned, and a ``{`` never closed (a truncated answer) ends the search.
+    Linear in ``text``: each span is parsed at most once, and a
+    nesting too deep to decode is a span that does not parse.
+    """
+    matches = _brace_matches(text)
+    i = text.find("{")
+    while i != -1:
+        j = matches.get(i)
+        if j is None:  # never closed (a truncated answer): nothing after it can be the answer
+            return None
+        try:
+            obj = json.loads(text[i : j + 1])
+        except (ValueError, RecursionError):
+            obj = None
+        if isinstance(obj, dict):
+            return text[i : j + 1]
+        i = text.find("{", j + 1)
     return None
 
 
@@ -98,25 +119,28 @@ async def call_typed(
     input: str,
     model: "type[BaseModel]",
     *,
-    context: Optional[dict[str, Any]] = None,
+    context: Optional[dict[str, str]] = None,
     retries: int = 2,
     timeout_ms: int = 30_000,
 ) -> "BaseModel":
     """Invoke a prompt skill and validate its output against a pydantic model.
 
-    Calls skill ``(ns, name)`` via the gateway, extracts the first balanced
-    JSON object from the output, and validates it with
+    Calls skill ``(ns, name)`` via the gateway, extracts the first span of
+    the output that parses as a JSON object, and validates it with
     ``model.model_validate_json``. On a parse or validation failure the call
     is retried (up to ``retries`` more times) with the error appended to the
     skill context as ``validation_feedback`` — templates that render
-    ``{{validation_feedback}}`` let the model self-correct.
+    ``{{validation_feedback}}`` let the model self-correct. A known gap: an
+    unbalanced ``"`` inside a brace in the prose can hide a later answer.
 
     :param client:     A :class:`~mycelium.prompt_skill.PromptSkillClient`.
     :param ns:         Capability namespace (e.g. ``"llm"``).
     :param name:       Capability name (e.g. the model id).
     :param input:      The ``{{input}}`` value rendered into the template.
     :param model:      pydantic model class the output must validate against.
-    :param context:    Optional extra ``{{variable}}`` substitutions.
+    :param context:    Optional extra ``{{variable}}`` substitutions, string to
+                       string: the gateway reads the context as a string map
+                       and refuses a body with any other value.
     :param retries:    Additional attempts after the first failure.
     :param timeout_ms: Per-call RPC timeout in milliseconds.
     :raises TypedCallError: After ``1 + retries`` failed attempts, carrying the
@@ -131,7 +155,7 @@ async def call_typed(
             "call_typed requires pydantic; install it with: pip install 'mycelium-py[typed]'"
         ) from e
 
-    attempt_context: dict[str, Any] = dict(context or {})
+    attempt_context: dict[str, str] = dict(context or {})
     last_output = ""
     last_error = ""
     for _attempt in range(1 + retries):

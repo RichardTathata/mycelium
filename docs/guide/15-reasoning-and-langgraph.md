@@ -73,8 +73,8 @@ the primitive underneath it.
 
 **Rung 1 — typed output through the mesh.** [`mycelium.call_typed`](../../mycelium-py/src/mycelium/typed.py)
 wraps a *through-the-mesh* prompt-skill call with a pydantic contract and a
-validation-feedback retry loop: it extracts the first balanced JSON object from the output
-(LLMs wrap JSON in prose), validates it, and on failure retries with the error handed back
+validation-feedback retry loop: it extracts the first span of the output that parses as a JSON
+object (LLMs wrap JSON in prose, and a `{name}` in the prose is passed over), validates it, and on failure retries with the error handed back
 in `context["validation_feedback"]`. When you talk to a provider *directly*, use the adopted
 libraries instead — [Instructor](https://python.useinstructor.com/) / Pydantic AI; this
 helper is specifically for skills resolved and called *over the mesh*.
