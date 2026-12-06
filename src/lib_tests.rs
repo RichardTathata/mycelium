@@ -17006,15 +17006,15 @@ async fn c7_bypass_matrix_arm(arm: C7Arm) {
     let member_tool = move || async move {
         let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":tool_args}});
         as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "mcp.invoke", call.to_string().into_bytes(),
-            &member_mandate("tools/call", &m.tool(), &tool_args), &m.tool(), Duration::from_secs(5)).await)
+            &member_mandate("tools/call", &m.tool(), tool_args), &m.tool(), Duration::from_secs(5)).await)
     };
     let member_skill = move || async move {
         as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "skill.invoke", text.as_bytes().to_vec(),
-            &member_mandate("skill.invoke", &m.skill(), &skill_args), &m.skill(), Duration::from_secs(5)).await)
+            &member_mandate("skill.invoke", &m.skill(), skill_args), &m.skill(), Duration::from_secs(5)).await)
     };
     let member_custom = move || async move {
         as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "depot.custom", b"work".to_vec(),
-            &member_mandate("depot.custom", &m.custom(), &custom_args), &m.custom(), Duration::from_secs(3)).await)
+            &member_mandate("depot.custom", &m.custom(), custom_args), &m.custom(), Duration::from_secs(3)).await)
     };
     // Every name `/a2a` takes a send by, in every generation (plan row N).
     const A2A_SENDS: [&str; 6] =
