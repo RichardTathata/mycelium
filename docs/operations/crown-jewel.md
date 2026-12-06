@@ -193,7 +193,7 @@ backend: [`unit-file.md` § `[activation.confine.egress]`](../reference/unit-fil
 | Secret | Path today | Behind a binding? |
 |---|---|---|
 | `[[serve]]` bearer | `api_key` (literal), `api_key_env` (read at stem start) | **yes**, with `credential = "<binding>"`; the two old forms are kept unchanged |
-| A declared MCP bridge's credential (`[[mcp_bridge]]`) | none before the section (`connect_mcp_server` sends none) | **yes**, only: `credential = "<binding>"`; the server's answers are masked of the value before the node reads them — its exact bytes and its JSON-escaped forms only, so an echo the server encoded otherwise (base64, percent-encoding) is not masked; a value under 8 bytes is refused at start |
+| A declared MCP bridge's credential (`[[mcp_bridge]]`) | none before the section (`connect_mcp_server` sends none) | **yes**, only: `credential = "<binding>"`; the server's answers are masked of the value before the node reads them — in every decoded JSON string and key after parsing, so any JSON escape form is covered, but an echo the server encoded otherwise (base64, percent-encoding) is not masked; a value under 8 bytes is refused at start |
 | `OpenAiBackend` key (prompt skills you register) | the `api_key` field | **yes**, with a placeholder and `.with_credentials(gate)`; a literal still works |
 | SkillRunner's LLM key | its own config's `api_key` | unchanged — a separate binary with its own config |
 | `HttpLibrarySource` static headers | `.with_header(…)` by the embedding code | unchanged — a companion without the gateway's client; it follows no redirect while it holds a header |

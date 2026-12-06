@@ -13,8 +13,13 @@
 - **A URL's path and query are secret-bearing** (finding B): `BridgeTransport` answers a class (`BridgeFailure`), never
   the client's message (which carried the URL); logs and `/stats` name `scheme://host:port` (`url_origin`).
 - Answers read bounded (`read_bounded`, one frame); 256 tools of ≤ 128-byte names; lists compared as sets; the
-  credential masked in its JSON-escaped forms (`EgressCredentials::json_redactor`) and refused under 8 bytes; duplicate
+  credential masked after parsing (`Redactor::mask_json`, the re-review's E) and refused under 8 bytes; duplicate
   URLs compared normalised. Behaviour shared with `connect_mcp_server`: §192.
+
+Re-review (same day): a re-bridge for a changed list **retires** the old task (`McpClientHandle::retire`, `mcp::Ending`)
+rather than dropping it, so a forward in flight finishes unless its tool left the list (D); masking moved from bytes
+before parsing to the parsed strings, which covers every JSON escape form (E); a redirect refused by the plain client's
+policy is `egress_denied`; a refused name is logged in its debug form.
 
 Lesson: a supervisor that reports a bridge down does not withdraw it unless the task serving it can be stopped where it
 waits — check every await in the served loop against the handle's drop, not only the loop's own select.

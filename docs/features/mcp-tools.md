@@ -56,14 +56,16 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
 - **Re-bridged.** Every `probe_interval_secs` (default 15) the node asks the server for its tools. One that does not
   answer has its tools withdrawn and is re-bridged with backoff, 1 s doubling to 60 s, through the timer seam; a list
   that changed — compared as a set keyed by name, so a reordered list has not changed — is re-bridged at once, the new
-  registration before the old is dropped. A forward the server never answers does not hold the tools: when the bridge
-  is withdrawn, or the node shuts down, the forward is abandoned and its caller answered `-32000`
-  (`data.reason` `bridge_withdrawn`). Shutdown withdraws the tools.
+  registration before the old is retired; the old task finishes the forward in flight unless its tool left the list.
+  A forward the server never answers does not hold the tools: when a probe fails, the node shuts down, or a re-bridge
+  drops its tool, the forward is abandoned and its caller answered `-32000` (`data.reason` `bridge_withdrawn`);
+  every forward waits at most 30 s. Shutdown withdraws the tools.
 - **The credential** names an [`[[egress_credentials]]` binding](credentials-at-egress.md): each request to the
   server — handshake, list, probe, forward, cancel notice — carries only its placeholder, and the egress gate attaches
   the value where the binding authorises and refuses it elsewhere. What the server echoes of the value is masked before
-  the node reads the answer — as written and as a JSON string carries it (`\"`, `\\`, `\/`) — so it reaches neither a
-  gossiped `tools/` value nor a caller. A value under 8 bytes is refused at start: masking it would rewrite ordinary
+  the node uses the answer — **after parsing**, on every decoded string and key, so any JSON escape form the server
+  writes it in (`\"`, `\/`, Go's `\u0026`, `\uXXXX` in either case) is covered — so it reaches neither a gossiped
+  `tools/` value nor a caller; an answer that does not parse is the class `not_json` and its bytes go nowhere. A value under 8 bytes is refused at start: masking it would rewrite ordinary
   text.
 - **Egress.** The URL must be on [the allow-list](egress-allow-list.md) at load, and every request and redirect hop is
   checked again as it is sent.
@@ -86,6 +88,8 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
 - Tests in [`src/agent/mcp_declared_tests.rs`](../../src/agent/mcp_declared_tests.rs):
   `a_declared_bridge_is_listed_and_forwards_only_an_admitted_call`, `an_out_of_scope_call_never_reaches_the_declared_bridge`,
   `the_bridges_credential_reaches_the_server_and_nowhere_else`, `a_json_escaped_echo_of_the_credential_is_masked`,
+  `an_echo_in_any_json_escape_form_is_masked`, `a_list_change_lets_an_in_flight_call_finish`,
+  `a_refused_redirect_is_classed_egress_denied`,
   `a_server_that_goes_away_and_comes_back_is_rebridged`, `a_changed_tool_list_is_rebridged_without_an_outage`,
   `a_bridged_server_cannot_take_a_name_the_node_already_serves`, `two_bridges_listing_one_name_leave_it_with_the_first`,
   `the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`, `a_hung_forward_does_not_keep_the_bridges_tools_advertised`,
@@ -132,8 +136,8 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   restart between two probes that leaves the tool list as it was is not seen (nothing needs re-establishing — the
   bridge keeps no MCP session), one failed probe withdraws the tools until the server answers again, and the
   section is read once — a change takes a restart. The masking of an echoed credential matches the value's bytes as
-  the server wrote them and as a JSON string escapes them; an echo the server encoded otherwise (base64,
-  percent-encoding, `\u`-escaping of ordinary characters) is not masked. A name refused because another source held
+  the server's decoded JSON strings carry them; an echo the server encoded otherwise (base64, percent-encoding,
+  split across strings) is not masked. A name refused because another source held
   it is not registered later when that source lets it go, until the server's list changes or the bridge re-bridges.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`

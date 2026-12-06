@@ -7798,14 +7798,18 @@ three things about it change for a server bridged in code too:
 
 - **An error names a class, never the URL** (#905's review, B: a URL's path and query may carry a secret).
   `connect_mcp_server`'s `McpError::Transport` / `SerdeJson` text names the server as `scheme://host:port` and the
-  failure as `unreachable`, `timed_out`, `unreadable`, `not_json`, `egress_denied` or `credential_refused`; an egress
-  refusal still begins `egress denied by policy`. A forwarded call's failure answers the caller `-32000` (no answer) or
+  failure as `unreachable`, `timed_out`, `unreadable`, `not_json`, `no_tool_list`, `egress_denied` or
+  `credential_refused`; an egress refusal — of the URL or of a redirect hop — still begins `egress denied by policy`. A forwarded call's failure answers the caller `-32000` (no answer) or
   `-32603` (an answer that could not be read) with `data.reason` the class and `data.door` `bridged_mcp`, where the
   message used to be the HTTP client's, with the whole URL.
 - **A forward waits at most 30 s** — the `/mcp` door's own wait, so a caller through the gateway never waited longer.
-  A direct in-mesh caller with a longer timeout is now answered `-32000` `timed_out` at 30 s. A forward still parked
-  when its bridge is dropped (its handle, or a declared bridge withdrawn) or the node shuts down is answered `-32000`
-  `bridge_withdrawn`, and the bridge's tools are withdrawn rather than held by the parked call (#905's review, C).
+  A direct in-mesh caller with a longer timeout is now answered `-32000` `timed_out` at 30 s. **A forward in flight is
+  abandoned** — answered `-32000` `bridge_withdrawn`, and the bridge's tools withdrawn rather than held by the parked
+  call (#905's review, C) — **exactly when**: the bridge's handle is dropped (for a declared bridge, when a probe
+  fails); the node shuts down; or a declared bridge is re-bridged for a changed list that no longer carries the
+  forward's tool. **A re-bridge whose list still carries the tool lets the forward finish**, within the 30 s, and
+  the old task ends after it (#905's re-review, D). A call still settling a provider check when its task ends is
+  answered as before (`withdrawn`).
 - **An answer is read up to one gossip frame, 10 MiB** (`MAX_FRAME_BYTES`); a longer one is `unreadable`. An answer
   that size could not be relayed through the mesh anyway.
 

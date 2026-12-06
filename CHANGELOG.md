@@ -30,9 +30,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bridge — the first registered keeps it), at most 256 names of at most 128 bytes, each skipped name counted
   (`names_refused`, `mycelium_mcp_bridge_names_refused_total`); a reordered list is not a change; a forward parked at a
   server is abandoned when the bridge is withdrawn; the URL's path and query appear in no log line, caller error or
-  `/stats` field; the credential is masked in its JSON-escaped forms too, and one under 8 bytes refused at start.
+  `/stats` field; the credential is masked after the answer is parsed, in every decoded string (any JSON escape
+  form), and one under 8 bytes refused at start; a re-bridge for a changed list lets a call in flight finish unless
+  its tool left the list; a redirect the egress policy refuses is classed `egress_denied`.
   `connect_mcp_server` keeps its signature and registration rule; its errors, forward timeout and answer bound change
-  with the shared path (§192). New public items on the way: `EgressCredentials::json_redactor` and `value_len`;
+  with the shared path (§192). New public items on the way: `Redactor::mask_json`, `EgressCredentials::value_len`;
   `mycelium_core::kv_persist::Registrations::register_vacant`, `HeldKey::register_written_vacant` and
   `HeldKey::registration_id`.
 

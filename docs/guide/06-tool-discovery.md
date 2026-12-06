@@ -252,8 +252,9 @@ caller-context check, provider enforcement, `door_cannot_stop` and the node's ow
 not answer has its tools **withdrawn** — the node stops claiming tools it cannot serve — and is
 re-bridged with backoff (1 s, doubling to 60 s) once it answers again; a server whose list changed is
 re-bridged at once (a reordered list has not changed), the new registration before the old one is
-dropped. A forward the server never answers is abandoned when the bridge is withdrawn, its caller told
-`bridge_withdrawn`; every forward waits at most 30 s, the `/mcp` door's own wait. Shutdown withdraws
+retired — a call in flight finishes unless its tool left the list. A forward the server never answers
+is abandoned when a probe fails or the node shuts down, its caller told `bridge_withdrawn`; every
+forward waits at most 30 s, the `/mcp` door's own wait. Shutdown withdraws
 the tools.
 
 **The server proposes names; the node decides.** A name the server lists is registered only if nothing
@@ -272,9 +273,9 @@ class.
 bridge's requests carry only its placeholder, and the egress gate attaches the value on a request to
 the binding's host (and port, and path prefix) and refuses it anywhere else. The value is never in
 the unit file, a log line, `/stats` or the KV; what the server echoes of it — in a tool's description,
-which is gossiped, or in a result — is masked before the node reads it, as the exact bytes of the value
-and as a JSON string escapes them (`\"`, `\\`, `\/`). An echo the server encoded otherwise (base64,
-percent-encoding) is **not** masked. A value under 8 bytes is refused at start: masking one that
+which is gossiped, or in a result — is masked after the answer is parsed, in every decoded string, so
+any JSON escape form is covered. An echo the server encoded otherwise (base64, percent-encoding) is
+**not** masked. A value under 8 bytes is refused at start: masking one that
 short would rewrite ordinary text.
 
 **Refused at load, by index:** an unknown key; a URL that is not `http(s)`, or carries a user or
