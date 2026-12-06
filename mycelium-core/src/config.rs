@@ -4004,6 +4004,11 @@ mod tests {
         refused(&|c| c.mcp_bridge[1].probe_interval_secs = 0, "[1] probe_interval_secs must be 1..=3600");
         refused(&|c| c.mcp_bridge[1].probe_interval_secs = 3_601, "[1] probe_interval_secs must be 1..=3600");
         refused(&|c| c.mcp_bridge[1].url = c.mcp_bridge[0].url.clone(), "[1] the same url as mcp_bridge[0]");
+        // #905's review, 6: one server however the URL is spelled — case, the default port, a query or fragment.
+        refused(&|c| {
+            c.mcp_bridge[0] = McpBridgeConfig::new("https://tools.example/mcp");
+            c.mcp_bridge[1].url = format!("HTTPS://Tools.EXAMPLE:443/mcp?k={SECRET}#f");
+        }, "[1] the same url as mcp_bridge[0]");
     }
 
     // ── Post-360 plan row L: credential bindings ──────────────────────────────

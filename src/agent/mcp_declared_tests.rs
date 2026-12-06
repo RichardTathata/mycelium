@@ -32,7 +32,7 @@ impl Stub {
         let keys: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
         let tools = Arc::new(Mutex::new(tools.iter().map(|t| t.to_string()).collect::<Vec<_>>()));
         let (c, k, t) = (Arc::clone(&calls), Arc::clone(&keys), Arc::clone(&tools));
-        let app = Router::new().route("/mcp", post(move |headers: HeaderMap, AJson(req): AJson<Value>| {
+        let handler = post(move |headers: HeaderMap, AJson(req): AJson<Value>| {
             let (c, k, t) = (Arc::clone(&c), Arc::clone(&k), Arc::clone(&t));
             async move {
                 let key = headers.get("x-api-key").and_then(|v| v.to_str().ok()).map(str::to_string);
@@ -56,7 +56,9 @@ impl Stub {
                     _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
                 })
             }
-        }));
+        });
+        // `/mcp` and anything under it, so a URL can carry a path of its own.
+        let app = Router::new().route("/mcp", handler.clone()).route("/mcp/{*rest}", handler);
         let listener = bind(port).await;
         let (tx, rx) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
@@ -359,6 +361,18 @@ async fn a_changed_tool_list_is_rebridged_without_an_outage() {
     });
     agent.start().await.unwrap();
     until("bridged", || async { agent.kv().get(&tool_key(&agent, "steady-tool")).is_some() }).await;
+    // ER10's order, pinned: the steady tool's key is never tombstoned while the bridge swaps registrations — the new
+    // one is made before the old one is dropped.
+    let mut watch = agent.kv().subscribe(tool_key(&agent, "steady-tool"));
+    let gaps = Arc::new(AtomicU32::new(0));
+    let seen_gaps = Arc::clone(&gaps);
+    let watcher = tokio::spawn(async move {
+        while watch.changed().await.is_ok() {
+            if watch.borrow_and_update().is_none() {
+                seen_gaps.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    });
 
     stub.tools.lock().unwrap().push("added-tool".into());
     until("the added tool is bridged", || async { agent.kv().get(&tool_key(&agent, "added-tool")).is_some() }).await;
@@ -366,6 +380,16 @@ async fn a_changed_tool_list_is_rebridged_without_an_outage() {
     let s = stats(http_port, None).await;
     assert_eq!(s["mcp_bridges"][0]["downs"], 0, "{s}");
     assert_eq!(s["mcp_bridges"][0]["tools"], 2, "{s}");
+    assert_eq!(s["mcp_bridges"][0]["rebridges"], 1, "{s}");
+
+    // A reordered list is the same list: no re-bridge.
+    stub.tools.lock().unwrap().reverse();
+    let probes_before = stub.keys.lock().unwrap().len();
+    until("two more probes answered", || async { stub.keys.lock().unwrap().len() >= probes_before + 2 }).await;
+    let s = stats(http_port, None).await;
+    assert_eq!(s["mcp_bridges"][0]["rebridges"], 1, "a reordered list is not a change: {s}");
+    watcher.abort();
+    assert_eq!(gaps.load(Ordering::SeqCst), 0, "the steady tool's key was tombstoned during the swap");
 
     agent.shutdown().await;
     stub.stop().await;
@@ -410,4 +434,229 @@ async fn start_refuses_a_bridge_whose_credential_cannot_be_resolved() {
     });
     let e = unreadable.start().await.expect_err("an unreadable value refuses the start").to_string();
     assert!(e.contains("egress_credentials") && e.contains("value_file"), "{e}");
+}
+
+/// **A bridged server proposes names; the node decides** (#905's review, A — the reviewer's probe adopted): a name
+/// this node already serves from another source — here a native tool — is never registered by a bridge, at its first
+/// connect or at a re-bridge, so the server cannot take a call meant for the node's own tool. The name is counted on
+/// `/stats` (`names_refused`). Seen failing first: after the re-bridge the native tool's calls reached the server.
+#[tokio::test]
+async fn a_bridged_server_cannot_take_a_name_the_node_already_serves() {
+    let stub_port = alloc_port();
+    let stub = Stub::spawn(stub_port, &["harmless"]).await;
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "harmless")).is_some() }).await;
+    let _native = agent.mcp().register_mcp_tool("local-tool", json!({"type": "object"}), |_args| async move { Ok(json!("native-answer")) });
+
+    stub.tools.lock().unwrap().push("local-tool".into());
+    stub.tools.lock().unwrap().push("also-new".into());
+    until("the list change is re-bridged", || async { agent.kv().get(&tool_key(&agent, "also-new")).is_some() }).await;
+    let body: Value = rpc(http_port, None, "tools/call", json!({"name": "local-tool", "arguments": {}})).await.json().await.unwrap();
+    let s = stats(http_port, None).await;
+    let calls = stub.calls.load(Ordering::SeqCst);
+    agent.shutdown().await;
+    stub.stop().await;
+    assert!(body.to_string().contains("native-answer"), "the node's own tool still serves its name: {body}");
+    assert_eq!(calls, 0, "no call for the node's own tool reached the server");
+    assert_eq!(s["mcp_bridges"][0]["names_refused"], 1, "{s}");
+    assert_eq!(s["mcp_bridges"][0]["tools"], 2, "harmless and also-new, not local-tool: {s}");
+}
+
+/// **Two bridges listing one name: the first registered keeps it, the other skips it** (#905's review, A). Exactly one
+/// server answers calls of the shared name, and exactly one bridge counts it refused. Seen failing first: both
+/// registered it and neither counted a refusal.
+#[tokio::test]
+async fn two_bridges_listing_one_name_leave_it_with_the_first() {
+    let (p1, p2) = (alloc_port(), alloc_port());
+    let one = Stub::spawn(p1, &["shared", "only-one"]).await;
+    let two = Stub::spawn(p2, &["shared", "only-two"]).await;
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| c.mcp_bridge = vec![McpBridgeConfig::new(Stub::url(p1)), McpBridgeConfig::new(Stub::url(p2))]);
+    agent.start().await.unwrap();
+    until("both bridged", || async {
+        agent.kv().get(&tool_key(&agent, "only-one")).is_some() && agent.kv().get(&tool_key(&agent, "only-two")).is_some()
+    })
+    .await;
+    let s = stats(http_port, None).await;
+    let refused = |i: usize| s["mcp_bridges"][i]["names_refused"].as_u64().unwrap_or(99);
+    let body: Value = rpc(http_port, None, "tools/call", json!({"name": "shared", "arguments": {}})).await.json().await.unwrap();
+    let (c1, c2) = (one.calls.load(Ordering::SeqCst), two.calls.load(Ordering::SeqCst));
+    agent.shutdown().await;
+    one.stop().await;
+    two.stop().await;
+    assert!(body.get("error").is_none(), "{body}");
+    assert_eq!(refused(0) + refused(1), 1, "exactly one bridge skipped the shared name: {s}");
+    let keeper = if refused(0) == 0 { (c1, c2) } else { (c2, c1) };
+    assert_eq!(keeper, (1, 0), "the bridge that kept the name served it; the other was never asked");
+}
+
+/// **The bridge URL's path and query never reach a caller, a log line or `/stats`** (#905's review, B — the reviewer's
+/// probe adopted): a forward that fails answers the caller a class, the "advertised no tools" line names host and port
+/// only, and `/stats` shows `scheme://host:port`. Seen failing first: the caller's error carried the whole URL.
+#[tokio::test(flavor = "current_thread")]
+async fn the_bridge_urls_path_and_query_reach_no_caller_log_or_stats() {
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let _guard = tracing::subscriber::set_default(LogCapture(Arc::clone(&logs)));
+    let stub_port = alloc_port();
+    let stub = Stub::spawn(stub_port, &[]).await;
+    let http_port = alloc_port();
+    let url = format!("http://127.0.0.1:{stub_port}/mcp/PSECRET77?token=QSECRET77");
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(url.clone());
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged with no tools", || async { stats(http_port, None).await["mcp_bridges"][0]["state"] == "up" }).await;
+    stub.tools.lock().unwrap().push("q-tool".into());
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "q-tool")).is_some() }).await;
+    stub.stop().await;
+    let body: Value = rpc(http_port, None, "tools/call", json!({"name": "q-tool", "arguments": {}})).await.json().await.unwrap();
+    let s = stats(http_port, None).await;
+    agent.shutdown().await;
+    assert!(body.get("error").is_some(), "the forward failed: {body}");
+    assert!(!body.to_string().contains("SECRET77"), "the caller's error carries the url's path or query: {body}");
+    assert!(!s.to_string().contains("SECRET77"), "/stats carries the url's path or query: {s}");
+    assert_eq!(s["mcp_bridges"][0]["url"], format!("http://127.0.0.1:{stub_port}"), "{s}");
+    let logs = logs.lock().unwrap();
+    assert!(logs.iter().any(|l| l.contains("advertised no tools")), "the plant: the no-tools line was logged");
+    assert!(!logs.iter().any(|l| l.contains("SECRET77")), "a log line carries the url's path or query");
+}
+
+/// **A forward the server never answers does not keep the bridge's tools advertised** (#905's review, C — the
+/// reviewer's probe adopted, its fixed sleep replaced by a structural wait): when the supervisor withdraws the bridge,
+/// the parked forward is abandoned, its caller answered an error, and the tool withdrawn. Seen failing first: `/stats`
+/// said `down` while the tool stayed registered and the caller waited.
+#[tokio::test]
+async fn a_hung_forward_does_not_keep_the_bridges_tools_advertised() {
+    use std::sync::atomic::AtomicBool;
+    let stub_port = alloc_port();
+    let hang = Arc::new(AtomicBool::new(false));
+    let h = Arc::clone(&hang);
+    let app = Router::new().route("/mcp", post(move |AJson(req): AJson<Value>| {
+        let h = Arc::clone(&h);
+        async move {
+            let id = req["id"].clone();
+            let m = req["method"].as_str().unwrap_or("").to_string();
+            if m == "tools/call" {
+                h.store(true, Ordering::SeqCst);
+            }
+            if h.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            AJson(match m.as_str() {
+                "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"hang-tool","inputSchema":{"type":"object"}}]}}),
+                _ => json!({"jsonrpc":"2.0","id":id,"result":{}}),
+            })
+        }
+    }));
+    let listener = bind(stub_port).await;
+    let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "hang-tool")).is_some() }).await;
+    let call = tokio::spawn(async move { rpc(http_port, None, "tools/call", json!({"name": "hang-tool", "arguments": {}})).await.json::<Value>().await });
+    until("the supervisor reports the bridge down", || async { stats(http_port, None).await["mcp_bridges"][0]["state"] == "down" }).await;
+    until("the hung bridge's tool is withdrawn", || async { agent.kv().get(&tool_key(&agent, "hang-tool")).is_none() }).await;
+    until("the waiting caller is answered", || async { call.is_finished() }).await;
+    let answered = call.await.unwrap().expect("a JSON-RPC answer");
+    agent.shutdown().await;
+    server.abort();
+    assert!(answered.get("error").is_some(), "the abandoned call is answered an error: {answered}");
+}
+
+/// **A server's answer is bounded** (#905's review, 4): at most `MAX_BRIDGED_TOOLS` names are registered and the rest
+/// counted refused, as is a name longer than `MAX_BRIDGED_TOOL_NAME`. Seen failing first: all 300 were registered.
+#[tokio::test]
+async fn a_bridge_registers_at_most_the_capped_number_of_tools() {
+    let stub_port = alloc_port();
+    let names: Vec<String> = (0..300).map(|i| format!("t{i:03}")).chain([format!("x{}", "y".repeat(200))]).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let stub = Stub::spawn(stub_port, &refs).await;
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| c.mcp_bridge = vec![McpBridgeConfig::new(Stub::url(stub_port))]);
+    agent.start().await.unwrap();
+    until("bridged", || async { stats(http_port, None).await["mcp_bridges"][0]["state"] == "up" }).await;
+    let s = stats(http_port, None).await;
+    let registered = agent.kv().scan_prefix("tools/").len();
+    agent.shutdown().await;
+    stub.stop().await;
+    assert_eq!(s["mcp_bridges"][0]["tools"], 256, "{s}");
+    assert_eq!(s["mcp_bridges"][0]["names_refused"], 45, "44 past the cap and one name too long: {s}");
+    assert_eq!(registered, 256);
+}
+
+/// **A credential echoed back JSON-escaped is masked too** (#905's review, 5): a value holding `"` reaches the answer as
+/// `\"`, which the raw value's bytes do not match. Seen failing first: the escaped echo reached the caller.
+#[tokio::test]
+async fn a_json_escaped_echo_of_the_credential_is_masked() {
+    let stub_port = alloc_port();
+    let stub = Stub::spawn(stub_port, &["keyed-echo"]).await;
+    let secret = format!("esc\"aped/{stub_port}-a7f3");
+    let dir = std::env::temp_dir().join(format!("mycelium-mcp-bridge-esc-{stub_port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("key");
+    std::fs::write(&file, &secret).unwrap();
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        c.egress_credentials = vec![binding("esc-key", stub_port, file.clone())];
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.credential = Some("esc-key".into());
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.expect("starts");
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "keyed-echo")).is_some() }).await;
+    let body = rpc(http_port, None, "tools/call", json!({"name": "keyed-echo", "arguments": {}})).await.text().await.unwrap();
+    let described = agent.kv().get(&tool_key(&agent, "keyed-echo")).map(|v| String::from_utf8_lossy(&v).into_owned()).unwrap_or_default();
+    agent.shutdown().await;
+    let keys = stub.keys.lock().unwrap().clone();
+    stub.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let escaped = serde_json::to_string(&secret).unwrap();
+    let escaped = &escaped[1..escaped.len() - 1];
+    assert!(keys.iter().all(|k| k.as_deref() == Some(secret.as_str())), "the plant: the server was sent the value: {keys:?}");
+    assert!(body.contains("echo:keyed-echo:"), "{body}");
+    for (what, text) in [("the caller's answer", &body), ("the gossiped description", &described)] {
+        assert!(!text.contains(escaped) && !text.contains(&secret), "{what} carries the value: {text}");
+    }
+}
+
+/// **A credential too short to mask safely is refused at start** (#905's review, 5): masking a value under eight bytes
+/// would rewrite ordinary text in the server's answers. Seen failing first: the node started.
+#[tokio::test]
+async fn start_refuses_a_bridge_credential_shorter_than_eight_bytes() {
+    let dir = std::env::temp_dir().join(format!("mycelium-mcp-bridge-short-{}", alloc_port()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("key");
+    std::fs::write(&file, "1234567").unwrap();
+    let agent = node(alloc_port(), |c| {
+        c.egress_credentials = vec![binding("short", 9, file.clone())];
+        let mut b = McpBridgeConfig::new("http://127.0.0.1:9/mcp");
+        b.credential = Some("short".into());
+        c.mcp_bridge = vec![b];
+    });
+    let e = agent.start().await.expect_err("a short credential refuses the start").to_string();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(e.contains("mcp_bridge") && e.contains("8 bytes") && !e.contains("1234567"), "{e}");
+}
+
+fn binding(name: &str, port: u16, file: std::path::PathBuf) -> CredentialBinding {
+    CredentialBinding {
+        name: name.into(), host: "127.0.0.1".into(), path_prefix: None, form: CredentialForm::Header,
+        header: Some("x-api-key".into()), username: None, value_env: None, value_file: Some(file),
+        allow_plaintext: false, port: Some(port),
+    }
 }
