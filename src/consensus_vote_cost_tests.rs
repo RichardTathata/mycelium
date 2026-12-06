@@ -250,34 +250,63 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         }
         b += round;
     }
-    // Structural end: every vote frame emitted for a slot by a node other than its proposer was admitted at the
-    // proposer (a member that does not vote — it heard the commit first, say — emits nothing, and is not waited
-    // for); then the counts stop moving (a relay counts a frame before it hands it to a writer, so a quiet tally
-    // is a finished flood).
-    let all_in = until(Duration::from_secs(30), || {
+    // Structural end, per slot:
+    // - every vote frame a node other than the proposer emitted was admitted at the proposer (a member that does not
+    //   vote — it heard the commit first, say — emits nothing, and is not waited for);
+    // - under `Group`, every frame was admitted at every other member: admissions = emitted × (g − 1);
+    // - every frame that entered a shard has left it (`done|` = `frame|`: its sends are all counted);
+    // - in a full mesh, every frame entered the shard of every node that handles it: all `n` under `Group`; the
+    //   origin and the proposer under `Individual`.
+    // A partial mesh has no such closed form (a `Group` frame need not reach every member), so there the `Group`
+    // admissions and the shard totals are not required, and the tally is then read once it stops moving.
+    let full_mesh = n == g;
+    let settled = |require_group: bool| {
         let per_node: Vec<(String, Vec<(String, u64)>)> =
             mesh.agents.iter().zip(&mesh.tallies).map(|(a, t)| (a.node_id().to_string(), t.snapshot())).collect();
         slots.iter().all(|(slot, p)| {
-            let (mut emitted, mut admitted) = (0u64, 0u64);
+            let (mut emitted, mut emitted_remote, mut at_p, mut admitted, mut entered, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             for (node, snap) in &per_node {
                 for (key, cnt) in snap {
                     match key.split('|').collect::<Vec<_>>().as_slice() {
-                        ["frame", "send", sl, _, _, origin] if sl == slot && origin == node && origin != p => emitted += cnt,
-                        ["deliver", sl, _, receiver, _] if sl == slot && receiver == p => admitted += cnt,
+                        ["frame", "send", sl, _, _, origin] if sl == slot => {
+                            entered += cnt;
+                            if origin == node {
+                                emitted += cnt;
+                                if origin != p { emitted_remote += cnt; }
+                            }
+                        }
+                        ["done", "send", sl, ..] if sl == slot => done += cnt,
+                        ["deliver", sl, _, receiver, _] if sl == slot => {
+                            admitted += cnt;
+                            if receiver == p { at_p += cnt; }
+                        }
                         _ => {}
                     }
                 }
             }
-            emitted > 0 && admitted >= emitted
+            let group_ok = !require_group || to_proposer || admitted == emitted * (g as u64 - 1);
+            let shards_ok = !full_mesh
+                || entered == if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
+            emitted_remote > 0 && at_p >= emitted_remote && group_ok && entered == done && shards_ok
         })
-    }).await;
-    assert!(all_in, "N={n} g={g} {tag}: not every vote reached its proposer: {:?}", mesh.counts());
-    let mut last = mesh.counts();
-    let mut stable = 0;
-    while stable < 5 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = mesh.counts();
-        if now == last { stable += 1; } else { stable = 0; last = now; }
+    };
+    let all_in = until(Duration::from_secs(30), || settled(true)).await;
+    if full_mesh {
+        assert!(all_in, "N={n} g={g} {tag}: the votes never settled: {:?}", mesh.counts());
+    } else if !all_in {
+        // A partial mesh: a `Group` frame that missed a member is not waited for further.
+        assert!(until(Duration::from_secs(30), || settled(false)).await,
+            "N={n} g={g} {tag}: not every vote reached its proposer: {:?}", mesh.counts());
+    }
+    if !full_mesh {
+        // A relay's frame can still be on the wire between two shards: read the tally once it stops moving.
+        let mut last = mesh.counts();
+        let mut stable = 0;
+        while stable < 5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = mesh.counts();
+            if now == last { stable += 1; } else { stable = 0; last = now; }
+        }
     }
     let fallbacks_after: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
 

@@ -249,6 +249,16 @@ pub(crate) mod send_tally {
 
     pub(crate) static TALLIES: LazyLock<papaya::HashMap<String, Arc<Tally>>> = LazyLock::new(papaya::HashMap::new);
 
+    /// Counts `done|<label>` when dropped: held for one frame's handling in the shard, so a frame whose `frame|`
+    /// count has no matching `done|` count is still being handed to writers. Every exit from the iteration drops it.
+    pub(crate) struct Done(pub(crate) Arc<Tally>, pub(crate) String);
+
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.count(&format!("done|{}", self.1));
+        }
+    }
+
     /// The tally registered for `node`, if any.
     pub(crate) fn for_node(node: &crate::node_id::NodeId) -> Option<Arc<Tally>> {
         TALLIES.pin().get(&node.to_string()).cloned()
@@ -358,6 +368,8 @@ pub(super) async fn run_gossip_shard(
                         .and_then(|t| (t.classify_frame)(&self_id, &data).map(|l| (t, l)));
                     if let Some((t, l)) = &tally_label { t.count(&format!("frame|{l}")); }
                 }
+                #[cfg(all(test, feature = "consensus"))]
+                let _done = tally_label.as_ref().map(|(t, l)| send_tally::Done(Arc::clone(t), l.clone()));
 
                 if peer_list_rx.has_changed().unwrap_or(false) {
                     cached_peer_list = peer_list_rx.borrow_and_update().clone();

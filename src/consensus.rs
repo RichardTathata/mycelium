@@ -5572,6 +5572,19 @@ pub(crate) async fn run_acceptor_collector(
 pub(crate) static TEST_VOTES_TO_PROPOSER: std::sync::LazyLock<papaya::HashSet<String>> =
     std::sync::LazyLock::new(papaya::HashSet::new);
 
+/// Whether `node`'s listener sends its phase-2 votes to the proposer: [`TEST_VOTES_TO_PROPOSER`] in a test build.
+#[cfg(test)]
+fn votes_to_proposer_for_test(node: &NodeId) -> bool {
+    TEST_VOTES_TO_PROPOSER.pin().contains(&node.to_string())
+}
+
+/// Never outside a test build: a shipped node sends its votes at the proposal's scope.
+#[cfg(not(test))]
+#[inline(always)]
+const fn votes_to_proposer_for_test(_node: &NodeId) -> bool {
+    false
+}
+
 /// Background voter task — processes incoming consensus signals and emits
 /// votes, nacks, and KV commit writes on behalf of this node.
 ///
@@ -5768,17 +5781,14 @@ pub(crate) async fn run_consensus_listener(
                         value_digest: value_digest(&value),
                         locality:     ctx.self_locality.clone(),
                     };
-                    // Test-only (#874 PR 1): a node listed in `TEST_VOTES_TO_PROPOSER` addresses both vote forms
-                    // to the proposer, so the measurement can compare that scope with today's. A shipped build
-                    // always sends the proposal's scope.
-                    #[cfg(test)]
-                    let vote_scope = if TEST_VOTES_TO_PROPOSER.pin().contains(&ctx.task_ctx.node_id.to_string()) {
+                    // The proposal's scope. One line for every build, so the tests exercise the one that ships:
+                    // only the measurement's hook (#874 PR 1), constant `false` outside a test build, sends to the
+                    // proposer instead.
+                    let vote_scope = if votes_to_proposer_for_test(&ctx.task_ctx.node_id) {
                         SignalScope::Individual(proposer.clone())
                     } else {
                         sig.scope
                     };
-                    #[cfg(not(test))]
-                    let vote_scope = sig.scope;
                     ctx.emit(
                         Arc::from(consensus_kind::VOTE),
                         vote_scope.clone(),
