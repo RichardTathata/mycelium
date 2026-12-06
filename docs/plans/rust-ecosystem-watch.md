@@ -109,7 +109,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 - **Where Mycelium is:**
   - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
     `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 48, the LTS line (`mycelium-wasm-host/Cargo.toml`), since
-    2026-12-05: 50.x and 51.x need Rust 1.97.0, above the pinned 1.96.0.
+    2026-12-05: 50.x and 51.x need Rust 1.97.0, above the toolchain then pinned (1.96.0; 1.97.0 since 2026-12-06).
   - Guest calls run off the async workers, under fuel, a call deadline and a memory cap.
 - **What it buys:** capabilities that stream through several components while Mycelium controls their permitted
   external actions; portable, composable capability packages.
@@ -164,7 +164,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 - **State:** `watch`.
 - **Upstream:** the Rust project goals to shrink async futures and simplify their state machines, and native `dyn`
   async traits ([Rust project goals](https://rust-lang.github.io/rust-project-goals/)). These are goals, not releases.
-- **Where Mycelium is:** `rust-toolchain.toml:11` pins 1.96.0; `rust-version` is 1.89 (`Cargo.toml:5`).
+- **Where Mycelium is:** `rust-toolchain.toml:11` pins 1.97.0 (since 2026-12-06); `rust-version` is 1.89 (`Cargo.toml:5`).
 - **What it buys:** less memory per concurrent operation; simpler provider interfaces.
 - **Cost and risk:** none until a stable compiler ships one. Nothing here replaces the explicit recovery after process
   loss or an uncertain external action.
@@ -313,3 +313,4 @@ security PATCH, not a watch.
 | 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
 | 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; released in v2.41.0. No state change. |
 | 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |
+| 2026-12-06 | Claude | **W4, W6:** the pinned toolchain moves 1.96.0 → 1.97.0 (`rust-toolchain.toml`, every CI and release pin, the Dockerfiles' builders), the first of the two PRs agreed on 2026-12-05; `rust-version` unchanged (1.89; 1.95 for the wasm host). The move to wasmtime 51 is the second. No state change. |

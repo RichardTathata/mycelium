@@ -173,6 +173,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are exported as histograms** (engineering review
   2026-11-26, §9, R27; `deprecations.md` §189). With no buckets configured the recorder exported them as summaries, so
   the Grafana RPC-latency panel's `_bucket` query read nothing.
+- **The pinned toolchain is Rust 1.97.0** (rust-ecosystem-watch W4; was 1.96.0). `rust-toolchain.toml`, every
+  `dtolnay/rust-toolchain` pin in `ci.yml` and `release.yml` (the release job's commit pin is the action's `1.97.0`
+  branch head), and the three Dockerfiles' `rust:1.97-slim-bookworm` builders (`Dockerfile.node`'s by digest) move
+  together. The full `-D warnings` matrix (`make check`, the companions' and the wasm host's clippy lines) is clean on
+  1.97.0 with no source change: 1.97 raises no new lint on this tree. **`rust-version` does not rise:** the library crates still declare 1.89 and `mycelium-wasm-host` 1.95
+  (what wasmtime 48.0.11 declares). Nothing here needs a newer compiler: no source changed to use a 1.97 API, and clippy
+  reads each crate's `rust-version` before it suggests one. The floors are declared, not built: no CI job compiles on
+  1.89 (`docs/guide/installation.md`, which said 1.94 for the wasm host, now says its 1.95). The move to wasmtime 51,
+  which does need 1.97, is its own change.
 
 ## [2.41.0] — 2026-12-05
 

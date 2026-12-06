@@ -63,7 +63,7 @@ cargo build --lib --no-default-features
 cargo build --bin mycelium
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (1.96.0, in lockstep with CI; the crate's `rust-version` floor is
+The toolchain is pinned in `rust-toolchain.toml` (1.97.0, in lockstep with CI; the crate's `rust-version` floor is
 1.89). No nightly features are used outside the fuzz job.
 
 ## Testing

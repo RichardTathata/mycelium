@@ -36,7 +36,7 @@ this kit assumes. If one fails there, stop and fix it there: everything below ne
 
 ## 1 · What you need
 
-- A machine with `bash`, `git`, `python3` 3.10 or later and a Rust toolchain (the crates' `rust-version` is 1.89 and CI builds the kit on 1.96; `rustup` installs one).
+- A machine with `bash`, `git`, `python3` 3.10 or later and a Rust toolchain (the crates' `rust-version` is 1.89 and CI builds the kit on 1.97; `rustup` installs one).
   Linux and macOS both work. Ports 7961, 7962, 7971, 7972, 8461 and 8471 on loopback must be free.
 - A checkout of the repository's `main` (the kit is on `main` since #707, and in every tag from v2.39.0). **The walk
   builds `mycelium` from the checkout and points the scaffold at it, as CI does**, so the kit and the node it runs are
