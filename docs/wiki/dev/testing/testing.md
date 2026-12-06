@@ -928,3 +928,18 @@ each a way to write a soak that passes while showing nothing:
 The nodes' own log can be read beside a failed run: `I4_SOAK_TRACE=mycelium=warn,mycelium_core=warn` (the `cli`
 feature's `tracing-subscriber`); `I4_SOAK_N`, `I4_SOAK_BATCH`, `I4_SOAK_TTL` and `I4_SOAK_PERSIST=1` reshape the
 ignored run.
+
+## A `Strict` evidence journal makes a test's verdict depend on the disk (#920, 2026-12-06)
+
+An evidence journal acknowledges an append only after `sync_data`, and one not acknowledged within `ACK_TIMEOUT` (5 s,
+`src/agent/journal.rs`) is `DeliveryUnknown`. Under `EvidenceProfile::Strict` the decision is then refused
+`evidence_not_recorded` (`ae_record` in `src/agent/http/authz.rs`) — on every rung, the shadow rung included, as
+`docs/features/exposure-policy.md` states. So a test that opens its journal `Strict` and asserts what a door *decides*
+also asserts that the runner's disk syncs within 5 s. A degraded CI runner (every journal-writing binary 3–15× slower in
+that job) failed both shadow tests in `tests/exposure_doors.rs`; a planted 6 s writer stall reproduces it, and fails the
+enforcing `every_door_holds…` too. **Rule:** a test whose subject is not evidence durability opens its journal
+`Lenient`, and reads records behind a barrier — an append of its own, acknowledged, after which the journal's single
+in-order writer has written everything ahead of it (`Node::records` in that file). The `Strict` refusal itself is
+tested with `EvidenceJournal::stalled`, which drops every acknowledgement at once and waits on no disk
+(`a_shadow_door_refuses_what_a_strict_journal_cannot_record`, `src/agent/exposure_tests.rs`). A test that asserts a
+journal stays *empty* (nothing decided) does not depend on the disk and may stay `Strict`.
