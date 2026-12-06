@@ -888,10 +888,14 @@ pub(crate) fn start_heartbeat(ctx: &Arc<TaskCtx>) {
     let mut srx = ctx.shutdown_tx.subscribe();
     ctx.spawn_task(async move {
         let mut waited = 0u64;
+        // The grace's steps on a grid anchored here, not chained one after another (#892): a chained step counted
+        // from wherever the last one ended, so a recording's chain drifted later than its replay's by every step's
+        // lateness, and the replay took a step the recording had not reached yet.
+        let mut grace = mycelium_core::sim_seam::sleep_grid_ms("ae/tally-heartbeat-grace", 100);
         while task_ctx.peers.pin().is_empty() && waited < 5_000 {
             tokio::select! { biased;
                 _ = srx.wait_for(|v| *v) => return,
-                _ = mycelium_core::sim_seam::sleep_ms("ae/tally-heartbeat-grace", 100) => {}
+                _ = grace.step() => {}
             }
             waited += 100;
         }

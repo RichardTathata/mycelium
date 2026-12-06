@@ -46,6 +46,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
+  `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
+  ae/tally-heartbeat-grace sleep(100ms)`.
+  - The cause: the grace (`fleet_history::start_heartbeat`) chained one 100 ms `sleep_ms` after another. A recording's
+    chain fell behind by every step's lateness. A replay's, on the paused clock, did not. The arbiter orders waits due
+    together, not a whole step apart.
+  - The grace now steps on `sim_seam::SleepGrid` (`sleep_grid_ms`): step k ends `k·100` ms after the chain began,
+    however late the steps before it were. It records the same `sleep(100ms)` entries.
+  - In a shipped build the grace's 5 s bound is now 5 s from its start, not 5 s plus every step's lateness.
+  - The other fixed-step chains are enumerated in the replay inventory's §3.1.5. None is on a recorded path.
+
+  *Check:* none.
+
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
   OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so
   in the v2.41.0 release gates.

@@ -161,6 +161,18 @@ whose end is followed by a seamed read on a recorded node goes through `sim_seam
 inventory's §3.1.4 lists the direct waits still left. To reproduce such a race, hold the *recording* for a few
 milliseconds just before the unrecorded wait begins (a plant, not a commit): the replay diverges every time.
 
+**A chain of seamed waits drifts in the recording only (2026-12-06, #892).** A loop that calls `sleep_ms(stream,
+step)` again after each wait ends counts from wherever the last step ended. Its recording drifts later by every step's
+lateness, while its replay on the paused clock does not, and every entry still reads `sleep(step)`. The arbiter's
+patience is about 64 ms of paused time (`ARBITER_STALL_ROUNDS`, 1 ms steps every 64 rounds), so it orders waits that
+fall due **together**. It cannot absorb a whole step of drift. The tally heartbeat's 100 ms grace chain against the
+replay class's 2.5 s settle was the case (1 in 75 runs; 20 of 20 with each step held 40 ms). The grace now steps on
+`sim_seam::SleepGrid` (`sleep_grid_ms`), whose k-th step ends at `anchor + k·step`. The rule: **a fixed-step loop on a
+recorded node takes its steps on a `SleepGrid`, or a `Ticker` when there is work between steps, not on one `sleep_ms`
+after another.** The inventory's §3.1.5 lists the chains still left and why none is on a recorded path. To reproduce
+such a drift, hold the thread for a fraction of a step after each step, in both runs. The plant moves only the
+recording's wall.
+
 ## The decision trace as a bundle attachment (guarantees plan I4–I6, 2026-10-03)
 
 A bundle may carry `decisions.jsonl` (`mycelium_core::decision`, one record per line) and `coverage.json`
