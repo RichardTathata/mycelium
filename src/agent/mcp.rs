@@ -320,7 +320,17 @@ impl BridgeTransport {
         if let Some(t) = timeout {
             rb = rb.timeout(t);
         }
-        let of = |e: &reqwest::Error| if e.is_timeout() { BridgeFailure::TimedOut } else { BridgeFailure::Unreachable };
+        // A redirect the client's egress policy refused is the policy's refusal, not an unreachable server (#905's
+        // re-review, 3a).
+        let of = |e: &reqwest::Error| {
+            if e.is_redirect() {
+                BridgeFailure::EgressDenied
+            } else if e.is_timeout() {
+                BridgeFailure::TimedOut
+            } else {
+                BridgeFailure::Unreachable
+            }
+        };
         let Some((gate, binding)) = &self.gated else {
             return rb.send().await.map_err(|e| of(&e));
         };
@@ -336,18 +346,21 @@ impl BridgeTransport {
     }
 
     /// The answer's JSON, read **bounded** (at most one gossip frame, `MAX_FRAME_BYTES`: an answer larger than that
-    /// could not be relayed anyway) and with the credential's value masked first — as written and as a JSON string
-    /// carries it ([`EgressCredentials::json_redactor`](super::egress_credentials::EgressCredentials::json_redactor)) —
-    /// so whatever the server echoes of it reaches neither a `tools/` value (gossiped) nor a caller. A value the server
-    /// encoded otherwise is not masked.
+    /// could not be relayed anyway), then — with a credential — **masked after parsing**: every decoded string and key
+    /// in which the value occurs ([`Redactor::mask_json`](super::egress_credentials::Redactor::mask_json); #905's
+    /// re-review, E), so whatever escape form the server wrote it in, it reaches neither a `tools/` value (gossiped)
+    /// nor a caller. No byte-level pass is kept: nothing unparsed leaves here — an answer that does not parse is the
+    /// class `not_json`, and its bytes are dropped. A value the server encoded otherwise (base64, percent-encoding) is
+    /// not masked.
     pub(crate) async fn json(&self, resp: reqwest::Response) -> Result<serde_json::Value, BridgeFailure> {
-        let mut bytes = super::egress_client::read_bounded(resp, mycelium_core::framing::MAX_FRAME_BYTES)
+        let bytes = super::egress_client::read_bounded(resp, mycelium_core::framing::MAX_FRAME_BYTES)
             .await
             .ok_or(BridgeFailure::Unreadable)?;
+        let mut v: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| BridgeFailure::NotJson)?;
         if let Some((gate, binding)) = &self.gated {
-            gate.json_redactor(&[binding.to_string()]).mask(&mut bytes);
+            gate.redactor(&[binding.to_string()]).mask_json(&mut v);
         }
-        serde_json::from_slice(&bytes).map_err(|_| BridgeFailure::NotJson)
+        Ok(v)
     }
 }
 
@@ -565,13 +578,27 @@ enum Next {
     Checked(RpcRequest, serde_json::Value, Result<super::provider_enforcement::Admission, super::provider_enforcement::ProviderRefusal>),
 }
 
-/// The bridge withdrawn (its handle dropped) or the node shutting down.
+/// When a forward in flight is **abandoned** (#905's re-review, D, the maintainer's decision): the bridge withdrawn —
+/// its handle dropped, which a declared bridge does on a failed probe — or the node shutting down, or the bridge
+/// retired by a re-bridge whose list no longer carries the forward's `tool`. A retirement that keeps the tool sets
+/// `retiring` and lets the forward finish (only shutdown then abandons it); the loop ends after it.
 #[cfg(feature = "gateway")]
-async fn bridge_ends(cancel_rx: &mut oneshot::Receiver<()>, shutdown_rx: &mut watch::Receiver<bool>) {
-    tokio::select! {
-        _ = cancel_rx => {}
-        _ = await_shutdown(shutdown_rx) => {}
+async fn bridge_ends(
+    cancel_rx: &mut oneshot::Receiver<Ending>,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    tool: &str,
+    retiring: &mut bool,
+) {
+    if !*retiring {
+        tokio::select! {
+            r = &mut *cancel_rx => match r {
+                Ok(Ending::Retire { kept }) if kept.iter().any(|k| k.as_ref() == tool) => *retiring = true,
+                _ => return,
+            },
+            _ = await_shutdown(shutdown_rx) => return,
+        }
     }
+    await_shutdown(shutdown_rx).await
 }
 
 /// **Only the node authors a refusal** (#745's confirm round): a bridged server's reply is its own bytes, so one shaped
@@ -613,14 +640,32 @@ pub(super) async fn await_shutdown(rx: &mut watch::Receiver<bool>) {
 #[cfg(feature = "gateway")]
 #[must_use = "dropping McpClientHandle immediately retracts all bridged tools"]
 pub struct McpClientHandle {
-    pub(super) _cancel: oneshot::Sender<()>,
+    pub(super) ending: oneshot::Sender<Ending>,
+}
+
+/// How a bridge's task is told to end other than by its handle's drop (#905's re-review, D).
+#[cfg(feature = "gateway")]
+pub(crate) enum Ending {
+    /// Superseded by a re-bridge of the same server (its list changed): serve no new call, but let the forward in
+    /// flight finish — within `BRIDGED_FORWARD_TIMEOUT` — unless its tool is not among `kept`, the names the new
+    /// registration carries (a removed tool's call is abandoned).
+    Retire { kept: Vec<Arc<str>> },
+}
+
+#[cfg(feature = "gateway")]
+impl McpClientHandle {
+    /// End the bridge as superseded ([`Ending::Retire`]), not withdrawn: dropping the handle abandons a forward in
+    /// flight; this lets it finish when its tool is in `kept`.
+    pub(crate) fn retire(self, kept: Vec<Arc<str>>) {
+        let _ = self.ending.send(Ending::Retire { kept });
+    }
 }
 
 #[cfg(feature = "gateway")]
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_mcp_client_task(
     ctx:             Arc<TaskCtx>,
-    mut cancel_rx:   oneshot::Receiver<()>,
+    mut cancel_rx:   oneshot::Receiver<Ending>,
     mut shutdown_rx: watch::Receiver<bool>,
     held:            Vec<mycelium_core::kv_persist::HeldKey>,
     tool_names:      Vec<Arc<str>>,
@@ -637,6 +682,9 @@ pub(super) async fn run_mcp_client_task(
     // restarts too (the confirm round, C2): this node's id and a token drawn once for this bridge task.
     let bridge = bridge_token(&ctx.node_id.to_string(), mycelium_core::sim_seam::rng_u64_from("nonce", 0));
     let mut forwards: u64 = 0;
+    // Set when a re-bridge retires this task during a forward whose tool it keeps: the forward finishes, then the loop ends.
+    let mut retiring = false;
+    let tool_of = |rpc_req: &serde_json::Value| rpc_req["params"]["name"].as_str().unwrap_or_default().to_string();
     loop {
         // What arrives decides; it is handled after the select, so the receivers are free to lend to a forward that
         // must stop when the bridge is withdrawn (#905's review, C).
@@ -664,7 +712,7 @@ pub(super) async fn run_mcp_client_task(
                 match checked {
                     Ok(admission) => {
                         if forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards),
-                            admission.stop_asked(), bridge_ends(&mut cancel_rx, &mut shutdown_rx)).await {
+                            admission.stop_asked(), bridge_ends(&mut cancel_rx, &mut shutdown_rx, &tool_of(&rpc_req), &mut retiring)).await || retiring {
                             break;
                         }
                     }
@@ -714,7 +762,7 @@ pub(super) async fn run_mcp_client_task(
         match super::provider_enforcement::check(&ctx, &req, true, super::provider_enforcement::Door::BridgedMcp).await {
             super::provider_enforcement::Checked::Done(Ok(admission)) => {
                 if forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards),
-                    admission.stop_asked(), bridge_ends(&mut cancel_rx, &mut shutdown_rx)).await {
+                    admission.stop_asked(), bridge_ends(&mut cancel_rx, &mut shutdown_rx, &tool_of(&rpc_req), &mut retiring)).await || retiring {
                     break;
                 }
             }
@@ -723,7 +771,7 @@ pub(super) async fn run_mcp_client_task(
         }
         #[cfg(not(all(feature = "gateway", feature = "tls")))]
         if forward_bridged(&ctx, &transport, &server_url, &req, &rpc_req, mint_forward_id(&bridge, &mut forwards),
-            std::future::pending::<()>(), bridge_ends(&mut cancel_rx, &mut shutdown_rx)).await {
+            std::future::pending::<()>(), bridge_ends(&mut cancel_rx, &mut shutdown_rx, &tool_of(&rpc_req), &mut retiring)).await || retiring {
             break;
         }
     }

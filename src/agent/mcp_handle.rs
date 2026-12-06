@@ -301,7 +301,7 @@ impl McpHandle {
         }
 
         // ── Spawn proxy task ──────────────────────────────────────────────────
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<super::mcp::Ending>();
         let shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let ctx         = Arc::clone(&self.ctx);
         let rx          = self.ctx.signal_handlers.register(Arc::from(signal_kind::MCP_INVOKE));
@@ -317,7 +317,7 @@ impl McpHandle {
             transport,
         ));
 
-        Ok(Bridged { handle: McpClientHandle { _cancel: cancel_tx }, tools: listed, registered, refused })
+        Ok(Bridged { handle: McpClientHandle { ending: cancel_tx }, tools: listed, registered, refused })
     }
 }
 

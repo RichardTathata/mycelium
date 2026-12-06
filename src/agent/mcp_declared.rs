@@ -18,17 +18,18 @@
 //! connected, ask the server for its tools every `probe_interval_secs` — a failed answer withdraws the bridged tools
 //! (the handle is dropped; a forward parked at the server is abandoned and its caller answered, #905's review, C) and
 //! re-bridges with backoff, [`BACKOFF_FIRST_MS`] doubling to [`BACKOFF_MAX_MS`]; a list that differs from the one
-//! bridged — compared as a set keyed by name, so a reordered list is the same list — re-bridges at once (the new registration before the old is dropped, so a name
-//! both carry is never withdrawn — ER10). A failed connect waits the same backoff. Every wait goes through the timer
+//! bridged — compared as a set keyed by name, so a reordered list is the same list — re-bridges at once: the new
+//! registration before the old is retired, so a name both carry is never withdrawn (ER10), and the old task finishes
+//! the forward in flight unless its tool left the list (#905's re-review, D). A failed connect waits the same backoff. Every wait goes through the timer
 //! seam (`sim_seam::sleep_ms`); shutdown ends the task and the bridge task withdraws the tools.
 //!
 //! **The credential.** `credential` names an `[[egress_credentials]]` binding; every request the bridge sends — the
 //! handshake, the list, each probe, each forward, each cancel notice — carries the binding's placeholder and is sent
 //! through the egress gate, which attaches the value on a request the binding authorises and refuses it anywhere
 //! else ([`BridgeTransport`](super::mcp::BridgeTransport)). What the server answers is masked of the value before the
-//! node reads it — as written and as a JSON string carries it — so an echo reaches neither a gossiped `tools/` value
-//! nor a caller. A credential under eight bytes is refused at start: masking it would rewrite ordinary text. A value
-//! the server encoded otherwise (base64, percent-encoding) is not masked.
+//! node uses it, so an echo reaches neither a gossiped `tools/` value nor a caller. The answer is masked after it is parsed, on its decoded strings and keys, so every JSON escape form
+//! is covered (#905's re-review, E). A credential under eight bytes is refused at start: masking it would rewrite
+//! ordinary text. A value the server encoded otherwise (base64, percent-encoding) is not masked.
 //!
 //! **The URL's path and query are treated as secret-bearing**: a log line, a caller's error and `/stats` name the
 //! server by `scheme://host:port` only, and a failure by its class.
@@ -228,8 +229,8 @@ struct Supervisor {
 
 /// A connect that registered a tool list: its handle and the list, as a set keyed by name.
 struct Live {
-    /// Held, never read: dropping it withdraws the bridge's tools.
-    _handle: McpClientHandle,
+    /// Dropping it withdraws the bridge's tools and abandons a forward in flight; a re-bridge retires it instead.
+    handle: McpClientHandle,
     tools: Vec<(String, String)>,
 }
 
@@ -242,14 +243,14 @@ impl Supervisor {
         count_refused(self.index, b.refused.len());
         for name in &b.refused {
             if self.logged.len() < REFUSED_LOGGED_MAX && self.logged.insert(name.clone()) {
-                tracing::warn!(bridge = self.index, server = %self.origin, tool = %name,
+                tracing::warn!(bridge = self.index, server = %self.origin, tool = ?name,
                     "declared MCP bridge: the server lists a name this node does not register for it (another source \
                      serves it here, or past the bridge's caps)");
             }
         }
         let Some(tools) = b.tools else { return Err(BridgeFailure::NoToolList) };
         self.own = b.registered;
-        Ok(Live { _handle: b.handle, tools: canonical(&tools) })
+        Ok(Live { handle: b.handle, tools: canonical(&tools) })
     }
 }
 
@@ -323,7 +324,10 @@ async fn keep(sup: &mut Supervisor, shutdown: &mut tokio::sync::watch::Receiver<
                 };
                 match fresh {
                     Ok(next) => {
-                        drop(std::mem::replace(&mut live, next));
+                        // Retired, not dropped (#905's re-review, D): a forward in flight finishes unless its tool
+                        // left the list; only a failed probe, a removal or shutdown abandons one.
+                        let kept: Vec<Arc<str>> = sup.own.iter().map(|(n, _)| Arc::clone(n)).collect();
+                        std::mem::replace(&mut live, next).handle.retire(kept);
                         sup.status.tools.store(sup.own.len() as u64, Ordering::Relaxed);
                         sup.status.rebridges.fetch_add(1, Ordering::Relaxed);
                     }
