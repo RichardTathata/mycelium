@@ -509,11 +509,14 @@ had come back across tests, companions, examples and scripts.
   there. So does a count that changes (a second site inside a listed function is new) and a row that matches no site.
   A site the gate cannot place inside a function (top level, a `static`'s initialiser) cannot be listed; fix it.
 - **Not scanned:** Python `socket.create_server((h, 0))`, TypeScript `listen({ port: 0 })`, a bind whose zero address
-  is a variable, and a `.rs` port in the band that is computed at run time or held in a name with no `port` and no
-  `u16` on its line.
+  is a variable, and port literals in any file but `.sh`, `.yml`, `.yaml` (R6) and `.rs` (R7). R7 reads one line at a
+  time, except `NodeId::new` and `SocketAddr::new`, which it reads over the next four lines. So in Rust it misses a
+  band number given as a bare argument (`start_node(20000)`), in an array or a range (`for p in 20000..20010`), held
+  in a name with no `port` and no `u16` on its line, a `port:` field split from its value, or computed at run time.
 - **A listener a test keeps** (bind `:0` and serve on it) is fine.
 - **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file (R6), and,
-  since #904, in a `.rs` port context (R7): `NodeId::new("…", N)`, an assignment to a `…port…` name, a `u16` binding,
+  since #904, in a `.rs` port context (R7): `NodeId::new(host, N)`, `SocketAddr::new(ip, N)`, a `…port…` name given
+  the number by `=` or as a struct field (`bind_port: N`, `http_port: Some(N)`), a `u16` binding,
   a `process::id()`-derived base, `127.0.0.1:N` or a literal formatted into `"…127.0.0.1:{}"`, an env default
   `("PORT_BASE", N)`, an address tuple, `--port N`; underscored literals count. In Rust:
   - a port a test **listens on** comes from `alloc_port` (one per listener, not `base + 1`);
@@ -543,7 +546,10 @@ had come back across tests, companions, examples and scripts.
 11434 is avoided on purpose: a developer's Ollama may be listening there.
 
 **A port that must refuse connects** comes from the refusing band, through `test_util::refusing_port` (the root
-crate) or `mycelium-core/src/writer.rs::refusing_port` (the core's tests), both bind-checked. Nothing listens there:
+crate) or `mycelium-core/src/writer.rs::refusing_port` (the core's tests). Both skip a port anything listens on, on
+any address. The probe binds `0.0.0.0` and `[::]` *without* `SO_REUSEADDR` (socket2). A `std` bind of 127.0.0.1 sets
+`SO_REUSEADDR` and on macOS succeeds beside a `0.0.0.0` listener, which would then accept the "refused" connect
+(#914's review; pinned by `a_port_a_wildcard_listener_holds_is_not_refusing` in both crates). Nothing listens there:
 - no allocator walks the band and no harness hard-codes a listener in it;
 - it is below every ephemeral floor, so neither a `bind(:0)` nor a source port lands on it, and a dial there cannot
   self-connect (#895).

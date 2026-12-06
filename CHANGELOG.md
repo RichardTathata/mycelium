@@ -64,7 +64,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `alloc_port` each; `examples/semantic_coordination.rs` uses `tests/support/ports.rs`; `three_arm_workdist`'s
     `PORT_BASE` default moves to 11500, its runner's band. Three hand-copied allocators in `tests/` now include
     `tests/support/ports.rs`.
-  - Dialled ghosts (`scatter`, `bulk`, `rpc`) come from the new `test_util::refusing_port` (15700..15799, bind-checked).
+  - Dialled ghosts (`scatter`, `bulk`, `rpc`) come from the new `test_util::refusing_port` and `REFUSING_BAND`
+    (15700..15799). It skips a port anything listens on, on any address: the probe binds `0.0.0.0` and `[::]` without
+    `SO_REUSEADDR`. The core's copy in `writer.rs` gets the same probe. Its old check, a `std` bind of 127.0.0.1,
+    succeeded on macOS beside a `0.0.0.0` listener.
   - Identifier-only `NodeId`s and KV-key node segments (`emergent`, `lib_tests`, `schema_handle_tests`, the coop
     `diagnostics` example, the throughput bench, a rendered consent URL) move into the refusing band. Seven sets of
     them sat in a live test whose own `alloc_port` number could equal one.
