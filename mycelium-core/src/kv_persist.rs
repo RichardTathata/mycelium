@@ -244,6 +244,7 @@ impl HeldKey {
                 return;
             }
             id = registered;
+            crate::ops::count_local_write(false);
             if let Some(wal) = ctx.wal.get() {
                 wal.append_try(crate::framing::sync_entry_from(&update));
             }
@@ -279,6 +280,7 @@ impl HeldKey {
         ctx.soft_state_gate.write(|| {
             let Some(update) = self.refresh(value) else { return };
             apply_and_notify(&ctx.kv_state, &update);
+            crate::ops::count_local_write(false);
             dispatch_gossip_try_send(
                 &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
                 ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
@@ -298,6 +300,7 @@ impl HeldKey {
             crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&self.key), Bytes::new(), true, &ctx.hlc)
         }) else { return false };
         apply_and_notify(&ctx.kv_state, &update);
+        crate::ops::count_local_write(true);
         dispatch_gossip_try_send(
             &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
             ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
@@ -366,6 +369,7 @@ fn apply_withdrawal(ctx: &CoreCtx, update: &crate::framing::GossipUpdate) -> boo
     } else if !ctx.soft_state_gate.write(|| apply_and_notify(&ctx.kv_state, update)) {
         return false;
     }
+    crate::ops::count_local_write(update.is_tombstone);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(update));
     }
@@ -444,6 +448,7 @@ async fn persist_loop(
                 ctx.soft_state_gate.write(|| {
                     let Some(update) = held.refresh(payload) else { return };
                     apply_and_notify(&ctx.kv_state, &update);
+                    crate::ops::count_local_write(false);
                     if first_tick {
                         ctx.soft_state_advertised.store(true, std::sync::atomic::Ordering::Release);
                         first_tick = false;

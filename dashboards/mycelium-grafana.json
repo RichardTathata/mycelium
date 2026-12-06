@@ -75,6 +75,11 @@
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
           "expr": "gossip_store_entries",
           "legendFormat": "{{instance}} entries"
+        },
+        {
+          "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+          "expr": "gossip_store_tombstones",
+          "legendFormat": "{{instance}} tombstones"
         }
       ],
       "title": "KV Store Entries",

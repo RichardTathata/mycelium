@@ -572,6 +572,7 @@ pub(crate) fn emit_membership(ctx: &TaskCtx, own: &NodeId, group: &Arc<str>, lea
     );
     let written = upd.timestamp;
     apply_and_notify(&ctx.kv_state, &upd);
+    mycelium_core::ops::count_local_write(leaving);
     dispatch_gossip_try_send(
         &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, upd),
         ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,

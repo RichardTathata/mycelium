@@ -1052,6 +1052,9 @@ pub(super) async fn run_gc_task(ctx: GcContext) {
 
                 let live = crate::store::sweep_stale_tombstones(store, tombstone_cutoff);
                 live_entries.store(live, Ordering::Relaxed);
+                // The sweep removed tombstones: the gauges move with it, not at the next write (deprecations §188).
+                #[cfg(feature = "metrics")]
+                crate::store::set_entry_gauges(&kv_state);
 
                 let pool_len = intern_pool_len();
                 if intern_max_keys > 0 && pool_len > intern_max_keys {

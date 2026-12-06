@@ -186,6 +186,12 @@ impl GossipAgent {
             } else {
                 self.kv_state.store.pin().iter().filter(|(_, v)| v.data.is_some()).count()
             },
+            // The slots that are not live entries (deprecations §188); a full scan when stopped, as above.
+            store_tombstones: if running {
+                crate::store::tombstone_count(&self.kv_state)
+            } else {
+                self.kv_state.store.pin().iter().filter(|(_, v)| v.data.is_none()).count()
+            },
             cached_connections: self.peer_writers.pin()
                 .iter()
                 .filter(|(_, e)| e.is_live())

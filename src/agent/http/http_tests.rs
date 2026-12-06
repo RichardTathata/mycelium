@@ -3568,3 +3568,107 @@ async fn the_raw_route_gate_decides_before_the_handlers_extractor() {
     assert_eq!(r.status(), 400, "a body that is not JSON is the handler's refusal, not the gate's");
     agent.shutdown().await;
 }
+
+/// The engineering review of 2026-11-26, §9 (R27): the two latency metrics are recorded with `histogram!`, and the
+/// recorder exported them as Prometheus **summaries** (no buckets were configured) — so the dashboard's
+/// `histogram_quantile(…, gossip_rpc_latency_ms_bucket)` panel queried a series that never existed. The recorder
+/// the node installs now exports both as histograms, with `_bucket` series. Seen failing first: `# TYPE … summary`.
+#[cfg(feature = "metrics")]
+#[test]
+fn the_latency_metrics_are_exported_as_histograms() {
+    let recorder = super::prometheus_builder(None).build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        metrics::histogram!("gossip_rpc_latency_ms").record(12.0);
+        metrics::histogram!("gossip_control_lane_connect_ms").record(3.0);
+    });
+    let text = handle.render();
+    for name in ["gossip_rpc_latency_ms", "gossip_control_lane_connect_ms"] {
+        assert!(text.contains(&format!("# TYPE {name} histogram")), "{name} is a histogram:\n{text}");
+        assert!(text.lines().any(|l| l.starts_with(&format!("{name}_bucket{{le=\"25\"}} 1"))),
+            "{name} has `_bucket` series a `histogram_quantile` can read:\n{text}");
+        assert!(text.lines().any(|l| l.starts_with(&format!("{name}_count 1"))), "{name} counts its sample:\n{text}");
+    }
+}
+
+/// The engineering review of 2026-11-26, §9 (R27, ER36): `gossip_kv_writes_total` and `gossip_kv_deletes_total`
+/// counted the `mycelium_core::ops` writes and not the writers that apply directly — among them the gateway's
+/// zero-ack `PUT`/`DELETE` (`kv::kv_write`), `kv_delete_held`, `kv_write_local` and the overlay's append and
+/// compaction (`write_and_persist`). Each local write is now counted where it is applied. Seen failing first: 0.
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn every_direct_local_write_is_counted() {
+    use bytes::Bytes;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let port = crate::test_util::alloc_port();
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), GossipConfig::default());
+    let ctx = Arc::clone(&agent.task_ctx);
+    let (_, applied) = super::kv::kv_write(&ctx, Arc::from("app/gw"), Bytes::from_static(b"1"), false);
+    assert!(applied.is_some());
+    super::kv::kv_write(&ctx, Arc::from("app/gw"), Bytes::new(), true);
+    mycelium_core::ops::kv_write_local(&ctx.core, Arc::from("app/local"), Some(Bytes::from_static(b"1")));
+    mycelium_core::ops::kv_write_local(&ctx.core, Arc::from("app/local"), None);
+    super::overlay::write_and_persist(&ctx, Arc::from("app/log"), Bytes::from_static(b"1"), false);
+    super::overlay::write_and_persist(&ctx, Arc::from("app/log"), Bytes::new(), true);
+    // Put a live record to delete at its own stamp (`kv_set` is counted already: one write).
+    assert!(mycelium_core::ops::kv_get(&ctx.core, "app/held").is_none());
+    let _ = mycelium_core::ops::kv_set(&ctx.core, Arc::from("app/held"), Bytes::from_static(b"1"));
+    let stamp = ctx.kv_state.store.pin().get("app/held").map(|e| e.timestamp).unwrap();
+    assert!(mycelium_core::ops::kv_delete_held(&ctx.core, Arc::from("app/held"), stamp));
+
+    let text = handle.render();
+    let value = |name: &str| text.lines().find(|l| l.starts_with(name)).and_then(|l| l.split_whitespace().last())
+        .and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    assert_eq!(value("gossip_kv_writes_total"), 4, "three direct writes and one `kv_set`:\n{text}");
+    assert_eq!(value("gossip_kv_deletes_total"), 4, "four direct tombstones:\n{text}");
+}
+
+/// The engineering review of 2026-11-26, §9 (R27): `/stats` `store_entries` and the `gossip_store_entries` gauge
+/// counted tombstones (`store.len()`); `SystemStats::store_entries` did not. Both now count live entries, and
+/// `store_tombstones` / `gossip_store_tombstones` stand beside them. Seen failing first: `/stats` counted the three
+/// tombstones, and had no `store_tombstones`.
+#[cfg(feature = "metrics")]
+#[tokio::test]
+async fn stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside() {
+    use bytes::Bytes;
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let (gossip, http) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip;
+    cfg.http_port = Some(http);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip).unwrap(), cfg);
+    let ctx = Arc::clone(&agent.task_ctx);
+    // On this thread, before the node's tasks write: the gauge's local recorder sees these applications.
+    let _ = mycelium_core::ops::kv_set(&ctx.core, Arc::from("app/live"), Bytes::from_static(b"1"));
+    for k in ["app/x", "app/y", "app/z"] {
+        let _ = mycelium_core::ops::kv_delete(&ctx.core, Arc::from(k));
+    }
+    let text = handle.render();
+    assert!(text.lines().any(|l| l == "gossip_store_entries 1"), "the gauge counts the live entry:\n{text}");
+    assert!(text.lines().any(|l| l == "gossip_store_tombstones 3"), "tombstones have their own gauge:\n{text}");
+
+    agent.start().await.expect("starts");
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{http}/stats");
+    // The node's own soft state may land between the scrape and the count: read until a scrape sits between two
+    // equal counts.
+    let live = || ctx.kv_state.live_count.load(std::sync::atomic::Ordering::SeqCst) as u64;
+    let (mut body, mut settled) = (serde_json::Value::Null, None);
+    for _ in 0..100 {
+        let before = live();
+        if let Ok(r) = client.get(&url).send().await && let Ok(b) = r.json::<serde_json::Value>().await {
+            body = b;
+            if live() == before { settled = Some(before); break; }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tombstones = body["store_tombstones"].as_u64().expect("`store_tombstones` on /stats");
+    assert!(tombstones >= 3, "the three tombstones: {body}");
+    assert_eq!(body["store_entries"].as_u64(), settled, "`store_entries` is the live count: {body}");
+    assert!(agent.system_stats().store_tombstones >= 3, "and `SystemStats` carries them beside `store_entries`");
+    agent.shutdown().await;
+}

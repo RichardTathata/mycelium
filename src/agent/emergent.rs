@@ -317,6 +317,7 @@ const HEALTH_PREFIX: &str = "sys/health/";
 /// entry counts across nodes is the honest signal — a partitioned or behind node shows far fewer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HealthReport {
+    /// Live entries — tombstones are not entries (until `deprecations.md` §188 this was the slot count, both).
     pub store_entries:  usize,
     pub written_at_ms:  u64,
 }
@@ -355,7 +356,9 @@ pub fn store_convergence(kv_state: &crate::store::KvState, now: u64, max_age_ms:
 
 /// Publish this node's `sys/health/{node}` store self-report. Called each detector tick.
 fn publish_health(ctx: &TaskCtx, now: u64) {
-    let report = HealthReport { store_entries: ctx.kv_state.store.pin().len(), written_at_ms: now };
+    // Live entries (deprecations §188). No tombstone figure on the wire: `store_convergence`, the one reader, compares
+    // live entries only.
+    let report = HealthReport { store_entries: ctx.kv_state.live_count.load(Ordering::SeqCst), written_at_ms: now };
     if let Ok(bytes) = mycelium_core::serde_fixint::to_vec(&report) {
         let key: std::sync::Arc<str> = std::sync::Arc::from(format!("{HEALTH_PREFIX}{}", ctx.node_id).as_str());
         mycelium_core::ops::kv_set(&ctx.core, key, bytes.into());
@@ -909,10 +912,12 @@ pub struct FleetSnapshot {
     pub membership_flaps:         u64,
     pub opacity_oscillations:     u64,
     pub throttle_graph:           Vec<ThrottleEdge>,
-    /// This node's own store size + content hash. **Convergence-health self-report**: two nodes at
+    /// This node's own store size (live entries) + content hash. **Convergence-health self-report**: two nodes at
     /// convergence share a `store_hash`; an operator scraping every node diffs these (true
     /// cross-node divergence would need a gossiped `sys/health/` key — deferred, taxonomy §8).
     pub store_entries:            usize,
+    /// Tombstones this node holds, beside `store_entries` (`deprecations.md` §188).
+    pub store_tombstones:         usize,
     pub store_hash:               u64,
     /// Cross-node store convergence health (spread of `sys/health/` entry counts). Populated when
     /// the detector loop is running cluster-wide (it publishes the reports); `nodes_reporting = 0`
@@ -953,7 +958,8 @@ pub fn compute_fleet_snapshot(ctx: &TaskCtx) -> FleetSnapshot {
         membership_flaps:         ctx.membership_flaps.load(Ordering::Relaxed),
         opacity_oscillations:     ctx.opacity_oscillations.load(Ordering::Relaxed),
         throttle_graph:           throttle_graph(&ctx.kv_state),
-        store_entries:            ctx.kv_state.store.pin().len(),
+        store_entries:            ctx.kv_state.live_count.load(Ordering::SeqCst),
+        store_tombstones:         crate::store::tombstone_count(&ctx.kv_state),
         store_hash:               mycelium_core::store::store_hash_acc(&ctx.kv_state.hash_acc),
         store_convergence:        store_convergence(&ctx.kv_state, now, HEALTH_MAX_AGE_MS),
         commit_conflicts:         ctx.commit_conflicts.load(Ordering::Relaxed),
@@ -1108,7 +1114,11 @@ pub async fn run_emergent_detectors(
                     let vc = compute_view_confidence(&ctx);
                     metrics::gauge!("mycelium_emergent_peers_heard").set(vc.peers_heard as f64);
                     metrics::gauge!("mycelium_emergent_peers_known").set(vc.peers_known as f64);
-                    metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+                    // Only an observation: with no peer heard the age is unknown, and `/metrics` leaves the sample
+                    // out (`metrics_handler`; deprecations §190).
+                    if vc.staleness_known() {
+                        metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+                    }
                     // Consensus/lock family: mirror the `/stats`-only tripwire scalars onto the
                     // Prometheus surface so consensus is alertable like every other pathology
                     // (the `_timeouts_total` counter is event-emitted from `consensus.rs`).
@@ -1322,10 +1332,17 @@ pub fn diagnose_fleet(s: &FleetSnapshot) -> FleetDiagnosis {
         caveats.push("this observer is itself opaque/shedding, so its own inputs may be degraded".into());
     }
     if vc.peers_heard < vc.peers_known {
+        // With no peer heard there is no age to report: `max_staleness_ms` is then a placeholder `0`, which read as
+        // "the freshest view" (deprecations §190).
+        let staleness = if vc.staleness_known() {
+            format!("stalest {} ms", vc.max_staleness_ms)
+        } else {
+            "staleness unknown".to_string()
+        };
         caveats.push(format!(
-            "partial view — heard {} of {} peers (stalest {} ms); pathologies on unheard nodes are \
+            "partial view — heard {} of {} peers ({staleness}); pathologies on unheard nodes are \
              invisible from here",
-            vc.peers_heard, vc.peers_known, vc.max_staleness_ms,
+            vc.peers_heard, vc.peers_known,
         ));
     }
     let caveat = if caveats.is_empty() { None } else { Some(format!("⚠ {}.", caveats.join("; "))) };
@@ -1814,6 +1831,36 @@ mod tests {
         assert_eq!(all[0].hlc, 50, "oldest 50 dropped");
     }
 
+    /// The engineering review of 2026-11-26, §9 (R27): the entry figure counted tombstones — `store.len()` — in the
+    /// fleet snapshot (`/gateway/fleet`, `diagnose_fleet`'s input), the `sys/health/` self-report and (pinned beside
+    /// this, in the gateway's tests) `/stats` and `gossip_store_entries`, while `SystemStats::store_entries` counted
+    /// live entries. The figure is **live entries** everywhere, and the tombstones held are their own figure beside
+    /// it — except on the gossiped `sys/health/` record, which nothing would read it from. Seen failing first:
+    /// `store_entries` was 5 for 2 live entries and 3 tombstones.
+    #[test]
+    fn the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it() {
+        let agent = crate::GossipAgent::new(NodeId::new("127.0.0.1", 1).unwrap(), crate::GossipConfig::default());
+        let ctx = &agent.task_ctx;
+        let hlc = Hlc::new();
+        let n = NodeId::new("127.0.0.1", 9000).unwrap();
+        let before = ctx.kv_state.store.pin().len();
+        assert_eq!(before, 0, "a new node's store is empty");
+        for k in ["app/a", "app/b"] {
+            apply_and_notify(&ctx.kv_state, &make_gossip_update(&n, 4, Arc::from(k), Bytes::from_static(b"v"), false, &hlc));
+        }
+        for k in ["app/x", "app/y", "app/z"] {
+            apply_and_notify(&ctx.kv_state, &make_gossip_update(&n, 4, Arc::from(k), Bytes::new(), true, &hlc));
+        }
+        let snap = compute_fleet_snapshot(ctx);
+        assert_eq!((snap.store_entries, snap.store_tombstones), (2, 3), "the snapshot: live entries, tombstones beside");
+
+        publish_health(ctx, now_ms());
+        let key = format!("{HEALTH_PREFIX}{}", ctx.node_id);
+        let bytes = mycelium_core::ops::kv_get(&ctx.core, &key).expect("published");
+        let r: HealthReport = mycelium_core::serde_fixint::from_slice(&bytes).unwrap();
+        assert_eq!(r.store_entries, 2, "the self-report counts live entries, counted before it is written");
+    }
+
     /// Phase 2 — store-convergence reports the spread of fresh `sys/health/` entry counts; a stale
     /// report is excluded (a behind/gone node stops counting).
     #[test]
@@ -2008,6 +2055,7 @@ mod tests {
             opacity_oscillations: 0,
             throttle_graph: vec![],
             store_entries: 10,
+            store_tombstones: 0,
             store_hash: 0,
             store_convergence: StoreConvergence { nodes_reporting: 3, min_entries: 10, max_entries: 10 },
             commit_conflicts: 0,
@@ -2086,6 +2134,27 @@ mod tests {
             && f.cause.contains("ai/llm") && f.cause.contains("Action:")));
         let caveat = d.caveat.expect("partial view is caveated");
         assert!(caveat.contains("heard 1 of 3"), "caveat names the partial view: {caveat}");
+    }
+
+    /// The engineering review of 2026-11-26, §9 (the staleness `0`, found again by #898's review): the partial-view
+    /// caveat printed `stalest {max_staleness_ms} ms` whatever `staleness_known` said, so an isolated node read
+    /// "heard 0 of 4 peers (stalest 0 ms)" — freshest in the fleet. With no peer heard, the caveat says staleness is
+    /// unknown. Seen failing first: the caveat said `stalest 0 ms`.
+    #[test]
+    fn the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard() {
+        let mut s = nominal_snapshot();
+        s.view_confidence.peers_known = 4;
+        s.view_confidence.peers_heard = 0;
+        s.view_confidence.max_staleness_ms = 0;
+        let caveat = diagnose_fleet(&s).caveat.expect("a partial view is caveated");
+        assert!(caveat.contains("heard 0 of 4"), "{caveat}");
+        assert!(!caveat.contains("0 ms"), "no placeholder age: {caveat}");
+        assert!(caveat.contains("staleness unknown"), "says it is unknown: {caveat}");
+        // A heard peer keeps its measured age.
+        s.view_confidence.peers_heard = 1;
+        s.view_confidence.max_staleness_ms = 9_000;
+        let caveat = diagnose_fleet(&s).caveat.expect("still partial");
+        assert!(caveat.contains("stalest 9000 ms"), "{caveat}");
     }
 
     /// **P10 reaches the operator, or it may as well not exist.** The detector, the `/stats` gauge

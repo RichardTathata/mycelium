@@ -785,6 +785,7 @@ impl AgentStateMachine {
         if crate::store::apply_and_notify_reporting(&self.ctx.kv_state, &update) == mycelium_core::receipt::LocalApplication::Refused {
             return;
         }
+        mycelium_core::ops::count_local_write(false);
         if let Some(wal) = self.ctx.wal.get() {
             wal.append_try(crate::framing::sync_entry_from(&update));
         }
@@ -985,6 +986,7 @@ pub(crate) fn write_owned_kv(ctx: &Arc<super::TaskCtx>, key: &str, value: Vec<u8
     if application == mycelium_core::receipt::LocalApplication::Refused {
         return application;
     }
+    mycelium_core::ops::count_local_write(false);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }
@@ -1035,6 +1037,7 @@ pub(crate) async fn write_owned_kv_reporting(ctx: &Arc<super::TaskCtx>, key: &st
         if application == mycelium_core::receipt::LocalApplication::Refused {
             return Ok(application);
         }
+        mycelium_core::ops::count_local_write(false);
         dispatch_gossip_try_send(
             &ctx.gossip_txs,
             crate::framing::local_kv_wire_msg(ctx, update),

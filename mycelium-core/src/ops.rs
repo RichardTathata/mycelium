@@ -504,6 +504,24 @@ fn reject_oversized_write(key: &str, value_len: usize) -> bool {
     true
 }
 
+/// Count a write this node applied to its own store: `gossip_kv_deletes_total` for a tombstone, else
+/// `gossip_kv_writes_total`. Called where the write is applied — by the verbs here, and by every writer that applies to
+/// the store directly (the gateway's `kv_write`, the soft-state registrations, consensus, the mailbox, opacity…), so
+/// the two counters count every local write and nothing else: not inbound gossip, not a replay, and not a write the store
+/// refused at its cap where the writer reads the refusal — a fire-and-forget writer that does not (ER43's *not built*)
+/// counts a refused live write too (engineering review 2026-11-26, §9, R27; `deprecations.md` §191).
+#[doc(hidden)]
+pub fn count_local_write(tombstone: bool) {
+    #[cfg(feature = "metrics")]
+    if tombstone {
+        metrics::counter!("gossip_kv_deletes_total").increment(1);
+    } else {
+        metrics::counter!("gossip_kv_writes_total").increment(1);
+    }
+    #[cfg(not(feature = "metrics"))]
+    let _ = tombstone;
+}
+
 /// Stores `value` under `key`, applies locally, queues WAL (try-send), gossips (try-send).
 ///
 /// Returns `false` without applying anything if `key.len() + value.len()` exceeds
@@ -795,6 +813,7 @@ pub fn kv_delete_held(ctx: &CoreCtx, key: Arc<str>, observed: u64) -> bool {
     }
     let update = crate::framing::make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, key, Bytes::new(), true, observed);
     apply_and_notify(&ctx.kv_state, &update);
+    count_local_write(true);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(sync_entry_from(&update));
     }
@@ -820,6 +839,7 @@ pub fn kv_write_local(ctx: &CoreCtx, key: Arc<str>, value: Option<Bytes>) {
     if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
         return;
     }
+    count_local_write(tombstone);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(sync_entry_from(&update));
     }

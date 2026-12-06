@@ -122,7 +122,8 @@ pub enum LocalRead {
 /// already being written by another put reserves nothing — so concurrent puts of one blob count it once,
 /// and puts of different blobs cannot together pass the bound; a reservation that never reached the disk
 /// is released on every failure path. A put that would pass the bound is refused with
-/// `ErrorKind::QuotaExceeded` before anything is written. Replacing a damaged copy costs its growth.
+/// `ErrorKind::QuotaExceeded` before anything is written. Replacing a damaged copy costs its growth — and a repair
+/// that does not grow usage is admitted even past the bound — and a failed repair gives its growth back.
 ///
 /// **What the account does not see.** A file added or deleted behind the store's back is credited at the
 /// next open, not before: the account is a view of what *this store* wrote, rescanned only at open (a
@@ -154,6 +155,10 @@ struct Held {
     writers: u32,
     /// A put of it has reached the disk (or it was there at open).
     on_disk: bool,
+    /// The bytes counted for the copy on disk ([`file_cost`] of it), `0` while none is: what `len` falls back to
+    /// when the last writer leaves — a failed repair leaves the damaged copy where it was, and releases the growth
+    /// it reserved over it (the engineering review of 2026-11-26, §9, R23).
+    disk_len: u64,
 }
 
 impl FsBlobStore {
@@ -194,7 +199,7 @@ impl FsBlobStore {
                 }
             } else if let Some(id) = BlobId::from_hex(&name) {
                 account.used = account.used.saturating_add(file_cost(m.len()));
-                account.held.insert(id, Held { len: file_cost(m.len()), writers: 0, on_disk: true });
+                account.held.insert(id, Held { len: file_cost(m.len()), writers: 0, on_disk: true, disk_len: file_cost(m.len()) });
             }
         }
         Ok(Self { dir, quota_bytes, account: Mutex::new(account) })
@@ -216,35 +221,44 @@ impl FsBlobStore {
 
     /// Join the writers of `id`, reserving what it adds to the account: its length for a digest the
     /// account does not hold, its growth for a copy being repaired, nothing for one already held or
-    /// already being written. `Err(used)` when that would pass the bound — and then nothing is joined.
+    /// already being written. `Err(used)` when that would pass the bound — and then nothing is joined. A write
+    /// that adds nothing is never refused, even past the bound (a smaller quota at reopen): a repair that does not
+    /// grow usage leaves the store no fuller, and refusing it left the damage in place (R23).
     fn begin_write(&self, id: BlobId, len: u64) -> Result<(), u64> {
         let mut a = self.lock_account();
         let counted = a.held.get(&id).map_or(0, |h| h.len);
         let growth = len.saturating_sub(counted);
-        let total = a.used.checked_add(growth).filter(|t| *t <= self.quota_bytes).ok_or(a.used)?;
-        a.used = total;
-        let h = a.held.entry(id).or_insert(Held { len: 0, writers: 0, on_disk: false });
+        if growth > 0 {
+            a.used = a.used.checked_add(growth).filter(|t| *t <= self.quota_bytes).ok_or(a.used)?;
+        }
+        let h = a.held.entry(id).or_insert(Held { len: 0, writers: 0, on_disk: false, disk_len: 0 });
         h.len = h.len.max(len);
         h.writers += 1;
         Ok(())
     }
 
-    /// Leave the writers of `id`. On success the digest is on disk, counted at its length. On failure, the
-    /// last writer of a digest that never reached the disk releases its whole reservation.
+    /// Leave the writers of `id`. On success the digest is on disk, counted at its length. When the last writer
+    /// leaves, the account comes back to what is on disk: a digest that never reached it releases its whole
+    /// reservation; one that did — a repair, failed or not — is counted at the copy there, so a failed repair
+    /// releases the growth it reserved and a larger damaged copy replaced gives back the difference.
     fn end_write(&self, id: BlobId, len: u64, ok: bool) {
         let mut a = self.lock_account();
         let Some(mut h) = a.held.get(&id).copied() else { return };
         h.writers = h.writers.saturating_sub(1);
         if ok {
             h.on_disk = true;
-            if h.len > len && h.writers == 0 {
-                a.used = a.used.saturating_sub(h.len - len); // a larger damaged copy was replaced
-                h.len = len;
+            h.disk_len = len;
+        }
+        if h.writers == 0 {
+            if !h.on_disk {
+                a.used = a.used.saturating_sub(h.len);
+                a.held.remove(&id);
+                return;
             }
-        } else if h.writers == 0 && !h.on_disk {
-            a.used = a.used.saturating_sub(h.len);
-            a.held.remove(&id);
-            return;
+            if h.len > h.disk_len {
+                a.used = a.used.saturating_sub(h.len - h.disk_len);
+                h.len = h.disk_len;
+            }
         }
         a.held.insert(id, h);
     }
@@ -717,6 +731,42 @@ mod tests {
         assert!(failed.is_err(), "a read-only directory refuses the write");
         assert_eq!(s.used_bytes(), 4096, "the failed write released what it reserved");
         assert!(s.put(&[2u8; 900]).is_ok(), "and the space is there for the next put");
+    }
+
+    /// The engineering review of 2026-11-26, §9 (R23 ×2). A repair is a put over a damaged copy the account
+    /// already counts. (1) A failed repair kept the growth it reserved: the account then charged a copy that
+    /// never reached the disk. (2) A repair that does not grow usage was refused when the store stood at or
+    /// past its quota (a smaller quota at reopen), so damage could not be repaired by writing less.
+    /// Growth past the quota is still refused. (Failed first: 6000 after the failed repair, then
+    /// `QuotaExceeded` for the shrinking one.)
+    #[cfg(unix)]
+    #[test]
+    fn a_repair_releases_its_growth_on_failure_and_a_shrinking_repair_passes_at_quota() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let s = FsBlobStore::open_with_quota(dir.path(), 3 * 4096).unwrap();
+        let a = s.put(&[1u8; 6000]).unwrap();
+        std::fs::write(s.path_of(&a), b"rot").unwrap();
+        let s = FsBlobStore::open_with_quota(dir.path(), 3 * 4096).unwrap();
+        assert_eq!(s.used_bytes(), 4096, "the damaged copy is counted at a block");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let failed = s.put(&[1u8; 6000]);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(failed.is_err(), "a read-only directory refuses the repair");
+        assert_eq!(s.used_bytes(), 4096, "the failed repair released its growth: the damaged copy is what is on disk");
+        assert_eq!(s.put(&[1u8; 6000]).unwrap(), a);
+        assert_eq!(s.used_bytes(), 6000, "a later repair costs its growth once");
+
+        // A larger damaged copy, reopened under a quota it already passes: the repair writes less, so it passes.
+        std::fs::write(s.path_of(&a), vec![9u8; 20_000]).unwrap();
+        let s = FsBlobStore::open_with_quota(dir.path(), 3 * 4096).unwrap();
+        assert_eq!(s.used_bytes(), 20_000, "past the quota at open");
+        assert_eq!(s.put(&[1u8; 6000]).unwrap(), a, "a repair that does not grow usage is not refused");
+        assert_eq!(s.used_bytes(), 6000, "and the account shrinks to the repaired copy");
+        assert_eq!(s.read(&a), LocalRead::Valid(Bytes::from(vec![1u8; 6000])));
+        // Growth past the quota is still refused, fail-closed.
+        assert_eq!(s.put(&[2u8; 7000]).unwrap_err().kind(), std::io::ErrorKind::QuotaExceeded);
+        assert_eq!(s.used_bytes(), 6000);
     }
 
     /// Review round 1, finding 7: a `.tmp-*` file left by a crash is abandoned by definition — removed at

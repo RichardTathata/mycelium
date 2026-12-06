@@ -271,12 +271,24 @@ fn prometheus_handle(cluster_name: Option<&str>) -> metrics_exporter_prometheus:
     // (WS-ops cluster-name). One-agent-per-process is the production case; if several agents share a
     // process (tests) the first one's label wins — harmless.
     HANDLE.get_or_init(|| {
-        let mut builder = metrics_exporter_prometheus::PrometheusBuilder::new();
-        if let Some(name) = cluster_name.filter(|n| !n.is_empty()) {
-            builder = builder.add_global_label("cluster", name);
-        }
-        builder.install_recorder().expect("Prometheus recorder install failed")
+        prometheus_builder(cluster_name).install_recorder().expect("Prometheus recorder install failed")
     }).clone()
+}
+
+/// The recorder's configuration: the `cluster` global label when one is named, and the latency histograms' buckets.
+#[cfg(feature = "metrics")]
+fn prometheus_builder(cluster_name: Option<&str>) -> metrics_exporter_prometheus::PrometheusBuilder {
+    use metrics_exporter_prometheus::Matcher;
+    let mut builder = metrics_exporter_prometheus::PrometheusBuilder::new();
+    for name in crate::metrics_buckets::HISTOGRAM_METRICS {
+        builder = builder
+            .set_buckets_for_metric(Matcher::Full(name.to_string()), &crate::metrics_buckets::LATENCY_BUCKETS_MS)
+            .expect("a non-empty bucket list");
+    }
+    if let Some(name) = cluster_name.filter(|n| !n.is_empty()) {
+        builder = builder.add_global_label("cluster", name);
+    }
+    builder
 }
 
 /// Starts the axum HTTP server on `addr`. Returns when the agent shuts down

@@ -550,9 +550,10 @@ pub(super) struct LogAppendBody { stream: String, value_b64: Option<String> }
 /// `consistent_set` do through `kv_set` and `kv_delete` (ER11). Before, these doors applied and gossiped only, so a
 /// node that exited without `shutdown()` lost what a client appended through the gateway and brought back what it
 /// compacted. The rung is the buffered one at most (`append_try`).
-fn write_and_persist(ctx: &crate::agent::TaskCtx, key: Arc<str>, value: Bytes, tombstone: bool) {
+pub(super) fn write_and_persist(ctx: &crate::agent::TaskCtx, key: Arc<str>, value: Bytes, tombstone: bool) {
     let update = crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value, tombstone, &ctx.hlc);
     crate::store::apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    mycelium_core::ops::count_local_write(tombstone);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }

@@ -392,6 +392,22 @@ pub use mycelium_core::rule;
 pub use mycelium_core::decision;
 /// This crate's decision points, described — the catalogue's core entries (plan I1).
 pub mod rules;
+
+/// The histogram buckets the node's Prometheus recorder applies (engineering review 2026-11-26, §9, R27;
+/// `deprecations.md` §189). The recorder the library installs for `/metrics` (the `metrics` feature) sets these; an
+/// application that installs its **own** `metrics_exporter_prometheus::PrometheusBuilder` must apply them itself —
+/// `set_buckets_for_metric(Matcher::Full(name.into()), &LATENCY_BUCKETS_MS)` for each of `HISTOGRAM_METRICS` — or
+/// it exports these metrics as summaries, with no `_bucket` series.
+pub mod metrics_buckets {
+    /// The bucket bounds of the latency histograms, in ms: 1 ms to 30 s.
+    pub const LATENCY_BUCKETS_MS: [f64; 14] =
+        [1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0, 10_000.0, 30_000.0];
+
+    /// Every metric the workspace records with `histogram!`, each exported as a Prometheus histogram with
+    /// [`LATENCY_BUCKETS_MS`]. A `histogram!` without buckets configured is exported as a summary, and a `_bucket`
+    /// query reads nothing.
+    pub const HISTOGRAM_METRICS: [&str; 2] = ["gossip_rpc_latency_ms", "gossip_control_lane_connect_ms"];
+}
 pub(crate) use mycelium_core::{
     connection, framing, locality, node_id, persistence, seen, store, stream, tls, writer,
 };

@@ -9,6 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus
+  recorder applies, public so an application that installs its own `PrometheusBuilder` can apply them too (otherwise
+  it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates
+  to the list.
+
 ### Fixed
 
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
@@ -71,6 +78,31 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   closes signed and awards with `plan_award_verified`, quoted byte for byte from
   `mycelium-commitment/tests/guide_award.rs`, which compiles it, runs it against a forged offer, and fails when the
   chapter's block and the source part.
+- **`mycelium-reason`: the blob store's quota after a repair** (engineering review 2026-11-26, §9, R23). A repair — a
+  put over a damaged copy — that failed kept the growth it reserved, so the account charged bytes never written; and a
+  repair that does not grow usage was refused when the store stood past its quota (a smaller quota at reopen), leaving
+  the damage in place. A failed repair now gives its growth back, and a write that adds nothing is never refused; growth
+  past the quota is refused as before.
+- **Federation: a late catalogue sighting no longer replaces a newer one** (engineering review 2026-11-26, §9, R24).
+  `RemoteResolver::observe` kept whichever sighting of a `(partner, observer)` arrived last, so one observed earlier
+  but delivered late brought back an export the partner had withdrawn. The newer sighting is kept, by its own
+  `observed_at`. The built-in client was not affected.
+- **No `mycelium_emergent_max_staleness_ms` sample while no peer is heard** (engineering review 2026-11-26, §9, R25;
+  `deprecations.md` §190). It was exported as `0`, so an isolated node looked the freshest in the fleet and no
+  staleness alert fired for it.
+- **`gossip_kv_writes_total` and `gossip_kv_deletes_total` count every local write** (engineering review 2026-11-26,
+  §9, R27; `deprecations.md` §191): the gateway's zero-ack `PUT`/`DELETE` and every other writer that applies to the
+  store directly were uncounted (`mycelium_core::ops::count_local_write`).
+
+### Changed
+
+- **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
+  `deprecations.md` §188). `gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot's `store_entries` and
+  the `sys/health/` report counted tombstones (`SystemStats::store_entries` did not); each now counts live entries,
+  with `gossip_store_tombstones` / `store_tombstones` beside it. `SystemStats` and `FleetSnapshot` gain `store_tombstones`.
+- **`gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are exported as histograms** (engineering review
+  2026-11-26, §9, R27; `deprecations.md` §189). With no buckets configured the recorder exported them as summaries, so
+  the Grafana RPC-latency panel's `_bucket` query read nothing.
 
 ## [2.41.0] — 2026-12-05
 

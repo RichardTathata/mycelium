@@ -7727,6 +7727,119 @@ async fn the_connected_peer_gauge_counts_live_writers() {
     a.shutdown().await;
 }
 
+/// The engineering review of 2026-11-26, §9 (the staleness gauge): a node that has heard no peer exported
+/// `mycelium_emergent_max_staleness_ms 0` — an isolated node looked the freshest in the fleet, and no
+/// staleness alert could fire for it. With no peer heard, staleness is unknown (`staleness_known()` is
+/// `false`), and `/metrics` carries **no sample** of the gauge. Its neighbours from the same tick are there,
+/// so the tick ran. Seen failing first: the `0` sample was exported.
+#[cfg(all(feature = "gateway", feature = "metrics"))]
+#[tokio::test]
+async fn an_isolated_node_exports_no_staleness_sample() {
+    let port = alloc_port();
+    let http = alloc_port();
+    let mut c = GossipConfig::default();
+    c.bind_port = port;
+    c.http_port = Some(http);
+    c.emergent_detectors_enabled = true;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), c);
+    a.start().await.expect("a starts");
+    assert!(!a.fleet_snapshot().view_confidence.staleness_known(), "no peer heard: staleness is unknown");
+
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{http}/metrics");
+    let mut text = String::new();
+    for _ in 0..100 {
+        if let Ok(resp) = client.get(&url).send().await
+            && let Ok(t) = resp.text().await
+            && t.lines().any(|l| l.starts_with("mycelium_emergent_peers_heard"))
+        {
+            // The gauges are set in sequence in one tick: scrape once more so the whole tick is in.
+            text = client.get(&url).send().await.unwrap().text().await.unwrap();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(text.lines().any(|l| l.starts_with("mycelium_emergent_peers_heard")), "the detector tick ran:\n{text}");
+    assert!(
+        !text.lines().any(|l| l.contains("mycelium_emergent_max_staleness_ms")),
+        "no staleness sample, and no TYPE line for one, while no peer is heard:\n{text}"
+    );
+    a.shutdown().await;
+}
+
+/// #902's review: the scrape decides from a fresh view whether the staleness sample shows, but the value came from the
+/// last detector tick — so the first scrape after a node hears a peer again exported the value it held before it was
+/// isolated. Shown and valued from one view: the scrape sets the gauge from the view it decided on. Seen failing first:
+/// the stale `987654` was exported.
+#[cfg(all(feature = "gateway", feature = "metrics"))]
+#[tokio::test]
+async fn the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness() {
+    let port = alloc_port();
+    let http = alloc_port();
+    let mut c = GossipConfig::default();
+    c.bind_port = port;
+    c.http_port = Some(http);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), c);
+    a.start().await.expect("a starts");
+    let url = format!("http://127.0.0.1:{http}/metrics");
+    // A first scrape: the process's recorder is installed by the gateway, so a gauge set before it would be lost.
+    let _ = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    // The value a tick set before this node was isolated.
+    metrics::gauge!("mycelium_emergent_max_staleness_ms").set(987_654.0);
+    // A peer is heard now: staleness is known, and fresh.
+    a.task_ctx.peers.pin().insert(NodeId::new("127.0.0.1", alloc_port()).unwrap(), std::time::Instant::now());
+    assert!(a.fleet_snapshot().view_confidence.staleness_known());
+
+    let text = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    let value = text.lines().find(|l| l.starts_with("mycelium_emergent_max_staleness_ms"))
+        .and_then(|l| l.split_whitespace().last()).and_then(|v| v.parse::<f64>().ok());
+    assert!(value.is_some_and(|v| v < 30_000.0), "the fresh view's age, not the held 987654: {value:?}\n{text}");
+    a.shutdown().await;
+}
+
+/// #902's review: every `histogram!` the workspace records is in `metrics_buckets::HISTOGRAM_METRICS`, the list the
+/// node's recorder gives buckets to — a metric recorded with `histogram!` and missing from it is exported as a
+/// Prometheus summary, with no `_bucket` series, and nothing else would say so. Reads the library crates' sources
+/// (`src/`, `mycelium-*/src/`). Seen failing first with one name removed from the list.
+#[test]
+fn every_histogram_the_workspace_records_has_its_buckets() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    for e in std::fs::read_dir(root).unwrap().flatten() {
+        if e.file_name().to_string_lossy().starts_with("mycelium-") {
+            walk(&e.path().join("src"), &mut files);
+        }
+    }
+    let marker = concat!("histogram!", "(\"");
+    let mut found = std::collections::BTreeSet::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap_or_default();
+        for (i, _) in text.match_indices(marker) {
+            let rest = &text[i + marker.len()..];
+            if let Some(end) = rest.find('"') {
+                found.insert((rest[..end].to_string(), f.strip_prefix(root).unwrap_or(f).display().to_string()));
+            }
+        }
+    }
+    assert!(found.iter().any(|(n, _)| n == "gossip_rpc_latency_ms"), "the scan finds the known histograms: {found:?}");
+    let missing: Vec<_> = found.iter()
+        .filter(|(n, _)| !crate::metrics_buckets::HISTOGRAM_METRICS.contains(&n.as_str()))
+        .collect();
+    assert!(missing.is_empty(), "recorded with `histogram!` but given no buckets (exported as a summary): {missing:?}");
+}
+
 /// Audit 2026-07-15 pass 4 (#21 Operational Readiness): `/ready` reflects STARTUP COMPLETION, not
 /// soft-state advertisement. A node that advertises no capability (a pure KV/signal node) is ready
 /// as soon as it has started — previously it returned 503 forever, so a k8s readiness gate never

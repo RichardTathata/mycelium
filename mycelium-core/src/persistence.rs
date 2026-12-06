@@ -1810,6 +1810,7 @@ async fn do_snapshot(
         node_id, default_ttl, Arc::clone(&opacity_key), opaque_val, false, hlc,
     );
     apply_and_notify(kv_state, &raise_upd);
+    crate::ops::count_local_write(false);
 
     // 2–4, in their own function so that **every** exit — a tail that does not read, a corrupt
     // record, a write or a rename that fails — comes back here to step 5. Each `?` in them used to
@@ -1834,6 +1835,7 @@ async fn do_snapshot(
         ),
     };
     apply_and_notify(kv_state, &lower_upd);
+    crate::ops::count_local_write(true);
 
     result
 }

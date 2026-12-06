@@ -129,14 +129,18 @@ impl RemoteResolver {
     }
 
     /// Record what a gateway saw. A newer observation for the same `(partner, observer)` replaces
-    /// the older one — a gateway's latest sighting is its view, not an addition to it.
+    /// the older one — a gateway's latest sighting is its view, not an addition to it. "Newer" is
+    /// the sighting's own `observed_at`, not the order the calls arrive in: a sighting that arrives
+    /// late, observed before the one held, is dropped (an equal stamp replaces — the later call).
     pub fn observe(&mut self, obs: CatalogObservation) {
         if let Some(slot) = self
             .observations
             .iter_mut()
             .find(|o| o.partner == obs.partner && o.observed_by == obs.observed_by)
         {
-            *slot = obs;
+            if obs.observed_at >= slot.observed_at {
+                *slot = obs;
+            }
         } else {
             self.observations.push(obs);
         }
@@ -357,6 +361,25 @@ mod tests {
             "a withdrawn export must not survive because an earlier observation listed it"
         );
         assert_eq!(r.observers(&did("beta.example")).len(), 1, "one view per gateway");
+    }
+
+    /// The engineering review of 2026-11-26, §9 (R24): a sighting that arrives late — observed before the one
+    /// the resolver holds — replaced the newer one, so a withdrawn export came back. The newer sighting is
+    /// kept, by its own `observed_at`, whatever order the calls come in. (Failed first: the late sighting's
+    /// `ledger.audit` resolved.)
+    #[test]
+    fn a_late_sighting_does_not_replace_a_newer_one() {
+        let mut r = RemoteResolver::new(Duration::from_secs(60));
+        let now = Instant::now();
+        r.observe(seen("beta.example", "gw-1", now, &["invoice.submit"]));
+        r.observe(seen("beta.example", "gw-1", now - Duration::from_secs(10), &["invoice.submit", "ledger.audit"]));
+        assert_eq!(
+            r.resolve(&did("beta.example"), "ledger.audit"),
+            Err(ResolveFailure::NotExported),
+            "the older sighting arrived last; the newer view stands"
+        );
+        assert!(r.resolve(&did("beta.example"), "invoice.submit").is_ok());
+        assert_eq!(r.observers(&did("beta.example")).len(), 1, "still one view per gateway");
     }
 
     /// **Discovery is not authorisation.** The resolver answers "was this offered, recently"; it

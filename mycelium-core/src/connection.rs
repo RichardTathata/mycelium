@@ -1024,6 +1024,7 @@ pub async fn handle_connection(
                         ) {
                             let upd = make_gossip_update(&node_id, max_ttl, q_key, q_val, false, &hlc);
                             apply_and_notify(&kv_state, &upd); // apply, then persist
+                            crate::ops::count_local_write(false);
                             if let Some(ref wal) = wal {
                                 // …and for `rpc.result`, the kind the lane's replies ride (B1, PR 2): a reply never
                                 // waits for the WAL in a reader either, should one ever write evidence.

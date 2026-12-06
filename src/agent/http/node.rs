@@ -13,7 +13,19 @@ use super::*;
 pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
     #[cfg(feature = "metrics")]
     {
-        let body = ctx.prometheus.render();
+        // The staleness gauge is shown, and valued, from one view taken now (deprecations §190). With no peer heard,
+        // staleness is unknown and the `0` a gauge holds would read as the freshest view in the fleet; the recorder
+        // cannot unset a gauge, so the sample is left out of the scrape. With a peer heard, the gauge is set from this
+        // view before rendering — the last detector tick's value may be from before the node was isolated (#902's
+        // review).
+        let vc = crate::agent::emergent::compute_view_confidence(&ctx.agent_ctx);
+        if vc.staleness_known() {
+            metrics::gauge!("mycelium_emergent_max_staleness_ms").set(vc.max_staleness_ms as f64);
+        }
+        let mut body = ctx.prometheus.render();
+        if !vc.staleness_known() {
+            body = without_metric(&body, "mycelium_emergent_max_staleness_ms");
+        }
         (
             StatusCode::OK,
             [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")],
@@ -25,6 +37,19 @@ pub(super) async fn metrics_handler(State(ctx): State<Arc<HttpCtx>>) -> impl Int
         let _ = ctx;
         (StatusCode::NOT_FOUND, "metrics feature not enabled").into_response()
     }
+}
+
+/// The Prometheus text `body` without the metric `name`: its `# HELP` and `# TYPE` lines and every sample of it.
+#[cfg(feature = "metrics")]
+fn without_metric(body: &str, name: &str) -> String {
+    let named = |rest: &str| rest.strip_prefix(name).is_some_and(|r| r.starts_with([' ', '{']));
+    body.lines()
+        .filter(|l| {
+            let meta = l.strip_prefix("# HELP ").or_else(|| l.strip_prefix("# TYPE "));
+            !named(meta.unwrap_or(l))
+        })
+        .flat_map(|l| [l, "\n"])
+        .collect()
 }
 
 pub(super) async fn health_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoResponse {
@@ -158,7 +183,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     let mut body = json!({
         "node_id":       ctx.agent_ctx.node_id.to_string(),
         "cluster_name":  ctx.agent_ctx.config.cluster_name,
-        "store_entries": kv.store.pin().len(),
+        // Live entries, and the tombstones held beside them (deprecations §188: `store_entries` counted both).
+        "store_entries": kv.live_count.load(std::sync::atomic::Ordering::SeqCst),
+        "store_tombstones": crate::store::tombstone_count(kv),
         // SWIM membership-view size — the map the de-pin reads; the direct diagnostic
         // for connection-fan-out / scale behaviour (small here ⇒ de-pin precondition unmet).
         "peers":         ctx.agent_ctx.peers.pin().len(),

@@ -228,6 +228,7 @@ fn tombstone(ctx: &Arc<TaskCtx>, key: Arc<str>) {
         &ctx.node_id, ctx.default_ttl, key, Bytes::new(), true, &ctx.hlc,
     );
     apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    mycelium_core::ops::count_local_write(true);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }
@@ -384,6 +385,7 @@ pub(crate) fn deliver_event_at(
     let value = encode_value(self_node_id, &payload);
     let update = make_gossip_update(self_node_id, ctx.default_ttl, key, value, false, &ctx.hlc);
     apply_and_notify(&ctx.kv_state, &update); // apply, then persist (persistence.rs invariant 1)
+    mycelium_core::ops::count_local_write(false);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
     }
