@@ -62,7 +62,9 @@ fn every_signing_site_signs_the_pinned_bytes() {
             issued_at_ms: 1_794_000_000_123,
             reason: "compromised".into(),
         };
-        out.push(("root.member_removal".into(), hex(&crate::tls::sign_bytes(&sk, &removal.canonical_bytes()))));
+        let sig = crate::tls::sign_bytes(&sk, &removal.canonical_bytes());
+        assert!(crate::tls::verify_bytes(&vk, &removal.canonical_bytes(), &sig));
+        out.push(("root.member_removal".into(), hex(&sig)));
     }
 
     // A federation credential, as the origin domain presents it.

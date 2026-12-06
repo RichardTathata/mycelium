@@ -139,7 +139,9 @@ fn the_strict_and_lax_acceptance_table_is_unchanged() {
     let mut flipped = good;
     flipped[5] ^= 0x01;
 
-    let cases: Vec<(&str, [u8; 32], Vec<u8>, [u8; 64])> = vec![
+    /// `(name, public key, message, signature)`.
+    type Case = (&'static str, [u8; 32], Vec<u8>, [u8; 64]);
+    let cases: Vec<Case> = vec![
         ("valid", vk, msg.clone(), good),
         ("tampered_message", vk, b"mycelium acceptancf".to_vec(), good),
         ("tampered_signature", vk, msg.clone(), flipped),
