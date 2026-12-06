@@ -139,6 +139,8 @@ the notice.
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
+| 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
+
 | 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats` or `FleetSnapshot` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held ([§188](#188-the-entry-figure-counts-live-entries-and-tombstones-are-counted-beside-it-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear ([§189](#189-the-two-latency-metrics-are-prometheus-histograms-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-unreleased-engineering-review-2026-11-26-9-r25)) |
@@ -7788,6 +7790,37 @@ default) are unaffected.
 - ***Check:*** `wasm-tools validate --features=-wide-arithmetic component.wasm` passes for a component the host will
   compile.
 - **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.
+
+## 192. A bridged MCP server's errors are classes; a forward waits at most 30 s; an answer is read up to 10 MiB (#905)
+
+**What changes.** The declared MCP bridge (`[[mcp_bridge]]`) and `connect_mcp_server` share one bridging path, and
+three things about it change for a server bridged in code too:
+
+- **An error names a class, never the URL** (#905's review, B: a URL's path and query may carry a secret).
+  `connect_mcp_server`'s `McpError::Transport` / `SerdeJson` text names the server as `scheme://host:port` and the
+  failure as `unreachable`, `timed_out`, `unreadable`, `not_json`, `egress_denied` or `credential_refused`; an egress
+  refusal still begins `egress denied by policy`. A forwarded call's failure answers the caller `-32000` (no answer) or
+  `-32603` (an answer that could not be read) with `data.reason` the class and `data.door` `bridged_mcp`, where the
+  message used to be the HTTP client's, with the whole URL.
+- **A forward waits at most 30 s** — the `/mcp` door's own wait, so a caller through the gateway never waited longer.
+  A direct in-mesh caller with a longer timeout is now answered `-32000` `timed_out` at 30 s. A forward still parked
+  when its bridge is dropped (its handle, or a declared bridge withdrawn) or the node shuts down is answered `-32000`
+  `bridge_withdrawn`, and the bridge's tools are withdrawn rather than held by the parked call (#905's review, C).
+- **An answer is read up to one gossip frame, 10 MiB** (`MAX_FRAME_BYTES`); a longer one is `unreadable`. An answer
+  that size could not be relayed through the mesh anyway.
+
+What does not change: `connect_mcp_server`'s signature, its egress gate (the URL and every redirect hop), its
+handshake and list (unbounded in time, as before), and how its tools register — the newest registration of a name
+serves it (§137). Only a declared bridge refuses a name another source on the node holds.
+
+**Will the compiler tell me?** No: a behaviour change at run time.
+
+**Migration.** Match on `data.reason`, not on the message; keep a bridged call under 30 s.
+
+- ***Check:*** a forward to a server that is down answers `data.reason` `unreachable` and no URL
+  (`agent::mcp_declared::tests::the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`); a parked forward is
+  answered when its bridge is withdrawn (`agent::mcp_declared::tests::a_hung_forward_does_not_keep_the_bridges_tools_advertised`).
+- **Code:** `src/agent/mcp.rs` (`BridgeTransport`, `BridgeFailure`, `forward_bridged`, `BRIDGED_FORWARD_TIMEOUT`).
 
 ## 188. The entry figure counts live entries, and tombstones are counted beside it (unreleased, engineering review 2026-11-26, §9, R27)
 

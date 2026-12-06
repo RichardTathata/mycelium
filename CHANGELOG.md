@@ -25,7 +25,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   denies, a credential naming no binding or one that would not attach to the URL, `probe_interval_secs` outside
   `1..=3600`, a URL twice; a build without `gateway` refuses the section at start. Reported on `/stats` as
   `mcp_bridges`, and with `metrics` as `mycelium_mcp_bridge_up{bridge}` and
-  `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`. `connect_mcp_server` itself is unchanged.
+  `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`. **The server proposes names; the node decides**
+  (#905's review): a declared bridge never registers a name another source on the node holds (a native tool, another
+  bridge — the first registered keeps it), at most 256 names of at most 128 bytes, each skipped name counted
+  (`names_refused`, `mycelium_mcp_bridge_names_refused_total`); a reordered list is not a change; a forward parked at a
+  server is abandoned when the bridge is withdrawn; the URL's path and query appear in no log line, caller error or
+  `/stats` field; the credential is masked in its JSON-escaped forms too, and one under 8 bytes refused at start.
+  `connect_mcp_server` keeps its signature and registration rule; its errors, forward timeout and answer bound change
+  with the shared path (§192). New public items on the way: `EgressCredentials::json_redactor` and `value_len`;
+  `mycelium_core::kv_persist::Registrations::register_vacant`, `HeldKey::register_written_vacant` and
+  `HeldKey::registration_id`.
 
 - **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus
   recorder applies, public so an application that installs its own `PrometheusBuilder` can apply them too (otherwise
