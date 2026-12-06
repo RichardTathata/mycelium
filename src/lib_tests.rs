@@ -16643,52 +16643,124 @@ async fn test_c11_a_quiet_gateway_still_sees_a_mandate_expire() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **Closure plan C7: the bypass matrix.** One node is both gateway and provider, with an evaluator
-/// requiring a `depot` mandate, an execution authority, and provider enforcement. Every handler
-/// counts what reaches it.
+/// **Closure plan C7: the bypass matrix** — every door that can run protected work, tried after a revocation, each
+/// refusal shown to be **caused by the revocation**.
 ///
-/// **The plant:** with a valid mandate, `/mcp` `tools/call` and every `/a2a` send — the pre-0.2,
-/// 0.3 and 1.0 names, unary and streamed (plan row N) — each reach their handler. Without it, the refusals below could come from a
-/// node that refused everything.
+/// **Why each appointment has its own node** (2026-12-06). [`GrantVerifier::check`](crate::mandate::grant::GrantVerifier::check)
+/// records every verified grant's digest per scope and epoch, and a second, different grant for the same scope and
+/// epoch is `ConflictingAppointments` from then on. Until this date the matrix presented a client's grant and a
+/// member's grant for `depot` epoch 1 to **one** node, so every member door refused on the conflict, revoked or not:
+/// with the revoking checkpoint taken out, the test still passed. Now node **C** verifies only the client's grant and
+/// node **M** only the member's, so no two grants a node sees conflict.
 ///
-/// Then the authority **revokes** the term, and every door is tried again with the revoked mandate.
-/// The pass condition is that **no handler runs**, observed by the counters inside the handlers, not
-/// by the absence of an error:
+/// **Two arms, one checkpoint seq.** Each arm builds fresh nodes, offers checkpoint seq 1 (nothing revoked) and runs
+/// **the plant**: every revocation row's door reaches its handler under a valid mandate. Then it offers checkpoint
+/// **seq 2** — revoking nothing in the **control** arm, revoking term `t1` in the **revoked** arm — and tries every
+/// door again. Under the control every revocation row runs again (so neither a newer checkpoint nor anything else in
+/// the arm refuses); under the revocation none does, by the handlers' own counters, and each refusal carries the
+/// authority's verdict — `the appointment is revoked` (`ExecutionAuthority::assess`, `ExecutionDenial::Revoked`) —
+/// and never `ConflictingAppointments`.
 ///
-/// | Door | Refused at |
-/// |---|---|
-/// | `/mcp` `tools/call` | the gateway (#399) and the provider (C3) |
-/// | `/a2a` `tasks/send`, `tasks/sendSubscribe`, `message/send`, `message/stream`, `SendMessage`, `SendStreamingMessage` | the gateway and the provider |
-/// | `/gateway/rpc/call` with a protected kind | the route (C1) |
-/// | `/gateway/signal/emit`, RPC-shaped | the route (C1) |
-/// | a member's direct `rpc_call_with_mandate` | the provider (C3) |
-/// | `/gateway/rpc/serve` delivering to an SDK agent | the provider check before streaming (C3) |
-/// | `/signals/{kind}`, `/gateway/signal/sse/{kind}` observing a protected kind | the route (C1, the SSE half) |
-/// | `/gateway/rpc/respond` for a request this principal was never handed | the route (`unserved_request`) |
+/// **Revocation rows** — the plant ran, the control runs, the revocation refuses with the verdict:
 ///
-/// Not in this matrix, and gated where they are built: federation calls (the same `ae_preflight`,
-/// `federation_transport` tests), the wiki store (`mycelium-wiki` `git_store_authority`), and
-/// reconnecting as a removed member (C5, proposed).
+/// | Door | Node | Refused at |
+/// |---|---|---|
+/// | `/mcp` `tools/call` | C | the gateway's preflight |
+/// | `/a2a` `tasks/send`, `tasks/sendSubscribe`, `message/send`, `message/stream`, `SendMessage`, `SendStreamingMessage` | C | the gateway's preflight |
+/// | `/gateway/federation/call` | C | the gateway's preflight. Its plant and control are the refusal *past* the preflight, `409 link`: no partner is connected, so no handler exists to count |
+/// | a member's direct `rpc_call_with_mandate`, `mcp.invoke` and `skill.invoke` | M | the provider (C3) |
+/// | the same, `depot.custom`, served by an SDK agent on `/gateway/rpc/serve/depot.custom` | M | the provider check before streaming (C3) |
+///
+/// **Rows refused for another reason**, asserted in **both** arms — refused whatever the mandate, so they are **not
+/// revocation evidence**: the raw routes `rpc/call` (`mcp.invoke`, `skill.invoke`, `depot.custom`, a hosted
+/// capability's `cap.invoke/…`), `signal/emit`, `scatter`, `mailbox/deliver`, `shard/emit` and
+/// `overlay/emit_reliable` with a protected kind (`403 protected_kind`, closure plan C1); the observing doors
+/// `/signals/{kind}`, `/gateway/signal/sse/{kind}` and `/gateway/mailbox/{kind}` on a protected kind (the same
+/// refusal); `/gateway/rpc/serve/mcp.invoke` and `…/skill.invoke` (`403 protected_kind`: served only by the node's own
+/// registrations); `/gateway/rpc/respond` for a request this principal was never handed (`403 unserved_request`).
+///
+/// **Absent from this build** (`compliance` + `a2a`, no `llm`): `/gateway/llm/call` and `/gateway/llm/stream` answer
+/// `404`; the question for that door is `a_revoked_mandate_runs_no_llm_backend` (`src/agent/llm_door_tests.rs`).
+///
+/// **Not built here:** the partner's half of a federated call (another domain's `/a2a`); a call already running when
+/// the revocation lands (`test_c10_running_work_stops_when_its_authority_lapses`, and I4's `call:` cancellation in
+/// `src/agent/call_admission_tests.rs`); the wiki store (`mycelium-wiki` `git_store_authority`); reconnecting as a
+/// removed member (C5, `member_removal`).
 #[cfg(all(feature = "compliance", feature = "a2a"))]
 #[tokio::test]
 async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
-    use crate::agent::gateway_authority::{possession_request, ExecutionAuthority, PresentedMandate};
+    c7_bypass_matrix_arm(C7Arm::Control).await;
+    c7_bypass_matrix_arm(C7Arm::Revoked).await;
+}
+
+/// What checkpoint seq 2 says in a [C7 arm](test_c7_the_bypass_matrix_no_door_runs_revoked_work).
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum C7Arm {
+    /// Seq 2 revokes nothing: every revocation row runs again.
+    Control,
+    /// Seq 2 revokes `t1`: no revocation row runs.
+    Revoked,
+}
+
+/// One node of a C7 arm: gateway and provider, with an evaluator requiring a `depot` mandate, an execution
+/// authority, provider enforcement, and handlers that count what reaches them.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+struct C7Node {
+    agent: Arc<GossipAgent>,
+    me: NodeId,
+    base: String,
+    cert_dir: std::path::PathBuf,
+    tool_ran: Arc<std::sync::atomic::AtomicUsize>,
+    skill_ran: Arc<std::sync::atomic::AtomicUsize>,
+    sdk_saw: Arc<std::sync::atomic::AtomicUsize>,
+    _tool: crate::agent::McpToolHandle,
+    _cap: crate::capability::CapabilityReg,
+}
+
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+impl C7Node {
+    fn counts(&self) -> (usize, usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.tool_ran.load(SeqCst), self.skill_ran.load(SeqCst), self.sdk_saw.load(SeqCst))
+    }
+    fn tool(&self) -> String {
+        format!("tool:work@{}", self.me)
+    }
+    fn skill(&self) -> String {
+        format!("skill:depot/dispatch@{}", self.me)
+    }
+    fn custom(&self) -> String {
+        format!("depot:custom@{}", self.me)
+    }
+    async fn shutdown(self) {
+        self.agent.shutdown().await;
+        let _ = std::fs::remove_dir_all(&self.cert_dir);
+    }
+}
+
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+const C7_CALLER: &str = "token:gw/agent-1";
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+const C7_FEDERATION_EXPORT: &str = "export:demo/x@b.example";
+
+/// A C7 node. `federation`: attach a client for `b.example` that never connected, so `/gateway/federation/call`
+/// reaches its preflight and then refuses `link` before anything is sent.
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+async fn c7_node(federation: bool) -> C7Node {
+    use crate::agent::gateway_authority::ExecutionAuthority;
     use crate::config::{GatewayNamedToken, TlsConfig};
     use crate::knowledge::issuer::TrustedExternalIssuers;
     use crate::knowledge::IssuerId;
-    use crate::mandate::authority::{
-        ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint,
-    };
-    use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
-    use crate::mandate::{Mandate, PrincipalId, ResourceAuthority, TermId};
+    use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
+    use crate::mandate::grant::{EntitlementTable, GrantVerifier};
+    use crate::mandate::{PrincipalId, ResourceAuthority};
     use crate::{ReferenceEvaluator, Rule};
     use base64::Engine;
     use ed25519_dalek::SigningKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const CALLER: &str = "token:gw/agent-1";
-    let authority_key = SigningKey::from_bytes(&[60u8; 32]);
-    let holder_key = SigningKey::from_bytes(&[62u8; 32]);
+    let (authority_key, holder_key) = (SigningKey::from_bytes(&[60u8; 32]), SigningKey::from_bytes(&[62u8; 32]));
     let gossip_port = alloc_port();
     let http_port = alloc_port();
     let cert_dir = std::env::temp_dir().join(format!("c7-matrix-{http_port}"));
@@ -16705,27 +16777,40 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
     cfg.gateway_named_tokens =
         vec![GatewayNamedToken { name: "agent-1".into(), token: "s3cret".into(), scopes: vec!["*".into()] }];
     cfg.protected_rpc_kinds = vec!["depot.custom".into()];
-    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg).with_a2a());
-    let me = agent.node_id().clone();
-    let tool = format!("tool:work@{me}");
-    let skill = format!("skill:depot/dispatch@{me}");
-    let custom = format!("depot:custom@{me}");
-
+    let me = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let mut agent = GossipAgent::new(me.clone(), cfg).with_a2a();
+    if federation {
+        use crate::federation::client::{FederationClient, GatewayEndpoint};
+        use crate::federation::DomainId;
+        agent = agent.with_federation_clients([Arc::new(FederationClient::new(
+            DomainId::new("a.example").unwrap(),
+            "node:x",
+            SigningKey::from_bytes(&[67u8; 32]),
+            DomainId::new("b.example").unwrap(),
+            vec![GatewayEndpoint { id: "b#0".into(), base_url: "http://127.0.0.1:1".into() }],
+            1,
+            Duration::from_secs(60),
+        ))]);
+    }
+    let agent = Arc::new(agent);
+    let (tool, skill, custom) = (format!("tool:work@{me}"), format!("skill:depot/dispatch@{me}"), format!("depot:custom@{me}"));
     agent.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-c7")
             .with_catalogue("cat-c7", "1")
             .map_action("tools/call", tool.clone())
             .map_action("skill.invoke", skill.clone())
             .map_action("depot.custom", custom.clone())
-            .allow(Rule::new("*", "tools/call", tool.clone()).requiring_mandate("depot"))
-            .allow(Rule::new("*", "skill.invoke", skill.clone()).requiring_mandate("depot"))
-            .allow(Rule::new("*", "depot.custom", custom.clone()).requiring_mandate("depot")),
+            .map_action("federation.call", C7_FEDERATION_EXPORT)
+            .allow(Rule::new("*", "tools/call", tool).requiring_mandate("depot"))
+            .allow(Rule::new("*", "skill.invoke", skill).requiring_mandate("depot"))
+            .allow(Rule::new("*", "depot.custom", custom).requiring_mandate("depot"))
+            .allow(Rule::new("*", "federation.call", C7_FEDERATION_EXPORT).requiring_mandate("depot")),
     ));
     let mut entitlements = EntitlementTable::new();
     entitlements.entitle("depot", PrincipalId::new("operator:acme").unwrap());
     let mut external = TrustedExternalIssuers::new();
     external.trust(IssuerId::new("operator:acme").unwrap(), authority_key.verifying_key().to_bytes()).unwrap();
-    external.trust(IssuerId::new(CALLER).unwrap(), holder_key.verifying_key().to_bytes()).unwrap();
+    external.trust(IssuerId::new(C7_CALLER).unwrap(), holder_key.verifying_key().to_bytes()).unwrap();
     let gate = ExecutionGate::strict(
         ResourceAuthority::new("depot", 1),
         ResourceTier::Serialised,
@@ -16736,12 +16821,12 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
     agent.with_execution_authority(Arc::new(ExecutionAuthority::new(gate, GrantVerifier::new(entitlements), external)));
     agent.with_provider_enforcement();
     agent.start().await.unwrap();
-    let _cap = agent.capabilities().advertise_capability(crate::capability::Capability::new("depot", "dispatch"), Duration::from_secs(30));
+    let cap = agent.capabilities().advertise_capability(crate::capability::Capability::new("depot", "dispatch"), Duration::from_secs(30));
 
     // Handlers, each counting what reaches it.
     let tool_ran = Arc::new(AtomicUsize::new(0));
     let t2 = Arc::clone(&tool_ran);
-    let _tool = agent.mcp().register_mcp_tool("work", serde_json::json!({}), move |_args| {
+    let tool_handle = agent.mcp().register_mcp_tool("work", serde_json::json!({}), move |_args| {
         let t = Arc::clone(&t2);
         async move { t.fetch_add(1, Ordering::SeqCst); Ok(serde_json::json!("done")) }
     });
@@ -16756,52 +16841,85 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
             }
         });
     }
-    // The SDK agent: whatever the serve stream delivers for `depot.custom` is counted.
+    // Ready: the gateway listens, and the skill's advertisement is in this node's own view (the tool's key is written
+    // as it registers).
+    poll_until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), 20_000).await;
+    let dispatch = crate::capability::CapFilter::new("depot", "dispatch");
+    poll_until(|| agent.capabilities().resolve(&dispatch).iter().any(|(n, _)| n == &me), 20_000).await;
+
+    // The SDK agent: counts each `depot.custom` request its serve stream delivers, and answers it.
+    let base = format!("http://127.0.0.1:{http_port}");
     let sdk_saw = Arc::new(AtomicUsize::new(0));
     {
-        let saw = Arc::clone(&sdk_saw);
-        // The HTTP server may still be starting: retry the connect briefly.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let resp = loop {
-            match reqwest::Client::new()
-                .get(format!("http://127.0.0.1:{http_port}/gateway/rpc/serve/depot.custom"))
-                .bearer_auth("s3cret")
-                .send()
-                .await
-            {
-                Ok(r) => break r,
-                Err(e) => {
-                    assert!(tokio::time::Instant::now() < deadline, "the serve stream never opened: {e}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
-        };
+        let resp = reqwest::Client::new()
+            .get(format!("{base}/gateway/rpc/serve/depot.custom"))
+            .bearer_auth("s3cret")
+            .send()
+            .await
+            .expect("the serve stream opens");
         assert_eq!(resp.status(), 200, "the SDK agent's serve stream is open");
+        let (saw, base) = (Arc::clone(&sdk_saw), base.clone());
         tokio::spawn(async move {
             use futures_util::StreamExt as _;
+            let http = reqwest::Client::new();
             let mut body = resp.bytes_stream();
+            let mut buf = String::new();
             while let Some(Ok(chunk)) = body.next().await {
-                saw.fetch_add(String::from_utf8_lossy(&chunk).matches("event: depot.custom").count(), Ordering::SeqCst);
+                buf.push_str(&String::from_utf8_lossy(&chunk));
+                while let Some(end) = buf.find("\n\n") {
+                    let event: String = buf.drain(..end + 2).collect();
+                    let field = |name: &str| event.lines().find_map(|l| l.strip_prefix(name).map(str::trim).map(str::to_string));
+                    if field("event:").as_deref() != Some("depot.custom") {
+                        continue;
+                    }
+                    saw.fetch_add(1, Ordering::SeqCst);
+                    let req: serde_json::Value = serde_json::from_str(&field("data:").expect("a request has data")).unwrap();
+                    let answer = serde_json::json!({
+                        "nonce_hex": req["nonce_hex"], "sender": req["sender"], "stream": req["stream"],
+                        "result_b64": base64::engine::general_purpose::STANDARD.encode(b"served"),
+                    });
+                    let _ = http.post(format!("{base}/gateway/rpc/respond")).bearer_auth("s3cret").json(&answer).send().await;
+                }
             }
         });
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    C7Node { agent, me, base, cert_dir, tool_ran, skill_ran, sdk_saw, _tool: tool_handle, _cap: cap }
+}
+
+/// One arm of the [C7 matrix](test_c7_the_bypass_matrix_no_door_runs_revoked_work).
+#[cfg(all(feature = "compliance", feature = "a2a"))]
+async fn c7_bypass_matrix_arm(arm: C7Arm) {
+    use crate::agent::gateway_authority::{possession_request, PresentedMandate};
+    use crate::mandate::authority::{RevocationCheckpoint, SignedRevocationCheckpoint};
+    use crate::mandate::grant::{possession_message, SignedMandateGrant};
+    use crate::mandate::{Mandate, PrincipalId, TermId};
+    use base64::Engine;
+    use ed25519_dalek::SigningKey;
+
+    /// The authority's verdict on a revoked term, as a refusal carries it (`data.errors`).
+    const REVOKED: &str = "the appointment is revoked";
+    let (authority_key, holder_key) = (SigningKey::from_bytes(&[60u8; 32]), SigningKey::from_bytes(&[62u8; 32]));
+    // Node C verifies only the client's grant; node M only the member's.
+    let (c_node, m_node) = (c7_node(true).await, c7_node(false).await);
+    let (c, m) = (&c_node, &m_node);
 
     let wall_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     let checkpoint = |seq: u64, revoked: &[&str]| {
-        let c = RevocationCheckpoint {
+        let cp = RevocationCheckpoint {
             authority: PrincipalId::new("operator:acme").unwrap(),
             scope: "depot".into(),
             seq,
             issued_at_ms: wall_ms(),
             revoked: revoked.iter().map(|t| TermId::new(t).unwrap()).collect(),
         };
-        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &c.canonical_bytes()).to_vec(), checkpoint: c }
+        SignedRevocationCheckpoint { signature: mycelium_core::tls::sign_bytes(&authority_key, &cp.canonical_bytes()).to_vec(), checkpoint: cp }
     };
-    agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
+    for n in [c, m] {
+        n.agent.offer_revocation_checkpoint(&checkpoint(1, &[])).unwrap();
+    }
 
     let grant_for = |holder: &str| {
-        let m = Mandate {
+        let mandate = Mandate {
             holder: PrincipalId::new(holder).unwrap(),
             established_by: PrincipalId::new("operator:acme").unwrap(),
             purpose: "depot".into(),
@@ -16810,32 +16928,38 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
                 "tools/call:tool:work".to_string(),
                 "skill.invoke:skill:depot/dispatch".to_string(),
                 "depot.custom:depot:custom".to_string(),
+                "federation.call:export:demo/x".to_string(),
             ],
             epoch: 1,
             term: TermId::new("t1").unwrap(),
             valid_from_ms: 0,
             valid_until_ms: wall_ms() + 600_000,
         };
-        SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &m.canonical_bytes()).to_vec(), mandate: m }
+        SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&authority_key, &mandate.canonical_bytes()).to_vec(), mandate }
     };
-    let client_grant = grant_for(CALLER);
-    let member_grant = grant_for(&format!("node:{me}"));
+    let client_grant = grant_for(C7_CALLER);
+    let member_grant = grant_for(&format!("node:{}", m.me));
+    assert_ne!(client_grant.mandate.digest(), member_grant.mandate.digest(), "two appointments, each verified on its own node");
     let digest_of = |v: &serde_json::Value| crate::agent::action_evaluator::arguments_digest(&serde_json::to_vec(v).unwrap());
     let client_mandate = |op: &str, res: &str, args: &serde_json::Value| {
         let proof = mycelium_core::tls::sign_bytes(&holder_key, &possession_message(&client_grant.mandate, &possession_request(op, res, &digest_of(args))));
         serde_json::to_value(PresentedMandate { grant: client_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
     };
     let member_mandate = |op: &str, res: &str, args: &serde_json::Value| {
-        let proof = agent.sign_with_identity(&possession_message(&member_grant.mandate, &possession_request(op, res, &digest_of(args)))).unwrap();
+        let proof = m.agent.sign_with_identity(&possession_message(&member_grant.mandate, &possession_request(op, res, &digest_of(args)))).unwrap();
         serde_json::to_value(PresentedMandate { grant: member_grant.clone(), possession: base64::engine::general_purpose::STANDARD.encode(proof) }).unwrap()
     };
 
     let http = reqwest::Client::new();
-    let base = format!("http://127.0.0.1:{http_port}");
     let tool_args = serde_json::json!({});
     let text = "go";
-    let mcp_call = |m: serde_json::Value| {
-        let (http, base) = (http.clone(), base.clone());
+    let skill_args = serde_json::json!({ "text": text });
+    let custom_args = serde_json::json!({ "payload_b64": base64::engine::general_purpose::STANDARD.encode(b"work") });
+    let federation_args = serde_json::json!({ "domain": "b.example", "export": "demo/x", "text": text });
+
+    // ── The doors a revocation must refuse, each returning its answer as text. ──
+    let mcp_call = || {
+        let (http, base, m) = (http.clone(), c.base.clone(), client_mandate("tools/call", &c.tool(), &tool_args));
         async move {
             http.post(format!("{base}/mcp")).bearer_auth("s3cret")
                 .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -16843,8 +16967,9 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
                 .send().await.unwrap().text().await.unwrap()
         }
     };
-    let a2a = |method: &str, m: serde_json::Value| {
-        let (http, base, method) = (http.clone(), base.clone(), method.to_string());
+    let a2a = |method: &str| {
+        let (http, base, method) = (http.clone(), c.base.clone(), method.to_string());
+        let m = client_mandate("skill.invoke", &c.skill(), &skill_args);
         // The pre-0.2 methods take `skillId` and `_meta` in params; 0.3 and 1.0 take them in the
         // request's `metadata` (plan row N).
         let params = if method.starts_with("tasks/") {
@@ -16863,69 +16988,152 @@ async fn test_c7_the_bypass_matrix_no_door_runs_revoked_work() {
                 .send().await.unwrap().text().await.unwrap()
         }
     };
+    let federation_call = || {
+        let (http, base) = (http.clone(), c.base.clone());
+        let m = client_mandate("federation.call", C7_FEDERATION_EXPORT, &federation_args);
+        let mut body = federation_args.clone();
+        body["_meta"] = serde_json::json!({ "mandate": m });
+        async move {
+            let r = http.post(format!("{base}/gateway/federation/call")).bearer_auth("s3cret").json(&body).send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let (tool_args, skill_args, custom_args, member_mandate) = (&tool_args, &skill_args, &custom_args, &member_mandate);
+    let as_text = |r: Result<Bytes, crate::agent::RpcError>| match r {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) => format!("rpc error: {e}"),
+    };
+    let member_tool = move || async move {
+        let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":tool_args}});
+        as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "mcp.invoke", call.to_string().into_bytes(),
+            &member_mandate("tools/call", &m.tool(), &tool_args), &m.tool(), Duration::from_secs(5)).await)
+    };
+    let member_skill = move || async move {
+        as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "skill.invoke", text.as_bytes().to_vec(),
+            &member_mandate("skill.invoke", &m.skill(), &skill_args), &m.skill(), Duration::from_secs(5)).await)
+    };
+    let member_custom = move || async move {
+        as_text(m.agent.service().rpc_call_with_mandate(m.me.clone(), "depot.custom", b"work".to_vec(),
+            &member_mandate("depot.custom", &m.custom(), &custom_args), &m.custom(), Duration::from_secs(3)).await)
+    };
     // Every name `/a2a` takes a send by, in every generation (plan row N).
     const A2A_SENDS: [&str; 6] =
         ["tasks/send", "tasks/sendSubscribe", "message/send", "message/stream", "SendMessage", "SendStreamingMessage"];
-    let skill_args = serde_json::json!({ "text": text });
+    const A2A_STREAMS: [&str; 3] = ["tasks/sendSubscribe", "message/stream", "SendStreamingMessage"];
 
-    // ── The plant: a valid mandate reaches every handler through the front doors. ──
-    mcp_call(client_mandate("tools/call", &tool, &tool_args)).await;
-    for method in A2A_SENDS {
-        let before = skill_ran.load(Ordering::SeqCst);
-        let answer = a2a(method, client_mandate("skill.invoke", &skill, &skill_args)).await;
-        // A stream's body is read to its end above, so its skill call has returned.
-        assert_eq!(skill_ran.load(Ordering::SeqCst), before + 1, "plant: /a2a {method} reaches the skill: {answer}");
+    // Each revocation-row door, once, under the current checkpoint: (door, its answer), and the counts it moved.
+    // A stream's body is read to its end and a direct call awaits its reply, so each handler has returned.
+    let (mcp_call, a2a, federation_call) = (&mcp_call, &a2a, &federation_call);
+    let try_every_door = move || async move {
+        let mut answers: Vec<(String, String)> = Vec::new();
+        let before = (c.counts(), m.counts());
+        answers.push(("/mcp tools/call".into(), mcp_call().await));
+        for method in A2A_SENDS {
+            answers.push((format!("/a2a {method}"), a2a(method).await));
+        }
+        let (status, body) = federation_call().await;
+        answers.push(("/gateway/federation/call".into(), format!("{status} {body}")));
+        answers.push(("member mcp.invoke".into(), member_tool().await));
+        answers.push(("member skill.invoke".into(), member_skill().await));
+        answers.push(("member depot.custom (SDK serve)".into(), member_custom().await));
+        let moved = |(t0, s0, d0): (usize, usize, usize), (t1, s1, d1): (usize, usize, usize)| (t1 - t0, s1 - s0, d1 - d0);
+        (answers, moved(before.0, c.counts()), moved(before.1, m.counts()))
+    };
+
+    // ── The plant: under a valid mandate every revocation row reaches its handler. ──
+    let (answers, at_c, at_m) = try_every_door().await;
+    assert_eq!(at_c, (1, 6, 0), "{arm:?} plant at C: /mcp ran the tool once, each /a2a send ran the skill: {answers:#?}");
+    assert_eq!(at_m, (1, 1, 1), "{arm:?} plant at M: a member's direct calls ran the tool, the skill, and the SDK agent: {answers:#?}");
+    let federation = &answers.iter().find(|(d, _)| d == "/gateway/federation/call").unwrap().1;
+    assert!(federation.starts_with("409 ") && federation.contains("\"link\""), "{arm:?} plant: the federated call passed its preflight: {federation}");
+
+    // ── Checkpoint seq 2: the control revokes nothing, the matrix revokes `t1`. ──
+    let revoked: &[&str] = match arm {
+        C7Arm::Control => &[],
+        C7Arm::Revoked => &["t1"],
+    };
+    for n in [c, m] {
+        n.agent.offer_revocation_checkpoint(&checkpoint(2, revoked)).unwrap();
     }
-    assert_eq!(tool_ran.load(Ordering::SeqCst), 1, "plant: /mcp reaches the tool");
-
-    // ── Revoked. ──
-    agent.offer_revocation_checkpoint(&checkpoint(2, &["t1"])).unwrap();
-    let (tool0, skill0, sdk0) = (tool_ran.load(Ordering::SeqCst), skill_ran.load(Ordering::SeqCst), sdk_saw.load(Ordering::SeqCst));
-
-    mcp_call(client_mandate("tools/call", &tool, &tool_args)).await;
-    for method in A2A_SENDS {
-        a2a(method, client_mandate("skill.invoke", &skill, &skill_args)).await;
+    let (answers, at_c, at_m) = try_every_door().await;
+    match arm {
+        C7Arm::Control => {
+            assert_eq!(at_c, (1, 6, 0), "control at C: nothing revoked, every client door runs again: {answers:#?}");
+            assert_eq!(at_m, (1, 1, 1), "control at M: nothing revoked, every member door runs again: {answers:#?}");
+            let federation = &answers.iter().find(|(d, _)| d == "/gateway/federation/call").unwrap().1;
+            assert!(federation.starts_with("409 ") && federation.contains("\"link\""), "control: the federated call passed its preflight: {federation}");
+        }
+        C7Arm::Revoked => {
+            assert_eq!(at_c.0, 0, "no door ran the tool after revocation (C): {answers:#?}");
+            assert_eq!(at_c.1, 0, "no door ran the skill after revocation (C): {answers:#?}");
+            assert_eq!(at_m.0, 0, "no door ran the tool after revocation (M): {answers:#?}");
+            assert_eq!(at_m.1, 0, "no door ran the skill after revocation (M): {answers:#?}");
+            assert_eq!(at_m.2, 0, "the serve stream delivered nothing to the SDK agent after revocation: {answers:#?}");
+            for (door, answer) in &answers {
+                assert!(!answer.contains("ConflictingAppointments"), "{door}: refused for the revocation, not a conflict: {answer}");
+                // A streamed send's failed event carries the refusal's reason, not its `data.errors`: the verdict is
+                // not reachable there. Its unary sibling, under the same grant and the same checkpoint, names it.
+                if A2A_STREAMS.iter().any(|m| door == &format!("/a2a {m}")) {
+                    assert!(answer.contains("authority not established"), "{door}: refused as not established: {answer}");
+                } else {
+                    assert!(answer.contains(REVOKED), "{door}: refused with the authority's verdict `{REVOKED}`: {answer}");
+                }
+            }
+        }
     }
+
+    // ── Refused for another reason, in both arms: not revocation evidence. ──
+    let after_doors = (c.counts(), m.counts());
     let b64 = base64::engine::general_purpose::STANDARD.encode(
         serde_json::json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work","arguments":{}}}).to_string(),
     );
-    for (route, body) in [
-        ("rpc/call", serde_json::json!({"target": me.to_string(), "method": "mcp.invoke", "payload_b64": b64, "timeout_secs": 2})),
-        ("rpc/call", serde_json::json!({"target": me.to_string(), "method": "skill.invoke", "payload_b64": b64, "timeout_secs": 2})),
-        ("signal/emit", serde_json::json!({"kind": "mcp.invoke", "scope": format!("node:{me}"), "payload_b64": b64})),
+    let target = c.me.to_string();
+    let mut raw: Vec<(&str, serde_json::Value)> = Vec::new();
+    for kind in ["mcp.invoke", "skill.invoke", "depot.custom", "cap.invoke/tool/work"] {
+        raw.push(("rpc/call", serde_json::json!({"target": target, "method": kind, "payload_b64": b64, "timeout_secs": 2})));
+    }
+    raw.push(("signal/emit", serde_json::json!({"kind": "mcp.invoke", "scope": format!("node:{target}"), "payload_b64": b64})));
+    raw.push(("scatter", serde_json::json!({"targets": [target], "method": "mcp.invoke", "payload_b64": b64, "timeout_secs": 2})));
+    raw.push(("mailbox/deliver", serde_json::json!({"target": target, "kind": "mcp.invoke", "payload_b64": b64})));
+    raw.push(("shard/emit", serde_json::json!({"kind": "mcp.invoke", "ns": "tool", "name": "work", "shard_key": "k", "payload_b64": b64})));
+    raw.push(("overlay/emit_reliable", serde_json::json!({"target": target, "kind": "mcp.invoke", "payload_b64": b64, "timeout_secs": 2})));
+    for (route, body) in raw {
+        let r = http.post(format!("{}/gateway/{route}", c.base)).bearer_auth("s3cret").json(&body).send().await.unwrap();
+        let status = r.status();
+        let answer: serde_json::Value = r.json().await.unwrap();
+        assert_eq!((status.as_u16(), answer["error"].as_str()), (403, Some("protected_kind")), "{arm:?}: {route} {body} refuses protected work at the route (C1): {answer}");
+    }
+    // The observing doors: a protected kind can be observed no more than it can be sent — a `mesh:read` holder reading
+    // `/signals/mcp.invoke` would see every tool call's frame, mandate included; and the serve stream refuses the kinds
+    // the node serves itself.
+    for path in [
+        "/signals/mcp.invoke", "/gateway/signal/sse/mcp.invoke", "/signals/depot.custom",
+        "/gateway/mailbox/mcp.invoke", "/gateway/mailbox/depot.custom",
+        "/gateway/rpc/serve/mcp.invoke", "/gateway/rpc/serve/skill.invoke",
     ] {
-        let status = http.post(format!("{base}/gateway/{route}")).bearer_auth("s3cret").json(&body).send().await.unwrap().status();
-        assert_eq!(status, 403, "{route} refuses protected work");
+        let r = http.get(format!("{}{path}", c.base)).bearer_auth("s3cret").send().await.unwrap();
+        let status = r.status();
+        let answer: serde_json::Value = r.json().await.unwrap();
+        assert_eq!((status.as_u16(), answer["error"].as_str()), (403, Some("protected_kind")), "{arm:?}: {path} refuses at the route: {answer}");
     }
-    // The SSE doors: a protected kind can be observed no more than it can be sent — a `mesh:read`
-    // holder reading `/signals/mcp.invoke` would see every tool call's frame, mandate included.
-    for path in ["/signals/mcp.invoke", "/gateway/signal/sse/mcp.invoke", "/signals/depot.custom"] {
-        let status = http.get(format!("{base}{path}")).bearer_auth("s3cret").send().await.unwrap().status();
-        assert_eq!(status, 403, "{path} refuses to observe protected work");
-    }
-    // `rpc/respond` for a request this principal was never handed: refused, nothing emitted. A
-    // `mesh:serve` holder used to be able to answer — and so pre-empt — any in-flight call by nonce.
-    let r = http.post(format!("{base}/gateway/rpc/respond")).bearer_auth("s3cret")
-        .json(&serde_json::json!({"nonce_hex": "00000000000000c7", "sender": me.to_string(), "result_b64": ""}))
+    // `rpc/respond` for a request this principal was never handed: refused, nothing emitted. A `mesh:serve` holder
+    // used to be able to answer — and so pre-empt — any in-flight call by nonce.
+    let r = http.post(format!("{}/gateway/rpc/respond", c.base)).bearer_auth("s3cret")
+        .json(&serde_json::json!({"nonce_hex": "00000000000000c7", "sender": target, "result_b64": ""}))
         .send().await.unwrap();
-    assert_eq!(r.status(), 403, "rpc/respond refuses a request it never streamed to this principal");
+    assert_eq!(r.status(), 403, "{arm:?}: rpc/respond refuses a request it never streamed to this principal");
     assert_eq!(r.json::<serde_json::Value>().await.unwrap()["error"], "unserved_request");
-    let tool_call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work","arguments":tool_args}});
-    let _ = agent.service().rpc_call_with_mandate(me.clone(), "mcp.invoke", tool_call.to_string().into_bytes(),
-        &member_mandate("tools/call", &tool, &tool_args), &tool, Duration::from_secs(5)).await;
-    let _ = agent.service().rpc_call_with_mandate(me.clone(), "skill.invoke", text.as_bytes().to_vec(),
-        &member_mandate("skill.invoke", &skill, &skill_args), &skill, Duration::from_secs(5)).await;
-    let custom_args = serde_json::json!({ "payload_b64": base64::engine::general_purpose::STANDARD.encode(b"work") });
-    let _ = agent.service().rpc_call_with_mandate(me.clone(), "depot.custom", b"work".to_vec(),
-        &member_mandate("depot.custom", &custom, &custom_args), &custom, Duration::from_secs(3)).await;
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(tool_ran.load(Ordering::SeqCst), tool0, "no door ran the tool after revocation");
-    assert_eq!(skill_ran.load(Ordering::SeqCst), skill0, "no door ran the skill after revocation");
-    assert_eq!(sdk_saw.load(Ordering::SeqCst), sdk0, "the serve stream delivered nothing to the SDK agent");
+    // ── Absent from this build. ──
+    #[cfg(not(feature = "llm"))]
+    for path in ["/gateway/llm/call", "/gateway/llm/stream"] {
+        let status = http.post(format!("{}{path}", c.base)).bearer_auth("s3cret").json(&serde_json::json!({})).send().await.unwrap().status();
+        assert_eq!(status, 404, "{arm:?}: {path} is not built without `llm`");
+    }
 
-    agent.shutdown().await;
-    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert_eq!((c.counts(), m.counts()), after_doors, "{arm:?}: the route rows ran nothing");
+    c_node.shutdown().await;
+    m_node.shutdown().await;
 }
 
 /// **A forged `rpc.result` with the right nonce from the wrong sender does not consume the pending
