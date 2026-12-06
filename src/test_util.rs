@@ -178,13 +178,13 @@ mod tests {
     #[test]
     fn a_port_a_wildcard_listener_holds_is_not_refusing() {
         for wildcard in ["0.0.0.0", "::"] {
-            let Some((p, _held)) = super::REFUSING_BAND
-                .clone()
-                .find_map(|p| std::net::TcpListener::bind((wildcard, p)).ok().map(|l| (p, l)))
-            else {
-                assert_eq!(wildcard, "::", "no refusing-band port is free on 0.0.0.0");
+            // Held on a port the OS picks and kept for the whole check: never a refusing-band port, which another
+            // test's `refusing_port` may have handed out and would then connect to (#914's review).
+            let Ok(held) = std::net::TcpListener::bind((wildcard, 0)) else {
+                assert_eq!(wildcard, "::", "no port could be held on 0.0.0.0");
                 continue; // a host without IPv6
             };
+            let p = held.local_addr().expect("the held listener's address").port();
             assert!(!super::nothing_listens_on(p), "port {p} is held on {wildcard}, and the probe called it free");
         }
     }

@@ -90,7 +90,7 @@ PORT_NAME = r"\b(?:\w*_)?(?i:port)\w*"
 RS_JOIN = 4
 RS_PORT_JOINED = [re.compile(p) for p in (
     r"NodeId::new\(\s*(?:\"[^\"]*\"|[^,()\"]*(?:\([^()]*\))?[^,()\"]*)\s*,\s*" + BAND,
-    r"SocketAddr(?:V4|V6)?::new\(\s*[^;]*?,\s*" + BAND + r"\s*,?\s*\)",
+    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"\s*,?\s*\)",
 )]
 RS_PORT = [re.compile(p) for p in (
     PORT_NAME + r"\s*(?:(?::\s*[\w:<>]+\s*)?=|:)\s*(?:Some\(\s*)?" + BAND,
@@ -438,6 +438,8 @@ CLEAN = {
                         '    let s = Settings { report_interval: 20_000, port: alloc_port(), ..Default::default() };\n'
                         '    let n = NodeId::new(\n        "127.0.0.1",\n        p,\n    );\n    let t = timeout(\n        20_000,\n    );\n}\n'
                         'fn g(port: u16, http_port: Option<u16>) {}\n'),
+    # #914's review: a joined read must stop at the call's closing paren
+    "rs_socketaddr_then_call.rs": ('fn f() {\n    let v = vec![\n        SocketAddr::new(ip, p),\n        wait(x, 20_000),\n    ];\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }
 

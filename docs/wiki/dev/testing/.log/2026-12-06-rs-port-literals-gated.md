@@ -49,6 +49,11 @@ Still missed:
   `[::]` without `SO_REUSEADDR` (socket2, as private PR #37 did). This is pinned by
   `a_port_a_wildcard_listener_holds_is_not_refusing` in `test_util` and in `writer.rs`. Both failed first on the old
   probe: "port 15700 is held on 0.0.0.0, and the probe called it free".
+- Two follow-ups:
+  - The test holds its wildcard listener on an OS-picked port, kept for the whole check. Held on a refusing-band
+    port, another test's `refusing_port` could dial it and connect.
+  - The joined `SocketAddr::new` read stops at the call's closing paren. It had flagged `wait(x, 20_000)` on the
+    next line; that case is now a clean self-test file.
 
 **Evidence:** origin/main's gate passes a planted `NodeId::new("127.0.0.1", 19_995)`; the branch's gate names it
 (rc 1) and passes once it is removed. The branch's gate on origin/main names the 41 lines; on the branch none. The
