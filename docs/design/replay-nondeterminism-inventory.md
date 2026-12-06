@@ -458,8 +458,9 @@ and its plant, `…counted_from_each_end_diverges_once_lateness_adds_up_to_a_ste
 mycelium-*/src`, outside `sim_seam.rs` and test code, keeping the sites that re-arm a fixed step after the previous one
 ended. A `Ticker` under `MissedTickBehavior::Burst` is not one: its replay keeps the recording's deadline grid (ER45).
 Under `Skip` or `Delay` it is: the replay moves its next deadline by `next_deadline` from the replay's own paused `now`
-(`sim_seam.rs` `Ticker::tick`), not the recording's, so a recording whose ticks ran late by more than the 5 ms tolerance
-replays them on a grid the recording never had. Seen in review: 130 ms held per tick on a 25-step chain against a 2.5 s
+(`sim_seam.rs` `Ticker::tick`), not the recording's, so a recording whose ticks ran late replays them on a grid the
+recording never had. `Delay`: late by more than 5 ms. `Skip`: late by a whole period or more (below that its next
+deadline is still `due + period`). Seen in review: 130 ms held per tick on a 25-step chain against a 2.5 s
 wait diverged under `Skip` and `Delay` and passed under `Burst`. The production `Delay` tickers, `rate.rs` `rate/decide`
 and `writer.rs`'s, are on no recorded path.
 - **25 ms convergence polls with a step-counted 1 s budget:** `consensus_handle.rs` `elect/converge` and
@@ -467,8 +468,9 @@ and `writer.rs`'s, are on no recorded path.
 - **Periodic loops with work between steps:** `call_issuer.rs` `authority/collect`, `membership_ops.rs`
   `membership/ingest`, `agent/mod.rs` `authority/sweep` (its interval read each pass), `mcp_declared.rs`
   `mcp_bridge/probe`. Each runs only when configured, and the replay class's unit, the corpus and the decision-trace
-  node configure none. These drift by the work's wall time as well. A grid would make a late loop catch up in a burst,
-  so the form for them is a `Ticker`, not a `SleepGrid`.
+  node configure none. These drift by the work's wall time as well. The form for them is a `SleepGrid` or a `Burst`
+  `Ticker`, as the wiki's rule says; a `Ticker` also completes its first tick at once (tokio's interval contract), so
+  the loop does its work at start rather than one step in.
 - **Bounded by a recorded clock read:** `faults.rs` `faults/poll` (the harness's `until`, not in the replay class's
   run) and `lifecycle.rs` `shutdown-flush`, which **is** on a recorded path: it steps only while frames are unsent, and
   `tests/replay-corpus/y2-schedule-run/choices.trace:132` records `n1 timer shutdown-flush sleep(2ms)` on n1, a peerless

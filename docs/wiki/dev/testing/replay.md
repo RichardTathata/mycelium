@@ -170,8 +170,9 @@ replay class's 2.5 s settle was the case (1 in 75 runs; 20 of 20 with each step 
 `sim_seam::SleepGrid` (`sleep_grid_ms`), whose k-th step ends at `anchor + k·step`. The rule: **a fixed-step loop on a
 recorded node takes its steps on a `SleepGrid`, or a `Burst` `Ticker` when there is work between steps, not on one
 `sleep_ms` after another.** A `Skip` or `Delay` `Ticker` does not keep the recording's grid: its replay computes the next
-deadline from the replay's paused `now` (`next_deadline`), so a recording whose ticks ran late diverges (130 ms held
-per tick diverged under both, and passed under `Burst`). Either form tolerates a step's lateness only up to the
+deadline from the replay's paused `now` (`next_deadline`), so a recording whose ticks ran late diverges. `Delay`: late by
+more than 5 ms. `Skip`: late by a whole period or more (130 ms held per 100 ms tick diverged under both, and passed
+under `Burst`). Either form tolerates a step's lateness only up to the
 arbiter's ~64 ms stall window. The inventory's §3.1.5 lists the chains still left; the one on a recorded path,
 `shutdown-flush`, steps 2 ms at a time. The grace racing shutdown is #913. To reproduce
 such a drift, hold the thread for a fraction of a step after each step, in both runs. The plant moves only the
