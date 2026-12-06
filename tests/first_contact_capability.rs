@@ -6,21 +6,11 @@ use std::time::{Duration, Instant};
 
 use mycelium::{CapFilter, Capability, GossipAgent, GossipConfig, NodeId};
 
-/// Below the OS ephemeral range and bind-verified, like `mycelium::test_util::alloc_port` (which needs `test-util`, a
-/// feature this target's CI step does not enable): a port from `bind(0)` can be taken as an outbound source port
-/// before the agent binds it (src/test_util.rs, Run 27).
-fn alloc_port() -> u16 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let seed = std::process::id().wrapping_mul(2_654_435_761) % 16_000 + 1;
-    let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
-    loop {
-        let p = (16_000 + NEXT.fetch_add(1, Ordering::Relaxed) % 16_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return p;
-        }
-    }
-}
+/// The shared allocator (one copy, #904): `mycelium::test_util::alloc_port` needs `test-util`, a feature this target's CI
+/// step does not enable.
+#[path = "support/ports.rs"]
+mod ports;
+use ports::alloc_port;
 
 /// `before_b`: advertise on A before B starts — the write predates the connection, as in CI where A's process starts
 /// first and its blob server advertises right after `start()` (#563's recipe); otherwise after both have started.

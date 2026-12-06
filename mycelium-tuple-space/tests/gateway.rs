@@ -11,8 +11,7 @@ use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gateway_roundtrip_and_api_tuple() {
-    let base: u16 = 22400 + (std::process::id() % 400) as u16 * 2;
-    let http_port = base + 1;
+    let (base, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
 
     let mut cfg = GossipConfig::default();
     cfg.bind_port = base;
@@ -184,8 +183,7 @@ async fn gateway_roundtrip_and_api_tuple() {
 /// answered 404 and the old one 200 with the overview.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_overview_sits_behind_the_gateway_bearer() {
-    let base: u16 = 23400 + (std::process::id() % 400) as u16 * 2;
-    let http_port = base + 1;
+    let (base, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
     let mut cfg = GossipConfig::default();
     cfg.bind_port = base;
     cfg.http_port = Some(http_port);

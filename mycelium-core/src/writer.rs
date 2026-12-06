@@ -972,10 +972,11 @@ mod tests {
 
     /// A port nothing listens on, so a connect to it is refused at once: one from **15700..15800, the band reserved for
     /// refusing ports** (testing.md § Ports). Nothing binds there — no allocator walks it (`alloc_port` is
-    /// 16000..32000), no harness hard-codes a port in it, and it is below every OS ephemeral floor, so neither a
+    /// 16000..32000), no harness hard-codes a listener in it, and it is below every OS ephemeral floor, so neither a
     /// `bind(:0)` nor an outbound connection's source port can land on it and a dial to it cannot self-connect (#895).
-    /// Bind-checked, so a foreign listener there is skipped rather than dialled. Two tests sharing a number is harmless:
-    /// both only dial it.
+    /// A port anything listens on, on any address, is skipped (`nothing_listens_on`), so a foreign listener there is
+    /// never dialled; the root crate's `test_util::refusing_port` is the same rule. Two tests sharing a number is
+    /// harmless: both only dial it.
     ///
     /// Not a listener bound to `:0` and dropped (#897): that number is in the ephemeral range, where another socket can
     /// be handed it and turn the "dead" peer live. Not a socket held bound and never listening either: macOS drops the
@@ -988,11 +989,46 @@ mod tests {
         let _ = NEXT.compare_exchange(0, std::process::id() % SPAN + 1, Ordering::Relaxed, Ordering::Relaxed);
         for _ in 0..SPAN {
             let p = (LO + NEXT.fetch_add(1, Ordering::Relaxed) % SPAN) as u16;
-            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            if nothing_listens_on(p) {
                 return p;
             }
         }
         panic!("every port in the refusing band 15700..15800 is taken");
+    }
+
+    /// Whether nothing listens on `p` on **any** address: a bind of `0.0.0.0` and then of `[::]`, each **without**
+    /// `SO_REUSEADDR`, fails beside a listener on that wildcard or on any one address of its family (and, on a dual-stack
+    /// host, beside a `[::]` listener for the IPv4 bind). A `std` bind of 127.0.0.1 sets `SO_REUSEADDR`, and on macOS
+    /// it succeeds beside a `0.0.0.0` listener, which then accepts the "refused" connect (#914's review). Neither probe
+    /// listens, so neither leaves a TIME_WAIT. A host with no IPv6 cannot hold a `[::]` listener: there only `AddrInUse`
+    /// counts as held.
+    fn nothing_listens_on(p: u16) -> bool {
+        use socket2::{Domain, Socket, Type};
+        let probe = |domain: Domain, addr: std::net::SocketAddr| {
+            Socket::new(domain, Type::STREAM, None).and_then(|s| s.bind(&addr.into()))
+        };
+        if probe(Domain::IPV4, std::net::SocketAddr::from(([0, 0, 0, 0], p))).is_err() {
+            return false;
+        }
+        !matches!(probe(Domain::IPV6, std::net::SocketAddr::from(([0u16; 8], p))),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+    }
+
+    /// **A wildcard listener holds a refusing-band port** (#914's review): a listener on `0.0.0.0` or `[::]` takes
+    /// the connects to 127.0.0.1, so `refusing_port` must skip its port. A `std` bind of 127.0.0.1 sets
+    /// `SO_REUSEADDR`, and on macOS that bind succeeds beside a wildcard listener. Mirrors the root crate's
+    /// `test_util::tests::a_port_a_wildcard_listener_holds_is_not_refusing`.
+    #[test]
+    fn a_port_a_wildcard_listener_holds_is_not_refusing() {
+        for wildcard in ["0.0.0.0", "::"] {
+            let Some((p, _held)) = (15_700u16..15_800)
+                .find_map(|p| std::net::TcpListener::bind((wildcard, p)).ok().map(|l| (p, l)))
+            else {
+                assert_eq!(wildcard, "::", "no refusing-band port is free on 0.0.0.0");
+                continue; // a host without IPv6
+            };
+            assert!(!nothing_listens_on(p), "port {p} is held on {wildcard}, and the probe called it free");
+        }
     }
 
     /// A LIVE entry (pending sentinel: `abort_handle == None` ⇒ `is_live()`), returning a receiver on

@@ -314,6 +314,10 @@ mod tls {
 }
 
 #[cfg(feature = "gateway")]
+#[path = "support/ports.rs"]
+mod ports;
+
+#[cfg(feature = "gateway")]
 mod declare {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -322,20 +326,8 @@ mod declare {
 
     use mycelium::{GossipAgent, GossipConfig, NodeId};
 
-    /// Below the OS ephemeral range and bind-verified, as `tests/exposure_doors.rs` allocates (`test_util` needs a
-    /// feature this target's CI step does not enable).
-    fn alloc_port() -> u16 {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let seed = std::process::id().wrapping_mul(2_654_435_761) % 16_000 + 1;
-        let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
-        loop {
-            let p = (16_000 + NEXT.fetch_add(1, Ordering::Relaxed) % 16_000) as u16;
-            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-                return p;
-            }
-        }
-    }
+    /// The shared allocator (#904): `test_util` needs a feature this target's CI step does not enable.
+    use crate::ports::alloc_port;
 
     async fn gateway_node() -> (Arc<GossipAgent>, String) {
         let (port, http) = (alloc_port(), alloc_port());

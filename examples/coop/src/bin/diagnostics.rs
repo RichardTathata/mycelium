@@ -76,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(a.agent.publish_membership_intent(MembershipIntent::new(GROUP, CAP_MIN, Some(CAP_MAX))),
         "intent published");
     for i in 0..ACTIVE {
-        assert!(a.agent.kv().set(format!("grp/{GROUP}/127.0.0.1:{}", 27300 + i), "1"),
+        assert!(a.agent.kv().set(format!("grp/{GROUP}/127.0.0.1:{}", 15_700 + i), "1"),
             "depot registered in the pool");
     }
     println!("[reality] {ACTIVE} depots are actually serving '{GROUP}' — over the cap of {CAP_MAX}");

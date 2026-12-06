@@ -44,6 +44,50 @@ pub fn alloc_port() -> u16 {
     panic!("no free loopback port found");
 }
 
+/// The refusing band, 15700..15800 (testing.md § Ports): nothing listens there. No allocator walks it (`alloc_port`
+/// is 16000..32000), no harness hard-codes a listener in it, and it is below every OS ephemeral floor, so neither a
+/// `bind(:0)` nor an outbound connection's source port lands on it.
+pub const REFUSING_BAND: std::ops::Range<u16> = 15_700..15_800;
+
+/// A loopback port a connect to is **refused at once**: a ghost or dead peer a test dials (#904). From
+/// [`REFUSING_BAND`], skipping a port anything listens on, on any address (`nothing_listens_on`), so a foreign
+/// listener there is never dialled; two tests sharing a number is harmless, since both only dial it. The same rule as
+/// `mycelium-core/src/writer.rs::refusing_port`, which the core's own tests use (the core cannot depend on this crate).
+///
+/// Not a port in `alloc_port`'s band: an `alloc_port` caller in a concurrent test can be handed that number and turn
+/// the ghost live, and the node's listener sets `SO_REUSEADDR` + `SO_REUSEPORT`, so a listener hard-coded there can
+/// share it silently. Not a released `:0` port either (#897).
+pub fn refusing_port() -> u16 {
+    let (lo, span) = (u32::from(REFUSING_BAND.start), u32::from(REFUSING_BAND.end - REFUSING_BAND.start));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let _ = NEXT.compare_exchange(0, std::process::id() % span + 1, Ordering::Relaxed, Ordering::Relaxed);
+    for _ in 0..span {
+        let p = (lo + NEXT.fetch_add(1, Ordering::Relaxed) % span) as u16;
+        if nothing_listens_on(p) {
+            return p;
+        }
+    }
+    panic!("every port in the refusing band 15700..15800 is taken");
+}
+
+/// Whether nothing listens on `p` on **any** address: a bind of `0.0.0.0` and then of `[::]`, each **without**
+/// `SO_REUSEADDR`, fails beside a listener on that wildcard or on any one address of its family (and, on a dual-stack
+/// host, beside a `[::]` listener for the IPv4 bind). A `std` bind of 127.0.0.1 sets `SO_REUSEADDR`, and on macOS
+/// it succeeds beside a `0.0.0.0` listener, which then accepts the "refused" connect (#914's review). Neither probe
+/// listens, so neither leaves a TIME_WAIT. A host with no IPv6 cannot hold a `[::]` listener: there only `AddrInUse`
+/// counts as held.
+fn nothing_listens_on(p: u16) -> bool {
+    use socket2::{Domain, Socket, Type};
+    let probe = |domain: Domain, addr: std::net::SocketAddr| {
+        Socket::new(domain, Type::STREAM, None).and_then(|s| s.bind(&addr.into()))
+    };
+    if probe(Domain::IPV4, std::net::SocketAddr::from(([0, 0, 0, 0], p))).is_err() {
+        return false;
+    }
+    !matches!(probe(Domain::IPV6, std::net::SocketAddr::from(([0u16; 8], p))),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+}
+
 /// A listener that answers every request with an HTTP redirect to `location`, using `status`
 /// (301, 302, 303, 307 or 308). Bound on `127.0.0.1`; reach it as `http://localhost:{port}` so the
 /// egress gate sees the host `localhost` while the redirect names `127.0.0.1` — two hosts an
@@ -127,6 +171,23 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::alloc_port;
+
+    /// **A wildcard listener holds a refusing-band port** (#914's review): a listener on `0.0.0.0` or `[::]` takes
+    /// the connects to 127.0.0.1, so `refusing_port` must skip its port. A `std` bind of 127.0.0.1 sets
+    /// `SO_REUSEADDR`, and on macOS that bind succeeds beside a wildcard listener.
+    #[test]
+    fn a_port_a_wildcard_listener_holds_is_not_refusing() {
+        for wildcard in ["0.0.0.0", "::"] {
+            let Some((p, _held)) = super::REFUSING_BAND
+                .clone()
+                .find_map(|p| std::net::TcpListener::bind((wildcard, p)).ok().map(|l| (p, l)))
+            else {
+                assert_eq!(wildcard, "::", "no refusing-band port is free on 0.0.0.0");
+                continue; // a host without IPv6
+            };
+            assert!(!super::nothing_listens_on(p), "port {p} is held on {wildcard}, and the probe called it free");
+        }
+    }
     use crate::{GossipAgent, GossipConfig, NodeId};
 
     /// **Pins the mechanism behind #897: a port another socket holds fails the node's start with `AddrInUse`.** A
