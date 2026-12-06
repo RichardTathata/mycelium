@@ -218,7 +218,9 @@ next proposal, not prevented. Live reconfiguration (versioned electorates with j
 
 ## Individual-scope routing: forwarding stays unconditional
 
-`SignalScope::Individual` carries RPC and consensus votes. The gossip loop sends directly to
+`SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals (a phase-2 vote goes
+at the proposal's own scope, `src/consensus.rs` `run_consensus_listener`; sending it to the proposer is #874's
+question, `docs/design/consensus-votes-individual.md`). The gossip loop sends directly to
 a directly-peered target (latency optimization) and otherwise **falls back to flooding** —
 the seen-set dedups, hop-TTL bounds it. Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
