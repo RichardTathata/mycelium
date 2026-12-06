@@ -780,3 +780,67 @@ async fn a_refused_redirect_is_classed_egress_denied() {
     agent.shutdown().await;
     assert_eq!(s["mcp_bridges"][0]["last_failure"], "egress_denied", "{s}");
 }
+
+/// **Two list changes during one in-flight forward do not lose a tool the server still lists** (#905's final check, F —
+/// the reviewer's probe adopted, its sleeps replaced by structural waits). The second re-bridge must count the retiring
+/// task's registration as its own, not as another source's; and every probe reconciles the names this bridge holds
+/// against what the server lists, so any divergence heals. Seen failing first: `slow-tool` was withdrawn when the
+/// retired task finished, and never registered again.
+#[tokio::test]
+async fn two_list_changes_during_a_forward_keep_the_tool() {
+    let stub_port = alloc_port();
+    let listgen = Arc::new(AtomicU32::new(0));
+    let lists = Arc::new(AtomicU32::new(0));
+    let called = Arc::new(AtomicU32::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (g, l, c, r) = (Arc::clone(&listgen), Arc::clone(&lists), Arc::clone(&called), Arc::clone(&release));
+    let app = Router::new().route("/mcp", post(move |AJson(req): AJson<Value>| {
+        let (g, l, c, r) = (Arc::clone(&g), Arc::clone(&l), Arc::clone(&c), Arc::clone(&r));
+        async move {
+            let id = req["id"].clone();
+            AJson(match req["method"].as_str().unwrap_or("") {
+                "tools/list" => {
+                    l.fetch_add(1, Ordering::SeqCst);
+                    let mut t = vec![json!({"name": "slow-tool", "inputSchema": {"type": "object"}})];
+                    for i in 0..g.load(Ordering::SeqCst) {
+                        t.push(json!({"name": format!("extra-{i}"), "inputSchema": {"type": "object"}}));
+                    }
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": t}})
+                }
+                "tools/call" => {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    r.notified().await;
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "slow-done"}]}})
+                }
+                _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            })
+        }
+    }));
+    let listener = bind(stub_port).await;
+    let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "slow-tool")).is_some() }).await;
+    let call = tokio::spawn(async move { rpc(http_port, None, "tools/call", json!({"name": "slow-tool", "arguments": {}})).await.json::<Value>().await });
+    until("the call reached the server", || async { called.load(Ordering::SeqCst) == 1 }).await;
+    listgen.store(1, Ordering::SeqCst);
+    until("first re-bridge", || async { stats(http_port, None).await["mcp_bridges"][0]["rebridges"].as_u64().unwrap_or(0) >= 1 }).await;
+    listgen.store(2, Ordering::SeqCst);
+    until("second re-bridge", || async { stats(http_port, None).await["mcp_bridges"][0]["rebridges"].as_u64().unwrap_or(0) >= 2 }).await;
+    release.notify_one();
+    let body = call.await.unwrap().expect("a JSON-RPC answer");
+    // The retired tasks have ended and withdrawn what they held; two probes later the tool must be served.
+    let seen = lists.load(Ordering::SeqCst);
+    until("two more probes", || async { lists.load(Ordering::SeqCst) >= seen + 2 }).await;
+    until("the tool the server lists is registered", || async { agent.kv().get(&tool_key(&agent, "slow-tool")).is_some() }).await;
+    let s = stats(http_port, None).await;
+    agent.shutdown().await;
+    server.abort();
+    assert!(body.to_string().contains("slow-done"), "the kept tool's call finished: {body}");
+    assert_eq!(s["mcp_bridges"][0]["names_refused"], 0, "a predecessor of this bridge is not another source: {s}");
+}
