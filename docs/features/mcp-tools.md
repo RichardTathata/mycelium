@@ -57,7 +57,9 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
   answer has its tools withdrawn and is re-bridged with backoff, 1 s doubling to 60 s, through the timer seam; a list
   that changed — compared as a set keyed by name, so a reordered list has not changed — is re-bridged at once, the new
   registration before the old is retired; the old task finishes the forward in flight unless its tool left the list.
-  A forward the server never answers does not hold the tools: when a probe fails, the node shuts down, or a re-bridge
+  Every probe also **reconciles**: if the names the bridge serves differ from those the list calls for (less what
+  another source holds), it re-bridges, so it converges whatever sequence diverged it; a retiring predecessor's
+  registration is the bridge's own, never another source. A forward the server never answers does not hold the tools: when a probe fails, the node shuts down, or a re-bridge
   drops its tool, the forward is abandoned and its caller answered `-32000` (`data.reason` `bridge_withdrawn`);
   every forward waits at most 30 s. Shutdown withdraws the tools.
 - **The credential** names an [`[[egress_credentials]]` binding](credentials-at-egress.md): each request to the
@@ -89,7 +91,7 @@ those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/ag
   `a_declared_bridge_is_listed_and_forwards_only_an_admitted_call`, `an_out_of_scope_call_never_reaches_the_declared_bridge`,
   `the_bridges_credential_reaches_the_server_and_nowhere_else`, `a_json_escaped_echo_of_the_credential_is_masked`,
   `an_echo_in_any_json_escape_form_is_masked`, `a_list_change_lets_an_in_flight_call_finish`,
-  `a_refused_redirect_is_classed_egress_denied`,
+  `a_refused_redirect_is_classed_egress_denied`, `two_list_changes_during_a_forward_keep_the_tool`,
   `a_server_that_goes_away_and_comes_back_is_rebridged`, `a_changed_tool_list_is_rebridged_without_an_outage`,
   `a_bridged_server_cannot_take_a_name_the_node_already_serves`, `two_bridges_listing_one_name_leave_it_with_the_first`,
   `the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`, `a_hung_forward_does_not_keep_the_bridges_tools_advertised`,

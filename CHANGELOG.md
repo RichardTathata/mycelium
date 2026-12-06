@@ -32,10 +32,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   server is abandoned when the bridge is withdrawn; the URL's path and query appear in no log line, caller error or
   `/stats` field; the credential is masked after the answer is parsed, in every decoded string (any JSON escape
   form), and one under 8 bytes refused at start; a re-bridge for a changed list lets a call in flight finish unless
-  its tool left the list; a redirect the egress policy refuses is classed `egress_denied`.
+  its tool left the list, and every probe reconciles the names served with the names listed (less other sources'),
+  re-bridging on any difference; a redirect the egress policy refuses is classed `egress_denied`.
   `connect_mcp_server` keeps its signature and registration rule; its errors, forward timeout and answer bound change
   with the shared path (§192). New public items on the way: `Redactor::mask_json`, `EgressCredentials::value_len`;
-  `mycelium_core::kv_persist::Registrations::register_vacant`, `HeldKey::register_written_vacant` and
+  `mycelium_core::kv_persist::Registrations::register_vacant`, `held_by_other`, `is_live`, `HeldKey::register_written_vacant` and
   `HeldKey::registration_id`.
 
 - **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus

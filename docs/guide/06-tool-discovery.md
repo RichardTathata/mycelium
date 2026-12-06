@@ -252,7 +252,8 @@ caller-context check, provider enforcement, `door_cannot_stop` and the node's ow
 not answer has its tools **withdrawn** — the node stops claiming tools it cannot serve — and is
 re-bridged with backoff (1 s, doubling to 60 s) once it answers again; a server whose list changed is
 re-bridged at once (a reordered list has not changed), the new registration before the old one is
-retired — a call in flight finishes unless its tool left the list. A forward the server never answers
+retired — a call in flight finishes unless its tool left the list. Each probe also reconciles what
+the bridge serves with what the list calls for, and re-bridges on any difference. A forward the server never answers
 is abandoned when a probe fails or the node shuts down, its caller told `bridge_withdrawn`; every
 forward waits at most 30 s, the `/mcp` door's own wait. Shutdown withdraws
 the tools.

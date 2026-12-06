@@ -21,7 +21,12 @@ rather than dropping it, so a forward in flight finishes unless its tool left th
 before parsing to the parsed strings, which covers every JSON escape form (E); a redirect refused by the plain client's
 policy is `egress_denied`; a refused name is logged in its debug form.
 
-Lesson: a supervisor that reports a bridge down does not withdraw it unless the task serving it can be stopped where it
+Final check (F): two list changes during one forward lost a tool the server still listed — re-bridge #2 counted the
+retiring predecessor as another source. `register_vacant` now takes every id of the bridge's own (current and retiring,
+`Supervisor::retiring`, pruned by `Registrations::is_live`), and every probe reconciles the names served against the
+names listed less other sources' (`Supervisor::diverged`), re-bridging on any difference.
+
+Lessons: compare what you hold with what you should hold, not only what the peer said last time; and a supervisor that reports a bridge down does not withdraw it unless the task serving it can be stopped where it
 waits — check every await in the served loop against the handle's drop, not only the loop's own select.
 
 Pages: `docs/features/mcp-tools.md`, `docs/guide/06-tool-discovery.md`, `docs/guide/deprecations.md` §192,
