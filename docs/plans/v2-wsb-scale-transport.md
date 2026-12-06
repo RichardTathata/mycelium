@@ -299,6 +299,16 @@ Docker result (SWIM on, raised gossip defaults + this change):
 | 50 | **24** | = 2k |
 | 100 | **22** | = 2k — **flat across N=50→100** |
 
+**Correction (2026-12-06, #917) — "near-zero inbound" was zero inbound, and that cut the seed off.** The canary
+above checked keys the *seed* writes — the outbound direction. Inbound was never checked: the forwarding set is the
+only route a relay or the Individual flood fallback takes, so with every node de-pinning the shared seed, no signal
+of any scope reached it, and its own ballots timed out (reproduced in-process at N=14). The de-pin now exempts
+`BOOTSTRAP_KEEPERS` (3) members per bootstrap peer, chosen by rendezvous rank from each node's own view
+(`src/agent/tasks.rs`, `keeps_bootstrap_route`): with agreeing views the seed's in-degree is exactly 3, with views
+holding a fraction *q* of the membership about `3/q` (≈12 at the Docker run's q≈¼), and never 0. That is about one
+ordinary node's in-degree (`k`, 10 at known≈24), so `seed_established` should stay flat in N, a few connections above the figures
+here; the Docker suite has not been re-run since (V1's runner is offline).
+
 **Full N=100 trajectory: 121** (SWIM off, the bug) **→ 89** (SWIM on, default gossip) **→ 72** (raised
 gossip) **→ 22** (+ lowered threshold + pool exclusion). G1 — flat `seed_established` as N grows — is
 now demonstrated **over the real Docker bridge**, not just in-process.

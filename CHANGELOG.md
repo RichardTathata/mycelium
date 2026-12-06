@@ -46,6 +46,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A seed every node bootstraps to receives signals again after SWIM's de-pin** (#917; `deprecations.md` §199).
+  Once a node knew more than `k + k/3` peers (N ≥ 12 on defaults), it removed all its bootstrap peers from its active
+  set, which is also its forwarding set, and from the reconcile pool. When every node named one seed, the seed was in
+  no forwarding set, and a relay or the Individual flood fallback sends nowhere else: no Cluster, Group or Individual
+  frame reached it, its own ballots timed out with no votes, it was silently out of every other electorate, and RPC
+  and mailbox traffic to it was lost.
+  - Each node now keeps a bootstrap peer through the de-pin iff, by its own membership view, it is one of three
+    members nearest that peer by a SHA-256 rendezvous rank (`BOOTSTRAP_KEEPERS`, `keeps_bootstrap_route` in
+    `src/agent/tasks.rs`). A kept peer is pinned in the set, never shuffled or trimmed out.
+  - With agreeing views the seed's in-degree is exactly 3 at any N; with views holding a fraction *q* of the
+    membership it is about `3/q`, and never 0. The de-pin still sheds the `O(N)` inbound load it was built to shed.
+  - No randomness, clock or lock is added; the rank is deterministic, so a recording replays it.
+  - A test waits on a new node-local de-pin round count before it sends, since a signal sent right after the mesh
+    settles passed before the fix too (`src/seed_inbound_tests.rs`, seen failing first).
+
+  *Check:* `cargo test --lib seed_inbound_tests`.
+
 - **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
   `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
   ae/tally-heartbeat-grace sleep(100ms)`.

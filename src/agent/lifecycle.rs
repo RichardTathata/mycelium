@@ -1236,6 +1236,7 @@ impl GossipAgent {
             shutdown_tx:          Arc::clone(&self.shutdown_tx),
             hot:                  Arc::clone(&self.task_ctx.hot),
             health_monitor_alive: Arc::clone(&self.health_monitor_alive),
+            depin_rounds:         Arc::clone(&self.depin_rounds),
             tls:                  self.task_ctx.tls.get().cloned(),
         }));
     }

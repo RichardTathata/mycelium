@@ -147,6 +147,7 @@ the notice.
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
 | 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | unreleased (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
+| 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -8028,6 +8029,35 @@ getrandom's `sys_rng` feature. The `two-domains` template and the examples show 
 - **Code:** `Cargo.toml`, `mycelium-core/Cargo.toml` (`ed25519-dalek = "3"`), `mycelium-core/src/sim_seam.rs`
   (`os_random_fill`, `os_random_u64`, `generate_signing_key`).
 
+## 199. A seed every node bootstraps to keeps three inbound forwarders through the de-pin (#917)
+
+**What changes.** Under SWIM (the default), a node that knows more than `k + k/3` peers removes its bootstrap peers
+from its active set — its forwarding set — and from the reconcile pool (the de-pin). Before this change every node
+removed them, so a seed every node named had **no** inbound forwarding connection and received no signal of any
+scope (#917). Now a node keeps a bootstrap peer through the de-pin iff, by its own membership view, it is one of
+`BOOTSTRAP_KEEPERS` (3) members nearest that peer by a SHA-256 rendezvous rank. So a shared seed:
+
+- holds an inbound forwarding connection from exactly three members when views agree (about `3/q` when each view holds
+  a fraction *q* of the membership; never none while a member that ranks nearest is alive);
+- receives an anti-entropy pull from each of them about once per resync window
+  (`health_check_interval_secs × peer_eviction_intervals`);
+- receives Cluster, Group and Individual frames, votes for its own proposals, and RPC and mailbox traffic, which it did
+  not before.
+
+A keeper forwards to the seed in one of its `k` slots, so no node's fan-out grows. A bootstrap peer that is not shared
+is unaffected in practice: whoever does not name it as a bootstrap samples it like any other peer, as before. Without
+SWIM nothing changes. `GossipAgent::depin_rounds` (crate-private) counts the ticks on which the de-pin ran; it is not
+exported.
+
+**Will the compiler tell me?** No: a behaviour change at run time. No API, configuration or wire change.
+
+**Migration.** None for correctness. A dashboard or connection budget that showed a seed at near-zero inbound after
+the de-pin will read three (or a few more at sparse membership).
+
+- ***Check:*** `cargo test --lib seed_inbound_tests` — 14 nodes bootstrap to node 0; after the de-pin has run on every
+  node, the seed receives a Cluster and an Individual signal and commits a ballot it proposes; the keepers are exactly
+  three and each forwards to the seed. `agent::tasks::reconcile_tests::bootstrap_keepers_are_exact_under_agreeing_views_and_never_zero_under_partial_ones`.
+- **Code:** `src/agent/tasks.rs` (`run_health_monitor`, `BOOTSTRAP_KEEPERS`, `keeps_bootstrap_route`).
 
 ## 200. The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is the instance's total, and the host's floor is Rust 1.97 (unreleased)
 

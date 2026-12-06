@@ -133,6 +133,12 @@ linear seed-connection growth). Resolution, in order of lesson value:
    `gossip_sample` newest+random tail (membership heals under UDP loss), faster SWIM gossip
    defaults, de-pin threshold `k+k/3` with the bootstrap excluded from the reconcile *pool*.
    Docker `seed_established`: N=50→24, N=100→22 (from 121). G3: 50-worker resilience 11/11.
+   **But the flat curve measured the seed's outbound only** (a canary of keys the seed writes): the
+   pool exclusion left a seed every node bootstraps to in no forwarding set, so nothing reached it (#917,
+   2026-12-06). Since then three rendezvous-ranked keepers per bootstrap peer forward to it
+   ([runtime-invariants](../architecture/runtime-invariants.md)); expect `seed_established` a few above
+   these figures. **A scale check of a seed tests both directions:** a signal *to* the seed and a ballot it
+   proposes, sent after the de-pin has run, not only a key it wrote.
 3. The in-process oracle (`src/swim_oracle_tests.rs`,
    `SWIM_ORACLE_N=100 cargo test --lib swim_scale_oracle -- --ignored --nocapture`) is the
    fast reproduction harness; the full history is in

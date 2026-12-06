@@ -69,6 +69,16 @@ does not depend on membership).
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
+- **Every node keeps an inbound route, a seed every node bootstraps to included** (unreleased, #917;
+  [deprecations §199](../guide/deprecations.md)). A relay and the Individual flood fallback send only to a node's
+  forwarding set, so a node in no one's set receives nothing of any scope. Under SWIM a node that knows more than
+  `k + k/3` peers drops its bootstrap peers from that set (the de-pin, which keeps a shared seed from carrying `O(N)`
+  connections); before 2026-12-06 every node dropped them, and a seed they all named received no signal and could not
+  commit a ballot it proposed. Now three members per bootstrap peer keep it, chosen by a rendezvous rank each node
+  computes from its own view — exactly three with agreeing views, never none. Test:
+  `a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin` (`src/seed_inbound_tests.rs`). **Not
+  built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
+  is unreachable until SWIM declares them dead and the next three take over.
 - **Not built:** delivery guarantees — a signal can be shed, dropped by a full receiver or missed by a node that was
   down; a boundary is self-imposed, so it does not stop a node acting on what it relays (a
   [guardrail](guardrails.md)'s Tier A); a signal's `sender` field is not signed, so a handler should not authorise on
