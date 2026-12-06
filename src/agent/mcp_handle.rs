@@ -212,8 +212,8 @@ impl McpHandle {
     /// `mcp_declared`), which adds its credential through the transport. One bridging path, not two.
     ///
     /// `declared` (a declared bridge's, #905's review, A and 4): **the server proposes names, the node decides.** With
-    /// it, a name is registered only if no registration other than this bridge's own previous one (`declared` lists
-    /// those, with their ids) is live on this node — a native tool's, another bridge's — so a bridge never displaces
+    /// it, a name is registered only if no registration other than this bridge's own earlier ones (`declared` lists
+    /// those, with their ids — the current one and any retiring predecessor still live) is live on this node — a native tool's, another bridge's — so a bridge never displaces
     /// another source of a name, and the first registered keeps it; at most [`MAX_BRIDGED_TOOLS`] names, each at most
     /// [`MAX_BRIDGED_TOOL_NAME`] bytes. Every name skipped is returned in `Bridged::refused`. Without it
     /// (`connect_mcp_server`), a name is registered as before: the newest registration serves it (ER10, §137).
@@ -280,8 +280,8 @@ impl McpHandle {
                 None => mycelium_core::kv_persist::HeldKey::register_written(&self.ctx.core, kv_key, value),
                 // Only where no other source holds it (#905's review, A).
                 Some(own) => {
-                    let own_id = own.iter().find(|(n, _)| n.as_ref() == name).map(|(_, id)| *id);
-                    match mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, own_id) {
+                    let own_ids: Vec<u64> = own.iter().filter(|(n, _)| n.as_ref() == name).map(|(_, id)| *id).collect();
+                    match mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, &own_ids) {
                         Some(h) => h,
                         None => {
                             refused.push(name.to_string());

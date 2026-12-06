@@ -20,7 +20,9 @@
 //! re-bridges with backoff, [`BACKOFF_FIRST_MS`] doubling to [`BACKOFF_MAX_MS`]; a list that differs from the one
 //! bridged — compared as a set keyed by name, so a reordered list is the same list — re-bridges at once: the new
 //! registration before the old is retired, so a name both carry is never withdrawn (ER10), and the old task finishes
-//! the forward in flight unless its tool left the list (#905's re-review, D). A failed connect waits the same backoff. Every wait goes through the timer
+//! the forward in flight unless its tool left the list (#905's re-review, D). Every probe also **reconciles**: the names
+//! the bridge serves against the names the list calls for (less what another source holds); any difference
+//! re-bridges, so the bridge converges whatever sequence diverged it (#905's final check, F). A failed connect waits the same backoff. Every wait goes through the timer
 //! seam (`sim_seam::sleep_ms`); shutdown ends the task and the bridge task withdraws the tools.
 //!
 //! **The credential.** `credential` names an `[[egress_credentials]]` binding; every request the bridge sends — the
@@ -47,7 +49,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::mcp::{await_shutdown, url_origin, BridgeFailure, BridgeTransport, McpClientHandle};
+use super::mcp::{await_shutdown, url_origin, BridgeFailure, BridgeTransport, McpClientHandle, MAX_BRIDGED_TOOLS, MAX_BRIDGED_TOOL_NAME};
 use super::mcp_handle::McpHandle;
 use super::TaskCtx;
 use crate::config::McpBridgeConfig;
@@ -223,6 +225,9 @@ struct Supervisor {
     timeout: Duration,
     /// The names the current connect registered, with their registration ids — what a re-bridge may keep.
     own: Vec<(Arc<str>, u64)>,
+    /// Earlier connects' registrations that may still be live — a retired task finishing a forward (#905's final
+    /// check, F). This bridge's own, so never "another source"; pruned once withdrawn.
+    retiring: Vec<(Arc<str>, u64)>,
     /// Refused names already logged (bounded).
     logged: HashSet<String>,
 }
@@ -238,7 +243,9 @@ impl Supervisor {
     /// Connect (or re-bridge, keeping the names `own` holds); `Ok` with the handle when the server gave a tool list.
     async fn connect(&mut self) -> Result<Live, BridgeFailure> {
         let mcp = McpHandle { ctx: Arc::clone(&self.ctx) };
-        let b = mcp.connect_bridged(self.decl.url.clone(), self.transport.clone(), Some(self.timeout), Some(&self.own)).await?;
+        self.prune();
+        let ours: Vec<(Arc<str>, u64)> = self.own.iter().chain(&self.retiring).cloned().collect();
+        let b = mcp.connect_bridged(self.decl.url.clone(), self.transport.clone(), Some(self.timeout), Some(&ours)).await?;
         self.status.names_refused.store(b.refused.len() as u64, Ordering::Relaxed);
         count_refused(self.index, b.refused.len());
         for name in &b.refused {
@@ -249,8 +256,49 @@ impl Supervisor {
             }
         }
         let Some(tools) = b.tools else { return Err(BridgeFailure::NoToolList) };
-        self.own = b.registered;
+        let previous = std::mem::replace(&mut self.own, b.registered);
+        self.retiring.extend(previous);
         Ok(Live { handle: b.handle, tools: canonical(&tools) })
+    }
+
+    fn key(&self, name: &str) -> String {
+        format!("tools/{name}/{}", self.ctx.node_id)
+    }
+
+    /// Forget earlier registrations that are no longer live (their task has ended and withdrawn them).
+    fn prune(&mut self) {
+        let holders = &self.ctx.core.soft_state_holders;
+        let node = self.ctx.node_id.to_string();
+        self.retiring.retain(|(n, id)| holders.is_live(&format!("tools/{n}/{node}"), *id));
+    }
+
+    /// **Reconcile** (#905's final check, F — the maintainer's decision: converge, don't special-case): do the names this
+    /// bridge serves now differ from the names it should serve — what the server lists, within the caps, less what
+    /// another source on this node holds? Then it re-bridges, whatever sequence produced the difference. A name whose
+    /// registration this node refused outright (too large for a frame, the store full) counts as served, so it does not
+    /// re-bridge on every probe.
+    fn diverged(&self, listed: &[Value]) -> bool {
+        let holders = &self.ctx.core.soft_state_holders;
+        let ours: Vec<u64> = self.own.iter().chain(&self.retiring).map(|(_, id)| *id).collect();
+        let mut should: Vec<&str> = Vec::new();
+        for t in listed {
+            let Some(name) = t["name"].as_str() else { continue };
+            if name.len() > MAX_BRIDGED_TOOL_NAME || should.len() >= MAX_BRIDGED_TOOLS || should.contains(&name) {
+                continue;
+            }
+            if !holders.held_by_other(&self.key(name), &ours) {
+                should.push(name);
+            }
+        }
+        let mut serving: Vec<&str> = self
+            .own
+            .iter()
+            .filter(|(n, id)| *id == 0 || holders.holds(&self.key(n), *id))
+            .map(|(n, _)| n.as_ref())
+            .collect();
+        should.sort_unstable();
+        serving.sort_unstable();
+        should != serving
     }
 }
 
@@ -260,7 +308,9 @@ async fn run(ctx: Arc<TaskCtx>, index: usize, decl: McpBridgeConfig, status: Arc
     let probe_ms = decl.probe_interval_secs.saturating_mul(1_000);
     let timeout = Duration::from_secs(decl.probe_interval_secs.min(REQUEST_TIMEOUT_MAX_SECS));
     let origin = url_origin(&decl.url);
-    let mut sup = Supervisor { ctx, index, decl, status, transport, origin, timeout, own: Vec::new(), logged: HashSet::new() };
+    let mut sup = Supervisor {
+        ctx, index, decl, status, transport, origin, timeout, own: Vec::new(), retiring: Vec::new(), logged: HashSet::new(),
+    };
     let mut backoff = BACKOFF_FIRST_MS;
     loop {
         sup.status.connect_attempts.fetch_add(1, Ordering::Relaxed);
@@ -281,8 +331,9 @@ async fn run(ctx: Arc<TaskCtx>, index: usize, decl: McpBridgeConfig, status: Arc
             }
             Err(why) => why,
         };
-        // Nothing of this bridge is held now: a later connect keeps no name.
-        sup.own.clear();
+        // The dropped bridge's registrations are withdrawn as its task ends; until then they are still this bridge's.
+        let dropped = std::mem::take(&mut sup.own);
+        sup.retiring.extend(dropped);
         count_attempt(index, "failed");
         let was_up = sup.status.state.load(Ordering::Relaxed) == UP;
         sup.status.failed(index, why);
@@ -313,11 +364,13 @@ async fn keep(sup: &mut Supervisor, shutdown: &mut tokio::sync::watch::Receiver<
             _ = await_shutdown(shutdown) => return None,
             l = super::mcp::list_tools(&sup.transport, &sup.decl.url, Some(sup.timeout)) => l,
         };
+        sup.prune();
         match listed {
-            Ok(Some(now)) if canonical(&now) == live.tools => {}
+            Ok(Some(now)) if canonical(&now) == live.tools && !sup.diverged(&now) => {}
             Ok(Some(_)) => {
-                // A changed list: bridge it anew, and only then drop the old registration (ER10 — a name both carry
-                // keeps its key; a name only the old one carried is withdrawn).
+                // A changed list, or names served that differ from those the list calls for (reconcile, F): bridge it
+                // anew, and only then retire the old registration (ER10 — a name both carry keeps its key; a name only
+                // the old one carried is withdrawn).
                 let fresh = tokio::select! { biased;
                     _ = await_shutdown(shutdown) => return None,
                     c = sup.connect() => c,

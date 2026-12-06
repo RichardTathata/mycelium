@@ -140,14 +140,15 @@ impl<V> Registrations<V> {
         (id, r)
     }
 
-    /// [`register`](Self::register), **only if the key has no live registration other than `own`** — checked and
+    /// [`register`](Self::register), **only if every live registration of the key is one of `own`** — checked and
     /// registered under one hold of the lock, so two callers racing for a vacant key cannot both take it. `None`, with
     /// nothing registered, when another registration holds a place in the key's list. What a declared MCP bridge
-    /// registers a server's tool name with (#905's review, A): a bridge never displaces another source of a name, and
-    /// re-bridging keeps a name only its own previous registration (`own`) holds.
-    pub fn register_vacant<R>(&self, key: &Arc<str>, own: Option<u64>, value: V, then: impl FnOnce(&V) -> R) -> Option<(u64, R)> {
+    /// registers a server's tool name with (#905's review, A): a bridge never displaces another source of a name, and a
+    /// re-bridge keeps a name its own earlier registrations hold — the current one and any retiring predecessor still
+    /// live (#905's final check, F). An id in `own` that is not live excepts nothing.
+    pub fn register_vacant<R>(&self, key: &Arc<str>, own: &[u64], value: V, then: impl FnOnce(&V) -> R) -> Option<(u64, R)> {
         let mut inner = self.lock();
-        if inner.held.get(key).is_some_and(|l| l.iter().any(|(i, _)| Some(*i) != own)) {
+        if inner.held.get(key).is_some_and(|l| l.iter().any(|(i, _)| !own.contains(i))) {
             drop(inner);
             drop(value); // A value's own `Drop` runs outside the lock.
             return None;
@@ -158,6 +159,16 @@ impl<V> Registrations<V> {
         list.push((id, value));
         let r = then(&list[list.len() - 1].1);
         Some((id, r))
+    }
+
+    /// Whether a registration that is not one of `ours` is live for `key` — another source of the name. A snapshot.
+    pub fn held_by_other(&self, key: &str, ours: &[u64]) -> bool {
+        self.lock().held.get(key).is_some_and(|l| l.iter().any(|(i, _)| !ours.contains(i)))
+    }
+
+    /// Whether registration `id` of `key` is live (newest or standing by). A snapshot.
+    pub fn is_live(&self, key: &str, id: u64) -> bool {
+        self.lock().held.get(key).is_some_and(|l| l.iter().any(|(i, _)| *i == id))
     }
 
     /// Replace registration `id`'s value, and run `then` on it under the lock **only if it holds the key** (it is
@@ -251,7 +262,7 @@ impl HeldKey {
     /// [`register_written`](Self::register_written), **only if the key has no live registration other than `own`**
     /// ([`Registrations::register_vacant`]): `None`, with nothing registered or written, when another registration of
     /// the key is live on this node. Every other outcome is `register_written`'s.
-    pub fn register_written_vacant(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: Option<u64>) -> Option<Self> {
+    pub fn register_written_vacant(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64]) -> Option<Self> {
         Self::written(ctx, key, value, Some(own)).ok()
     }
 
@@ -261,7 +272,7 @@ impl HeldKey {
         self.id
     }
 
-    fn written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, vacant: Option<Option<u64>>) -> Result<Self, (Arc<CoreCtx>, Arc<str>)> {
+    fn written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, vacant: Option<&[u64]>) -> Result<Self, (Arc<CoreCtx>, Arc<str>)> {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
                 "kv write rejected: key + value cannot fit a gossip frame; nothing is registered for this name");
@@ -609,17 +620,20 @@ mod registrations_tests {
     fn register_vacant_takes_a_vacant_key_refuses_another_holder_and_excepts_its_own() {
         let r = Registrations::<&'static str>::default();
         let k: Arc<str> = Arc::from("tools/t/n");
-        let (own, ()) = r.register_vacant(&k, None, "bridge-1", |_| ()).expect("a vacant key is taken");
+        let (own, ()) = r.register_vacant(&k, &[], "bridge-1", |_| ()).expect("a vacant key is taken");
         assert!(r.holds(&k, own));
-        let (again, ()) = r.register_vacant(&k, Some(own), "bridge-2", |_| ()).expect("its own registration is excepted");
+        let (again, ()) = r.register_vacant(&k, &[own], "bridge-2", |_| ()).expect("its own registration is excepted");
         assert!(r.holds(&k, again) && r.count(&k) == 2, "the re-registration is the newest");
-        assert!(r.register_vacant(&k, Some(again), "bridge-3", |_| ()).is_none(), "the older one is another holder now");
-        assert!(r.register_vacant(&k, None, "other", |_| ()).is_none(), "a key another holds is refused");
-        assert_eq!(r.count(&k), 2, "a refusal registers nothing");
+        assert!(r.register_vacant(&k, &[again], "bridge-3", |_| ()).is_none(), "an older one not named is another holder");
+        let (third, ()) = r.register_vacant(&k, &[own, again], "bridge-3", |_| ()).expect("a retiring predecessor named in own is excepted (F)");
+        assert!(r.holds(&k, third) && !r.held_by_other(&k, &[own, again, third]) && r.held_by_other(&k, &[third]));
+        assert!(r.register_vacant(&k, &[], "other", |_| ()).is_none(), "a key another holds is refused");
+        assert_eq!(r.count(&k), 3, "a refusal registers nothing");
+        assert!(r.is_live(&k, own) && !r.is_live(&k, third + 1000));
         let native: Arc<str> = Arc::from("tools/native/n");
         let (n, ()) = r.register(&native, "native", |_| ());
-        assert!(r.register_vacant(&native, None, "bridge", |_| ()).is_none(), "a native tool's name is refused");
-        assert!(r.register_vacant(&native, Some(n + 1000), "bridge", |_| ()).is_none(), "an `own` that is not live excepts nothing");
+        assert!(r.register_vacant(&native, &[], "bridge", |_| ()).is_none(), "a native tool's name is refused");
+        assert!(r.register_vacant(&native, &[n + 1000], "bridge", |_| ()).is_none(), "an `own` that is not live excepts nothing");
         assert!(r.holds(&native, n));
     }
 
