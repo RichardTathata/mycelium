@@ -1171,5 +1171,8 @@ mod ed25519_golden {
             (Some(provenance.as_str()), Some(acceptance.as_str())),
             "now: wasm_host.catalog_provenance {provenance}, wasm_host.catalog_acceptance {acceptance}"
         );
+        let mut mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("wasm_host.")).collect();
+        mine.sort();
+        assert_eq!(mine, ["wasm_host.catalog_acceptance", "wasm_host.catalog_provenance"], "a wasm_host.* entry this test does not check");
     }
 }

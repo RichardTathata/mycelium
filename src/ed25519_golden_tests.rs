@@ -1,11 +1,14 @@
-//! **Ed25519 golden vectors for this crate's signing sites** (the ed25519-dalek 2 → 3 upgrade, 2026-12-06). Each
-//! site signs a message it builds itself; the signature over it, from a fixed seed and fixed inputs, is pinned in
+//! **Ed25519 golden vectors for some of this crate's signing sites** (the ed25519-dalek 2 → 3 upgrade, 2026-12-06).
+//! Each site signs a message it builds itself; the signature over it, from a fixed seed and fixed inputs, is pinned in
 //! `tests/fixtures/ed25519/vectors.json` — written by ed25519-dalek 2.2.0 before the upgrade, read unchanged after.
 //! The primitive is pinned in `mycelium-core` (`ed25519_golden_tests`); the published cross-language vectors
 //! (`tests/fixtures/{cs,decision,possession}/vector.json`) pin the client signature, the grant decision and the
-//! possession proof; this file pins the rest: a consensus payload, a member removal, a federation credential, a
+//! possession proof; this file pins a consensus payload, a member removal, a federation credential, a
 //! knowledge record, a grant-use record, and, under `compliance`, an audit record, an audit checkpoint and a role
-//! claim. Each record also verifies through its own reader.
+//! claim. Each record also verifies through its own reader. **Not pinned here, record by record:** the KV update
+//! (`mycelium_core::framing`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the
+//! federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head. They sign
+//! through the same `sign_bytes` / `Signer::sign`, which the core's vectors pin.
 
 use ed25519_dalek::SigningKey;
 use mycelium_core::NodeId;
@@ -16,9 +19,16 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn check(computed: &[(String, String)]) {
+/// As `mycelium_core`'s `check_against_fixture`, both ways: every `root.*` entry is computed here, except the ones a
+/// build without their feature cannot reach (`not_in_this_build`), which are named rather than silently skipped.
+fn check(computed: &[(String, String)], not_in_this_build: &[&str]) {
     let pinned: serde_json::Value = serde_json::from_str(FIXTURE).expect("vectors.json parses");
     let mut bad = Vec::new();
+    for name in pinned.as_object().expect("vectors.json is an object").keys() {
+        if name.starts_with("root.") && !not_in_this_build.contains(&name.as_str()) && !computed.iter().any(|(n, _)| n == name) {
+            bad.push(format!("UNCHECKED {name}: pinned, but this test computes no such entry"));
+        }
+    }
     for (name, got) in computed {
         match pinned.get(name).and_then(|v| v.as_str()) {
             Some(want) if want == got => {}
@@ -138,5 +148,11 @@ fn every_signing_site_signs_the_pinned_bytes() {
         out.push(("root.role_claim".into(), hex(&claim.sig)));
     }
 
-    check(&out);
+    #[allow(unused_mut)]
+    let mut not_in_this_build: Vec<&str> = Vec::new();
+    #[cfg(not(feature = "consensus"))]
+    not_in_this_build.push("root.consensus_payload");
+    #[cfg(not(feature = "compliance"))]
+    not_in_this_build.extend(["root.audit_record", "root.audit_checkpoint", "root.role_claim"]);
+    check(&out, &not_in_this_build);
 }

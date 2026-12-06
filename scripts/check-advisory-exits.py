@@ -26,6 +26,7 @@ Usage:
   scripts/check-advisory-exits.py --list     # print WATCH and the ci.yml ignores, no network
 """
 
+import http.client
 import json
 import re
 import sys
@@ -135,7 +136,9 @@ def main(argv):
             via_new = newest_stable(w["via"])
             req = depends_on(w["via"], via_new, w["crate"])
             crate_new = newest_stable(w["crate"])
-        except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+        # Any network or parse failure is "could not check" (exit 2), never "an exit opened" (exit 1): a truncated
+        # body (`http.client.IncompleteRead`) or a dropped connection is an `http.client.HTTPException` (#915's review).
+        except (urllib.error.URLError, http.client.HTTPException, OSError, KeyError, ValueError) as e:
             print(f"::error::{w['id']}: could not check ({e})")
             status = max(status, 2)
             continue

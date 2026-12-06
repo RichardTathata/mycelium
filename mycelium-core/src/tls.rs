@@ -2028,13 +2028,14 @@ mod imp {
         ));
         // I2: a minted CA's subject names its fleet and its generation (0: no predecessor), so two
         // fleets' CAs never share a name and a node certificate's issuer is its own CA's.
-        let fleet = fleet.unwrap_or_else(crate::sim_seam::os_random_u64);
+        let random = |what: &str| crate::sim_seam::os_random_u64().map_err(|e| err(format!("TLS: {what}: {e}")));
+        let fleet = match fleet { Some(f) => f, None => random("draw the CA's fleet number")? };
         let (ca_cert_der, ca_key_pair) = generate_ca(Some(super::fleet_ca_subject(fleet, generation)), generation)?;
         // Both files written in full under names of this call's own, then published by hard link, which fails when
         // the name exists — so the check above is a courtesy and the link is the guard: two concurrent mints
         // publish one CA, and the other is refused rather than replacing it (#695's review, finding 4). The key is
         // published first and withdrawn if its certificate's name is taken, so the pair is one CA's or neither.
-        let tag = format!("{}-{:x}", std::process::id(), crate::sim_seam::os_random_u64());
+        let tag = format!("{}-{:x}", std::process::id(), random("name the CA's temporary files")?);
         let (tmp_key, tmp_cert) = (ca_dir.join(format!(".ca-key.mint-{tag}")), ca_dir.join(format!(".ca-cert.mint-{tag}")));
         let result = (|| {
             write_private(&tmp_key, ca_key_pair.serialize_pem().as_bytes()).map_err(|e| err(format!("TLS: write CA key: {e}")))?;
@@ -2118,7 +2119,8 @@ mod imp {
         let successor_der = pem_cert_to_der(&pem)?;
         let commitment = super::CaCommitment::sign(ca_cert_der.as_ref(), &ca_key, successor_der.as_ref())
             .map_err(|e| err(format!("TLS: the commitment could not be made: {e}; {}", undo())))?;
-        let tmp = ca_dir.join(format!(".ca-commit.tmp-{}-{:x}", std::process::id(), crate::sim_seam::os_random_u64()));
+        let draw = crate::sim_seam::os_random_u64().map_err(|e| err(format!("TLS: name the commitment's temporary file: {e}; {}", undo())))?;
+        let tmp = ca_dir.join(format!(".ca-commit.tmp-{}-{draw:x}", std::process::id()));
         // The promise is durable before it is handed to anyone (#812's review F5): the successor's key and certificate
         // and their directory, then the commitment's bytes, then its name (a hard link, which fails when the name
         // exists), then the directory holding the name.
@@ -2456,7 +2458,8 @@ mod imp {
     }
 
     fn generate_key() -> Result<SigningKey, GossipError> {
-        Ok(crate::sim_seam::generate_signing_key())
+        crate::sim_seam::generate_signing_key()
+            .map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: generate a key: {e}") })
     }
 
     fn save_key_raw(key: &SigningKey, path: &Path) -> Result<(), GossipError> {

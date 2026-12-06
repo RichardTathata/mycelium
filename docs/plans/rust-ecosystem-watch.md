@@ -273,7 +273,8 @@ security PATCH, not a watch.
     either lockfile (`grep -A1 'name = "curve25519-dalek"' Cargo.lock fuzz/Cargo.lock`).
   - *the golden fixtures:* `tests/fixtures/ed25519/vectors.json`, written by 2.2.0 before the upgrade, holds the RFC 8032
     vectors, signatures over fixed seeds and messages, the verifying keys, the PKCS#8 key encoding, an acceptance table,
-    and one signature per signing site (`mycelium-core/src/ed25519_golden_tests.rs`, `src/ed25519_golden_tests.rs`, and
+    and the records of twelve signing sites, while the other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head) sign through the same pinned
+    primitive and are not pinned record by record (`mycelium-core/src/ed25519_golden_tests.rs`, `src/ed25519_golden_tests.rs`, and
     the `ed25519_golden` modules of `mycelium-commitment`, `mycelium-agentfacts` and `mycelium-wasm-host`'s catalog);
     on 3.0.0 every entry is byte-identical. The persistence fixtures (`tests/fixtures/persistence/`) replay unchanged.
   - *the cross-language vectors:* `tests/fixtures/{cs,decision,possession}/vector.json` still verify and reproduce in

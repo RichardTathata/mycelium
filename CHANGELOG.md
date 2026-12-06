@@ -130,11 +130,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   break:** every public function that takes an `ed25519_dalek` type (`mycelium_core::tls::sign_bytes`,
   `CaCommitment::sign`, `PresentedCall::sign`, the audit and role-claim `sign`s, the companions' signers) now takes
   3.x's, so a caller depends on `ed25519-dalek = "3"`. **No byte changes:** a golden fixture written by 2.2.0 before the
-  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, every signing site, the verifying keys and the PKCS#8
-  key encoding) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
+  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, the verifying keys, the PKCS#8 key encoding and twelve
+  signing sites' records; the other sites sign through the same pinned primitive) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
   `from_bytes`, `is_weak`, `verify_strict` and `verify` on both versions. Key generation draws 32 bytes from the OS
   through one seam, `mycelium_core::sim_seam::os_random_fill` (getrandom 0.4, already in the tree), and the direct
-  `rand_core` 0.6 dependency is gone. `check-sim-seams` now names `SysRng` and `getrandom::` beside `OsRng`.
+  `rand_core` 0.6 dependency is gone. The door returns an error when the OS source fails, and each caller refuses (a
+  `GossipError` at key generation and the CA mint; `503 os_random_unavailable` on `rpc/serve`, where the stream id used
+  to be drawn with a panic). `check-sim-seams` now counts `SysRng`, `getrandom::` and the door's own callers beside
+  `OsRng`, since the door is not a replay seam.
 - **The GPU demo is on wgpu 31, so `paste` (RUSTSEC-2024-0436, unmaintained) has left the tree** (rust-ecosystem-watch
   W11). wgpu 29 moved its Metal backend from `metal` to `objc2-metal` (gfx-rs/wgpu#5641); `examples/conway-gpu` moves
   from wgpu 22, and its lockfile's ignore is gone.

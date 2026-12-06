@@ -2105,5 +2105,7 @@ mod ed25519_golden {
         let got: String = award.signature.iter().map(|b| format!("{b:02x}")).collect();
         let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
         assert_eq!(pinned["commitment.award"].as_str(), Some(got.as_str()), "commitment.award: now {got}");
+        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("commitment.")).collect();
+        assert_eq!(mine, ["commitment.award"], "a commitment.* entry this test does not check");
     }
 }

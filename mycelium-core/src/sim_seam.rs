@@ -1047,33 +1047,50 @@ pub fn rng_shuffle<T>(stream: &str, slice: &mut [T]) {
 //
 // Key material and unguessable ids come from the operating system, in every build, `sim` included: a replayed run
 // must never mint a key a recording could predict, so these are **not** replay seams and the kernel never supplies
-// them. They live here so that every such draw goes through one named door. `scripts/check-sim-seams.sh` counts any
-// other site that reaches the OS source directly (`OsRng`, `SysRng`, `getrandom::`). A value that must replay (a stream
-// id, say) is wrapped by its caller in [`input`], which records the drawn value and supplies it on replay.
+// them. They live here so that every such draw goes through one named door. `scripts/check-sim-seams.sh` counts the
+// door's callers (`os_random_fill`, `os_random_u64`, `generate_signing_key`) as well as any site that reaches the OS
+// source directly (`OsRng`, `SysRng`, `getrandom::`): routing a draw through this door does not make it replayable,
+// so each caller sits in the baseline in the open. A value that must replay (a stream id, say) is wrapped by its
+// caller in [`input`], which records the drawn value and supplies it on replay.
 // (ed25519-dalek 3 moved to rand_core 0.10, which has no `OsRng`; rust-ecosystem-watch W10.)
 
-/// Fill `dest` from the operating system's cryptographic random source. Panics if the OS source fails, as
-/// `rand_core::OsRng` did before the upgrade: a node that cannot draw key material has nothing safe to fall back to.
+/// The operating system's random source failed. Nothing safe can stand in for it, so each caller refuses what it was
+/// doing rather than falling back to a predictable generator.
 #[cfg(feature = "tls")]
-pub fn os_random_fill(dest: &mut [u8]) {
-    getrandom::fill(dest).expect("the operating system's random source failed");
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OsRandomUnavailable(pub String);
+
+#[cfg(feature = "tls")]
+impl std::fmt::Display for OsRandomUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the operating system's random source failed: {}", self.0)
+    }
+}
+
+#[cfg(feature = "tls")]
+impl std::error::Error for OsRandomUnavailable {}
+
+/// Fill `dest` from the operating system's cryptographic random source.
+#[cfg(feature = "tls")]
+pub fn os_random_fill(dest: &mut [u8]) -> Result<(), OsRandomUnavailable> {
+    getrandom::fill(dest).map_err(|e| OsRandomUnavailable(e.to_string()))
 }
 
 /// A `u64` from the operating system's cryptographic random source (a fleet tag, a temporary file's name).
 #[cfg(feature = "tls")]
-pub fn os_random_u64() -> u64 {
+pub fn os_random_u64() -> Result<u64, OsRandomUnavailable> {
     let mut b = [0u8; 8];
-    os_random_fill(&mut b);
-    u64::from_le_bytes(b)
+    os_random_fill(&mut b)?;
+    Ok(u64::from_le_bytes(b))
 }
 
 /// A fresh Ed25519 signing key: a 32-byte seed from [`os_random_fill`], as `SigningKey::generate` draws it. The seed
 /// is wiped when this returns; the key wipes its own copy on drop.
 #[cfg(feature = "tls")]
-pub fn generate_signing_key() -> ed25519_dalek::SigningKey {
+pub fn generate_signing_key() -> Result<ed25519_dalek::SigningKey, OsRandomUnavailable> {
     let mut seed = zeroize::Zeroizing::new([0u8; 32]);
-    os_random_fill(&mut seed[..]);
-    ed25519_dalek::SigningKey::from_bytes(&seed)
+    os_random_fill(&mut seed[..])?;
+    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
 }
 
 // ── Channels ─────────────────────────────────────────────────────────────────────────────────

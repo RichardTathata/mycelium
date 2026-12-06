@@ -809,7 +809,7 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn sign_and_verify_gossip_update() {
-        let sk  = crate::sim_seam::generate_signing_key();
+        let sk  = crate::sim_seam::generate_signing_key().expect("the OS random source");
         let vk  = sk.verifying_key().to_bytes();
         let u   = GossipUpdate {
             nonce: 42, sender: 99, ttl: 5, is_tombstone: false,
@@ -823,7 +823,7 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn tampered_value_fails_verification() {
-        let sk        = crate::sim_seam::generate_signing_key();
+        let sk        = crate::sim_seam::generate_signing_key().expect("the OS random source");
         let vk        = sk.verifying_key().to_bytes();
         let u         = GossipUpdate {
             nonce: 1, sender: 2, ttl: 1, is_tombstone: false,

@@ -23,10 +23,17 @@ fn unhex(s: &str) -> Vec<u8> {
 }
 
 /// Compare every computed `(name, hex)` with the fixture; report all mismatches and all missing names at once, with
-/// the computed value, so a failure says which site moved.
-pub(crate) fn check_against_fixture(fixture: &str, computed: &[(String, String)]) {
+/// the computed value, so a failure says which site moved. **Both ways** (#915's review, L3): a fixture entry under one
+/// of `owned` prefixes that this test did not compute is reported too (`UNCHECKED`), so a pinned vector cannot sit in
+/// the file with nothing reading it.
+pub(crate) fn check_against_fixture(fixture: &str, owned: &[&str], computed: &[(String, String)]) {
     let pinned: serde_json::Value = serde_json::from_str(fixture).expect("vectors.json parses");
     let mut bad = Vec::new();
+    for name in pinned.as_object().expect("vectors.json is an object").keys() {
+        if owned.iter().any(|p| name.starts_with(p)) && !computed.iter().any(|(n, _)| n == name) {
+            bad.push(format!("UNCHECKED {name}: pinned, but this test computes no such entry"));
+        }
+    }
     for (name, got) in computed {
         match pinned.get(name).and_then(|v| v.as_str()) {
             Some(want) if want == got => {}
@@ -99,7 +106,7 @@ fn signatures_keys_and_pkcs8_are_byte_identical_to_the_pinned_vectors() {
             out.push((format!("core.sign.{sn}.{mn}"), hex(&sig)));
         }
     }
-    check_against_fixture(FIXTURE, &out);
+    check_against_fixture(FIXTURE, &["core.vk.", "core.pkcs8.", "core.sign."], &out);
 }
 
 /// The acceptance table: for each edge case, `from_bytes` / strict [`verify_bytes`] / lax `Verifier::verify`, as
@@ -160,5 +167,27 @@ fn the_strict_and_lax_acceptance_table_is_unchanged() {
         let row = format!("parse={} weak={} strict={} lax={}", u8::from(parsed.is_ok()), u8::from(weak), u8::from(strict), u8::from(lax));
         out.push((format!("core.accept.{name}"), row));
     }
-    check_against_fixture(FIXTURE, &out);
+    check_against_fixture(FIXTURE, &["core.accept."], &out);
+}
+
+/// Every entry in the fixture belongs to a test that reads it (#915's review, L3): each prefix below is owned by one
+/// test, which fails on an entry under it that it does not compute. A new prefix needs an owner before it is pinned.
+#[test]
+fn every_fixture_entry_has_an_owning_test() {
+    const OWNERS: &[&str] = &[
+        "core.vk.", "core.pkcs8.", "core.sign.", // signatures_keys_and_pkcs8_are_byte_identical_to_the_pinned_vectors
+        "core.accept.",                          // the_strict_and_lax_acceptance_table_is_unchanged
+        "root.",                                 // mycelium: ed25519_golden_tests::every_signing_site_signs_the_pinned_bytes
+        "commitment.",                           // mycelium-commitment: ed25519_golden
+        "agentfacts.",                           // mycelium-agentfacts: ed25519_golden
+        "wasm_host.",                            // mycelium-wasm-host: catalog::ed25519_golden
+    ];
+    let pinned: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    let orphans: Vec<&String> = pinned
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|k| k.as_str() != "_doc" && !OWNERS.iter().any(|p| k.starts_with(p)))
+        .collect();
+    assert!(orphans.is_empty(), "fixture entries no test owns: {orphans:?}");
 }

@@ -452,5 +452,7 @@ mod ed25519_golden {
         assert!(facts.verify());
         let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
         assert_eq!(pinned["agentfacts.signed_facts"].as_str(), Some(facts.signature_b64.as_str()), "agentfacts.signed_facts: now {}", facts.signature_b64);
+        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("agentfacts.")).collect();
+        assert_eq!(mine, ["agentfacts.signed_facts"], "an agentfacts.* entry this test does not check");
     }
 }
