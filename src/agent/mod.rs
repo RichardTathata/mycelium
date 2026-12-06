@@ -900,6 +900,13 @@ pub struct SystemStats {
     /// Cumulative signals this node emitted and shed by the same rule before its own subscribers saw them.
     pub signals_shed_local: u64,
 
+    /// **Whether anyone forwards to this node, by its own reading** (#917): consecutive health ticks on which no
+    /// signal frame arrived from a peer while this node knew one. A node in no peer's forwarding set — a seed every
+    /// node bootstraps to, when its rendezvous keepers have all lost it from their views — reads a rising streak
+    /// whatever the fleet sends. So does a node of a fleet that sends no signal: read it beside the fleet's traffic.
+    /// Resets to `0` on the tick after a frame arrives.
+    pub inbound_signal_silent_rounds: u64,
+
     /// Cumulative received signals whose relay onward was refused by a full gossip shard.
     pub signal_forwards_dropped: u64,
 

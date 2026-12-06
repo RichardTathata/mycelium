@@ -113,3 +113,46 @@ async fn a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin()
         a.shutdown().await;
     }
 }
+
+/// #917's detector, the node's reading about itself: `inbound_signal_silent_rounds` rises while no peer forwards a
+/// signal frame to this node, and resets once one does. Two nodes, a 1 s health tick; node B sends nothing until A's
+/// streak is at least 2, then sends until A reads 0. Structural polls only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_reads_its_own_inbound_silence_and_its_end() {
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let (na, nb) = (NodeId::new("127.0.0.1", pa).unwrap(), NodeId::new("127.0.0.1", pb).unwrap());
+    let mk = |port: u16, me: &NodeId, boot: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = boot;
+        cfg.health_check_interval_secs = 1;
+        cfg.health_check_max_jitter_ms = 50;
+        Arc::new(GossipAgent::new(me.clone(), cfg))
+    };
+    let a = mk(pa, &na, vec![]);
+    let b = mk(pb, &nb, vec![na.clone()]);
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    assert!(until(Duration::from_secs(30), || a.peers().contains(&nb) && b.peers().contains(&na)).await, "no mesh");
+
+    assert!(
+        until(Duration::from_secs(30), || a.system_stats().inbound_signal_silent_rounds >= 2).await,
+        "A's silent streak never rose while nothing was sent to it: {}",
+        a.system_stats().inbound_signal_silent_rounds,
+    );
+    let mut sent = 0u64;
+    let ended = {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut ok = false;
+        while tokio::time::Instant::now() < deadline {
+            let _ = b.mesh().emit("seed917.silence", SignalScope::Cluster, Bytes::from(sent.to_be_bytes().to_vec()));
+            sent += 1;
+            if a.system_stats().inbound_signal_silent_rounds == 0 { ok = true; break; }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        ok
+    };
+    assert!(ended, "A's silent streak did not reset once B forwarded to it");
+    a.shutdown().await;
+    b.shutdown().await;
+}

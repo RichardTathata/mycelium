@@ -8038,25 +8038,37 @@ scope (#917). Now a node keeps a bootstrap peer through the de-pin iff, by its o
 `BOOTSTRAP_KEEPERS` (3) members nearest that peer by a SHA-256 rendezvous rank. So a shared seed:
 
 - holds an inbound forwarding connection from exactly three members when views agree (about `3/q` when each view holds
-  a fraction *q* of the membership; never none while a member that ranks nearest is alive);
+  a fraction *q* of the membership). It holds at least one **while one of the three nearest-ranked members still holds
+  the seed in its own view**. When all three have lost it, the in-degree can be 0: with each view losing the seed
+  independently, about 0.1% when one view in ten has lost it and 12.5% when half have. The seed reads that on
+  `inbound_signal_silent_rounds`;
 - receives an anti-entropy pull from each of them about once per resync window
   (`health_check_interval_secs × peer_eviction_intervals`);
 - receives Cluster, Group and Individual frames, votes for its own proposals, and RPC and mailbox traffic, which it did
   not before.
 
-A keeper forwards to the seed in one of its `k` slots, so no node's fan-out grows. A bootstrap peer that is not shared
+A keeper forwards to the seed in one of its `k` slots and keeps at most `k − 1` bootstrap peers, so no node's
+active set exceeds `k` and a hard `max_active_connections` stays hard. At `k = 1` (for example `gossip_fanout = 1`)
+nothing is kept: the de-pin applies in full, as before this change.
+
+**A new reading, `inbound_signal_silent_rounds`** (`SystemStats`, `/stats`, and with `metrics` the gauge
+`gossip_inbound_signal_silent_rounds`): consecutive health ticks on which no signal frame arrived from any peer while
+the node knew one; `0` the tick after one arrives. It is the node's reading about itself. A node in no peer's
+forwarding set reads a rising streak whatever the fleet sends; so does a node of a fleet that sends no signal, so
+alert on it only beside the fleet's traffic. `SystemStats` gains the field. A bootstrap peer that is not shared
 is unaffected in practice: whoever does not name it as a bootstrap samples it like any other peer, as before. Without
 SWIM nothing changes. `GossipAgent::depin_rounds` (crate-private) counts the ticks on which the de-pin ran; it is not
 exported.
 
-**Will the compiler tell me?** No: a behaviour change at run time. No API, configuration or wire change.
+**Will the compiler tell me?** No: a behaviour change at run time, and one new `SystemStats` field and `/stats` key.
+No configuration or wire change.
 
 **Migration.** None for correctness. A dashboard or connection budget that showed a seed at near-zero inbound after
 the de-pin will read three (or a few more at sparse membership).
 
 - ***Check:*** `cargo test --lib seed_inbound_tests` — 14 nodes bootstrap to node 0; after the de-pin has run on every
   node, the seed receives a Cluster and an Individual signal and commits a ballot it proposes; the keepers are exactly
-  three and each forwards to the seed. `agent::tasks::reconcile_tests::bootstrap_keepers_are_exact_under_agreeing_views_and_never_zero_under_partial_ones`.
+  three and each forwards to the seed. `agent::tasks::reconcile_tests::bootstrap_keepers_are_exact_under_agreeing_views_and_nonzero_while_a_nearest_member_holds_the_seed`.
 - **Code:** `src/agent/tasks.rs` (`run_health_monitor`, `BOOTSTRAP_KEEPERS`, `keeps_bootstrap_route`).
 
 ## 200. The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is the instance's total, and the host's floor is Rust 1.97 (unreleased)

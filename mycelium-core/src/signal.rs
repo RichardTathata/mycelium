@@ -1069,6 +1069,12 @@ pub struct SignalHandlers {
     log:         SignalLog,
     suppression: SuppressionTable,
     evidence:    QuorumEvidence,
+    /// Signal frames this node received from peers, before the seen-set — any frame means some peer forwards to it
+    /// (#917's detector).
+    inbound_frames: std::sync::atomic::AtomicU64,
+    /// Consecutive health ticks on which no signal frame arrived from a peer while this node knew one — set by the
+    /// health monitor (#917's detector).
+    inbound_silent_rounds: std::sync::atomic::AtomicU64,
 }
 
 impl SignalHandlers {
@@ -1078,7 +1084,32 @@ impl SignalHandlers {
             log:         SignalLog::new(sender_log_window),
             suppression: SuppressionTable::new(),
             evidence:    QuorumEvidence { window: sender_log_window, ..QuorumEvidence::new() },
+            inbound_frames: std::sync::atomic::AtomicU64::new(0),
+            inbound_silent_rounds: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// Counts one signal frame received from a peer (`connection.rs`, before the seen-set: a duplicate still shows a
+    /// peer forwarding to this node).
+    pub fn count_inbound_frame(&self) {
+        self.inbound_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Signal frames received from peers since start.
+    pub fn inbound_frames(&self) -> u64 {
+        self.inbound_frames.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// **The node's own reading of whether anyone forwards to it** (#917): consecutive health ticks with no signal
+    /// frame from a peer while it knows peers. A node in no peer's forwarding set reads a rising streak whatever the
+    /// fleet sends; so does a node of a fleet that sends no signal at all — read it beside the fleet's traffic.
+    pub fn inbound_silent_rounds(&self) -> u64 {
+        self.inbound_silent_rounds.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Sets the silent streak (the health monitor's tick).
+    pub fn set_inbound_silent_rounds(&self, rounds: u64) {
+        self.inbound_silent_rounds.store(rounds, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Returns a new `mpsc::Receiver<Signal>` for `kind` with the default channel depth (256).

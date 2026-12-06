@@ -305,7 +305,10 @@ only route a relay or the Individual flood fallback takes, so with every node de
 of any scope reached it, and its own ballots timed out (reproduced in-process at N=14). The de-pin now exempts
 `BOOTSTRAP_KEEPERS` (3) members per bootstrap peer, chosen by rendezvous rank from each node's own view
 (`src/agent/tasks.rs`, `keeps_bootstrap_route`): with agreeing views the seed's in-degree is exactly 3, with views
-holding a fraction *q* of the membership about `3/q` (≈12 at the Docker run's q≈¼), and never 0. That is about one
+holding a fraction *q* of the membership about `3/q` (≈12 at the Docker run's q≈¼), and at least one while one of
+the three nearest-ranked members still holds the seed in its view. It can be 0 when all three have lost it: about 0.1%
+when one view in ten has lost the seed, 12.5% when half have (#917's review). The seed reads that on
+`inbound_signal_silent_rounds`. That is about one
 ordinary node's in-degree (`k`, 10 at known≈24), so `seed_established` should stay flat in N, a few connections above the figures
 here; the Docker suite has not been re-run since (V1's runner is offline).
 

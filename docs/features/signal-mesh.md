@@ -69,13 +69,17 @@ does not depend on membership).
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
-- **Every node keeps an inbound route, a seed every node bootstraps to included** (unreleased, #917;
+- **A bootstrap peer keeps an inbound route through the de-pin** (unreleased, #917;
   [deprecations §199](../guide/deprecations.md)). A relay and the Individual flood fallback send only to a node's
   forwarding set, so a node in no one's set receives nothing of any scope. Under SWIM a node that knows more than
   `k + k/3` peers drops its bootstrap peers from that set (the de-pin, which keeps a shared seed from carrying `O(N)`
   connections); before 2026-12-06 every node dropped them, and a seed they all named received no signal and could not
   commit a ballot it proposed. Now three members per bootstrap peer keep it, chosen by a rendezvous rank each node
-  computes from its own view — exactly three with agreeing views, never none. Test:
+  computes from its own view: exactly three with agreeing views, and at least one while one of the three
+  nearest-ranked members still holds the seed in its own view. When all three have lost it, the in-degree can be 0
+  (about 0.1% when one view in ten has lost the seed, 12.5% when half have). The seed reads that on
+  `inbound_signal_silent_rounds` (`SystemStats`, `/stats`): consecutive health ticks with no signal frame from a peer.
+  A node keeps at most `k − 1` bootstrap peers, and none at `k = 1`. Test:
   `a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin` (`src/seed_inbound_tests.rs`). **Not
   built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
   is unreachable until SWIM declares them dead and the next three take over.
