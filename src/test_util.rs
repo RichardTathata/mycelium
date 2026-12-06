@@ -44,6 +44,32 @@ pub fn alloc_port() -> u16 {
     panic!("no free loopback port found");
 }
 
+/// The refusing band, 15700..15800 (testing.md § Ports): nothing listens there. No allocator walks it (`alloc_port`
+/// is 16000..32000), no harness hard-codes a listener in it, and it is below every OS ephemeral floor, so neither a
+/// `bind(:0)` nor an outbound connection's source port lands on it.
+pub const REFUSING_BAND: std::ops::Range<u16> = 15_700..15_800;
+
+/// A loopback port a connect to is **refused at once**: a ghost or dead peer a test dials (#904). From
+/// [`REFUSING_BAND`], bind-checked so a foreign listener there is skipped rather than dialled; two tests sharing a
+/// number is harmless, since both only dial it. The same rule as `mycelium-core/src/writer.rs::refusing_port`, which
+/// the core's own tests use (the core cannot depend on this crate).
+///
+/// Not a port in `alloc_port`'s band: an `alloc_port` caller in a concurrent test can be handed that number and turn
+/// the ghost live, and the node's listener sets `SO_REUSEADDR` + `SO_REUSEPORT`, so a listener hard-coded there can
+/// share it silently. Not a released `:0` port either (#897).
+pub fn refusing_port() -> u16 {
+    let (lo, span) = (u32::from(REFUSING_BAND.start), u32::from(REFUSING_BAND.end - REFUSING_BAND.start));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let _ = NEXT.compare_exchange(0, std::process::id() % span + 1, Ordering::Relaxed, Ordering::Relaxed);
+    for _ in 0..span {
+        let p = (lo + NEXT.fetch_add(1, Ordering::Relaxed) % span) as u16;
+        if TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            return p;
+        }
+    }
+    panic!("every port in the refusing band 15700..15800 is taken");
+}
+
 /// A listener that answers every request with an HTTP redirect to `location`, using `status`
 /// (301, 302, 303, 307 or 308). Bound on `127.0.0.1`; reach it as `http://localhost:{port}` so the
 /// egress gate sees the host `localhost` while the redirect names `127.0.0.1` — two hosts an

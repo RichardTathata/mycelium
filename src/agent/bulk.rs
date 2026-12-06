@@ -980,7 +980,7 @@ mod tests {
         let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
         agent.start().await.unwrap();
 
-        let ghost = NodeId::new("127.0.0.1", 19993).unwrap();
+        let ghost = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
         let err = agent.service().bulk_call(ghost, "noop", Bytes::new(), Duration::from_millis(100)).await;
         assert_eq!(err, Err(BulkError::NoHttpPort));
         agent.shutdown().await;
@@ -1098,7 +1098,7 @@ mod tests {
         let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
         agent.start().await.unwrap();
         agent.task_ctx.bulk_transport.set_http_port(port);
-        let ghost = NodeId::new("127.0.0.1", 19994).unwrap();
+        let ghost = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
         let err = agent.service().bulk_call(ghost, "noop", Bytes::from(vec![0u8; 1_001]), Duration::from_millis(100)).await;
         assert_eq!(err, Err(BulkError::PayloadTooLarge { limit: 1_000, len: 1_001 }));
         assert!(agent.task_ctx.rpc_pending.lock().unwrap().is_empty(), "nothing was registered");

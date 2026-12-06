@@ -1393,7 +1393,7 @@ mod tests {
 
     fn seed_members(kv: &KvState, hlc: &Hlc, group: &str, count: usize) {
         for i in 0..count {
-            let node = NodeId::new("127.0.0.1", 20000 + i as u16).unwrap();
+            let node = NodeId::new("127.0.0.1", 15_700 + i as u16).unwrap();
             let key: Arc<str> = Arc::from(format!("grp/{group}/{node}").as_str());
             apply_and_notify(kv, &make_gossip_update(
                 &node, 4, key, Bytes::from_static(b"1"), false, hlc));
@@ -1528,7 +1528,7 @@ mod tests {
         let now = 1_000_000_000_000;
         // 6 of 8 live nodes opaque.
         for i in 0..8 {
-            let node = NodeId::new("127.0.0.1", 30000 + i as u16).unwrap();
+            let node = NodeId::new("127.0.0.1", 15_700 + i as u16).unwrap();
             seed_opacity(&kv, &hlc, &node, "work", i < 6, now);
         }
         let pct = opaque_node_pct(&kv, 8, now, OPAQUE_MAX_AGE_MS);
@@ -1542,7 +1542,7 @@ mod tests {
         let hlc = Hlc::new();
         let now = 1_000_000_000_000;
         for i in 0..8 {
-            let node = NodeId::new("127.0.0.1", 31000 + i as u16).unwrap();
+            let node = NodeId::new("127.0.0.1", 15_700 + i as u16).unwrap();
             seed_opacity(&kv, &hlc, &node, "work", i == 0, now); // 1 of 8
         }
         assert_eq!(opaque_node_pct(&kv, 8, now, OPAQUE_MAX_AGE_MS), 12, "1 of 8 ⇒ 12%");
@@ -1928,7 +1928,7 @@ mod tests {
         // Over the cap: exactly `cap` targets fan out, the rest are counted (never silently dropped),
         // and the subset is deterministic (stable across repeated queries).
         let peers: Vec<NodeId> = (0..40)
-            .map(|i| NodeId::new("127.0.0.1", 20_000 + i).unwrap()).collect();
+            .map(|i| NodeId::new("127.0.0.1", 15_700 + i).unwrap()).collect();
         let (targets, skipped) = select_explain_targets(peers.clone(), EXPLAIN_MAX_FANOUT);
         assert_eq!(targets.len(), EXPLAIN_MAX_FANOUT, "fan-out is capped");
         assert_eq!(skipped, 40 - EXPLAIN_MAX_FANOUT, "the remainder is named, not dropped");
@@ -1937,7 +1937,7 @@ mod tests {
 
         // Under the cap: everyone is queried, nothing skipped.
         let few: Vec<NodeId> = (0..3)
-            .map(|i| NodeId::new("127.0.0.1", 21_000 + i).unwrap()).collect();
+            .map(|i| NodeId::new("127.0.0.1", 15_750 + i).unwrap()).collect();
         let (t, s) = select_explain_targets(few, EXPLAIN_MAX_FANOUT);
         assert_eq!(t.len(), 3);
         assert_eq!(s, 0);
@@ -2026,7 +2026,7 @@ mod tests {
         seed_members(&kv, &hlc, "workers", 2);
         seed_members(&kv, &hlc, "archivists", 1);
         seed_members(&kv, &hlc, "council/east", 1); // a nested name splits at the node id, once
-        let gone = NodeId::new("127.0.0.1", 20900).unwrap();
+        let gone = NodeId::new("127.0.0.1", 15_799).unwrap();
         // A trailing segment that is not a node id counts nothing, as in `group_members`.
         apply_and_notify(&kv, &make_gossip_update(&gone, 4, Arc::from("grp/stray/not-a-node"), Bytes::from_static(b"1"), false, &hlc));
         apply_and_notify(&kv, &make_gossip_update(&gone, 4, Arc::from(format!("grp/gone/{gone}").as_str()), Bytes::new(), true, &hlc));
