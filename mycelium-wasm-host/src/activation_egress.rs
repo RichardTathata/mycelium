@@ -836,6 +836,13 @@ impl Inner {
                 return full(StatusCode::BAD_GATEWAY, format!("mycelium egress proxy ({}): {host}:{port}: {e}\n", self.label));
             }
         };
+        // #895: a listed host on this machine whose port is closed can be "reached" by a socket connected to itself; a
+        // tunnel over it would echo the command's bytes back and hold the port. Dropped before the tunnel opens, counted
+        // as a refusal (`refused`, `mycelium_activation_egress_total{event="self_connect"}`).
+        let upstream = match mycelium::self_connect::check(upstream) {
+            Ok(s) => s,
+            Err(e) => return self.refuse(StatusCode::BAD_GATEWAY, &host, "self_connect", format!("{host}:{port}: {e}")),
+        };
         self.tunnelled.fetch_add(1, Ordering::Relaxed);
         count(&self.label, "tunnelled");
         let on_upgrade = hyper::upgrade::on(&mut req);

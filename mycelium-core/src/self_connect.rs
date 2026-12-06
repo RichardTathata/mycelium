@@ -11,7 +11,7 @@
 //! **Who promises what.** A node can promise only about its own sockets: it cannot promise that a peer is listening,
 //! or that the kernel will not choose a colliding source port. What it can promise is that it will not *keep* a socket
 //! whose two ends are one address. Such a socket is never a connection to the peer the dial named, so this node
-//! drops it at once (which releases the port), reports the dial as failed, and counts it where the caller keeps its
+//! closes it at once with a reset (which frees the port), reports the dial as failed, and counts it where the caller keeps its
 //! counts. The test needs nothing from the peer, the kernel or the network: both addresses belong to the socket in
 //! hand, so it holds for every dial site, whatever protocol runs over it.
 //!

@@ -62,6 +62,10 @@ local replica, in a browser.
 - **An identical tombstone is not a change**: re-applying the delete a key already holds (anti-entropy re-sends a
   divergent bucket's tombstones) is `AlreadyCurrent` and wakes no subscriber or prefix watcher (engineering review
   ER17); an equal-stamp tombstone over live data still wins.
+- **A dial that connects to itself is never a connection** (#895): on Linux a dial to a closed port on the same host
+  can return a socket connected to itself. A peer writer or control lane drops it before writing a byte, so the down
+  peer can bind its port again, and counts it (`outbound_self_connects_refused` on
+  [`/stats`](../operations/observability.md#reading-stats); `gossip_outbound_self_connects_total`).
 - **A prefix scan** (`scan_prefix`, `GET /gateway/kv/keys?prefix=`) returns every live key that starts with the
   prefix, byte for byte. A prefix containing a `/` reads one bucket of the store's first-segment index; one without a
   `/` (including the empty prefix) reads the whole store, so it costs O(store) — pass a `/`-terminated prefix when you
