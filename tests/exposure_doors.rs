@@ -18,20 +18,11 @@ use mycelium::{CapFilter, EvidenceJournal, EvidenceProfile, GossipAgent, GossipC
 use mycelium_blackboard::{BoardConfig, BoardRole, Blackboard, BlackboardError, Predicate};
 use mycelium_tuple_space::{TupleConfig, TupleError, TupleRole, TupleSpace};
 
-/// Below the OS ephemeral range and bind-verified, like `mycelium::test_util::alloc_port` (which needs `test-util`, a
-/// feature this target's CI step does not enable).
-fn alloc_port() -> u16 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let seed = std::process::id().wrapping_mul(2_654_435_761) % 16_000 + 1;
-    let _ = NEXT.compare_exchange(0, seed, Ordering::Relaxed, Ordering::Relaxed);
-    loop {
-        let p = (16_000 + NEXT.fetch_add(1, Ordering::Relaxed) % 16_000) as u16;
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
-            return p;
-        }
-    }
-}
+/// The shared allocator (one copy, #904): `mycelium::test_util::alloc_port` needs `test-util`, a feature this target's CI
+/// step does not enable.
+#[path = "support/ports.rs"]
+mod ports;
+use ports::alloc_port;
 
 /// The unresolved effect's prepared record: a request naming it as its parent extends the closure.
 const H: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

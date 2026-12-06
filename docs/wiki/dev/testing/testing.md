@@ -509,9 +509,19 @@ had come back across tests, companions, examples and scripts.
   there. So does a count that changes (a second site inside a listed function is new) and a row that matches no site.
   A site the gate cannot place inside a function (top level, a `static`'s initialiser) cannot be listed; fix it.
 - **Not scanned:** Python `socket.create_server((h, 0))`, TypeScript `listen({ port: 0 })`, a bind whose zero address
-  is a variable, and port literals in `.rs` files (#904 lists the ones in 16000..32000).
+  is a variable, and a `.rs` port in the band that is computed at run time or held in a name with no `port` and no
+  `u16` on its line.
 - **A listener a test keeps** (bind `:0` and serve on it) is fine.
-- **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file.
+- **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file (R6), and,
+  since #904, in a `.rs` port context (R7): `NodeId::new("…", N)`, an assignment to a `…port…` name, a `u16` binding,
+  a `process::id()`-derived base, `127.0.0.1:N` or a literal formatted into `"…127.0.0.1:{}"`, an env default
+  `("PORT_BASE", N)`, an address tuple, `--port N`; underscored literals count. In Rust:
+  - a port a test **listens on** comes from `alloc_port` (one per listener, not `base + 1`);
+  - a ghost or dead peer it **dials** comes from `test_util::refusing_port` (the root crate; `writer.rs` keeps the
+    core's copy);
+  - a `NodeId` that is **only an identifier** (a KV key's node segment, a member that is never dialled) takes a
+    literal in the refusing band, so a dial to it, should one ever happen, is refused rather than reaching a test's
+    listener. Before #904 several sat in 25000–27600, where a live test's own `alloc_port` number could equal one.
 - **The mechanism is pinned** by
   `test_util::tests::a_port_another_socket_listens_on_fails_the_node_start_with_addr_in_use`.
 - **On macOS an outbound connection's source port does *not* block the node.** The node's listener sets
@@ -523,18 +533,18 @@ had come back across tests, companions, examples and scripts.
 |---|---|
 | 7101–9343 | CI's live suites |
 | 10100–11399 | `coordinator_comparison_runner.sh` (the default sweep uses 10100–11141; a sweep past 11399 is refused) |
-| 11500–13499 | `three_arm_runner.sh`, walked |
+| 11500–13499 | `three_arm_runner.sh`, walked; `examples/three_arm_workdist.rs`'s `PORT_BASE` default (11500) |
 | 14090 | CI's Keycloak |
 | 14434 | the community smoke's mock LLM |
 | 14461–14462 | `check-shipped-consent-refusal.sh` |
 | 15400–15502 | the AFN smoke |
-| **15700–15799** | **reserved for refusing ports** |
+| **15700–15799** | **reserved for refusing ports**; identifier-only `NodeId`s in `.rs` tests (never listened on) |
 
 11434 is avoided on purpose: a developer's Ollama may be listening there.
 
-**A port that must refuse connects** comes from the refusing band, through
-`mycelium-core/src/writer.rs::refusing_port` (bind-checked). Nothing listens there:
-- no allocator walks the band and no harness hard-codes a port in it;
+**A port that must refuse connects** comes from the refusing band, through `test_util::refusing_port` (the root
+crate) or `mycelium-core/src/writer.rs::refusing_port` (the core's tests), both bind-checked. Nothing listens there:
+- no allocator walks the band and no harness hard-codes a listener in it;
 - it is below every ephemeral floor, so neither a `bind(:0)` nor a source port lands on it, and a dial there cannot
   self-connect (#895).
 

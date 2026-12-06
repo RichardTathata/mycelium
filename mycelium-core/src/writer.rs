@@ -972,7 +972,7 @@ mod tests {
 
     /// A port nothing listens on, so a connect to it is refused at once: one from **15700..15800, the band reserved for
     /// refusing ports** (testing.md § Ports). Nothing binds there — no allocator walks it (`alloc_port` is
-    /// 16000..32000), no harness hard-codes a port in it, and it is below every OS ephemeral floor, so neither a
+    /// 16000..32000), no harness hard-codes a listener in it, and it is below every OS ephemeral floor, so neither a
     /// `bind(:0)` nor an outbound connection's source port can land on it and a dial to it cannot self-connect (#895).
     /// Bind-checked, so a foreign listener there is skipped rather than dialled. Two tests sharing a number is harmless:
     /// both only dial it.

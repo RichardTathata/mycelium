@@ -13,7 +13,8 @@ use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_flushes_wal_and_restart_recovers() {
-    let port: u16 = 21400 + (std::process::id() % 400) as u16;
+    // One port per generation, each from the allocator (#904): the restart binds a fresh one.
+    let (port, port2) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
     let wal = std::env::temp_dir().join(format!("mts-probe-{}.wal", std::process::id()));
     let _ = std::fs::remove_file(&wal);
 
@@ -74,10 +75,10 @@ async fn shutdown_flushes_wal_and_restart_recovers() {
     // ── Generation 2: restart over the same WAL ─────────────────────────────
     {
         let agent = Arc::new(GossipAgent::new(
-            NodeId::new("127.0.0.1", port + 1).expect("node id"),
+            NodeId::new("127.0.0.1", port2).expect("node id"),
             {
                 let mut cfg = GossipConfig::default();
-                cfg.bind_port = port + 1;
+                cfg.bind_port = port2;
                 cfg.health_check_max_jitter_ms = 50;
                 cfg
             },

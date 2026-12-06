@@ -72,6 +72,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     lists deliberate holds in `scripts/port-release-baseline.txt`.
 
   Test and harness only; no library change. *Check:* none.
+- **No `.rs` test, example or bench hard-codes a port in `alloc_port`'s band** (#904). A listener hard-coded in
+  16000..32000 can share a number with a concurrent test's `alloc_port` silently (the node's listener sets
+  `SO_REUSEADDR` + `SO_REUSEPORT`), and a dialled ghost there can be turned live.
+  - Listeners: the tuple-space companion's nine pid-derived bases (`base + pid % 400`, `base + 1`) take one
+    `alloc_port` each; `examples/semantic_coordination.rs` uses `tests/support/ports.rs`; `three_arm_workdist`'s
+    `PORT_BASE` default moves to 11500, its runner's band. Three hand-copied allocators in `tests/` now include
+    `tests/support/ports.rs`.
+  - Dialled ghosts (`scatter`, `bulk`, `rpc`) come from the new `test_util::refusing_port` (15700..15799, bind-checked).
+  - Identifier-only `NodeId`s and KV-key node segments (`emergent`, `lib_tests`, `schema_handle_tests`, the coop
+    `diagnostics` example, the throughput bench, a rendered consent URL) move into the refusing band. Seven sets of
+    them sat in a live test whose own `alloc_port` number could equal one.
+  - `scripts/check-port-release.py` gains rule R7: a literal in 16000..32000 in a `.rs` port context fails `make check`.
+
+  Test and harness only; `test_util` is test-only (`test-util` feature). *Check:* none.
 
 ### Documentation
 

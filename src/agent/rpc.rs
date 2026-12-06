@@ -827,7 +827,7 @@ mod tests {
         cfg.bind_port = port;
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         let ctx = &agent.task_ctx;
-        let target = NodeId::new("127.0.0.1", 19997).unwrap();
+        let target = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
 
         // A forced collision at registration: the second draw repeats the first nonce.
         let mut draws = [7u64, 7, 8].into_iter();
@@ -857,7 +857,7 @@ mod tests {
         cfg.bind_port = port;
         let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
         agent.start().await.unwrap();
-        let ghost = NodeId::new("127.0.0.1", 19998).unwrap();
+        let ghost = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
         let service = agent.service();
         let call = service.rpc_call(ghost, "noop", Bytes::from_static(b"ping"), Duration::from_secs(30));
         assert!(tokio::time::timeout(Duration::from_millis(100), call).await.is_err(), "the caller gave up first");
@@ -874,7 +874,7 @@ mod tests {
         let agent = Arc::new(GossipAgent::new(id, cfg));
         agent.start().await.unwrap();
 
-        let ghost = NodeId::new("127.0.0.1", 19999).unwrap();
+        let ghost = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
         let result = agent.service().rpc_call(
             ghost,
             "noop",
