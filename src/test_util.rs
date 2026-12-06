@@ -123,3 +123,34 @@ pub fn restore_start_snapshot(kv_dir: &std::path::Path) {
     let _ = std::fs::remove_file(kv_dir.join("snapshot.tmp"));
     std::fs::rename(kv_dir.join("snapshot.keep"), kv_dir.join("snapshot.bin")).unwrap();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::alloc_port;
+    use crate::{GossipAgent, GossipConfig, NodeId};
+
+    /// **Pins the mechanism behind #897: a port another socket holds fails the node's start with `AddrInUse`.** A
+    /// number picked by binding `:0` and releasing it is free to the next socket the OS hands it to — another test's
+    /// listener, or on Linux an outbound connection's source port (#893) — and the node meant to have it then fails as
+    /// `causal_closure` did in the v2.41.0 release gates (`Io(Os { code: 48, kind: AddrInUse })`). The kernel's choice
+    /// cannot be scheduled, so the test plants the outcome: a listener on the node's number (picked by `alloc_port`, so
+    /// the test does not itself use the idiom), and the start must fail with `AddrInUse`, not some other error.
+    /// This is not the fail-first evidence for #897's fix — that is `scripts/check-port-release.py` run on the tree
+    /// before it, which names every site that released a port.
+    ///
+    /// Seen failing with the plant removed: the start succeeds. A plant made by an outbound connection holding the
+    /// number as its source port does not block the start on macOS (the node's listener sets `SO_REUSEADDR` and
+    /// `SO_REUSEPORT`, which pass a connected socket there).
+    #[tokio::test]
+    async fn a_port_another_socket_listens_on_fails_the_node_start_with_addr_in_use() {
+        let port = alloc_port();
+        let _other = std::net::TcpListener::bind(("127.0.0.1", port)).expect("alloc_port's number is free");
+
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let node = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        let e = node.start().await.expect_err("a port another socket listens on cannot be bound");
+        assert!(format!("{e:?}").contains("AddrInUse"), "the start failed for another reason: {e:?}");
+        node.shutdown().await;
+    }
+}

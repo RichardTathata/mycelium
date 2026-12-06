@@ -202,6 +202,6 @@ async fn main() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-fn pick_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+#[path = "../tests/support/ports.rs"]
+mod ports;
+use ports::alloc_port as pick_port;

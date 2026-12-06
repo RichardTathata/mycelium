@@ -10,7 +10,7 @@ use std::time::Duration;
 use mycelium::{GatewayTlsConfig, GossipAgent, GossipConfig, GossipError, NodeId, TlsConfig};
 
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    mycelium::test_util::alloc_port()
 }
 
 /// Every other test here means something only if this holds.

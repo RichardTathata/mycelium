@@ -14,19 +14,14 @@ use mycelium::{GossipAgent, GossipConfig, NodeId};
 
 use super::facts_lens;
 
-/// Grab `n` **mutually-distinct** OS-assigned free TCP ports on loopback. All `n` listeners are
-/// held open at once before any port is returned — otherwise binding `:0`, dropping, and binding
-/// `:0` again can hand back the *same* just-freed ephemeral port, so two agents would collide.
-/// (A small TOCTOU window remains between this returning and an agent binding; fine for a demo.)
+#[path = "../../../../tests/support/ports.rs"]
+mod ports;
+
+/// Grab `n` **mutually-distinct** free TCP ports on loopback, below the OS ephemeral range (the allocator the
+/// root crate's integration tests share). Not bind `:0` then drop: a port from the ephemeral range can be taken
+/// by any outbound connection's source port before the depot binds it (#897).
 pub fn alloc_ports(n: usize) -> Vec<u16> {
-    let listeners: Vec<std::net::TcpListener> = (0..n)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port"))
-        .collect();
-    listeners
-        .iter()
-        .map(|l| l.local_addr().expect("local addr").port())
-        .collect()
-    // listeners drop here, freeing all n distinct ports for the agents to bind.
+    (0..n).map(|_| ports::alloc_port()).collect()
 }
 
 /// Everything needed to bring one depot online.

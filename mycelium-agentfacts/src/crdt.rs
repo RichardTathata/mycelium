@@ -184,7 +184,7 @@ mod tests {
     use std::time::Duration;
 
     fn alloc_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        mycelium::test_util::alloc_port()
     }
 
     // Nodes that must peer over mTLS share one `cert_dir` (a shared auto-CA — separate dirs give

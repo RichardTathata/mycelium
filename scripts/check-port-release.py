@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""No port picked by binding to port 0 and releasing it, and no hard-coded harness port in 16000..32000 (#897).
+
+The idiom binds `127.0.0.1:0`, reads the port the OS chose, releases the socket and has a node bind that number. The
+number comes from the OS ephemeral range. Every other `bind(:0)` on the host is served from that range, and on Linux
+every outbound connection's source port too. Between the release and the node's bind another socket can take it, and
+the node's start fails with `AddrInUse`. It failed `tests/causal_closure.rs` in the v2.41.0 release gates, after the
+wiki had recorded the idiom as gone from `tests/`. Use `test_util::alloc_port` (`tests/support/ports.rs` where
+`test-util` is not enabled), or keep the bound socket and hand it over. A port that must refuse connects comes from
+the refusing band (`mycelium-core/src/writer.rs::refusing_port`, testing.md § Ports).
+
+Shapes named. Each bind is read with the next six lines joined, so a rustfmt chain split over lines is seen:
+  R1  Rust, the socket a temporary: a bind to port 0, then `.await`, `?`, `.unwrap()`, `.expect(…)` or
+      `.unwrap_or*(…)`, then `.local_addr()`. That covers a function's or block's tail.
+  R2  Rust, a socket named by `let` and bound to port 0, then any of: `drop(name)` before its function ends;
+      `name.local_addr()…` as the tail expression of a block or function, on the same line or after it (the socket
+      drops as the block ends); or `let p = name.local_addr()…port()` with `p` returned or the function's tail (the
+      port is copied out and the socket drops at the function's end — the usual hand-written `free_port`).
+  R3  Rust, sockets bound to port 0 whose ports are read by `.map(|l| l.local_addr()…)` (collected numbers; the
+      sockets usually drop).
+  R4  Python (also in a shell `python3 -c`), `.bind((host, 0))` with `getsockname` within six lines either side
+      and no `accept(`, `serve_forever` or `HTTPServer` there. A listener that is closed releases its port too, so
+      `listen(` is no exemption.
+  R5  JavaScript or TypeScript, `.listen(0…)` with `.close(` within eight lines.
+  R6  A port literal in 16000..32000 in a shell script, a workflow or a compose file (`PORT=…`, `port: …`, `:NNNNN`,
+      `--port NNNNN`, `-p NNNNN`, and in `.yml`/`.yaml` a compose mapping `"NNNNN:8080"`). That band is
+      `alloc_port`'s; a harness hard-codes ports below 16000.
+Bind-to-port-0 forms: the strings `"127.0.0.1:0"`, `"0.0.0.0:0"`, `"localhost:0"`, `"[::1]:0"`, `"[::]:0"`, `":0"`;
+the tuples `("127.0.0.1", 0)` and likewise, `(Ipv4Addr::…, 0)`; `SocketAddr::from(([…], 0))`.
+
+Not caught, stated: a socket moved into a function that drops it, a port read through a helper this script does not
+know, an address built at run time, and a function whose end the scan cannot find (it stops at the next `fn`).
+Not scanned at all: Python `socket.create_server((h, 0))`; TypeScript `listen({ port: 0 })`; a socket bound by
+`.bind(addr)` where the zero address is a variable (`TcpSocket::bind(addr)` with no zero form on that line); and port
+literals in `.rs` files (several in 16000..32000 predate this gate and are tracked in #904). Review covers
+those.
+
+A site that holds or releases its socket deliberately is listed in `scripts/port-release-baseline.txt` as
+`path:symbol:rule xN  # reason`: its enclosing function, the rule that names it and how many sites that key covers.
+A key's site count rising fails (a second site added inside a baselined function is new, not covered), so does a
+count falling or a row with no site, so the baseline neither grows silently nor outlives its sites. A site the scan
+cannot attribute to a function with confidence (top level, a `static`'s initialiser, a function already closed above
+it) has symbol `-`, and a `-` row is refused: such a site is fixed, not baselined. `--self-test` plants each shape
+and each baseline failure mode in a scratch tree and expects each to be named.
+"""
+import os, re, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BASELINE = os.path.join(ROOT, "scripts", "port-release-baseline.txt")
+WINDOW = 6
+
+HOSTS = r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost|::1|::)"
+ZERO_RS = (r"(?:\"(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1\]|\[::\])?:0\""
+           r"|\(\s*\"" + HOSTS + r"\"\s*,\s*0\s*\)"
+           r"|\(\s*(?:std::net::)?(?:Ipv4Addr|Ipv6Addr|IpAddr)::\w+(?:\([^()]*\))?\s*,\s*0\s*\)"
+           r"|(?:std::net::)?SocketAddr(?:V4|V6)?::from\(\(\s*\[[^\]]*\]\s*,\s*0\s*\)\))")
+BIND_RS = re.compile(r"\bbind\(\s*&?\s*" + ZERO_RS)
+CHAIN_STEP = re.compile(r"\s*(?:\.await\b|\?|\.\s*(?:unwrap|expect|unwrap_or\w*)\s*\()")
+LOCAL_ADDR = re.compile(r"\s*\.\s*local_addr\(\)")
+FN_START = re.compile(r"^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?"
+                      r"(?:unsafe\s+)?(?:extern\s+\"[^\"]*\"\s+)?fn\s+(\w+)")
+STRINGS = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])\'')
+TEST_ATTR = re.compile(r"^\s*#\[(?:tokio::)?test\b")
+# The last `let` before the bind, on its line or the one above (rustfmt splits `let l =` from a long call).
+LET_NAME = re.compile(r"(?s).*\blet\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*[^;]*$")
+PY_BIND = re.compile(r"""\.bind\(\(\s*["'](?:127\.0\.0\.1|0\.0\.0\.0|localhost|::1|::|)["']\s*,\s*0\s*\)\)""")
+JS_LISTEN0 = re.compile(r"\.listen\(\s*0\b")
+# A compose port mapping, the host port before the colon: `"18500:8080"`, `- 18500:8080`.
+COMPOSE = re.compile(r"(?:^|[\s\"'\[,])(1[6-9]\d{3}|2\d{4}|3[01]\d{3}):\d{1,5}(?!\d)")
+FIXED = re.compile(r"(?:(?i:port)\w*[\"']?\s*[=:]\s*[\"']?(?:\$\{\w+:-)?|--port[= ]|\s-p\s+|:)"
+                   r"(1[6-9]\d{3}|2\d{4}|3[01]\d{3})(?!\d)")
+
+
+def close_paren(text, i):
+    """Index just past the `)` matching the `(` at text[i]."""
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def chain_reaches_local_addr(text, k):
+    """From text[k] (just past the bind call), do `.await`/`?`/unwrap-like steps lead to `.local_addr()`?"""
+    while True:
+        if LOCAL_ADDR.match(text, k):
+            return True
+        m = CHAIN_STEP.match(text, k)
+        if not m:
+            return False
+        k = m.end()
+        if text[k - 1] == "(":
+            k = close_paren(text, k - 1)
+
+
+def contains(lines, j, i):
+    """Does the body of the `fn` declared on line j still enclose line i? Braces counted outside string literals."""
+    depth, opened = 0, False
+    for k in range(j, i + 1):
+        for ch in STRINGS.sub('""', lines[k].split("//")[0] if "//" in lines[k] and '"' not in lines[k] else lines[k]):
+            if ch == "{":
+                depth, opened = depth + 1, True
+            elif ch == "}":
+                depth -= 1
+                if opened and depth == 0:
+                    return False
+            elif ch == ";" and not opened:
+                return False  # a declaration with no body
+    return opened or depth > 0
+
+
+def enclosing(lines, i, kind):
+    if kind == "rs":
+        # The nearest fn whose body still encloses the site; none (top level, a static's initialiser, a function closed
+        # above the site) is `-`, so the site cannot inherit a baselined row of the function before it.
+        for j in range(i, max(-1, i - 3000), -1):
+            m = FN_START.match(lines[j])
+            if m and contains(lines, j, i):
+                return m.group(1)
+        return "-"
+    for j in range(i, -1, -1):
+        line = lines[j]
+        if kind == "py":
+            m = re.match(r"\s*(?:async\s+)?def\s+(\w+)", line)
+        elif kind == "js":
+            m = re.match(r"\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)|\s*(?:it|test|describe)\(\s*[\"'`]([^\"'`]+)", line)
+        else:
+            m = re.match(r"\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\)\s*\{", line)
+        if m:
+            return next(g for g in m.groups() if g)
+    return "-"
+
+
+def fn_end(lines, i):
+    """The line index where the function holding line i ends, approximated by the next `fn` or test attribute."""
+    for j in range(i + 1, min(len(lines), i + 400)):
+        if FN_START.match(lines[j]) or TEST_ATTR.match(lines[j]):
+            return j
+    return min(len(lines), i + 400)
+
+
+def scan_rust(path, lines):
+    found = []
+    for i, line in enumerate(lines):
+        for m in BIND_RS.finditer(line):
+            joined = "\n".join(lines[i:i + WINDOW + 1])
+            start = m.start()
+            open_at = line.index("(", start)
+            after_call = close_paren(joined, open_at)
+            where = enclosing(lines, i, "rs")
+            if chain_reaches_local_addr(joined, after_call):
+                found.append((path, i + 1, "R1", where, line.strip()))
+                continue
+            if re.search(r"\.map\(\s*\|\s*(\w+)\s*\|\s*\1\s*\.\s*local_addr\(\)", joined[after_call:]):
+                found.append((path, i + 1, "R3", where, line.strip()))
+                continue
+            before = (lines[i - 1] + "\n" if i > 0 else "") + line[:start]
+            lm = LET_NAME.search(before)
+            if not lm:
+                continue
+            name = re.escape(lm.group(1))
+            end = fn_end(lines, i)
+            body = "\n".join(lines[i + 1:end])
+            rest = joined[after_call:] + "\n" + "\n".join(lines[i + WINDOW + 1:i + WINDOW + 2])
+            # `name.local_addr()…` as a block's or fn's tail, on the bind's line (`{ let l = …; l.local_addr()… }`) or after.
+            tail = re.search(r"[;\n]\s*" + name + r"\s*\.\s*local_addr\(\)[^;{}]*\}", rest)
+            # The port copied out and returned (or the fn's tail) while the socket drops at the fn's end.
+            copied = re.search(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*" + name + r"\s*\.\s*local_addr\(\)[^;]*\.port\(\)", body)
+            # …and only when the socket is never mentioned again (not moved into a task, a server or a caller).
+            if copied and re.search(r"\b" + name + r"\b", body[:copied.start()] + body[copied.end():]):
+                copied = None
+            if copied:
+                q = re.escape(copied.group(1))
+                copied = re.search(r"(?m)\breturn\s+(?:Ok\(|Some\()?" + q + r"\b|^\s*(?:Ok\(|Some\()?" + q + r"\)?\s*\n\s*\}", body + "\n" + (lines[end] if end < len(lines) else ""))
+            if re.search(r"\bdrop\(\s*" + name + r"\s*\)", body) or tail or copied:
+                found.append((path, i + 1, "R2", where, line.strip()))
+    return found
+
+
+def scan_python(path, lines):
+    found = []
+    for i, line in enumerate(lines):
+        if not PY_BIND.search(line):
+            continue
+        window = "\n".join(lines[max(0, i - WINDOW): i + WINDOW + 1])
+        if "getsockname" in window and not re.search(r"\.accept\(|serve_forever|HTTPServer", window):
+            found.append((path, i + 1, "R4", enclosing(lines, i, "py" if path.endswith(".py") else "sh"), line.strip()))
+    return found
+
+
+def scan_js(path, lines):
+    found = []
+    for i, line in enumerate(lines):
+        if JS_LISTEN0.search(line) and ".close(" in "\n".join(lines[i:i + 9]):
+            found.append((path, i + 1, "R5", enclosing(lines, i, "js"), line.strip()))
+    return found
+
+
+def scan_fixed(path, lines):
+    found = []
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("#"):
+            continue
+        ports = [m.group(1) for m in FIXED.finditer(line)]
+        if path.endswith((".yml", ".yaml")):
+            ports += [m.group(1) for m in COMPOSE.finditer(line) if m.group(1) not in ports]
+        for port in ports:
+            found.append((path, i + 1, "R6", "port:" + port, line.strip()))
+    return found
+
+
+def scan_text(path, text):
+    lines = text.splitlines()
+    found = []
+    if path.endswith(".rs"):
+        found += scan_rust(path, lines)
+    if path.endswith((".py", ".sh")):
+        found += scan_python(path, lines)
+    if path.endswith((".ts", ".mjs", ".js")):
+        found += scan_js(path, lines)
+    if path.endswith((".sh", ".yml", ".yaml")):
+        found += scan_fixed(path, lines)
+    return found
+
+
+def tracked(root):
+    out = subprocess.run(["git", "-C", root, "ls-files", "*.rs", "*.py", "*.sh", "*.ts", "*.mjs", "*.js", "*.yml", "*.yaml"],
+                         capture_output=True, text=True, check=True)
+    return [p for p in out.stdout.splitlines() if p != "scripts/check-port-release.py" and "node_modules/" not in p]
+
+
+def scan(root, paths):
+    found = []
+    for rel in paths:
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                found += scan_text(rel, f.read())
+        except (OSError, UnicodeDecodeError):
+            continue
+    return found
+
+
+ROW = re.compile(r"^(\S+):([^:\s]+):(R\d)\s+x(\d+)\s*#\s*(\S.*)$")
+
+
+def parse_baseline(lines, where="baseline"):
+    """{"path:symbol:rule": count}. A malformed row, a row without a reason and a `-` row are refused."""
+    rows = {}
+    for n, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = ROW.match(line)
+        if not m:
+            raise SystemExit(f"{where}:{n}: a row is `path:symbol:rule xN  # reason`: {line}")
+        path, sym, rule, count, _ = m.groups()
+        if sym == "-":
+            raise SystemExit(f"{where}:{n}: a site with no enclosing function (`-`) cannot be baselined; fix it: {line}")
+        rows[f"{path}:{sym}:{rule}"] = int(count)
+    return rows
+
+
+def read_baseline(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        return parse_baseline(f.read().splitlines(), path)
+
+
+def judge(found, baseline):
+    """(new findings, baselined findings, problems with the baseline's rows)."""
+    by_key = {}
+    for f in found:
+        by_key.setdefault(f"{f[0]}:{f[3]}:{f[2]}", []).append(f)
+    new, held, problems = [], [], []
+    for key, sites in by_key.items():
+        allowed = baseline.get(key)
+        if allowed is None:
+            new += sites
+        elif len(sites) > allowed:
+            new += sites
+            problems.append(f"{key}: x{allowed} in the baseline, {len(sites)} sites now (a new site inside a baselined function)")
+        else:
+            held += sites
+    for key, allowed in sorted(baseline.items()):
+        have = len(by_key.get(key, []))
+        if have < allowed:
+            problems.append(f"{key}: x{allowed} in the baseline, {have} sites now (lower the count or remove the row)")
+    return new, held, problems
+
+
+PLANTS = {
+    # the first gate's shapes
+    "r1.rs": ('fn free_port() -> u16 {\n    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()\n}\n', "R1"),
+    "r1_async.rs": ('fn f() {\nlet p = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().unwrap().port();\n}\n', "R1"),
+    "r2_drop.rs": ('fn f() -> u16 {\nlet l = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");\nlet p = l.local_addr().expect("bound").port();\ndrop(l);\np\n}\n', "R2"),
+    "r2_block.rs": ('fn f() {\nlet port = {\n    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();\n    l.local_addr().unwrap().port()\n};\n}\n', "R2"),
+    "r2_udp.rs": ('fn f() {\nlet s = UdpSocket::bind("127.0.0.1:0").await.unwrap();\nlet port = s.local_addr().unwrap().port();\ndrop(s);\n}\n', "R2"),
+    "r4.sh": ("""free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }\n""", "R4"),
+    "r4.py": ('def p():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    port = s.getsockname()[1]\n    s.close()\n    return port\n', "R4"),
+    # #901's review: each of these passed the first gate (bc28b38b)
+    "rv_rustfmt.rs": ('fn f() -> u16 {\n    std::net::TcpListener::bind("127.0.0.1:0")\n        .unwrap()\n        .local_addr()\n        .unwrap()\n        .port()\n}\n', "R1"),
+    "rv_question.rs": ('fn f() -> std::io::Result<u16> {\n    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())\n}\n', "R1"),
+    "rv_unwrap_or.rs": ('fn f() -> u16 {\n    TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("bind: {e}")).local_addr().unwrap().port()\n}\n', "R1"),
+    "rv_tuple.rs": ('fn f() -> u16 {\n    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()\n}\n', "R1"),
+    "rv_tuple_v6.rs": ('fn f() -> u16 {\n    std::net::TcpListener::bind(("::1", 0)).unwrap().local_addr().unwrap().port()\n}\n', "R1"),
+    "rv_socketaddr.rs": ('fn f() -> u16 {\n    TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap().local_addr().unwrap().port()\n}\n', "R1"),
+    "rv_ipv4addr.rs": ('fn f() -> u16 {\n    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()\n}\n', "R1"),
+    "rv_fn_tail.rs": ('fn f() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
+    "rv_tail_multiline.rs": ('fn f() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr()\n        .unwrap()\n        .port()\n}\n', "R2"),
+    "rv_let_split.rs": ('fn f() -> u16 {\n    let l =\n        std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let p = l.local_addr().unwrap().port();\n    drop(l);\n    p\n}\n', "R2"),
+    "rv_drop_far.rs": ('fn f() {\n    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let p = busy.local_addr().unwrap().port();\n' + "    step();\n" * 9 + '    drop(busy);\n}\n', "R2"),
+    "rv_map.rs": ('pub fn alloc_ports(n: usize) -> Vec<u16> {\n    let ls: Vec<_> = (0..n).map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("bind")).collect();\n    ls.iter()\n        .map(|l| l.local_addr().expect("addr").port())\n        .collect()\n}\n', "R3"),
+    "rv_py_listen_close.py": ('def p():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    s.listen(1)\n    port = s.getsockname()[1]\n    s.close()\n    return port\n', "R4"),
+    "rv_py_far.py": ('def p():\n    s = socket.socket()\n    s.bind(("", 0))\n    s.setsockopt(1, 2, 1)\n    a = 1\n    b = 2\n    port = s.getsockname()[1]\n    s.close()\n    return port\n', "R4"),
+    "rv_js.ts": ("function freePort(): Promise<number> {\n  return new Promise((ok) => {\n    const srv = net.createServer();\n    srv.listen(0, () => {\n      const port = (srv.address() as AddressInfo).port;\n      srv.close(() => ok(port));\n    });\n  });\n}\n", "R5"),
+    "rv_fixed.sh": ('MOCK_PORT="${MOCK_LLM_PORT:-18434}"\n', "R6"),
+    "rv_fixed.yml": ("      - run: docker run -d -p 127.0.0.1:18090:8080 keycloak\n", "R6"),
+    "rv_fixed_port.sh": ("PORT=31000\n", "R6"),
+    # #901's review, round 2
+    "rv2_copied.rs": ('fn free_port() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let p = l.local_addr().unwrap().port();\n    p\n}\n', "R2"),
+    "rv2_copied_return.rs": ('fn free_port() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let p = l.local_addr().unwrap().port();\n    return p;\n}\n', "R2"),
+    "rv2_one_line_block.rs": ('fn f() {\n    let p = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };\n    use_port(p);\n}\n', "R2"),
+    "rv2_compose.yml": ('services:\n  node:\n    ports:\n      - "18500:8080"\n', "R6"),
+    "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
+}
+# Attribution: (file, body, expected symbol of its one site).
+ATTRIBUTION = {
+    "at_attr.rs": ('#[tokio::test] async fn same_line_attr() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    drop(l);\n}\n', "same_line_attr"),
+    "at_pub_const.rs": ('pub(crate) const unsafe fn qualified() -> u16 {\n    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()\n}\n', "qualified"),
+    "at_static.rs": ('fn before() {\n    let x = 1;\n}\n\nstatic PORT: LazyLock<u16> = LazyLock::new(|| {\n    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()\n});\n', "-"),
+    "at_mod.rs": ('fn before() {\n    let x = "{";\n}\nmod m {\n    const P: fn() -> u16 = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();\n}\n', "-"),
+}
+CLEAN = {
+    "kept.rs": ('fn f() {\nlet listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();\nlet port = listener.local_addr().unwrap().port();\ntokio::spawn(async move { axum::serve(listener, app).await.unwrap() });\n}\n'),
+    "pair.rs": ('fn f() {\nlet listener = TcpListener::bind("127.0.0.1:0").await.unwrap();\nlet addr = listener.local_addr().unwrap();\nlet w = TcpStream::connect(addr).await.unwrap();\n}\n'),
+    "alloc.rs": ('fn f() {\nif std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {\n    return p;\n}\n}\n'),
+    "dropped_other_fn.rs": ('fn f() {\n    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();\n    serve(l);\n}\n\nfn g() {\n    drop(l);\n}\n'),
+    "stub.py": ('server = ThreadingHTTPServer(("127.0.0.1", 0), _Stub)\nport = server.server_address[1]\n'),
+    "server.py": ('def serve():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    s.listen(1)\n    port = s.getsockname()[1]\n    conn, _ = s.accept()\n'),
+    "server.ts": ("const srv = http.createServer(handler);\nsrv.listen(0, () => {\n  port = (srv.address() as AddressInfo).port;\n});\n"),
+    "served.rs": ('async fn body_server() -> u16 {\n    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();\n    let port = listener.local_addr().unwrap().port();\n    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });\n    port\n}\n'),
+    "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
+}
+
+
+def write_tree(d, files):
+    for name, body in files.items():
+        with open(os.path.join(d, name), "w") as f:
+            f.write(body)
+
+
+def self_test():
+    bad = []
+    with tempfile.TemporaryDirectory() as d:
+        bodies = {n: b for n, (b, _) in PLANTS.items()}
+        write_tree(d, bodies)
+        write_tree(d, CLEAN)
+        found = scan(d, list(PLANTS) + list(CLEAN))
+        named = {(p, rule) for p, _, rule, _, _ in found}
+        bad += [f"{n}: planted {rule}, not named" for n, (_, rule) in PLANTS.items() if (n, rule) not in named]
+        bad += [f"{p}: clean, but named {rule}" for p, _, rule, _, _ in found if p in CLEAN]
+        write_tree(d, {n: b for n, (b, _) in ATTRIBUTION.items()})
+        for n, (_, want) in ATTRIBUTION.items():
+            got = [f[3] for f in scan(d, [n])]
+            if got != [want]:
+                bad.append(f"{n}: attributed to {got}, expected [{want!r}]")
+        # The baseline: a listed site passes; an unlisted one fails; a row with no site fails; a second site inside a
+        # baselined function fails; a `-` row is refused.
+        only = [f for f in found if f[0] in ("rv_fn_tail.rs", "rv_drop_far.rs")]
+        new, held, problems = judge(only, {"rv_fn_tail.rs:f:R2": 1, "gone.rs:f:R2": 1})
+        if [f[0] for f in held] != ["rv_fn_tail.rs"]:
+            bad.append(f"baseline: the listed site was not held: {held}")
+        if [f[0] for f in new] != ["rv_drop_far.rs"]:
+            bad.append(f"baseline: the unlisted site did not fail: {new}")
+        if not any(p.startswith("gone.rs:f:R2") for p in problems):
+            bad.append(f"baseline: the row with no site was not named: {problems}")
+        second = 'fn f() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let b = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    drop(b);\n    l.local_addr().unwrap().port()\n}\n'
+        write_tree(d, {"two_in_one.rs": second})
+        new, _, problems = judge(scan(d, ["two_in_one.rs"]), {"two_in_one.rs:f:R2": 1})
+        if len(new) != 2 or not any("a new site inside a baselined function" in p for p in problems):
+            bad.append(f"baseline: a second site inside a baselined function did not fail: {new} {problems}")
+        try:
+            parse_baseline(["x.rs:-:R1 x1  # top level"])
+            bad.append("baseline: a `-` row was accepted")
+        except SystemExit:
+            pass
+    if bad:
+        print("check-port-release self-test FAILED:\n  " + "\n  ".join(bad))
+        return 1
+    print(f"check-port-release self-test: {len(PLANTS)} planted shapes named, {len(CLEAN)} clean ones passed, "
+          f"{len(ATTRIBUTION)} attributions right; the baseline holds a listed site and fails an unlisted one, a row "
+          "with no site, a second site in a baselined function and a `-` row")
+    return 0
+
+
+def main():
+    if "--self-test" in sys.argv[1:]:
+        return self_test()
+    baseline = read_baseline(BASELINE)
+    new, held, problems = judge(scan(ROOT, tracked(ROOT)), baseline)
+    rc = 0
+    if new:
+        print(f"check-port-release: {len(new)} site(s) release a port picked by binding to 0, or hard-code one in 16000..32000 (#897):")
+        for path, line, rule, sym, text in new:
+            print(f"  {path}:{line} [{rule}] ({path}:{sym}:{rule}) {text}")
+        print("Use test_util::alloc_port (tests/support/ports.rs without test-util), keep the bound socket, or move a\n"
+              "hard-coded port below 16000; a deliberate site goes in scripts/port-release-baseline.txt with its reason.")
+        rc = 1
+    if problems:
+        print("check-port-release: the baseline does not match the sites:\n  " + "\n  ".join(problems))
+        rc = 1
+    if rc == 0:
+        print(f"check-port-release: no new site; {len(held)} baselined in scripts/port-release-baseline.txt")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

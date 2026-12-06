@@ -18,9 +18,9 @@ use mycelium::decision::{DecisionRecord, DecisionSink, SinkConfig};
 use mycelium::rule::OutcomeKind;
 use mycelium::{EvidenceJournal, EvidenceProfile, GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::alloc_port as free_port;
 
 struct Node {
     agent: Arc<GossipAgent>,

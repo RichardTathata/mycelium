@@ -76,7 +76,7 @@ async fn refresher_follows_warm_state_without_blinking_out() {
 
     let mut started = None;
     for _ in 0..16 {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = mycelium::test_util::alloc_port();
         let mut cfg = GossipConfig::default();
         cfg.bind_port = port;
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));

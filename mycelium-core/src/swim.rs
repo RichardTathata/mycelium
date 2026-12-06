@@ -718,12 +718,13 @@ mod tests {
         (state, node, sh, peers)
     }
 
-    /// A `NodeId` whose port is (almost certainly) not bound — bind then drop to free it.
-    async fn dead_node() -> NodeId {
+    /// A `NodeId` that never answers a probe, for as long as the returned socket lives: bound and never read. Not a
+    /// socket bound and dropped (#897): once released, the port is any other socket's to take, and a live SWIM
+    /// listener there would answer the "dead" node's probes.
+    async fn dead_node() -> (UdpSocket, NodeId) {
         let s = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let port = s.local_addr().unwrap().port();
-        drop(s);
-        NodeId::new("127.0.0.1", port).unwrap()
+        (s, NodeId::new("127.0.0.1", port).unwrap())
     }
 
     #[tokio::test]
@@ -732,7 +733,7 @@ mod tests {
         let (_b, bid, _bsh, _bp) = spawn_node().await;
         assert!(a.probe_direct(probe_addr(&bid), PT).await, "live peer acks");
 
-        let dead = dead_node().await;
+        let (_hold, dead) = dead_node().await;
         assert!(!a.probe_direct(probe_addr(&dead), Duration::from_millis(300)).await,
             "dead target times out");
         // No pending state should leak after either probe.
@@ -745,7 +746,7 @@ mod tests {
     #[tokio::test]
     async fn a_probe_dropped_mid_flight_leaves_nothing_pending() {
         let (a, _aid, _ash, _ap) = spawn_node().await;
-        let dead = dead_node().await;
+        let (_hold, dead) = dead_node().await;
         let probe = a.probe_direct(probe_addr(&dead), Duration::from_secs(30));
         assert!(tokio::time::timeout(Duration::from_millis(100), probe).await.is_err(), "the probe was dropped first");
         let (_r, rid, _rsh, _rp) = spawn_node().await;
@@ -772,7 +773,7 @@ mod tests {
     async fn indirect_probe_fails_when_target_is_dead() {
         let (a, _aid, _ash, _ap) = spawn_node().await;
         let (_r, rid, _rsh, _rp) = spawn_node().await; // relay is alive…
-        let dead = dead_node().await; // …but the target is not
+        let (_hold, dead) = dead_node().await; // …but the target is not
         assert!(
             !a.probe_indirect(&dead, &[probe_addr(&rid)], Duration::from_millis(400)).await,
             "no relay can confirm a dead target"
@@ -782,7 +783,7 @@ mod tests {
     #[tokio::test]
     async fn indirect_probe_with_no_relays_is_false() {
         let (a, _aid, _ash, _ap) = spawn_node().await;
-        let dead = dead_node().await;
+        let (_hold, dead) = dead_node().await;
         assert!(!a.probe_indirect(&dead, &[], PT).await);
     }
 

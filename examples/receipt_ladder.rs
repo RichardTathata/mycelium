@@ -75,19 +75,12 @@ fn show(receipt: &WriteReceipt) {
     note(format!("gossip fan-out (not a rung): {}", receipt.queued_for_gossip));
 }
 
-/// A free port, allocated the way the test utilities do it — bind `:0`, read the port back, drop
-/// the listener.
-///
-/// Deliberately *not* `mycelium::test_util::alloc_port`: that lives behind the `test-util` feature,
-/// and an example is not a test. CI builds every example under the ordinary feature set, so an
-/// example that needs a test-only feature is an example that does not build there — which is how
-/// the first version of this file failed.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let port = listener.local_addr().expect("bound").port();
-    drop(listener);
-    port
-}
+// A free port below the OS ephemeral range, from the allocator the crate's integration tests share — not
+// `mycelium::test_util::alloc_port`, which sits behind the `test-util` feature CI's example builds do not enable,
+// and not bind `:0` then drop, whose port any outbound connection can take before the node binds it (#897).
+#[path = "../tests/support/ports.rs"]
+mod ports;
+use ports::alloc_port as free_port;
 
 fn persisted_config(port: u16, dir: &std::path::Path, sync_mode: SyncMode) -> GossipConfig {
     let mut cfg = GossipConfig::default();

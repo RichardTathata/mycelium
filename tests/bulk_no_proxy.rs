@@ -13,9 +13,9 @@ use bytes::Bytes;
 use mycelium::{GatewayTlsConfig, GossipAgent, GossipConfig, NodeId, TlsConfig};
 use std::{sync::Arc, time::Duration};
 
-fn port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
+#[path = "support/ports.rs"]
+mod ports;
+use ports::alloc_port as port;
 
 async fn pair(tls_dir: Option<&std::path::Path>) -> (Arc<GossipAgent>, Arc<GossipAgent>, NodeId) {
     let mk = |boot: Vec<NodeId>| {

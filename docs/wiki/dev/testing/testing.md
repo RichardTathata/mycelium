@@ -496,6 +496,63 @@ to 60 s in client-side TIME_WAIT after it closes normally, a restarted node's bi
 the port can stay blocked after every process is dead. Found by the AFN smoke's push-mode restart
 (`examples/fluid_pipeline/ci_smoke.sh`, #893; the writer's own self-connect variant is #895).
 
+**Never pick a port by binding `:0`, reading it and releasing the socket.** Since #897 this is gated by
+`scripts/check-port-release.py`, which runs in `make check` and in CI's clippy job and has a `--self-test`. The number
+is in the ephemeral range, which every other `bind(:0)` on the host is served from (and, on Linux, every outbound
+connection's source port). Another socket can take it before the node binds it. It failed `tests/causal_closure.rs`
+in the v2.41.0 release gates, after this page had recorded the idiom as gone from `tests/` (below). By then 42 sites
+had come back across tests, companions, examples and scripts.
+- **Where `test-util` is not enabled** (the root crate's `tests/*.rs`, `examples/`, `examples/coop`), include
+  `tests/support/ports.rs` by `#[path]`. It mirrors `alloc_port`.
+- **A socket held on purpose**, for example a busy port planted while the code under test tries it, is listed in
+  `scripts/port-release-baseline.txt` as `path:function:rule xN` with its reason. A new site fails until it is listed
+  there. So does a count that changes (a second site inside a listed function is new) and a row that matches no site.
+  A site the gate cannot place inside a function (top level, a `static`'s initialiser) cannot be listed; fix it.
+- **Not scanned:** Python `socket.create_server((h, 0))`, TypeScript `listen({ port: 0 })`, a bind whose zero address
+  is a variable, and port literals in `.rs` files (#904 lists the ones in 16000..32000).
+- **A listener a test keeps** (bind `:0` and serve on it) is fine.
+- **The gate also refuses a port literal in 16000..32000** in a shell script, a workflow or a compose file.
+- **The mechanism is pinned** by
+  `test_util::tests::a_port_another_socket_listens_on_fails_the_node_start_with_addr_in_use`.
+- **On macOS an outbound connection's source port does *not* block the node.** The node's listener sets
+  `SO_REUSEADDR` and `SO_REUSEPORT`, and those get past a connected socket there. On Linux it does block (#893).
+
+**The fixed bands below 16000.** Before taking a new number, grep for it.
+
+| Ports | Used by |
+|---|---|
+| 7101–9343 | CI's live suites |
+| 10100–11399 | `coordinator_comparison_runner.sh` (the default sweep uses 10100–11141; a sweep past 11399 is refused) |
+| 11500–13499 | `three_arm_runner.sh`, walked |
+| 14090 | CI's Keycloak |
+| 14434 | the community smoke's mock LLM |
+| 14461–14462 | `check-shipped-consent-refusal.sh` |
+| 15400–15502 | the AFN smoke |
+| **15700–15799** | **reserved for refusing ports** |
+
+11434 is avoided on purpose: a developer's Ollama may be listening there.
+
+**A port that must refuse connects** comes from the refusing band, through
+`mycelium-core/src/writer.rs::refusing_port` (bind-checked). Nothing listens there:
+- no allocator walks the band and no harness hard-codes a port in it;
+- it is below every ephemeral floor, so neither a `bind(:0)` nor a source port lands on it, and a dial there cannot
+  self-connect (#895).
+
+Two other ways to get a refusing port do not work:
+- **A released `:0` port:** another test can turn it live.
+- **A socket held bound and never listening:** macOS drops the SYN, so the connect times out instead of being
+  refused.
+
+A UDP node that must not answer is a socket held and never read (`swim.rs::dead_node`).
+
+**`alloc_port` is not exclusive across processes, and a collision there is silent.** Its 16000..32000 windows are
+seeded by pid, and two concurrent `cargo test` binaries (CI's parallel steps, or a local run beside another worktree's)
+can land on the same number. The node's listener sets `SO_REUSEADDR` *and* `SO_REUSEPORT`
+(`src/agent/tasks.rs::new_listener`). So when two nodes in two processes bind one port, **both binds succeed** (seen on macOS;
+Linux allows it for the same user), **and incoming connections reach either node**. That is not `AddrInUse`: a test sees peers it never configured, or
+frames that go missing. The pid-seeded windows make this unlikely, not impossible. Suspect it when an unexplained
+membership or delivery failure only shows under concurrent runs.
+
 ## Replay — its own page
 
 Determinism, the nondeterminism inventory, the seams, scenarios A/B/C, the checked-in corpus and
@@ -731,9 +788,9 @@ prevention Run 37 asked for: a wall-clock flake can no longer red main *or* hide
 Companion integration tests now reach the same allocator: `alloc_port` is exposed under the
 core's `test-util` cargo feature (Run-39 floor fix), and every companion with a real-agent
 `tests/` suite pulls `mycelium = { path = "..", features = ["test-util"] }` as a **dev-dependency**
-and calls `mycelium::test_util::alloc_port()` in place of its old `free_port()`. That is the
-class-level prevention — the bind-`:0`-read-drop idiom is gone from the `tests/` surface, so no
-companion re-opens the TOCTOU window (only the `examples/` `free_port` remain, a follow-up).
+and calls `mycelium::test_util::alloc_port()` in place of its old `free_port()`. That was meant as the
+class-level prevention, but nothing enforced it and the idiom came back in later files (#897); the
+gate that now enforces it is `scripts/check-port-release.py` (§Ports).
 
 The bind retry stays as defense-in-depth for the residual case — an agent under test binds a port
 `alloc_port` returned but a foreign process grabbed it first: **retry the bind, never bare-`unwrap`

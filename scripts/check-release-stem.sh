@@ -23,8 +23,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
-port=$(free_port); http=$(free_port)
+# <n> distinct loopback ports, free now, below the OS ephemeral range (16000..32000, as `test_util::alloc_port`). Not
+# bind `:0` then close: that port is in the ephemeral range, where any outbound connection on the host can take it as
+# its source port before the node binds it (#897).
+free_ports() {
+  python3 -c 'import os,socket,sys
+n,out=int(sys.argv[1]),[]
+for i in range(16000):
+    p=16000+(os.getpid()+i)%16000; s=socket.socket()
+    try: s.bind(("127.0.0.1",p)); out.append(p)
+    except OSError: pass
+    finally: s.close()
+    if len(out)==n: break
+print(*out)' "$1"
+}
+ports=$(free_ports 2) || ports=""
+read -r port http <<<"$ports"
+[ -n "${http:-}" ] || { echo "check-release-stem: no two free loopback ports" >&2; exit 2; }
 
 mkdir -p "$dir/units"
 cat > "$dir/units/stem-unit.toml" <<UNIT

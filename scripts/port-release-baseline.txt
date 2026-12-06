@@ -1,0 +1,10 @@
+# Sites scripts/check-port-release.py names that hold or release a port deliberately (#897).
+#
+# A row is `path:symbol:rule xN  # reason`: the enclosing function (no line numbers, so an edit above a site does not
+# break its row), the gate's rule, and how many sites the key covers. A new site fails the gate until it is added here
+# in the open, with its reason; a count that rises (a second site inside a listed function), a count that falls and a
+# row that matches no site fail too. A site with no enclosing function (`-`) cannot be listed: fix it instead. Each row here is a socket bound to port 0 and held *while* the code under test tries
+# the same address, to plant a busy port; it is dropped only after that, so no other code ever binds the number.
+mycelium-wasm-host/src/activation.rs:a_proxy_that_cannot_start_refuses_the_activation:R2 x1  # the proxy is pointed at the held socket's address: a busy port is the plant
+mycelium-wasm-host/src/stem.rs:a_misconfigured_activation_egress_refuses_the_start_and_a_reload_applies_hosts:R2 x1  # the stem's proxies are started on the held socket's address: a busy port is the plant
+src/lib_tests.rs:a_gateway_that_cannot_come_up_fails_the_start:R2 x1  # the gateway is given the held socket's port: a busy port is the plant

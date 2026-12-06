@@ -142,7 +142,7 @@ mod tests {
     use crate::fs::FsStore;
 
     fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+        mycelium::test_util::alloc_port()
     }
 
     async fn single_node_wiki(dir: &std::path::Path) -> (Arc<GossipAgent>, Arc<Wiki<FsStore>>) {
