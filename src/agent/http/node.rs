@@ -194,6 +194,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // frames dropped as a writer stopped (a subset of `dropped_frames`).
         "frames_fate_unknown": ctx.agent_ctx.transport_bounds.frames_fate_unknown.load(std::sync::atomic::Ordering::Relaxed),
         "frames_dropped_on_evict": ctx.agent_ctx.transport_bounds.frames_dropped_on_evict.load(std::sync::atomic::Ordering::Relaxed),
+        // #895: dials refused because the socket connected to itself (a down peer's port on this host).
+        "outbound_self_connects_refused": ctx.agent_ctx.transport_bounds.outbound_self_connects_refused.load(std::sync::atomic::Ordering::Relaxed),
         "individual_flood_fallbacks": kv.individual_flood_fallbacks.load(std::sync::atomic::Ordering::Relaxed),
         "task_count":    task_count,
         "commit_conflicts": ctx.agent_ctx.commit_conflicts
