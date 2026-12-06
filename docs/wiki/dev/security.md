@@ -1138,3 +1138,31 @@ The wipe's limit is the module doc's (*Copies the wipe does not reach*, `myceliu
 live key when the registry drops, and bytes a map leaves in freed memory are not wiped. `Zeroizing<[u8; 32]>`
 storage is the path to closing all but ring's; until then KMS custody is the erasure boundary
 (`docs/operations/data-erasure.md`).
+
+## Ed25519: one library, two verification modes, pinned bytes (2026-12-06, ed25519-dalek 3)
+
+Every Ed25519 signature in the tree is made by `ed25519-dalek` (3.0.0 since rust-ecosystem-watch W10 closed;
+`curve25519-dalek` 5.1.0). The library crates sign through `mycelium_core::tls::sign_bytes`. Most companions call
+`Signer::sign` themselves, over canonical bytes they build. Verification comes in **two modes**, and the difference is
+deliberate where it is used:
+
+- **Strict**, `mycelium_core::tls::verify_bytes` → `VerifyingKey::verify_strict`: refuses a weak (small-order) key and
+  a mixed-order or non-canonical `R`. Every record the core and `mycelium` read uses it: consensus payloads, owner-signed
+  KV records, identity, audit, role claims, grants, decisions, federation credentials and knowledge records.
+- **Lax**, `Verifier::verify` (cofactorless, not strict) in `src/agent/revocation.rs` and in the companions' readers:
+  `mycelium-commitment`, `mycelium-agentfacts`, `mycelium-wasm-host`'s catalog provenance and rights heads. It accepts
+  a small-order key with the identity signature for any message (`core.accept.small_order_key_identity_sig` in the
+  fixture). A reader that trusts a key only because it is *configured* is safe either way. A reader that would take the
+  key **from the record it verifies** must not use the lax mode. Of the lax readers, only `SignedFacts::verify`
+  (agentfacts) embeds its own key, and it states that trusting that key is the caller's decision.
+
+**Pinned, so an upgrade cannot move them silently:** `tests/fixtures/ed25519/vectors.json` (written by 2.2.0 before
+the upgrade) holds the RFC 8032 vectors, signatures over fixed seeds and messages, verifying keys, the PKCS#8 bytes a
+node key is written in, one signature per signing site, and the strict/lax acceptance of eight edge shapes. The 914
+C2SP/CCTV vectors gave identical answers on 2.2.0 and 3.0.0 (run out of tree; the result is recorded in the PR and in
+the watch doc's W10).
+
+**Randomness for keys is not a replay seam.** A key or an unguessable token draws from the OS through
+`mycelium_core::sim_seam::os_random_fill` / `os_random_u64` / `generate_signing_key`. That is one named door, so
+`check-sim-seams` counts any other site (`OsRng`, `SysRng`, `getrandom::`). It is never the recorded kernel's
+deterministic RNG: a replayed run must not mint a predictable key.

@@ -17,7 +17,7 @@ categories = ["network-programming", "asynchronous"]
 [features]
 default = []
 # mTLS transport, Ed25519 node identity, signed KV/consensus payloads, hot rotation.
-tls = ["dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:rand_core", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256", "dep:rustix"]
+tls = ["dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:getrandom", "dep:arc-swap", "dep:ring", "dep:zeroize", "dep:webpki", "dep:p256", "dep:rustix"]
 # Prometheus gauge/counter emission from the store/connection paths (no-op without).
 metrics = ["dep:metrics"]
 # Signed-identity surface the compliance layer builds on (audit/RBAC live upstream).
@@ -76,8 +76,11 @@ url = "2"
 tokio-rustls   = { version = "0.26", optional = true }
 rustls         = { version = "0.23", default-features = false, features = ["ring"], optional = true }
 rcgen          = { version = "0.13", optional = true }
-ed25519-dalek  = { version = "2",    features = ["rand_core", "pkcs8"], optional = true }
-rand_core      = { version = "0.6",  features = ["getrandom"],         optional = true }
+# ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10).
+ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }
+# The OS random source for key material and unguessable ids (`sim_seam::os_random_fill`). 0.4 is already in the tree
+# (rand 0.10); no `rand_core` RNG stack is declared for it.
+getrandom      = { version = "0.4",  optional = true }
 arc-swap       = { version = "1",    optional = true }
 # AES-256-GCM for the crypto-shred erasure helper (WS-F). Already in-tree via rustls's
 # ring backend — declaring it direct adds no new compiled crate.

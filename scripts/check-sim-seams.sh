@@ -105,7 +105,9 @@ cd "$(dirname "$0")/.."
 BASELINE="scripts/sim-seams-baseline.txt"
 
 # The forbidden shapes. Kept as one alternation so the list is readable and matches §6 one-for-one.
-PATTERN='SystemTime::now|Instant::now|fastrand::|tokio::time::(sleep|interval|timeout|Instant)|tokio::fs::|std::fs::|rustix::fs::|RandomState::new|use std::time::\{?[^}]*Instant|use tokio::time::|fs as [a-z_]|\.try_send\(|OsRng'
+# `OsRng`, `SysRng` and `getrandom::` are the OS random source reached directly; production draws key material and
+# unguessable ids through `sim_seam::os_random_fill` instead (ed25519-dalek 3 moved off rand_core 0.6's `OsRng`, 2026-12-06).
+PATTERN='SystemTime::now|Instant::now|fastrand::|tokio::time::(sleep|interval|timeout|Instant)|tokio::fs::|std::fs::|rustix::fs::|RandomState::new|use std::time::\{?[^}]*Instant|use tokio::time::|fs as [a-z_]|\.try_send\(|OsRng|SysRng|getrandom::'
 
 # Production sources only. `mycelium-sim` is the seam; `loom-spike` is a different mechanism
 # (coverage map: Loom owns CAS interleavings, not the kernel).
