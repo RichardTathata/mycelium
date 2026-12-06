@@ -214,6 +214,16 @@ pub(super) async fn gw_rpc_serve(
     if let Some(refused) = refuse_unservable_kind(&kind) {
         return refused;
     }
+    // This stream's identifier (I4, PR 3b), drawn before anything is registered: if the operating system's random
+    // source fails there is no safe stand-in (a guessable id lets a sibling name the stream), so the request is
+    // refused and nothing is left to clean up.
+    let Some(stream_id) = new_stream_id() else {
+        warn!(%kind, "rpc/serve: refused, the operating system's random source failed");
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+            "ok": false, "error": "os_random_unavailable",
+            "message": "the node could not draw this stream's identifier from the operating system's random source",
+        }))).into_response();
+    };
     // Round-2 review B: a client stream never shares a kind with a receiver this node serves itself — a
     // hosted component's `cap.invoke` kind, an operator's `rpc_rx` — because a signal fans to every
     // receiver. Refused here when one is registered; evicted (the stream ends) if one registers later.
@@ -245,8 +255,7 @@ pub(super) async fn gw_rpc_serve(
     let (pull_tx, pull_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Event>>(1);
     let loop_ctx = Arc::clone(&ctx);
     let loop_evicted = evicted.clone();
-    // This stream's identifier (I4, PR 3b): in the `Mycelium-Serve-Stream` header and in every event it carries.
-    let stream_id = new_stream_id();
+    // `stream_id` (drawn above) goes in the `Mycelium-Serve-Stream` header and in every event it carries.
     ctx.agent_ctx.spawn_task(serve_stream_loop(loop_ctx, rx, pull_rx, principal, loop_evicted, cancel, stream_id));
     let stream = futures_util::stream::unfold(pull_tx, |pull_tx| async move {
         let (want, event) = tokio::sync::oneshot::channel();
@@ -336,19 +345,22 @@ pub(super) fn stream_from_name(name: &str) -> Option<u128> {
 /// cannot name a sibling's stream: each stream speaks only for its own work by construction, not by convention. Drawn
 /// through the sim seam as an external input (recorded, and not redrawn, under a replay): from the operating system
 /// in a build with `tls` — the only build with principals and watchers — and from the seam's own generator otherwise.
-fn new_stream_id() -> u128 {
+fn new_stream_id() -> Option<u128> {
     let name = mycelium_core::sim_seam::input("rpc-serve/stream-id", "", || {
         #[cfg(feature = "tls")]
         let id = {
             let mut bytes = [0u8; 16];
-            rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut bytes);
-            u128::from_be_bytes(bytes)
+            // A failed OS source yields an empty name, which `stream_from_name` refuses: no predictable fallback.
+            match mycelium_core::sim_seam::os_random_fill(&mut bytes) {
+                Ok(()) => Some(u128::from_be_bytes(bytes)),
+                Err(_) => None,
+            }
         };
         #[cfg(not(feature = "tls"))]
-        let id = (u128::from(mycelium_core::sim_seam::rng_u64_from("nonce", 0)) << 64) | u128::from(mycelium_core::sim_seam::rng_u64_from("nonce", 0));
-        stream_name(id)
+        let id = Some((u128::from(mycelium_core::sim_seam::rng_u64_from("nonce", 0)) << 64) | u128::from(mycelium_core::sim_seam::rng_u64_from("nonce", 0)));
+        id.map(stream_name).unwrap_or_default()
     });
-    stream_from_name(&name).unwrap_or_default()
+    stream_from_name(&name)
 }
 
 /// What `rpc/serve` streams a checked request as, or `None` for one it drops: the caller context verified and handed

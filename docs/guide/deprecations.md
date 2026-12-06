@@ -145,6 +145,7 @@ the notice.
 | 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-unreleased-engineering-review-2026-11-26-9-r25)) |
 | 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
+| 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7925,3 +7926,61 @@ serves it (§137). Only a declared bridge refuses a name another source on the n
   (`agent::mcp_declared::tests::the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`); a parked forward is
   answered when its bridge is withdrawn (`agent::mcp_declared::tests::a_hung_forward_does_not_keep_the_bridges_tools_advertised`).
 - **Code:** `src/agent/mcp.rs` (`BridgeTransport`, `BridgeFailure`, `forward_bridged`, `BRIDGED_FORWARD_TIMEOUT`).
+
+## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (unreleased)
+
+**What changes.** Mycelium, `mycelium-core` and the companions move from `ed25519-dalek` 2.2.0 to 3.0.0 (and so from
+`curve25519-dalek` 4.1.3 to 5.1.0, which fixes RUSTSEC-2026-0620; rust-ecosystem-watch W10). Every public function that
+takes or returns an `ed25519_dalek` type now takes or returns the 3.x type:
+
+- `mycelium`: **`agent::ClientSigner::new` and `with_instance`** (`src/agent/client_sig.rs:304`, `:310`), the one an
+  adopter's client most often calls; `federation::edge::PresentedCall::sign` (`src/federation/edge.rs:115`),
+  `CatalogReply::signed` (`:298`) and `FederationEdge::with_signing_key` (`:538`); `SignedAuditRecord::sign` and
+  `SignedAuditCheckpoint::sign` (`src/agent/audit.rs:174`, `:498`); `SignedRoleClaim::sign` (`src/agent/rbac.rs:97`).
+- `mycelium-core`: `tls::sign_bytes` (`mycelium-core/src/tls.rs:3397`), `CaCommitment::sign` (`:1390`),
+  `NodeTls::signing_key` (`:167`), and `sim_seam::generate_signing_key` (new).
+- `mycelium-commitment`: `Award::signed` (`mycelium-commitment/src/lib.rs:345`), `ContractNet::offer_signed`, `close`
+  and `assess` (`:644`, `:701`, `:1149`).
+- `mycelium-wasm-host`: `catalog::InstallableEntry::signed_by` / `accepted_by` (`mycelium-wasm-host/src/catalog.rs:175`,
+  `:214`); `Provisioner::with_install_rights` (`provisioner.rs:472`); `tools::signing_key_from_hex`, `build_entry`,
+  `accept` and `publish` (`tools.rs:51`, `:112`, `:149`, `:169`).
+
+Mycelium does not re-export `ed25519_dalek`, so a caller names the type through its own dependency, and that
+dependency must now be major 3. **A crate that pins `ed25519-dalek = "2"` and passes no dalek type across Mycelium's
+API keeps compiling**, but its lockfile keeps `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620) beside Mycelium's 5.1.0 until
+it moves to 3.
+
+**What does not change.** Ed25519 is deterministic: the same seed and message give the same 64 bytes, and the golden
+vectors pinned by 2.2.0 (`tests/fixtures/ed25519/vectors.json`) hold on 3.0.0. That covers the RFC 8032 vectors, the
+verifying keys, the PKCS#8 encoding a node key is written in, and the records of twelve signing sites (a consensus
+payload, a member removal, a federation `PresentedCall`, a knowledge record, a grant-use record, an audit record and
+checkpoint, a role claim, a commitment `Award`, an agentfacts document, a catalog entry's provenance and acceptance).
+The other sites — the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the
+OIDC exchange, the federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head —
+sign bytes they build themselves through the same `sign_bytes` / `Signer::sign` primitive, whose output is pinned;
+their own records are not. A key file, a certificate, a signed
+KV record, a consensus payload or a recording made before the upgrade reads after it, and the reverse also holds. What
+verifies is unchanged too. For the 914 C2SP/CCTV edge-case vectors, `VerifyingKey::from_bytes`, `is_weak`,
+`verify_strict` (the core's `verify_bytes`) and the lax `verify` (the companions' readers and the revocation list) give
+the same answer on both versions. Wire v12 is unchanged.
+
+**Will the compiler tell me?** Yes. A key from `ed25519-dalek` 2 passed to one of the functions above is a type
+mismatch (*expected `ed25519_dalek::SigningKey`, found a different `ed25519_dalek::SigningKey`*, with a note that two
+versions of the crate are in the graph).
+
+**Migration.** Set `ed25519-dalek = "3"` in your `Cargo.toml`. `SigningKey::from_bytes`, `to_bytes`,
+`verifying_key`, `Signer::sign`, `Verifier::verify`, `verify_strict` and the PKCS#8 traits keep their names.
+`SigningKey::generate` now takes a `rand_core` 0.10 `CryptoRng`, needs dalek 3's own `rand_core` feature
+(`ed25519-dalek = { version = "3", features = ["rand_core"] }`), and `rand_core` 0.10 has no `OsRng`. Fill 32 bytes from
+the OS with `getrandom::fill` (getrandom 0.4) and call `SigningKey::from_bytes`, as Mycelium does
+(`mycelium_core::sim_seam::generate_signing_key`, which returns an error rather than panicking when the OS source
+fails), or pass `getrandom::rand_core::UnwrapErr(getrandom::SysRng)` with
+getrandom's `sys_rng` feature. The `two-domains` template and the examples show the first form.
+
+- ***Check:*** `ed25519_golden_tests::signatures_keys_and_pkcs8_are_byte_identical_to_the_pinned_vectors`,
+  `ed25519_golden_tests::the_strict_and_lax_acceptance_table_is_unchanged` and `ed25519_golden_tests::rfc8032_vectors_sign_and_verify`
+  (`mycelium-core`); `ed25519_golden_tests::every_signing_site_signs_the_pinned_bytes` (`mycelium`); the `ed25519_golden`
+  tests of `mycelium-commitment`, `mycelium-agentfacts` and `mycelium-wasm-host`.
+- **Code:** `Cargo.toml`, `mycelium-core/Cargo.toml` (`ed25519-dalek = "3"`), `mycelium-core/src/sim_seam.rs`
+  (`os_random_fill`, `os_random_u64`, `generate_signing_key`).
+

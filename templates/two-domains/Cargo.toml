@@ -14,8 +14,9 @@ tokio = { version = "1.53.3", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
-rand_core = { version = "0.6", features = ["getrandom"] }
+ed25519-dalek = "3"
+# The OS random source for the keys and tokens `fleet.rs` makes.
+getrandom = "0.4"
 # `tamper` only: one request to the partner's edge, over the same pinned TLS the client uses.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 

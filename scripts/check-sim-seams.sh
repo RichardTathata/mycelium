@@ -105,7 +105,12 @@ cd "$(dirname "$0")/.."
 BASELINE="scripts/sim-seams-baseline.txt"
 
 # The forbidden shapes. Kept as one alternation so the list is readable and matches §6 one-for-one.
-PATTERN='SystemTime::now|Instant::now|fastrand::|tokio::time::(sleep|interval|timeout|Instant)|tokio::fs::|std::fs::|rustix::fs::|RandomState::new|use std::time::\{?[^}]*Instant|use tokio::time::|fs as [a-z_]|\.try_send\(|OsRng'
+# `OsRng`, `SysRng` and `getrandom::` are the OS random source reached directly. Production draws key material and
+# unguessable ids through `sim_seam::os_random_fill` / `os_random_u64` / `generate_signing_key` instead (ed25519-dalek 3
+# moved off rand_core 0.6's `OsRng`, 2026-12-06). That door is NOT a replay seam: a recording must never predict a key.
+# So its callers are counted like a direct draw (#915's review, M1: without them a new nonce or peer pick drawn there
+# passed this gate unseen).
+PATTERN='SystemTime::now|Instant::now|fastrand::|tokio::time::(sleep|interval|timeout|Instant)|tokio::fs::|std::fs::|rustix::fs::|RandomState::new|use std::time::\{?[^}]*Instant|use tokio::time::|fs as [a-z_]|\.try_send\(|OsRng|SysRng|getrandom::|os_random_(fill|u64)|generate_signing_key'
 
 # Production sources only. `mycelium-sim` is the seam; `loom-spike` is a different mechanism
 # (coverage map: Loom owns CAS interleavings, not the kernel).

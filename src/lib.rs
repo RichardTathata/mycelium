@@ -868,6 +868,11 @@ pub mod test_util;
 #[cfg(test)]
 mod lib_tests;
 
+/// Ed25519 golden vectors for some of this crate's signing sites (`tests/fixtures/ed25519/vectors.json`, the ed25519-dalek 2 → 3
+/// upgrade).
+#[cfg(all(test, feature = "tls"))]
+mod ed25519_golden_tests;
+
 #[cfg(test)]
 mod resource_bounds_tests;
 

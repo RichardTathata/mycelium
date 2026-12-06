@@ -430,3 +430,29 @@ mod tests {
         assert!(to_nanda_jsonld(&facts).get("cluster").is_none(), "no cluster name ⇒ field omitted");
     }
 }
+
+/// Ed25519 golden vector (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): a document self-signed from a fixed seed, as
+/// [`signed_agent_facts`] signs it, gives the signature ed25519-dalek 2.2.0 gave (pinned in
+/// `tests/fixtures/ed25519/vectors.json`) and verifies through [`SignedFacts::verify`].
+#[cfg(test)]
+mod ed25519_golden {
+    use super::*;
+
+    #[test]
+    fn a_self_signed_document_signs_the_pinned_bytes() {
+        let sk = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
+        let document = serde_json::json!({"@context": "https://example.org/agentfacts", "id": "agent:10.0.0.2:7946", "skills": ["weather.forecast"]});
+        let sig = mycelium_core::tls::sign_bytes(&sk, &canonical(&document));
+        let facts = SignedFacts {
+            document,
+            alg: "ed25519",
+            public_key_b64: b64().encode(sk.verifying_key().to_bytes()),
+            signature_b64: b64().encode(sig),
+        };
+        assert!(facts.verify());
+        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
+        assert_eq!(pinned["agentfacts.signed_facts"].as_str(), Some(facts.signature_b64.as_str()), "agentfacts.signed_facts: now {}", facts.signature_b64);
+        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("agentfacts.")).collect();
+        assert_eq!(mine, ["agentfacts.signed_facts"], "an agentfacts.* entry this test does not check");
+    }
+}

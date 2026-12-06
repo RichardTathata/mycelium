@@ -2079,3 +2079,33 @@ mod tests {
         agent.shutdown().await;
     }
 }
+
+/// Ed25519 golden vector (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): an award signed from a fixed seed gives the
+/// signature ed25519-dalek 2.2.0 gave, pinned in `tests/fixtures/ed25519/vectors.json`, and verifies through
+/// [`verify_award`].
+#[cfg(test)]
+mod ed25519_golden {
+    use super::*;
+
+    #[test]
+    fn an_award_signs_the_pinned_bytes() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[0x07; 32]);
+        let award = Award {
+            requirement: "meals/tuesday".into(),
+            participant: "kitchen-1".into(),
+            declarer: "foodbank".into(),
+            offer_hlc: 0x0001_0203_0405_0607,
+            awarded_at_ms: 1_794_000_000_000,
+            operation_id: "op-1".into(),
+            close_sha256: "ab".repeat(32),
+            signature: Vec::new(),
+        }
+        .signed(&key);
+        assert!(verify_award(&award, &key.verifying_key().to_bytes()));
+        let got: String = award.signature.iter().map(|b| format!("{b:02x}")).collect();
+        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
+        assert_eq!(pinned["commitment.award"].as_str(), Some(got.as_str()), "commitment.award: now {got}");
+        let mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("commitment.")).collect();
+        assert_eq!(mine, ["commitment.award"], "a commitment.* entry this test does not check");
+    }
+}

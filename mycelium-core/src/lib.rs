@@ -71,6 +71,9 @@ pub mod tls;
 #[cfg(feature = "tls")]
 pub mod consent_key;
 pub mod writer;
+/// Ed25519 golden vectors (`tests/fixtures/ed25519/vectors.json`): the ed25519-dalek 2 → 3 upgrade changed no byte.
+#[cfg(all(test, feature = "tls"))]
+mod ed25519_golden_tests;
 
 // Root-level re-exports of the substrate's primary types, so `crate::NodeId`,
 // `crate::GossipConfig`, `crate::CoreCtx`, … resolve both inside this crate and

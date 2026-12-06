@@ -1145,3 +1145,34 @@ mod d20_tests {
         assert!(entry().signed_by(&publisher).is_loadable(&[]), "an entry that is not a proposal always loads");
     }
 }
+
+/// Ed25519 golden vectors (the ed25519-dalek 2 → 3 upgrade, 2026-12-06): a publisher's provenance and a reviewer's
+/// acceptance, signed from fixed seeds over a fixed entry, give the signatures ed25519-dalek 2.2.0 gave (pinned in
+/// `tests/fixtures/ed25519/vectors.json`) and verify through their readers.
+#[cfg(test)]
+mod ed25519_golden {
+    use super::*;
+
+    #[test]
+    fn provenance_and_acceptance_sign_the_pinned_bytes() {
+        use ed25519_dalek::SigningKey;
+        let (publisher, reviewer) = (SigningKey::from_bytes(&[0x07; 32]), SigningKey::from_bytes(&[0x2a; 32]));
+        let mut entry = InstallableEntry::new(Capability::new("llm", "summarize"), ArtifactId::of(b"a.wasm")).signed_by(&publisher);
+        assert!(entry.verify_provenance(&[publisher.verifying_key().to_bytes()]));
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let provenance = hex(&entry.signature);
+        entry.proposed = true;
+        let entry = entry.signed_by(&publisher).accepted_by(&reviewer).expect("a signed proposal");
+        assert!(entry.verify_acceptance(&[reviewer.verifying_key().to_bytes()]));
+        let acceptance = hex(&entry.acceptance.as_ref().expect("accepted").signature);
+        let pinned: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/ed25519/vectors.json")).unwrap();
+        assert_eq!(
+            (pinned["wasm_host.catalog_provenance"].as_str(), pinned["wasm_host.catalog_acceptance"].as_str()),
+            (Some(provenance.as_str()), Some(acceptance.as_str())),
+            "now: wasm_host.catalog_provenance {provenance}, wasm_host.catalog_acceptance {acceptance}"
+        );
+        let mut mine: Vec<&String> = pinned.as_object().unwrap().keys().filter(|k| k.starts_with("wasm_host.")).collect();
+        mine.sort();
+        assert_eq!(mine, ["wasm_host.catalog_acceptance", "wasm_host.catalog_provenance"], "a wasm_host.* entry this test does not check");
+    }
+}
