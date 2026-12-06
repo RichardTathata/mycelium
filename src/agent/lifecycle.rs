@@ -259,6 +259,26 @@ impl GossipAgent {
             let gate = super::egress_credentials::EgressCredentials::load(&self.config.egress_credentials, &self.config.egress)?;
             let _ = self.task_ctx.egress_credentials.set(Arc::new(gate));
         }
+        // A declared MCP bridge masks its credential's value in every answer it reads; a value under eight bytes would
+        // rewrite ordinary text there, so it is refused by name (#905's review, 5). The length only — never the value.
+        #[cfg(feature = "gateway")]
+        if let Some(gate) = self.task_ctx.egress_credentials.get() {
+            for (i, b) in self.config.mcp_bridge.iter().enumerate() {
+                if let Some(name) = &b.credential
+                    && gate.value_len(name).is_some_and(|n| n < super::mcp_declared::MIN_BRIDGE_CREDENTIAL_BYTES)
+                {
+                    return Err(GossipError::InvalidField {
+                        field: "mcp_bridge",
+                        reason: format!(
+                            "[{i}] the value of its credential binding is shorter than {} bytes; the bridge masks it in \
+                             every answer the server sends, and masking a value that short would rewrite ordinary text — \
+                             use a longer credential",
+                            super::mcp_declared::MIN_BRIDGE_CREDENTIAL_BYTES
+                        ),
+                    });
+                }
+            }
+        }
         #[cfg(not(feature = "gateway"))]
         if !self.config.egress_credentials.is_empty() {
             return Err(GossipError::InvalidField {
@@ -266,6 +286,18 @@ impl GossipAgent {
                 reason: "credential bindings are attached by the egress gate, which only a build with the \
                          `gateway` feature has; this build would attach nothing. Build with \
                          `--features gateway`, or remove the bindings"
+                    .into(),
+            });
+        }
+        // `[[mcp_bridge]]` in a build without `gateway`: the same class — no HTTP client to bridge with, so the section
+        // would be accepted and bridge nothing. Its entries are checked by `validate()` above.
+        #[cfg(not(feature = "gateway"))]
+        if !self.config.mcp_bridge.is_empty() {
+            return Err(GossipError::InvalidField {
+                field: "mcp_bridge",
+                reason: "a declared MCP bridge is run only by a build with the `gateway` feature (its HTTP client); \
+                         this build would accept the section and bridge nothing. Build with `--features gateway`, or \
+                         remove the section"
                     .into(),
             });
         }
@@ -1011,6 +1043,9 @@ impl GossipAgent {
         // finding 3); it says whether this node enforces.
         #[cfg(all(feature = "gateway", feature = "tls"))]
         super::fleet_history::start_heartbeat(&self.task_ctx);
+        // `[[mcp_bridge]]`: each declared server bridged, and kept bridged, by a supervisor of its own — once per node.
+        #[cfg(feature = "gateway")]
+        super::mcp_declared::start(&self.task_ctx);
         info!("Gossip agent started: {}", self.node_id);
         Ok(())
     }

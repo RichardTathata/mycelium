@@ -11,7 +11,7 @@ use super::mcp::{McpToolHandle, run_mcp_tool_task};
 #[cfg(feature = "gateway")]
 use {
     serde_json::json,
-    super::mcp::{McpError, McpClientHandle, run_mcp_client_task},
+    super::mcp::{BridgeFailure, BridgeTransport, Bridged, McpError, McpClientHandle, MAX_BRIDGED_TOOLS, MAX_BRIDGED_TOOL_NAME, run_mcp_client_task},
 };
 use crate::signal::signal_kind;
 
@@ -195,20 +195,43 @@ impl McpHandle {
         &self,
         server_url: impl Into<String>,
     ) -> Result<McpClientHandle, McpError> {
-        let server_url  = server_url.into();
+        // Every redirect re-checked against the same policy (realignment repairs R3): the gate in `connect_bridged`
+        // covers the first URL, and a redirect is a destination too.
+        let transport = BridgeTransport::plain(crate::agent::egress_client::build_or_none(
+            crate::agent::egress_client::with_policy(&self.ctx.config.egress),
+        ));
+        let server_url = server_url.into();
+        self.connect_bridged(server_url.clone(), transport, None, None)
+            .await
+            .map(|b| b.handle)
+            .map_err(|f| f.to_mcp_error(&super::mcp::url_origin(&server_url)))
+    }
+
+    /// What `connect_mcp_server` does, over `transport`, with each handshake and list request bounded by `timeout`
+    /// (none: unbounded, as `connect_mcp_server` has always been) — shared with a declared bridge (`[[mcp_bridge]]`,
+    /// `mcp_declared`), which adds its credential through the transport. One bridging path, not two.
+    ///
+    /// `declared` (a declared bridge's, #905's review, A and 4): **the server proposes names, the node decides.** With
+    /// it, a name is registered only if no registration other than this bridge's own earlier ones (`declared` lists
+    /// those, with their ids — the current one and any retiring predecessor still live) is live on this node — a native tool's, another bridge's — so a bridge never displaces
+    /// another source of a name, and the first registered keeps it; at most [`MAX_BRIDGED_TOOLS`] names, each at most
+    /// [`MAX_BRIDGED_TOOL_NAME`] bytes. Every name skipped is returned in `Bridged::refused`. Without it
+    /// (`connect_mcp_server`), a name is registered as before: the newest registration serves it (ER10, §137).
+    #[cfg(feature = "gateway")]
+    pub(crate) async fn connect_bridged(
+        &self,
+        server_url: String,
+        transport: BridgeTransport,
+        timeout: Option<std::time::Duration>,
+        declared: Option<&[(Arc<str>, u64)]>,
+    ) -> Result<Bridged, BridgeFailure> {
+        let origin = super::mcp::url_origin(&server_url);
         // WS3 egress gate: a node-local allowlist may constrain outbound reach.
         // Enforced here at the canonical "twin reaches an external tool server"
         // boundary. Empty allowlist (default) permits all.
         if !self.ctx.config.egress.permits_url(&server_url) {
-            return Err(McpError::Transport(format!(
-                "egress denied by policy: {server_url}"
-            )));
+            return Err(BridgeFailure::EgressDenied);
         }
-        // Every redirect re-checked against the same policy (realignment repairs R3): the gate
-        // above covers the first URL, and a redirect is a destination too.
-        let http_client = crate::agent::egress_client::build_or_none(
-            crate::agent::egress_client::with_policy(&self.ctx.config.egress),
-        );
 
         // ── Handshake ─────────────────────────────────────────────────────────
         let init_req = json!({
@@ -219,29 +242,11 @@ impl McpHandle {
                 "clientInfo": {"name": "mycelium", "version": env!("CARGO_PKG_VERSION")},
             },
         });
-        http_client
-            .post(&server_url)
-            .json(&init_req)
-            .send()
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?;
+        transport.post(&server_url, &init_req, timeout).await?;
 
         // ── Tool discovery ────────────────────────────────────────────────────
-        let list_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
-        let list_resp: serde_json::Value = http_client
-            .post(&server_url)
-            .json(&list_req)
-            .send()
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| McpError::SerdeJson(e.to_string()))?;
-
-        let tools = list_resp["result"]["tools"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let listed = super::mcp::list_tools(&transport, &server_url, timeout).await?;
+        let tools = listed.clone().unwrap_or_default();
 
         // ── Register tool KV entries ──────────────────────────────────────────
         let node_id = self.ctx.node_id.clone();
@@ -249,12 +254,18 @@ impl McpHandle {
         super::gateway_caller::publish_caller_context_marker(&self.ctx);
         let mut held: Vec<mycelium_core::kv_persist::HeldKey> = Vec::with_capacity(tools.len());
         let mut tool_names: Vec<Arc<str>> = Vec::with_capacity(tools.len());
+        let mut registered: Vec<(Arc<str>, u64)> = Vec::with_capacity(tools.len());
+        let mut refused: Vec<String> = Vec::new();
 
         for tool in &tools {
             let name = match tool["name"].as_str() {
                 Some(n) => n,
                 None    => continue,
             };
+            if declared.is_some() && (name.len() > MAX_BRIDGED_TOOL_NAME || held.len() >= MAX_BRIDGED_TOOLS) {
+                refused.push(name.chars().take(MAX_BRIDGED_TOOL_NAME).collect());
+                continue;
+            }
             let mut schema = tool.get("inputSchema").cloned().unwrap_or(json!({}));
             // The server's own description of the tool, as the schema's top-level `description` — where `tools/list`
             // reads a tool's description, and the shape a hosted WASM tool registers (ER23). Without it a bridged
@@ -263,19 +274,34 @@ impl McpHandle {
                 obj.insert("description".into(), json!(description));
             }
             let kv_key: Arc<str> = Arc::from(format!("tools/{name}/{node_id}").as_str());
-            // A registration of the name, as a native tool's is (ER10).
-            held.push(mycelium_core::kv_persist::HeldKey::register_written(
-                &self.ctx.core, kv_key, Bytes::from(schema.to_string().into_bytes()),
-            ));
+            let value = Bytes::from(schema.to_string().into_bytes());
+            let h = match declared {
+                // A registration of the name, as a native tool's is (ER10).
+                None => mycelium_core::kv_persist::HeldKey::register_written(&self.ctx.core, kv_key, value),
+                // Only where no other source holds it (#905's review, A).
+                Some(own) => {
+                    let own_ids: Vec<u64> = own.iter().filter(|(n, _)| n.as_ref() == name).map(|(_, id)| *id).collect();
+                    match mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, &own_ids) {
+                        Some(h) => h,
+                        None => {
+                            refused.push(name.to_string());
+                            continue;
+                        }
+                    }
+                }
+            };
+            registered.push((Arc::from(name), h.registration_id()));
+            held.push(h);
             tool_names.push(Arc::from(name));
         }
 
         if held.is_empty() {
-            tracing::warn!(url = %server_url, "MCP server advertised no tools");
+            // The origin only: a URL's path and query may carry a secret (#905's review, B).
+            tracing::warn!(server = %origin, "MCP server advertised no tools");
         }
 
         // ── Spawn proxy task ──────────────────────────────────────────────────
-        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<super::mcp::Ending>();
         let shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let ctx         = Arc::clone(&self.ctx);
         let rx          = self.ctx.signal_handlers.register(Arc::from(signal_kind::MCP_INVOKE));
@@ -288,10 +314,10 @@ impl McpHandle {
             tool_names,
             rx,
             server_url,
-            http_client,
+            transport,
         ));
 
-        Ok(McpClientHandle { _cancel: cancel_tx })
+        Ok(Bridged { handle: McpClientHandle { ending: cancel_tx }, tools: listed, registered, refused })
     }
 }
 

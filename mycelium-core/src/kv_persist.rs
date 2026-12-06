@@ -140,6 +140,37 @@ impl<V> Registrations<V> {
         (id, r)
     }
 
+    /// [`register`](Self::register), **only if every live registration of the key is one of `own`** — checked and
+    /// registered under one hold of the lock, so two callers racing for a vacant key cannot both take it. `None`, with
+    /// nothing registered, when another registration holds a place in the key's list. What a declared MCP bridge
+    /// registers a server's tool name with (#905's review, A): a bridge never displaces another source of a name, and a
+    /// re-bridge keeps a name its own earlier registrations hold — the current one and any retiring predecessor still
+    /// live (#905's final check, F). An id in `own` that is not live excepts nothing.
+    pub fn register_vacant<R>(&self, key: &Arc<str>, own: &[u64], value: V, then: impl FnOnce(&V) -> R) -> Option<(u64, R)> {
+        let mut inner = self.lock();
+        if inner.held.get(key).is_some_and(|l| l.iter().any(|(i, _)| !own.contains(i))) {
+            drop(inner);
+            drop(value); // A value's own `Drop` runs outside the lock.
+            return None;
+        }
+        let id = inner.next;
+        inner.next += 1;
+        let list = inner.held.entry(Arc::clone(key)).or_default();
+        list.push((id, value));
+        let r = then(&list[list.len() - 1].1);
+        Some((id, r))
+    }
+
+    /// Whether a registration that is not one of `ours` is live for `key` — another source of the name. A snapshot.
+    pub fn held_by_other(&self, key: &str, ours: &[u64]) -> bool {
+        self.lock().held.get(key).is_some_and(|l| l.iter().any(|(i, _)| !ours.contains(i)))
+    }
+
+    /// Whether registration `id` of `key` is live (newest or standing by). A snapshot.
+    pub fn is_live(&self, key: &str, id: u64) -> bool {
+        self.lock().held.get(key).is_some_and(|l| l.iter().any(|(i, _)| *i == id))
+    }
+
     /// Replace registration `id`'s value, and run `then` on it under the lock **only if it holds the key** (it is
     /// the newest). `None` when it does not, or is not registered.
     pub fn update<R>(&self, key: &str, id: u64, value: V, then: impl FnOnce(&V) -> R) -> Option<R> {
@@ -224,17 +255,44 @@ impl HeldKey {
     /// **A value the store refuses at its live-entry cap** registers nothing either (ER43's review, M1): nothing is
     /// appended or gossiped, `store_full` is logged, and [`holds`](Self::holds) answers `false`.
     pub fn register_written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes) -> Self {
+        // `None` only when the key is held by another, which an unconditional registration never finds.
+        Self::written(ctx, key, value, None).unwrap_or_else(|(ctx, key)| Self { ctx, key, id: 0, withdrawn: true })
+    }
+
+    /// [`register_written`](Self::register_written), **only if the key has no live registration other than `own`**
+    /// ([`Registrations::register_vacant`]): `None`, with nothing registered or written, when another registration of
+    /// the key is live on this node. Every other outcome is `register_written`'s.
+    pub fn register_written_vacant(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64]) -> Option<Self> {
+        Self::written(ctx, key, value, Some(own)).ok()
+    }
+
+    /// This registration's id in the node's table (0: nothing was registered) — what a later
+    /// [`register_written_vacant`](Self::register_written_vacant) names as `own`.
+    pub fn registration_id(&self) -> u64 {
+        self.id
+    }
+
+    fn written(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, vacant: Option<&[u64]>) -> Result<Self, (Arc<CoreCtx>, Arc<str>)> {
         if key.len() + value.len() > crate::framing::MAX_KV_WRITE_BYTES {
             tracing::warn!(key = %key, size = key.len() + value.len(), limit = crate::framing::MAX_KV_WRITE_BYTES,
                 "kv write rejected: key + value cannot fit a gossip frame; nothing is registered for this name");
-            return Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true };
+            return Ok(Self { ctx: Arc::clone(ctx), key, id: 0, withdrawn: true });
         }
         let mut id = 0;
+        let mut occupied = false;
         ctx.soft_state_gate.write(|| {
-            let (registered, update) = ctx.soft_state_holders.register(&key, Some(value), |v| {
+            let stamp = |v: &Option<Bytes>| {
                 let v = v.clone().unwrap_or_default();
                 crate::framing::make_gossip_update(&ctx.node_id, ctx.default_ttl, Arc::clone(&key), v, false, &ctx.hlc)
-            });
+            };
+            let registered = match vacant {
+                None => Some(ctx.soft_state_holders.register(&key, Some(value), stamp)),
+                Some(own) => ctx.soft_state_holders.register_vacant(&key, own, Some(value), stamp),
+            };
+            let Some((registered, update)) = registered else {
+                occupied = true;
+                return;
+            };
             // ER43's review, M1: a value the store refused at its live-entry cap is no registration — withdrawn at once
             // (an older registration keeps the key and its value), nothing appended or gossiped, and `holds()` false.
             if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
@@ -253,8 +311,11 @@ impl HeldKey {
                 ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
             );
         });
+        if occupied {
+            return Err((Arc::clone(ctx), key));
+        }
         // Id 0: the gate was closed, so nothing was registered (ids start at 1).
-        Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 }
+        Ok(Self { ctx: Arc::clone(ctx), key, id, withdrawn: id == 0 })
     }
 
     /// The key this registration is of.
@@ -550,6 +611,30 @@ mod registrations_tests {
         assert_eq!(r.withdraw(&k, a, outcome), "last");
         assert_eq!(r.count(&k), 0);
         assert_eq!(r.withdraw(&k, a, outcome), "not-holder", "nothing left");
+    }
+
+    /// `register_vacant` (#905's re-review, 3e): a vacant key is taken; a key another registration holds is refused and
+    /// left as it was; the caller's own registration is excepted, so a re-registration stands beside it as the newest.
+    /// Written beside the function, not before it (a pin, not a fail-first).
+    #[test]
+    fn register_vacant_takes_a_vacant_key_refuses_another_holder_and_excepts_its_own() {
+        let r = Registrations::<&'static str>::default();
+        let k: Arc<str> = Arc::from("tools/t/n");
+        let (own, ()) = r.register_vacant(&k, &[], "bridge-1", |_| ()).expect("a vacant key is taken");
+        assert!(r.holds(&k, own));
+        let (again, ()) = r.register_vacant(&k, &[own], "bridge-2", |_| ()).expect("its own registration is excepted");
+        assert!(r.holds(&k, again) && r.count(&k) == 2, "the re-registration is the newest");
+        assert!(r.register_vacant(&k, &[again], "bridge-3", |_| ()).is_none(), "an older one not named is another holder");
+        let (third, ()) = r.register_vacant(&k, &[own, again], "bridge-3", |_| ()).expect("a retiring predecessor named in own is excepted (F)");
+        assert!(r.holds(&k, third) && !r.held_by_other(&k, &[own, again, third]) && r.held_by_other(&k, &[third]));
+        assert!(r.register_vacant(&k, &[], "other", |_| ()).is_none(), "a key another holds is refused");
+        assert_eq!(r.count(&k), 3, "a refusal registers nothing");
+        assert!(r.is_live(&k, own) && !r.is_live(&k, third + 1000));
+        let native: Arc<str> = Arc::from("tools/native/n");
+        let (n, ()) = r.register(&native, "native", |_| ());
+        assert!(r.register_vacant(&native, &[], "bridge", |_| ()).is_none(), "a native tool's name is refused");
+        assert!(r.register_vacant(&native, &[n + 1000], "bridge", |_| ()).is_none(), "an `own` that is not live excepts nothing");
+        assert!(r.holds(&native, n));
     }
 
     /// Keys are independent: one name's registrations never touch another's.

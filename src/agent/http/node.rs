@@ -286,6 +286,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     {
         body["evidence_history_unreadable"] = json!(ctx.agent_ctx.history_index.get().map_or(0u64, |i| u64::from(i.unreadable())));
     }
+    // Declared MCP bridges (`[[mcp_bridge]]`): each one's state, tool count, connects and failures — never a credential.
+    body["mcp_bridges"] = json!(super::super::mcp_declared::statuses(&ctx.agent_ctx));
     // #802's review, M1: providers each choosing door passed over for want of their caller-context marker.
     body["providers_passed_over_unpromised"] = ctx.agent_ctx.passed_over.to_json();
     // #864: this node's own RPC requests by how each left — to the target's writer (waiting for room when it was full),

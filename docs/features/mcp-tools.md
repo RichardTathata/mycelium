@@ -19,7 +19,8 @@ discovered and called the same way. `mcp.invoke` is a protected kind: the gatewa
 
 ## Turn it on
 
-This feature is turned on in code; `/mcp` needs `gateway` and an `http_port`.
+Tools are registered in code; an external server can also be bridged from the configuration (below). `/mcp` needs
+`gateway` and an `http_port`.
 
 - [`register_mcp_tool`](../../src/agent/mcp_handle.rs): a name, a description, a JSON Schema and a handler;
   [`register_mcp_tool_with_principal`](../../src/agent/mcp_handle.rs) and
@@ -40,6 +41,62 @@ This feature is turned on in code; `/mcp` needs `gateway` and an `http_port`.
   shape: its `inputSchema`, with the server's own `description` for the tool at the top level, so `tools/list` shows it
   (`a_bridged_servers_tool_keeps_its_description`).
 - `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs).
+
+### Declare a bridge in configuration
+
+[`mcp_bridge`](../reference/configuration.md#mcp_bridge) (`[[mcp_bridge]]`, `url`, optional `credential` and
+`probe_interval_secs`; `gateway`) bridges an external MCP server at `start()` through the same machinery as
+`connect_mcp_server` — the same task serves the tools, so the door, the provider check and the node's own stop are
+those above — and keeps it bridged ([`src/agent/mcp_declared.rs`](../../src/agent/mcp_declared.rs)):
+
+- **The server proposes names; the node decides.** A name the server lists is registered only if no other source on
+  this node holds it — a native tool, another bridge — so a bridge never displaces another source and the first
+  registered keeps a name; at most 256 names of at most 128 bytes. Each name skipped is counted (`names_refused`, and
+  `mycelium_mcp_bridge_names_refused_total{bridge}`) and logged once.
+- **Re-bridged.** Every `probe_interval_secs` (default 15) the node asks the server for its tools. One that does not
+  answer has its tools withdrawn and is re-bridged with backoff, 1 s doubling to 60 s, through the timer seam; a list
+  that changed — compared as a set keyed by name, so a reordered list has not changed — is re-bridged at once, the new
+  registration before the old is retired; the old task finishes the forward in flight unless its tool left the list.
+  Every probe also **reconciles**: if the names the bridge serves differ from those the list calls for (less what
+  another source holds), it re-bridges, so it converges whatever sequence diverged it; a retiring predecessor's
+  registration is the bridge's own, never another source. A forward the server never answers does not hold the tools: when a probe fails, the node shuts down, or a re-bridge
+  drops its tool, the forward is abandoned and its caller answered `-32000` (`data.reason` `bridge_withdrawn`);
+  every forward waits at most 30 s. Shutdown withdraws the tools.
+- **The credential** names an [`[[egress_credentials]]` binding](credentials-at-egress.md): each request to the
+  server — handshake, list, probe, forward, cancel notice — carries only its placeholder, and the egress gate attaches
+  the value where the binding authorises and refuses it elsewhere. What the server echoes of the value is masked before
+  the node uses the answer — **after parsing**, on every decoded string and key, so any JSON escape form the server
+  writes it in (`\"`, `\/`, Go's `\u0026`, `\uXXXX` in either case) is covered — so it reaches neither a gossiped
+  `tools/` value nor a caller; an answer that does not parse is the class `not_json` and its bytes go nowhere. A value under 8 bytes is refused at start: masking it would rewrite ordinary
+  text.
+- **Egress.** The URL must be on [the allow-list](egress-allow-list.md) at load, and every request and redirect hop is
+  checked again as it is sent.
+- **The URL's path and query are treated as secret-bearing.** A log line, a caller's error and `/stats` name the server
+  by `scheme://host:port`, and a failure by its class (`unreachable`, `timed_out`, `unreadable`, `not_json`,
+  `no_tool_list`, `egress_denied`, `credential_refused`).
+- **Refused by index at load:** an unknown key, a URL that is not `http(s)` or carries a user or password, a host the
+  allow-list denies, a `credential` naming no binding or a binding that would not attach to the URL,
+  `probe_interval_secs` outside `1..=3600`, one server twice (URLs compared normalised: scheme and host lowercased, the
+  default port elided, query and fragment dropped); at start, a binding whose value cannot be read or is under 8
+  bytes; in a build without `gateway`, the section (checked by the `--no-default-features` compile only, as for
+  `egress_credentials`).
+- **Seen:** `/stats` `mcp_bridges` — per bridge its `url` (`scheme://host:port`), `state` (`connecting`, `up`, `down`,
+  or `refused` — a credential binding not loaded, which `start()`'s checks make unreachable in practice), `tools`,
+  `connect_attempts`, `connects`, `downs`, `rebridges`, `names_refused`, `last_failure` (a class); with `metrics`,
+  `mycelium_mcp_bridge_up{bridge}`, `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}` and
+  `mycelium_mcp_bridge_names_refused_total{bridge}`.
+- **Answers are bounded.** Every answer the bridge reads is read up to one gossip frame (10 MiB), on both paths
+  (`connect_mcp_server` too), and every forward waits at most the `/mcp` door's own 30 s ([§192](../guide/deprecations.md)).
+- Tests in [`src/agent/mcp_declared_tests.rs`](../../src/agent/mcp_declared_tests.rs):
+  `a_declared_bridge_is_listed_and_forwards_only_an_admitted_call`, `an_out_of_scope_call_never_reaches_the_declared_bridge`,
+  `the_bridges_credential_reaches_the_server_and_nowhere_else`, `a_json_escaped_echo_of_the_credential_is_masked`,
+  `an_echo_in_any_json_escape_form_is_masked`, `a_list_change_lets_an_in_flight_call_finish`,
+  `a_refused_redirect_is_classed_egress_denied`, `two_list_changes_during_a_forward_keep_the_tool`,
+  `a_server_that_goes_away_and_comes_back_is_rebridged`, `a_changed_tool_list_is_rebridged_without_an_outage`,
+  `a_bridged_server_cannot_take_a_name_the_node_already_serves`, `two_bridges_listing_one_name_leave_it_with_the_first`,
+  `the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`, `a_hung_forward_does_not_keep_the_bridges_tools_advertised`,
+  `a_bridge_registers_at_most_the_capped_number_of_tools`; the loader's refusals in
+  `mcp_bridge_entries_load_and_malformed_ones_are_refused_by_index` ([`mycelium-core/src/config.rs`](../../mycelium-core/src/config.rs)).
 
 ## See it work
 
@@ -77,7 +134,13 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   `Mcp-Session-Id`**, so the cancel is keyed by principal and request id: clients that share one token can cancel
   each other's calls — give each its own token. **A tool registered with
   the default `register_mcp_tool` is presumed stoppable**: dropping its handler's future stops what that future
-  does, not work the handler spawned for itself.
+  does, not work the handler spawned for itself. **A declared bridge** sees a server only through its probes: a
+  restart between two probes that leaves the tool list as it was is not seen (nothing needs re-establishing — the
+  bridge keeps no MCP session), one failed probe withdraws the tools until the server answers again, and the
+  section is read once — a change takes a restart. The masking of an echoed credential matches the value's bytes as
+  the server's decoded JSON strings carry them; an echo the server encoded otherwise (base64, percent-encoding,
+  split across strings) is not masked. A name refused because another source held
+  it is not registered later when that source lets it go, until the server's list changes or the bridge re-bridges.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`
   among the doors.

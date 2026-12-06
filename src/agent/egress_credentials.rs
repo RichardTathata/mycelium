@@ -250,6 +250,12 @@ impl EgressCredentials {
         Redactor { needles }
     }
 
+    /// The length in bytes of the binding `name`'s value (its bare value; for `basic`, the password) — never the value.
+    /// What a caller checks before masking it in text it reads (a declared MCP bridge refuses one under eight bytes).
+    pub fn value_len(&self, name: &str) -> Option<usize> {
+        self.bound.iter().find(|b| b.cfg.name == name).and_then(|b| b.secrets.first()).map(Vec::len)
+    }
+
     /// Is the binding `name` bound to `host` (any port, any scheme)? What an activation's egress proxy asks
     /// before it opens a tunnel it cannot see into to a host that receives a value.
     pub fn binds_host(&self, name: &str, host: &str) -> bool {
@@ -440,6 +446,40 @@ impl Redactor {
                 } else {
                     i += 1;
                 }
+            }
+        }
+        hit
+    }
+
+    /// Mask every value in a **parsed** JSON document (#905's re-review, E): every string, and every object key, in which
+    /// a value occurs has each occurrence replaced by as many `*` as it has bytes. Applied after parsing, on the decoded
+    /// strings, so every escape form a sender may write the value in (`\"`, `\/`, Go's HTML-safe `\u0026`, `\uXXXX`
+    /// in either case) is covered; a value the sender encoded otherwise (base64, percent-encoding) is not. True if any
+    /// was found.
+    pub fn mask_json(&self, v: &mut serde_json::Value) -> bool {
+        let mut hit = false;
+        let mut mask_str = |s: &mut String| {
+            let mut bytes = std::mem::take(s).into_bytes();
+            hit |= self.mask(&mut bytes);
+            // A value is valid UTF-8 and is replaced whole by ASCII, so the string stays valid.
+            *s = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        };
+        let mut stack: Vec<&mut serde_json::Value> = vec![v];
+        while let Some(v) = stack.pop() {
+            match v {
+                serde_json::Value::String(s) => mask_str(s),
+                serde_json::Value::Array(a) => stack.extend(a.iter_mut()),
+                serde_json::Value::Object(o) => {
+                    if o.keys().any(|k| self.needles.iter().any(|n| k.as_bytes().windows(n.len()).any(|w| w == &n[..]))) {
+                        let entries = std::mem::take(o);
+                        for (mut k, val) in entries {
+                            mask_str(&mut k);
+                            o.insert(k, val);
+                        }
+                    }
+                    stack.extend(o.values_mut());
+                }
+                _ => {}
             }
         }
         hit

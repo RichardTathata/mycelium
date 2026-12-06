@@ -11,6 +11,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A declared MCP bridge, `[[mcp_bridge]]`** ([feature page](docs/features/mcp-tools.md#declare-a-bridge-in-configuration);
+  [`mcp_bridge`](docs/reference/configuration.md#mcp_bridge); guide 06 § Declaring the bridge in node.toml). A
+  `GossipConfig` section — so the released `mycelium` binary can bridge an external MCP server with no code: `url`,
+  an optional `credential` naming an `[[egress_credentials]]` binding, and `probe_interval_secs` (default 15). At
+  `start()` the node bridges the server through `connect_mcp_server`'s own machinery — the same task serves the tools,
+  so the gateway's auth, `mcp:invoke`, the action preflight, the caller-context check, provider enforcement,
+  `door_cannot_stop` and the node's own stop are unchanged — and keeps it bridged: a probe that fails withdraws the
+  tools and re-bridges with backoff (1 s doubling to 60 s, through the timer seam); a changed tool list re-bridges at
+  once; shutdown withdraws. With a `credential`, every request to the server carries only the binding's placeholder
+  and goes through the egress gate, and what the server echoes of the value is masked before the node reads it.
+  Refused at load by index: an unknown key, a non-http(s) URL or one with a user or password, a host the allow-list
+  denies, a credential naming no binding or one that would not attach to the URL, `probe_interval_secs` outside
+  `1..=3600`, a URL twice; a build without `gateway` refuses the section at start. Reported on `/stats` as
+  `mcp_bridges`, and with `metrics` as `mycelium_mcp_bridge_up{bridge}` and
+  `mycelium_mcp_bridge_connect_attempts_total{bridge,outcome}`. **The server proposes names; the node decides**
+  (#905's review): a declared bridge never registers a name another source on the node holds (a native tool, another
+  bridge — the first registered keeps it), at most 256 names of at most 128 bytes, each skipped name counted
+  (`names_refused`, `mycelium_mcp_bridge_names_refused_total`); a reordered list is not a change; a forward parked at a
+  server is abandoned when the bridge is withdrawn; the URL's path and query appear in no log line, caller error or
+  `/stats` field; the credential is masked after the answer is parsed, in every decoded string (any JSON escape
+  form), and one under 8 bytes refused at start; a re-bridge for a changed list lets a call in flight finish unless
+  its tool left the list, and every probe reconciles the names served with the names listed (less other sources'),
+  re-bridging on any difference; a redirect the egress policy refuses is classed `egress_denied`.
+  `connect_mcp_server` keeps its signature and registration rule; its errors, forward timeout and answer bound change
+  with the shared path (§192). New public items on the way: `Redactor::mask_json`, `EgressCredentials::value_len`;
+  `mycelium_core::kv_persist::Registrations::register_vacant`, `held_by_other`, `is_live`, `HeldKey::register_written_vacant` and
+  `HeldKey::registration_id`.
+
 - **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus
   recorder applies, public so an application that installs its own `PrometheusBuilder` can apply them too (otherwise
   it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates

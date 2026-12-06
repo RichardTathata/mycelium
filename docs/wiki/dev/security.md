@@ -550,7 +550,10 @@ their broker IS the crown jewel). Two opt-in controls:
   `mycelium-credential:<name>`. The gate **follows redirects itself** (a reqwest redirect policy cannot change
   headers, and reqwest strips only `Authorization`/`Cookie` cross-origin, never a custom `x-api-key`), resolving each
   hop afresh: off the binding, no value and no placeholder. Elsewhere a placeholder request is refused before it is
-  sent. Users: `[[serve]].credential`, `OpenAiBackend::with_credentials`. Guarantee `egress.credentials`. The places a
+  sent. Users: `[[serve]].credential`, `OpenAiBackend::with_credentials`, and `[[mcp_bridge]].credential` (a declared
+  MCP bridge, `src/agent/mcp_declared.rs`; each request to the server goes through the gate as `BridgeTransport` in
+  `src/agent/mcp.rs` sends it, and the answer is masked with the binding's `Redactor` before it is parsed, so a
+  server's echo of the value reaches neither a gossiped `tools/` value nor a caller). Guarantee `egress.credentials`. The places a
   secret enters a node, and which use a binding, are tabled in `operations/crown-jewel.md`. Not covered: placeholders
   in a query or body, zeroisation, a `value_env` variable's presence in the process environment, a proxy the gate's
   client honours, and an `[[activation]]` command without `[activation.confine.egress]` (a separate process with no

@@ -27,7 +27,8 @@ repository that a test loads sets one; the tests below build bindings themselves
   literal, a form and one value source.
 - [`credential_placeholder`](../../mycelium-core/src/config.rs): the placeholder a caller holds.
 - [`EgressCredentials`](../../src/agent/egress_credentials.rs): the gate. `[[serve]]`'s `credential`,
-  `OpenAiBackend::with_credentials` and an activation command's
+  `OpenAiBackend::with_credentials`, a declared MCP bridge's `credential`
+  ([`[[mcp_bridge]]`](mcp-tools.md#declare-a-bridge-in-configuration)) and an activation command's
   [egress proxy](activation-egress-proxy.md) send through it.
 - `a_binding_attaches_its_value_at_its_host_in_place_of_the_placeholder`, in
   [`src/agent/egress_credentials_tests.rs`](../../src/agent/egress_credentials_tests.rs).

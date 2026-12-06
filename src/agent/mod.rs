@@ -140,6 +140,8 @@ pub(crate) use http::{decide_grant, GrantDecision, GrantRefusal};
 #[cfg(all(test, feature = "compliance"))]
 pub(crate) use federation_http::{call_refusal, federated_execution, refused_before_any_send};
 mod mcp;
+#[cfg(feature = "gateway")]
+mod mcp_declared;
 pub(crate) mod opacity;
 #[cfg(feature = "consensus")]
 mod consensus_ops;
@@ -1377,6 +1379,10 @@ pub(crate) struct TaskCtx {
     /// `GossipConfig::egress_credentials`. Unset before `start()`, and when no binding is configured.
     #[cfg(feature = "gateway")]
     pub(crate) egress_credentials: std::sync::OnceLock<Arc<egress_credentials::EgressCredentials>>,
+    /// The declared MCP bridges' statuses (`[[mcp_bridge]]`), in configuration order — set once, at `start()`, by
+    /// `mcp_declared::start`; each status is atomics only, so the lock-order table gains no row.
+    #[cfg(feature = "gateway")]
+    pub(crate) mcp_bridges: std::sync::OnceLock<Vec<Arc<mcp_declared::BridgeStatus>>>,
     /// Optional external audit sink (SOC 2 WS-C), set via `with_audit_sink`.
     #[cfg(feature = "compliance")]
     pub(crate) audit_sink: std::sync::OnceLock<Arc<dyn audit::AuditSink>>,
@@ -2020,6 +2026,8 @@ impl GossipAgent {
             federation_clients: std::sync::OnceLock::new(),
             #[cfg(feature = "gateway")]
             egress_credentials: std::sync::OnceLock::new(),
+            #[cfg(feature = "gateway")]
+            mcp_bridges: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]
             audit_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]

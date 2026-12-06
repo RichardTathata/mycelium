@@ -101,7 +101,7 @@ resolve names: an allowed name that resolves to an address you meant to deny is 
 
 | Outbound path | Gated in code? | Notes |
 |---|:-:|---|
-| MCP client bridge (`connect_mcp_server`) | ✓ `EgressPolicy`, every hop | denied → `Transport("egress denied")`; a redirect to an unlisted host fails the connect |
+| MCP client bridge (`connect_mcp_server`, `[[mcp_bridge]]`) | ✓ `EgressPolicy`, every hop | denied → `Transport("egress denied")`; a redirect to an unlisted host fails the connect; a declared bridge's URL the list does not permit **refuses the load** by index, and with a `credential` every request goes through the gate, which checks each hop again |
 | LLM backend calls (prompt skills) | ✓ `EgressPolicy` | `handle_llm_invoke` → `egress_denied` if the backend endpoint host isn't allowed; `OpenAiBackend::new` follows no redirect, `.with_egress(policy)` re-checks each hop (a stem's `[[serve]]` uses it) |
 | LLM backend calls (SkillRunner) | ✓ `EgressPolicy`, every hop | gated against the node's `egress_policy()` before the call |
 | Capability HTTP probes | ✓ `EgressPolicy`, every hop | a blocked probe URL fails the probe (capability not advertised) |
@@ -162,7 +162,8 @@ line or trace field carries it, and nothing writes it to the evidence journal. G
 `egress.credentials` reports `enforced` when a binding is configured.
 
 Who sends through the gate: `[[serve]]`'s `credential = "<binding>"` (a stem refuses to start if the node has
-no such binding, or if the binding does not authorise the section's endpoint), `OpenAiBackend::new(url, credential_placeholder("openai"), model).with_credentials(gate)`,
+no such binding, or if the binding does not authorise the section's endpoint), `[[mcp_bridge]]`'s `credential`
+(refused at load the same two ways), `OpenAiBackend::new(url, credential_placeholder("openai"), model).with_credentials(gate)`,
 and your own code via `agent.egress_credentials()` → `EgressCredentials::send(request)` (or `send_once`, which
 follows no redirect). A placeholder request goes out under the egress policy the gate captured at `start()` — the
 node's — not a backend's own `with_egress` policy.
@@ -192,6 +193,7 @@ backend: [`unit-file.md` § `[activation.confine.egress]`](../reference/unit-fil
 | Secret | Path today | Behind a binding? |
 |---|---|---|
 | `[[serve]]` bearer | `api_key` (literal), `api_key_env` (read at stem start) | **yes**, with `credential = "<binding>"`; the two old forms are kept unchanged |
+| A declared MCP bridge's credential (`[[mcp_bridge]]`) | none before the section (`connect_mcp_server` sends none) | **yes**, only: `credential = "<binding>"`; the server's answers are masked of the value before the node reads them — in every decoded JSON string and key after parsing, so any JSON escape form is covered, but an echo the server encoded otherwise (base64, percent-encoding) is not masked; a value under 8 bytes is refused at start |
 | `OpenAiBackend` key (prompt skills you register) | the `api_key` field | **yes**, with a placeholder and `.with_credentials(gate)`; a literal still works |
 | SkillRunner's LLM key | its own config's `api_key` | unchanged — a separate binary with its own config |
 | `HttpLibrarySource` static headers | `.with_header(…)` by the embedding code | unchanged — a companion without the gateway's client; it follows no redirect while it holds a header |
