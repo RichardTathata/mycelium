@@ -1,6 +1,6 @@
 # Phase-2 votes addressed to the proposer: design note
 
-**Status:** **proposed 2026-12-06, for the maintainer's decision; nothing built.** Issue #874. The decision of
+**Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement is §6.** Issue #874. The decision of
 2026-12-02 stands until this note is answered: votes stay at the proposal's scope. Line numbers are from `origin/main`
 at `92bc6898`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
 
@@ -119,7 +119,7 @@ at its proposer, so the counters read sharper.
   (`mycelium-core/src/config.rs:1233`). A cluster of up to nine nodes is therefore a full mesh on defaults. Above
   that, the targets are a random sample that is not aware of the electorate.
 
-### 2.3 Link sends per vote (*inferred*; the first PR measures it)
+### 2.3 Link sends per vote (*inferred*; measured in §6, which corrects the voter count and brackets the partial mesh)
 
 **Full mesh, the electorate is the cluster (`N = g ≤ 9`).**
 - `Group`: the voter sends to `g − 1` members, and each re-forwards to the `g − 2` others. That is `(g − 1)²` sends.
@@ -320,3 +320,128 @@ KV replication machinery." This change passes it: only the scope Layer III choos
    vote cost today. That would be a separate deprecation number.
 6. **The model.** Keep CI on the over-approximation (the mixed fleet) and run the `Individual` flag by hand, or pin
    both?
+
+---
+
+## 6. Measured (PR 1, 2026-12-06)
+
+**What was run.** `src/consensus_vote_cost_tests.rs`. Three test-only hooks, none in a shipped build
+(`#[cfg(all(test, feature = "consensus"))]` in `src/agent/tasks.rs`, `#[cfg(test)]` in `src/consensus.rs`):
+- a per-node tally of the frames a gossip shard hands to peer writers (`ChanVerdict::Sent`), labelled by kind, form,
+  scope and origin;
+- a count of each phase-2 vote `decode_verify` decodes, which under `[tls]` is one Ed25519 verification;
+- `TEST_VOTES_TO_PROPOSER`, which sends both vote forms `Individual(proposer)`. This is the measurement's other arm. It
+  is not PR 2's switch.
+
+A tap on `consensus.vote` at every node counts admissions. Listeners run on every node. Readiness is a structural poll:
+every node knows `N − 1` peers, holds its full forwarding set and sees the whole roster. The end of a case is also
+structural: every vote frame a non-proposer emitted was admitted at its proposer, then the tally stopped moving.
+Ballots are `group_propose` with `ConsensusConfig::default()` and the proposer rotating over the electorate. They run
+either one at a time or `g` at once, each member proposing its own slot. No TLS, so a decode is counted, not timed.
+
+**Sizes measured:** a full mesh `N = g` = 3, 5, 7; and partial meshes of **N = 30** (`k = 10`) and **N = 64**
+(`k = 12`) on defaults (SWIM on, auto fan-out, nothing pinned), each with `g` = 3, 5, 7. 100 and 1 000 nodes were
+**not** measured: §2.3's figures for them stay *inferred*. The 64-node run takes about ten minutes. It ran without a
+failure here, and is the largest size run.
+
+**Reproduce:**
+
+```bash
+cargo test --lib consensus_vote_cost_tests -- --include-ignored --nocapture --test-threads=1          # full mesh + N = 30
+MYCELIUM_VOTE_COST_N=64 MYCELIUM_VOTE_COST_SKIP_FULL=1 \
+  cargo test --lib consensus_vote_cost_tests::measure -- --include-ignored --nocapture                # N = 64
+```
+
+`vote_sends_in_a_full_mesh_are_the_models` runs in CI and pins the full-mesh counts below. The partial-mesh
+measurement is `#[ignore]`d and listed in `scripts/test-coverage-exceptions.txt`.
+
+### 6.1 Full mesh, `N = g` (*measured*, pinned in CI)
+
+| g | `Group` sends per vote frame | `Individual` sends per remote frame | sends per ballot (`Group` → `Individual`) | admissions per ballot | other proposals' decodes per ballot, `g` in flight |
+|---|---|---|---|---|---|
+| 3 | 4 | 1 | 24 → 4 | 12 → 4 | 7.8 → 0 |
+| 5 | 16 | 1 | 160 → 8 | 40 → 8 | 21.5 → 0 |
+| 7 | 36 | 1 | 504 → 12 | 84 → 12 | 45.0 → 0 |
+
+§2.3's `(g − 1)²` holds exactly. **One correction to §2.1 and §2.3:** a ballot has `g` voters, not `g − 1`. The
+proposer's own listener answers its own `PROPOSE` and emits both vote forms over the wire like any member. The
+proposer counts itself without them (`voters.insert(self…)`, `src/consensus.rs`). Under `Group` those two frames cost
+`(g − 1)²` sends each, so a ballot costs `2g(g − 1)²`, not `2(g − 1)³`. Under `Individual` they are addressed to the
+node itself and end in its own shard with no send. Votes from one ballot can arrive while the next ballot's proposal is
+in flight, even with one ballot at a time. Under `Group` that proposal then decodes them: up to 1.7 decodes a ballot.
+Under `Individual` it is 0.
+
+### 6.2 Partial mesh (*measured*): sends per remote vote frame
+
+The cost depends on the electorate's **in-degree**, the number of nodes that hold a member as a forwarding target.
+In a freshly formed SWIM mesh it is far from uniform. Each node's active set fills from the peers it learned first, and
+it drifts by one swap a tick (`tasks.rs`, the slow shuffle). The nodes that started first were targets of 17–21 of 29
+nodes at N = 30, and of 35–50 of 63 at N = 64. The last to start were targets of 5–9. A uniform set would give `k`
+(10 and 12). Each row gives both placements. One ballot was in flight; with `g` in flight the sends were within the
+same ranges.
+
+| N | k | g | electorate (in-degree) | `Group` | `Individual` | ratio |
+|---|---|---|---|---|---|---|
+| 30 | 10 | 3 | first (≈ 20) | 113.9 | 58.5 | 0.51× |
+| 30 | 10 | 5 | first (≈ 19) | 157.2 | 59.7 | 0.38× |
+| 30 | 10 | 7 | first (≈ 18) | 185.6 | 54.8 | 0.30× |
+| 30 | 10 | 3 | last (≈ 7) | 89.4 | 189.7 | **2.1×** |
+| 30 | 10 | 5 | last (≈ 7) | 104.7 | 194.6 | **1.9×** |
+| 30 | 10 | 7 | last (≈ 7) | 125.9 | 174.2 | **1.4×** |
+| 64 | 12 | 3 | first (≈ 45) | 191.0 | 105.0 | 0.55× |
+| 64 | 12 | 5 | first (≈ 43) | 264.8 | 111.5 | 0.42× |
+| 64 | 12 | 7 | first (≈ 36) | 329.1 | 193.3 | 0.59× |
+| 64 | 12 | 3 | last (≈ 7) | 132.3 | 573.0 | **4.3×** |
+| 64 | 12 | 5 | last (≈ 9) | 146.8 | 527.8 | **3.6×** |
+| 64 | 12 | 7 | last (≈ 7) | 174.6 | 657.3 | **3.8×** |
+
+With `g` in flight, the 64-node, last-placed rows read 124.7 → 650.6 (g = 3), 149.0 → 599.8 (g = 5) and
+175.5 → 573.9 (g = 7).
+
+**Unchanged by topology** (both sizes, both placements):
+- **Admissions per ballot:** `2g(g − 1)` under `Group` and `2(g − 1)` under `Individual`, the proposer's only. Every
+  emitted vote reached its proposer under `Individual`, through the flood fallback where there was no route.
+- **Cross-talk decodes:** with `g` ballots in flight, other proposals decoded 6–9 (g = 3), 20–24 (g = 5) and 45–53
+  (g = 7) votes a ballot under `Group`. Under `Individual` they decoded 0.
+- **Flood fallbacks:** `individual_flood_fallbacks` (all kinds, every node) read 10–115 a ballot at N = 30 and 10–280
+  at N = 64 under `Group`, from the promises and refusals already sent `Individual`. Under `Individual` it read 31–335
+  and 44–968. §2.5's observability
+  point is real: that counter's alert will fire.
+
+### 6.3 Against the model
+
+- **Full mesh:** exact, with the `g`-voter correction above.
+- **`Group`, partial:** §2.3's `k·g + 3N` gives 120 / 140 / 160 at N = 30 and 228 / 252 / 276 at N = 64. Measured:
+  89–114 / 105–157 / 126–186, and 132–191 / 147–265 / 175–329. That is within about 40 %, the electorate's in-degree
+  deciding which side.
+- **`Individual`, partial:** §2.3's expected `(1 − k/(N − 1))·(N − k)·k` is about 130 at N = 30 and about 505 at
+  N = 64. A simulation of the forwarding rule on uniform random `k`-out graphs gives 126 and 497 (*inferred*: a
+  Python model of `tasks.rs`'s rule with TTL 5, not run on nodes). The measured figures bracket it: 55–60 and 105–193
+  for a high-in-degree electorate, 174–195 and 528–657 for a low one. The model's `P(direct)` is the term reality
+  moves.
+- **The ratio:** §2.3 reasoned "about as much at 30 nodes, three times at 100". Measured, for an electorate with
+  below-average in-degree: **1.4–2.1× at 30 nodes and 3.6–4.3× at 64**. For one with above-average in-degree:
+  0.3–0.6× at both sizes. 100 and 1 000 nodes were not measured.
+
+### 6.4 What the numbers decide
+
+**PR 3 (electorate route pinning, option E) is needed before PR 4 flips the default**, if the default is to be no
+worse in bandwidth than today for every electorate. Without a direct route, the cost of an `Individual` vote is set by
+how many relays happen to hold the proposer as a target. That is a property of the mesh's history, not of the
+electorate. At 64 nodes a low-in-degree electorate pays about four times today's sends. In a full mesh
+(N ≤ 9 on defaults) the change is a clear win: 4×, 16× and 36× fewer sends at g = 3, 5, 7. The CPU win is
+topology-free: admissions fall from `2g(g − 1)` to `2(g − 1)`, and cross-talk decodes fall to zero. PR 2 (the switch,
+off) is unaffected and can proceed. An operator of a full mesh, or of a mesh with electorates pinned through
+`connect_peer`, can turn the switch on today with no bandwidth cost.
+
+### 6.5 Found on the way (*measured*; outside this note's change)
+
+**A node that every other node bootstrapped to receives no signal once the mesh passes `k + k/3` nodes.** Under SWIM,
+the continuous de-pin evicts a node's bootstrap from its forwarding set, and from its reconcile pool (`tasks.rs`, "SWIM
+cutover, part 1"). When every node names the same seed, the seed is in no forwarding set. No frame is sent to it, and
+nothing relays one to it. `v2-wsb-scale-transport.md` records that the seed stays current for the KV through its own
+anti-entropy pulls. Signals have no such path. Here, with N = 30 and all nodes bootstrapped to node 0, every ballot
+node 0 proposed ended `Timeout` with 0 votes: the `Individual` promises flooded to every other node and never reached
+it. The measurement bootstraps each node to a random earlier one instead. This bears on option E, and on any
+`Individual` traffic to a shared seed (RPC, mailbox). It is reported for the maintainer's decision; this PR does not
+change it.

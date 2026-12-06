@@ -303,6 +303,20 @@ the other half was the tuple-space spurious-promotion split-brain
 ([companions/tuple-space](../companions/tuple-space.md), #158) — flood-relay latency masked it
 locally, the hosted 2-core runner exposed it.
 
+**What the flood costs, measured (2026-12-06, #874 PR 1).** In a fresh SWIM partial mesh on defaults, an `Individual`
+frame's cost is set by its target's **in-degree**, the number of nodes holding it as a forwarding target, and that is
+skewed. Each active set fills from the peers learned first, then drifts by one swap a tick. The first nodes to start
+were targets of 17–21 of 29 nodes at N = 30, and of 35–50 of 63 at N = 64; the last were targets of 5–9 (`k` = 10, 12).
+One phase-2 vote frame to a low-in-degree proposer cost 174–195 sends at N = 30 and 528–657 at N = 64. To a
+high-in-degree one it cost 55–193. The figures and the command are in `docs/design/consensus-votes-individual.md` §6
+(`src/consensus_vote_cost_tests.rs`).
+**A shared seed is deaf to signals.** When every node bootstraps to one seed, the SWIM continuous de-pin takes the seed
+out of every forwarding set and every reconcile pool. No frame is then sent to it, and nothing relays one to it. Its
+KV stays current through its own anti-entropy pulls (`docs/plans/v2-wsb-scale-transport.md`); signals have no such
+path. Measured at N = 30: every ballot the seed proposed ended `Timeout` with 0 votes. A test of `Individual` traffic
+at N > `k + k/3` must not use the shared seed as a target, or must give each node its own bootstrap. Reported for a
+decision, unchanged.
+
 ## A node can never observe its own write's propagation (2026-09-15)
 
 Three mechanisms compose into a hard limit that is invisible from any single call site, and that
