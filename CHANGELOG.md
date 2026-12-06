@@ -61,6 +61,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   *Check:* none.
 
+- **A dial that connects to itself is refused and counted, so a down peer on the same host can bind its port again**
+  (#895; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)).
+  On Linux a connect to a closed port on this host can return a socket connected to itself (the ephemeral source port
+  equals the destination port; TCP simultaneous open). A peer writer kept it as its connection, and it held the peer's
+  `ip:port`, so the peer's restart failed with `AddrInUse` despite `SO_REUSEADDR`. Every dial that owns its socket now
+  compares the socket's two ends after the connect and before any byte is written (`mycelium_core::self_connect`,
+  re-exported as `mycelium::self_connect`), and closes one with a single address at both ends with a reset (zero
+  linger), so the port is free at once, with no `TIME_WAIT`:
+  - the peer data writer and the control lane: a connect failure with the usual backoff, counted on
+    **`GET /stats` `outbound_self_connects_refused`** (`SystemStats::outbound_self_connects_refused`; with `metrics`,
+    `gossip_outbound_self_connects_total`);
+  - the effects HTTP destination: `EffectRefusal::Failed`, nothing written;
+  - the activation egress proxy's `CONNECT` upstream: `502`, reason `self_connect`, counted in `refused`.
+
+  The `reqwest` clients (federation, MCP, A2A, LLM, OIDC, bulk, `declare`, the wasm host's sources, `mycelium-reason`'s
+  Ollama client) do not see their sockets; a self-connect there reads back its own request, which no HTTP or TLS client
+  accepts, and the failed connection is not pooled — one request, not a held port. SWIM's probes are UDP from the
+  node's bound port. `SystemStats` and `WriterTiming` gain a field (a struct-literal break, §193).
+  *Check:* `writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port` (Linux).
+
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
   OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so
   in the v2.41.0 release gates.

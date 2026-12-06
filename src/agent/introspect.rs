@@ -239,6 +239,8 @@ impl GossipAgent {
                 self.task_ctx.transport_bounds.per_source_refused.load(Ordering::Relaxed),
             outbound_stalls:
                 self.task_ctx.transport_bounds.outbound_stalls.load(Ordering::Relaxed),
+            outbound_self_connects_refused:
+                self.task_ctx.transport_bounds.outbound_self_connects_refused.load(Ordering::Relaxed),
             control_lanes_open:           self.task_ctx.control_lane.open_count(),
             control_lane_sent:            self.task_ctx.control_lane.stats.sent.load(Ordering::Relaxed),
             control_lane_full:            self.task_ctx.control_lane.stats.full.load(Ordering::Relaxed),
