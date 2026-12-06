@@ -56,7 +56,7 @@ impl HttpDestination {
         let stream = dialled.map_err(|e| EffectRefusal::Failed(format!("connect: {e}")))?;
         // #895: a destination on this host whose port is closed can be "reached" by a socket connected to itself. Nothing
         // was written, so nothing acted: *failed*, the socket reset to release the port, the reason in the refusal.
-        let mut stream = stream; // PLANTED OUT for fail-first (#895 review): the self-connect check removed.
+        let mut stream = mycelium_core::self_connect::check(stream).map_err(|e| EffectRefusal::Failed(format!("connect: {e}")))?;
         stream.set_read_timeout(Some(self.timeout)).map_err(|e| EffectRefusal::Failed(e.to_string()))?;
         stream.set_write_timeout(Some(self.timeout)).map_err(|e| EffectRefusal::Failed(e.to_string()))?;
         // A write that fails leaves the destination without a complete request, so nothing acts on it: *failed*,

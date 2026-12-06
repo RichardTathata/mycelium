@@ -7944,10 +7944,18 @@ address at both ends is closed at once with a reset (zero linger), which frees t
 - **The effects HTTP destination** (`effects::http::HttpDestination`): `EffectRefusal::Failed("connect: self-connect:
   …")`; nothing was written, so nothing acted.
 - **The activation egress proxy's `CONNECT` upstream:** refused `502` with reason `self_connect`, counted in `refused`
-  and `mycelium_activation_egress_total{event="self_connect"}`.
+  and `mycelium_activation_egress_total{event="self_connect"}`. The proxy's plain-HTTP forward goes through `reqwest`,
+  which does not expose its socket: the same event answers `502 upstream_failed` there.
 
-New public items: the module `mycelium_core::self_connect` (re-exported as `mycelium::self_connect`: `refuse`,
-`SelfConnected`); `TransportBounds::outbound_self_connects_refused`; `WriterTiming::self_connects`.
+**What it does not do.** It does not keep a down peer's port free. A legitimate long-lived connection can still draw
+that port as its ephemeral source port, and two writers dialling each other can cross-connect. Keeping peer ports out
+of the ephemeral range does (#904). The `reqwest` clients do not expose their sockets: a self-connect there fails the
+request (no client accepts its own request as the answer) and is not pooled, but it holds the port for the request plus
+`TIME_WAIT` (about 60 s), because hyper closes it with a plain FIN.
+
+New public items: the module `mycelium_core::self_connect` (re-exported as `mycelium::self_connect`): `check`, the
+call every dial site makes — it compares the socket's two ends and resets a self-connected one (zero linger) — and
+`refuse`, the comparison alone, and `SelfConnected`; `TransportBounds::outbound_self_connects_refused`; `WriterTiming::self_connects`.
 
 **Will the compiler tell me?** **Yes**, for a `SystemStats` or `WriterTiming` built by struct expression (neither is
 `#[non_exhaustive]`; as in §188) — add the field. No, for the dial: a behaviour change at run time, and only on a path

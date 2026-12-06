@@ -78,8 +78,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   Test only; no library change. *Check:* none.
 
-- **A dial that connects to itself is refused and counted, so a down peer on the same host can bind its port again**
-  (#895; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)).
+- **A dial that connects to itself is refused and counted, so it no longer holds a down local peer's port** (#895;
+  the remedy for a peer port taken by a legitimate connection or a cross-connect is keeping peer ports out of the
+  ephemeral range, #904; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)).
   On Linux a connect to a closed port on this host can return a socket connected to itself (the ephemeral source port
   equals the destination port; TCP simultaneous open). A peer writer kept it as its connection, and it held the peer's
   `ip:port`, so the peer's restart failed with `AddrInUse` despite `SO_REUSEADDR`. Every dial that owns its socket now
@@ -90,13 +91,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     **`GET /stats` `outbound_self_connects_refused`** (`SystemStats::outbound_self_connects_refused`; with `metrics`,
     `gossip_outbound_self_connects_total`);
   - the effects HTTP destination: `EffectRefusal::Failed`, nothing written;
-  - the activation egress proxy's `CONNECT` upstream: `502`, reason `self_connect`, counted in `refused`.
+  - the activation egress proxy's `CONNECT` upstream: `502`, reason `self_connect`, counted in `refused` (its plain-HTTP
+    forward goes through `reqwest`: the same event answers `502 upstream_failed`).
 
   The `reqwest` clients (federation, MCP, A2A, LLM, OIDC, bulk, `declare`, the wasm host's sources, `mycelium-reason`'s
   Ollama client) do not see their sockets; a self-connect there reads back its own request, which no HTTP or TLS client
-  accepts, and the failed connection is not pooled — one request, not a held port. SWIM's probes are UDP from the
+  accepts, so it does not hang and is not pooled; hyper's plain FIN close holds the port for the request plus
+  `TIME_WAIT` (about 60 s). SWIM's probes are UDP from the
   node's bound port. `SystemStats` and `WriterTiming` gain a field (a struct-literal break, §193).
-  *Check:* `writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port` (Linux).
+  *Check (Linux):* `writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port`,
+  `effects::http::tests::a_self_connected_dial_is_refused_as_failed_before_anything_is_written`,
+  `activation_egress::tests::a_self_connected_connect_upstream_is_refused_and_counted`.
 
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
   OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so

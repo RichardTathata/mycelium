@@ -18,7 +18,12 @@
 //! The dial sites that own their socket pass it through [`check`] after the connect and before any byte is written: the peer
 //! writer and its control lane ([`crate::writer`]), the effects HTTP destination and the activation egress proxy's
 //! `CONNECT` upstream. The HTTP clients built on `reqwest` do not see their sockets; a self-connect there reads back
-//! its own request as the answer, which no HTTP or TLS client accepts, and the failed connection is not pooled.
+//! its own request as the answer, which no HTTP or TLS client accepts, so it does not hang and is not pooled; but
+//! hyper closes the errored connection with a plain FIN, so the port is held for the request plus `TIME_WAIT` (about
+//! 60 s).
+//!
+//! This is not the remedy for a down peer's port: a legitimate connection can still draw that port as its ephemeral
+//! source port, and two writers can cross-connect. Keeping peer ports out of the ephemeral range is (#904).
 
 use std::{fmt, io, net::SocketAddr};
 

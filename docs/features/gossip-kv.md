@@ -63,9 +63,11 @@ local replica, in a browser.
   divergent bucket's tombstones) is `AlreadyCurrent` and wakes no subscriber or prefix watcher (engineering review
   ER17); an equal-stamp tombstone over live data still wins.
 - **A dial that connects to itself is never a connection** (#895): on Linux a dial to a closed port on the same host
-  can return a socket connected to itself. A peer writer or control lane drops it before writing a byte, so the down
-  peer can bind its port again, and counts it (`outbound_self_connects_refused` on
-  [`/stats`](../operations/observability.md#reading-stats); `gossip_outbound_self_connects_total`).
+  can return a socket connected to itself. A peer writer or control lane resets it before writing a byte, so it does
+  not hold the down peer's port, and counts it (`outbound_self_connects_refused` on
+  [`/stats`](../operations/observability.md#reading-stats); `gossip_outbound_self_connects_total`). **Not built:**
+  keeping a down peer's port free of a legitimate connection that drew it as an ephemeral source port, or of two
+  writers' cross-connect; keeping peer ports out of the ephemeral range does (#904).
 - **A prefix scan** (`scan_prefix`, `GET /gateway/kv/keys?prefix=`) returns every live key that starts with the
   prefix, byte for byte. A prefix containing a `/` reads one bucket of the store's first-segment index; one without a
   `/` (including the empty prefix) reads the whole store, so it costs O(store) — pass a `/`-terminated prefix when you

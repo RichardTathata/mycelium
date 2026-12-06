@@ -40,8 +40,8 @@ curl -s http://node:8080/stats | jq
   have arrived, so they are neither delivered nor dropped (#867). Rising beside `outbound_stalls` = a
   peer that stops reading.
 - `outbound_self_connects_refused` — dials to a down peer on this host that connected to themselves (Linux, TCP
-  simultaneous open with the ephemeral source port) and were dropped before a byte was written, so the peer can bind
-  its port again (#895). Any value means a local peer was down while this node dialled it; each refusal is also a
+  simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
+  peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
   failed connect, with the reconnect backoff.
 - `task_count` — Tokio tasks in the JoinSet (~17–20 on a 3-node cluster).
   Unbounded growth = a task leak (usually a per-peer writer not exiting).
