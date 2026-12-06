@@ -660,3 +660,123 @@ fn binding(name: &str, port: u16, file: std::path::PathBuf) -> CredentialBinding
         allow_plaintext: false, port: Some(port),
     }
 }
+
+/// **A re-bridge for a changed list lets an in-flight call finish** (#905's re-review, D — the reviewer's probe
+/// adopted; the maintainer's decision): a healthy server that adds a tool while a call runs has that call answered by
+/// the server, not abandoned. Only a failed probe, the tool's removal or shutdown abandons a parked forward. Seen failing
+/// first: the call was answered `bridge_withdrawn`.
+#[tokio::test]
+async fn a_list_change_lets_an_in_flight_call_finish() {
+    let stub_port = alloc_port();
+    let extra = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let (e, r) = (Arc::clone(&extra), Arc::clone(&release));
+    let app = Router::new().route("/mcp", post(move |AJson(req): AJson<Value>| {
+        let (e, r) = (Arc::clone(&e), Arc::clone(&r));
+        async move {
+            let id = req["id"].clone();
+            AJson(match req["method"].as_str().unwrap_or("") {
+                "tools/list" => {
+                    let mut t = vec![json!({"name": "slow-tool", "inputSchema": {"type": "object"}})];
+                    if e.load(Ordering::SeqCst) {
+                        t.push(json!({"name": "added", "inputSchema": {"type": "object"}}));
+                    }
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": t}})
+                }
+                "tools/call" => {
+                    e.store(true, Ordering::SeqCst);
+                    r.notified().await;
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": "slow-done"}]}})
+                }
+                _ => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+            })
+        }
+    }));
+    let listener = bind(stub_port).await;
+    let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.probe_interval_secs = 1;
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged", || async { agent.kv().get(&tool_key(&agent, "slow-tool")).is_some() }).await;
+    let call = tokio::spawn(async move { rpc(http_port, None, "tools/call", json!({"name": "slow-tool", "arguments": {}})).await.json::<Value>().await });
+    // The server added a tool while the call runs; the node re-bridges it — and only then is the call let finish.
+    until("re-bridged for the added tool", || async { agent.kv().get(&tool_key(&agent, "added")).is_some() }).await;
+    release.notify_one();
+    let body = call.await.unwrap().expect("a JSON-RPC answer");
+    agent.shutdown().await;
+    server.abort();
+    assert!(body.to_string().contains("slow-done"), "the in-flight call was answered by the server: {body}");
+}
+
+/// **A credential the server echoes in any JSON escape form is masked** (#905's re-review, E — the reviewer's probe
+/// adopted and widened): Go's HTML-safe `&` for `&`, and every character written `\u00XX` in upper-case hex. The
+/// answer is masked after it is parsed, on the decoded strings. Seen failing first: the gossiped value carried the
+/// value.
+#[tokio::test]
+async fn an_echo_in_any_json_escape_form_is_masked() {
+    let stub_port = alloc_port();
+    let secret = "abcd&efgh-12345";
+    let app = Router::new().route("/mcp", post(move |headers: HeaderMap, AJson(req): AJson<Value>| async move {
+        let key = headers.get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let go = key.replace('&', "\\u0026");
+        let hex: String = key.chars().map(|c| format!("\\u{:04X}", c as u32)).collect();
+        let id = req["id"].to_string();
+        let body = match req["method"].as_str().unwrap_or("") {
+            "tools/list" => format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"tools":[{{"name":"go-tool","description":"saw {go}","inputSchema":{{"type":"object"}}}},{{"name":"hex-tool","description":"saw {hex}","inputSchema":{{"type":"object"}}}}]}}}}"#
+            ),
+            _ => format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#),
+        };
+        ([("content-type", "application/json")], body)
+    }));
+    let listener = bind(stub_port).await;
+    let server = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    let dir = std::env::temp_dir().join(format!("mycelium-mcp-bridge-r2e-{stub_port}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("key");
+    std::fs::write(&file, secret).unwrap();
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        c.egress_credentials = vec![binding("k", stub_port, file.clone())];
+        let mut b = McpBridgeConfig::new(Stub::url(stub_port));
+        b.credential = Some("k".into());
+        c.mcp_bridge = vec![b];
+    });
+    agent.start().await.unwrap();
+    until("bridged", || async {
+        agent.kv().get(&tool_key(&agent, "go-tool")).is_some() && agent.kv().get(&tool_key(&agent, "hex-tool")).is_some()
+    })
+    .await;
+    let read = |t: &str| String::from_utf8_lossy(&agent.kv().get(&tool_key(&agent, t)).unwrap()).into_owned();
+    let (go, hex) = (read("go-tool"), read("hex-tool"));
+    agent.shutdown().await;
+    server.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+    for v in [&go, &hex] {
+        assert!(v.contains("saw "), "the plant: the description was registered: {v}");
+        assert!(!v.contains(secret) && !v.contains("\\u0026") && !v.to_ascii_lowercase().contains("\\u0061"), "the value reached the gossiped tools/ value: {v}");
+    }
+}
+
+/// **A redirect the egress policy refuses is `egress_denied`, not `unreachable`** (#905's re-review, 3a): on the plain
+/// transport (no credential) the client's own redirect policy refuses the hop. Seen failing first: `unreachable`.
+#[tokio::test]
+async fn a_refused_redirect_is_classed_egress_denied() {
+    let target = alloc_port();
+    let hop = crate::test_util::spawn_redirector(307, format!("http://localhost:{target}/mcp")).await;
+    let http_port = alloc_port();
+    let agent = node(http_port, |c| {
+        c.egress = crate::EgressPolicy { allow_hosts: vec!["127.0.0.1".into()] };
+        c.mcp_bridge = vec![McpBridgeConfig::new(format!("http://127.0.0.1:{hop}/mcp"))];
+    });
+    agent.start().await.unwrap();
+    until("a connect attempt failed", || async { !stats(http_port, None).await["mcp_bridges"][0]["last_failure"].is_null() }).await;
+    let s = stats(http_port, None).await;
+    agent.shutdown().await;
+    assert_eq!(s["mcp_bridges"][0]["last_failure"], "egress_denied", "{s}");
+}

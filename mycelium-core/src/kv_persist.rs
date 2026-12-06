@@ -602,6 +602,27 @@ mod registrations_tests {
         assert_eq!(r.withdraw(&k, a, outcome), "not-holder", "nothing left");
     }
 
+    /// `register_vacant` (#905's re-review, 3e): a vacant key is taken; a key another registration holds is refused and
+    /// left as it was; the caller's own registration is excepted, so a re-registration stands beside it as the newest.
+    /// Written beside the function, not before it (a pin, not a fail-first).
+    #[test]
+    fn register_vacant_takes_a_vacant_key_refuses_another_holder_and_excepts_its_own() {
+        let r = Registrations::<&'static str>::default();
+        let k: Arc<str> = Arc::from("tools/t/n");
+        let (own, ()) = r.register_vacant(&k, None, "bridge-1", |_| ()).expect("a vacant key is taken");
+        assert!(r.holds(&k, own));
+        let (again, ()) = r.register_vacant(&k, Some(own), "bridge-2", |_| ()).expect("its own registration is excepted");
+        assert!(r.holds(&k, again) && r.count(&k) == 2, "the re-registration is the newest");
+        assert!(r.register_vacant(&k, Some(again), "bridge-3", |_| ()).is_none(), "the older one is another holder now");
+        assert!(r.register_vacant(&k, None, "other", |_| ()).is_none(), "a key another holds is refused");
+        assert_eq!(r.count(&k), 2, "a refusal registers nothing");
+        let native: Arc<str> = Arc::from("tools/native/n");
+        let (n, ()) = r.register(&native, "native", |_| ());
+        assert!(r.register_vacant(&native, None, "bridge", |_| ()).is_none(), "a native tool's name is refused");
+        assert!(r.register_vacant(&native, Some(n + 1000), "bridge", |_| ()).is_none(), "an `own` that is not live excepts nothing");
+        assert!(r.holds(&native, n));
+    }
+
     /// Keys are independent: one name's registrations never touch another's.
     #[test]
     fn keys_are_independent() {
