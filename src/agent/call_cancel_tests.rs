@@ -632,8 +632,10 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// **What holds the write** (#868, #931's review): the WAL's queue of the burst's begun mints' records, ahead of the
 /// revocation's. The burst is queued only until half the `slow` tool's run less *F* has passed since the client's call;
 /// a mint not spawned by then is never spawned, so nothing spawned after the cancel competes with its path for the
-/// runtime (mints spawned after it had starved the lane's TLS connect to 1.9 s). Without them round 0 is often
-/// inconclusive; the next round's doubled burst and wider spawn window are what hold the write.
+/// runtime (mints spawned after it had starved the lane's TLS connect to 1.9 s). Mints are spawned with a window of
+/// two chunks not yet begun in round 0, one more each round: a one-chunk window paced the mints to the WAL's own rate,
+/// so no queue formed ahead of the revocation's write and round 0 was mostly inconclusive (#931's review: 3 of 12
+/// conclusive with one chunk, 12 of 12 with two, under light load).
 ///
 /// **The order of the stop and the acknowledgement is not the promise** (#826's review). The acknowledgement waits for
 /// the disk *and* the forward's answer. When the disk is the later of the two, the acknowledgement comes after the
@@ -691,6 +693,8 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
     // burst is doubled and the round run again, at most three rounds.
     // `round_one`: set once a round was conclusive and every assertion of it held; the next round is the forced one.
     let mut forced = false;
+    // The last asserting round's begun mints and spawn window, for the failure after three inconclusive rounds.
+    let mut last = (0usize, 0usize);
     let call_records = |n: &super::call_mint_tests::N| crate::store::scan_kv_prefix(&n.ctx().kv_state, "call/").len();
     // At most three rounds that assert, and after the first conclusive one, under `round_one`, the forced round.
     for round in 0..4 {
@@ -783,8 +787,10 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         let by = called + Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS) / 2 - Duration::from_millis(F_MS);
         // The forced round asks only whether the call registered behind the flood (#864): no floor.
         let floor = if forced { 0 } else { (((F_MS as u128 * 1_000_000) / per.as_nanos().max(1)) as usize).min(n) };
-        let window = BURST_CHUNK * (round + 1);
+        // Two chunks in round 0, one more each round (see the doc comment): enough ahead of the WAL to form a queue.
+        let window = BURST_CHUNK * (round + 2);
         let (tasks, begun, unspawned) = queue_burst(&g, &target, burst, n, Begin::AllOrBy { by, floor, window, round }).await;
+        last = (begun, window);
         // Bound 1 is counted from the cancel: `cancel_call`'s entry, read inside the task that calls it. The task is
         // spawned on the runtime the burst's 10⁴ mint tasks fill, and its first poll can come late: probed locally at
         // 33–659 ms under load while the cancel path itself, to the provider's `WorkGuard` drop, took 4–364 ms; on CI's
@@ -894,7 +900,23 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // the answer's frame waits behind the same burst — and is then `DeliveryUnknown`: never a negative (§9 O11's family).
         assert!(matches!(receipt.class, CancelClass::Stopped | CancelClass::DeliveryUnknown), "the provider's stop, or no answer in time: {receipt:?}");
         assert_eq!(seq_of(&term), Some(2), "acknowledged with the revoking checkpoint in the gateway's own record");
-        let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
+        // The client's answer: 10 s more, after the cancel was acknowledged and the burst drained. A wait that lapses is
+        // classified as a `/mcp` timeout would be (#868, CI job 146290588941, where this wait lapsed unclassified).
+        let reply = match tokio::time::timeout(Duration::from_secs(10), answered).await {
+            Ok(reply) => reply.unwrap(),
+            Err(_) if first_poll_delay.is_zero() => {
+                let since_call = called.elapsed();
+                if call_to_cancel + Duration::from_millis(F_MS) >= race {
+                    panic!("{}", starved(&format!("the client was not answered {since_call:?} after its call")));
+                }
+                panic!(
+                    "round {round}: the client was not answered {since_call:?} after its call, although the cancel was asked {call_to_cancel:?} \
+                     after it, well inside the {race:?} race, and the provider's stop was seen {stop_took:?} after the cancel: the stop's \
+                     answer to the client was lost or held behind the gateway's flood (#868, CI job 146290588941)"
+                );
+            }
+            Err(_) => panic!("the client is answered"),
+        };
         if first_poll_delay.is_zero() && reply.to_string().contains("tool invocation timed out") {
             if call_to_cancel + Duration::from_millis(F_MS) >= race {
                 panic!("{}", starved(&format!("`/mcp` timed the client out: {reply}")));
@@ -934,7 +956,12 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // should queue.
         n = (n * 2).min(100_000);
     }
-    panic!("in three rounds, up to {} {burst:?}, the burst never held the revocation's durable write until the stop: the calibration ({per:?} a unit) overshot the disk, so the test showed nothing", n / 2);
+    panic!(
+        "in three rounds, up to {} {burst:?} sized, the burst never held the revocation's durable write until the stop ({} mints begun in the last \
+         round, spawned with at most {} not yet begun): the calibration ({per:?} a unit) overshot the disk, or the time cap (half the `slow` tool's \
+         run less F from the client's call) and the spawn pacing let too few queue ahead of the write, so the test showed nothing",
+        n / 2, last.0, last.1,
+    );
 }
 
 /// **§9 O10: the forward does not wait for the gateway's own durable write, under `mode`, whatever the disk does.** A

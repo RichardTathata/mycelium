@@ -1025,16 +1025,17 @@ gateway's flood no longer queues the provider's tasks.
 **The mints test's call-to-cancel time, made structural.** Queuing the burst (every mint begun) took 20–30 s on an
 oversubscribed machine, long enough for the 30 s `slow` tool to end on its own or `/mcp` to time the client out before the
 cancel's answer came back. Now the burst is spawned 256 mints at a time, with at most a window of spawned mints not
-yet begun (one chunk in round 0, one more each round after), until every mint has begun or half the tool's run less *F*
+yet begun (two chunks in round 0, one more each round after), until every mint has begun or half the tool's run less *F*
 has passed since the client's call, whichever comes first. The mints not spawned by then are **never spawned**. What
 holds the revocation's durable write is the WAL's queue of the begun mints' records ahead of it; nothing spawned after
 the cancel may compete with the cancel's own path for the runtime. Two earlier shapes taught that: spawning every mint
 up front and merely stopping the wait left them ahead of the cancel in the runtime's queue (its task's first poll waited
 11–20 s locally); spawning the rest after the cancel starved the cancel's path instead (#931's review, 12 runs a side
 alternated: stops at a median of ~350 ms and a maximum of 1.998 s, the lane's TLS connect up to 1.98 s, against ~60 ms,
-264 ms and 219 ms without them; a 2.097 s bound-1 miss with `connect 1944 ms, dropped 0`, so not SWIM). Those late mints
-had also been what made most rounds conclusive, by slowing the stop: without them round 0 is usually inconclusive and
-round 1, with the wider window and the doubled burst, is the one that holds the write. The round goes on
+264 ms and 219 ms without them; a 2.097 s bound-1 miss with `connect 1944 ms, dropped 0`, so not SWIM). Round 0's
+inconclusiveness without them came from the window, not from the dropped mints: a one-chunk window paces the mints to
+the WAL's own rate, so no queue forms ahead of the revocation's write (round 0 conclusive in 3 of 12 runs under light
+load); a two-chunk window keeps one ahead (12 of 12, the longest stop 424 ms, #931's third review). The round goes on
 with at least *F*'s worth of mints begun (by its own calibration), and fails naming the starvation only below that floor;
 a burst that did not hold the revocation's write to the stop is rejected as inconclusive, as before. A starvation failure
 is otherwise made only after the fact: when the receipt is `NotRunning`, or `/mcp` timed the client out, with the cancel
