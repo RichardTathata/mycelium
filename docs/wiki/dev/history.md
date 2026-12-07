@@ -28,9 +28,13 @@ A **security PATCH** cut from the v2.41.0 tag on `release-2.41.x`, not from `mai
 material (§188–§200). One fix from `main`, nothing else. **#932:** serde_json 1.0.143 → 1.0.157 in all three audited
 lockfiles, and every manifest that names serde_json asks for `1.0.157`. RUSTSEC-2026-0650 was reachable without a
 credential: axum's `json` turns on serde_json's `raw_value`, under which the 128-deep nesting limit restarted at each
-`$serde_json::private::RawValue` layer, and `POST /a2a` (public, parsed before any credential) and `POST /mcp` (open
-where no token model is set) parse the body into `Value`; the advisory's 1.7 MB payload aborted the node. Pinned by
-`deeply_nested_raw_value_json_at_{mcp,a2a}_is_refused_not_a_crash`, each from its own child process. -0649 has no
+`$serde_json::private::RawValue` layer, and `POST /a2a` (public where `gateway_a2a = true`) and `POST /mcp` (open
+where no token model is set) parse the body into `Value`; the advisory's 1.7 MB payload aborted the node. **The mesh
+too** (#934's review): every node of a `gateway` + `tls` build parses the cancel-forward's payload before it verifies
+the sender (`call_cancel::admit`), as do provider enforcement (`causal_meta`, `derive_call`) and an approval's veto
+wait, so any peer could abort any node and every node is upgraded. Pinned by
+`deeply_nested_raw_value_json_at_{mcp,a2a,the_cancel_forward}_is_refused_not_a_crash`, each from its own child
+process. -0649 has no
 reader. **The bump changes bytes:** serde_json 1.0.157 writes numbers with `zmij`, so a double of 1e16 or more is
 `1e+16`, and agentfacts' `SignedFacts` / `SignedField`, a knowledge record's id and reason's trace anchor change where
 they hold one (`deprecations.md` §201, kept at its `main` number on this line; pinned by
