@@ -13,7 +13,7 @@ This page lists the sub-arcs allocated under it. An arc not listed here is not a
 
 **Decided 2026-11-24:** the maintainer confirmed this layout — `1.3.6.1.4.1.67762.7.1` for the consent grade and
 `1.3.6.1.4.1.67762.2.1` for CA generation, each keeping the sub-arc it had under the provisional documentation PEN.
-The switch ships in v2.42.0 (`deprecations.md` §196); every release before it, v2.41.0 included, wrote neither arc.
+The switch ships in v2.42.0 (`deprecations.md` §196); every release before it, v2.41.x included, wrote neither arc.
 
 Each OID's arcs and DER encoding are pinned by a golden test:
 `the_registered_ca_generation_oid_and_its_encoding_are_pinned` and `the_grade_extensions_oid_and_each_grades_der_are_pinned`

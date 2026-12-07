@@ -4064,7 +4064,7 @@ was that member and the carrier, and neither yet held the record of the predeces
 it. Found by the consensus model (CR10) on 2026-11-14 and reproduced on real nodes. Affected: every release with
 the migration, 2.33.0 on.
 
-- **What every 2.41.0 node does, whatever its configuration.** It keeps, beside each acceptance in memory, the
+- **What every node from 2.41.0 on does, whatever its configuration.** It keeps, beside each acceptance in memory, the
   electorate group it was made in (or that it was made in none). It reads a new acceptor record tag, `0x05`,
   beside the older ones. And it answers a carrier that asks where its acceptance was made — two consensus
   messages appended after every earlier one, `CarryPrepareTagged` and `PrepareAckTagged`. It reports what it
@@ -8051,7 +8051,7 @@ successor again with `tls commit` from a fresh CA (a CA commits once).
   consent certificate with no grade it reads is no consent certificate, and a successor reads as generation 0 there,
   which closes no legacy class); it refused `32473` outside a test build. After this change `32473` is refused by name
   everywhere. No build ever reads one arc's extension as the other's.
-- **Upgrade order (required before any succession).** A v2.41.0 node given a successor CA as a root reads its
+- **Upgrade order (required before any succession).** A v2.41.x node (v2.41.0 or v2.41.1) given a successor CA as a root reads its
   `caGeneration` under `67762.2.1` as `Ok(0)`, so its legacy class stays open: the failure I2's R1 exists to prevent.
   So: **every node runs v2.42.0 or later before a successor CA enters any node's roots, and before `ca-commit.pem` is
   copied to any node.** `tls commit` prints this when it writes the file. Consent certificates have no such order: an
@@ -8172,14 +8172,14 @@ the de-pin will read three (or a few more at sparse membership).
 
 ## 200. The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is the instance's total, and the host's floor is Rust 1.97 (unreleased)
 
-**What changes.** `mycelium-wasm-host` moves from wasmtime 48.0.11 (the 48 long-term-support line, v2.41.0) to 51.0.1,
+**What changes.** `mycelium-wasm-host` moves from wasmtime 48.0.11 (the 48 long-term-support line, v2.41.x) to 51.0.1,
 the current line (rust-ecosystem-watch W4). With it the host's engine and store limits are tightened where a review of
 the move found gaps. What an operator, a publisher or an embedder can see:
 
 - **A component that uses wide arithmetic compiles again.** §187 refused it because 48 had the proposal off and at
   wasmtime's Tier 2, outside its security policy, and said it would return on a line where the proposal is Tier 1 and
   on by default. On 51 it is on by default and Tier 1 on x86_64; the aarch64 targets are Tier 2 for every proposal
-  (`docs/stability-tiers.md` at v51.0.1). A component refused on v2.41.0 for `i64.add128`, `i64.sub128`,
+  (`docs/stability-tiers.md` at v51.0.1). A component refused on v2.41.x for `i64.add128`, `i64.sub128`,
   `i64.mul_wide_s` or `i64.mul_wide_u` now installs and runs, as it did on v2.40.1.
 - **A component that uses the threads proposal is refused at compile.** The proposal (shared memories and the atomic
   instructions) was on in every wasmtime the host has run, and it is Tier 2 on 51, outside wasmtime's security policy;
@@ -8202,7 +8202,7 @@ the move found gaps. What an operator, a publisher or an embedder can see:
   memory cap refuses answers -1 and is not charged its page count. **A constant count of 128 pages or fewer is charged
   before the grow** (Cranelift's `pre_translate_bulk_op`), so a refused `i32.const 100 memory.grow` still costs about
   100 units. A component that grows its memory near the end of a tight `agent_budget` can run out of fuel where it did
-  not on v2.41.0, by at most its page count (a 64 KiB page costs one unit; the default 256 MiB cap is 4096 pages).
+  not on v2.41.x, by at most its page count (a 64 KiB page costs one unit; the default 256 MiB cap is 4096 pages).
   Wasmtime also now charges `Config::operator_cost` inside constant expressions and a module's start function (49) and
   for host allocations made with `Val` (50), each a few units.
 - **`mycelium-wasm-host` declares `rust-version = 1.97`** (was 1.95), what wasmtime 51.0.1 declares, and so does
@@ -8219,7 +8219,7 @@ names the `rust-version`). For the rest, no: they are behaviour at install and a
 
 **Migration.** Build with Rust 1.97 or later. Rebuild a component that uses atomics or a shared memory without them. A
 component whose memories together need more than 256 MiB raises the cap with `HostState::with_memory_limit` (now the
-total). A publisher who rebuilt a component without `+wide-arithmetic` for v2.41.0 need not change it back. An operator
+total). A publisher who rebuilt a component without `+wide-arithmetic` for v2.41.x need not change it back. An operator
 whose metered components run close to their `agent_budget` and grow memory late in a call can raise the budget by the
 pages grown.
 
@@ -8244,8 +8244,9 @@ about 1e13. A negative exponent (`1e-7`) and a plain decimal (`0.00001`, `100000
 
 - `mycelium-agentfacts`: `SignedFacts` (the document's signature, `canonical` in `src/lib.rs`, checked by
   `SignedFacts::verify`) and `SignedField` (each CRDT field, `crdt.rs`, gossiped between nodes). A document or field
-  holding such a float, signed by 2.41.0, fails verification on this release, and the reverse. **During a rolling
-  upgrade** a fleet mixing the two disagrees on such a field until every node is upgraded. A knowledge record
+  holding such a float, signed by 2.41.0, fails verification on this release; **and the reverse**: a field signed on this
+  release holding such a float does not verify on a 2.41.0 node. **During a rolling upgrade** a fleet mixing the two
+  disagrees on such a field until every node is upgraded. A knowledge record
   (`knowledge::claim`, `src/knowledge.rs`) builds its body by re-serialising the signed document, so the same document
   holding such a float gives a different record body, and so a different record id, on 2.41.0 and on this release.
 - `mycelium-reason`: a trace anchor (`TraceRecorder::anchor`, `src/trace.rs`) re-hashes the events' `detail`; an anchor

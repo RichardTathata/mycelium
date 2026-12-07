@@ -109,7 +109,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 - **Where Mycelium is:**
   - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
     `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.1, the current line (`mycelium-wasm-host/Cargo.toml`),
-    since 2026-12-06. It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0), because 50.x and 51.x need Rust
+    since 2026-12-06. It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0, and v2.41.1), because 50.x and 51.x need Rust
     1.97.0 and the toolchain was then 1.96.0. `wasmtime-wasi` is built with `p1` and `p2` only: WASI 0.3 (`p3`, in 51's
     default) is not compiled in.
   - On 51, component-model async and wide arithmetic are at wasmtime's Tier 1 (`docs/stability-tiers.md` at v51.0.1);

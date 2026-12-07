@@ -883,7 +883,7 @@ mod tests {
     }
 
     /// `deprecations.md` §187, §200: the host's engine accepts the wide-arithmetic proposal again. On wasmtime 48, the
-    /// LTS line v2.41.0 ran, it was off and at wasmtime's Tier 2, outside its security policy, so the host left it off
+    /// LTS line v2.41.x runs, it was off and at wasmtime's Tier 2, outside its security policy, so the host left it off
     /// (§187). On 51 it is on by default and Tier 1 on x86_64 (the aarch64 targets are Tier 2 for every proposal;
     /// `docs/stability-tiers.md` at v51.0.1), which §187 named as the condition for its return. This pins the default: a bump that turns it off again, or a `Config` line that does,
     /// is seen. On 48.0.11 its opposite held: v2.41.0's `the_engine_refuses_wide_arithmetic` passed there.
@@ -898,7 +898,7 @@ mod tests {
     }
 
     /// `deprecations.md` §200: on a metered host, `memory.grow` costs one unit of fuel per page grown. wasmtime 49
-    /// introduced the charge, 48 (v2.41.0) had none, and 51 keeps 49's. For a page count computed at run time the charge
+    /// introduced the charge, 48 (v2.41.x) had none, and 51 keeps 49's. For a page count computed at run time the charge
     /// comes after the grow, so a grow the memory cap refuses is not charged its page count: it answers -1 and the call
     /// carries on (`a_refused_grow_answers_minus_one_within_its_fuel`). A constant count of 128 or fewer is charged
     /// before the grow (`a_constant_grow_is_charged_before_the_cap_refuses_it`). This pins the charge, so a bump that
