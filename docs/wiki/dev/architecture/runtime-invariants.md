@@ -485,6 +485,25 @@ Three corollaries hardened 2026-07-21 (the cold-start saga —
   `relays_are_alive_members_only`, `a_removed_member_is_never_probed_or_taken_back_into_peers`,
   `the_rumour_reaches_the_suspect_through_a_roster_larger_than_the_sample`.
 
+- **An observer discounts its own late evidence; a suspect's traffic holds it from `Dead`** (identity-and-lifecycle
+  §9 O15, #868, 2026-12-07). "X is dead" is the observer's assessment, not X's promise, and `BecameDead` closes the
+  writer and the lane that carry the observer's own promises to X. Under CPU starvation a gateway read a live
+  provider's ack late, suspected it (two nodes: no relay) and 4 s later declared it `Dead`, so a cancel's lane copies
+  were dropped. Now the detector is Lifeguard-style (`mycelium-core/src/swim_health.rs`): a **local health score**
+  0–3, settled once a period by the prober (up on a late tick or timeout — more than half a probe timeout past due —
+  an ack after its probe timed out, or a self-refutation; down otherwise), multiplies the probe and suspicion timeouts
+  by `1 + score`; and a **suspect whose frames are read** (stamped by `handle_connection` for watched origins only;
+  never a `StateResponse`) after the suspicion began and within the stretched window is not promoted. **Do not** let
+  traffic *clear* a suspicion (only the suspect refutes, by incarnation), skip suspecting on a late probe (a node
+  starved for good would never detect a dead peer), stretch without the cap (the bound below), or carve a lane out of
+  `BecameDead` (M3 stands). The bound: `4·T_s + P + 8·T_p` from the later of the suspicion and the last frame, 18.9 s
+  at the defaults; a node on time detects as before. A `Dead` gossiped by another member is still applied. Gates:
+  `a_starved_observer_does_not_declare_a_live_peer_dead_on_its_own_late_evidence`,
+  `a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`,
+  `traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`,
+  `a_gossiped_suspicion_is_watched_and_a_gossiped_death_is_applied` (`mycelium-core/src/swim.rs`),
+  `a_suspects_frames_are_stamped_as_evidence_of_life` (`src/lib_tests.rs`).
+
 ## Anti-entropy is chunked; KV writes are size-gated (2026-07-02)
 
 `StateResponse` is sent as multiple frames under a per-chunk byte budget

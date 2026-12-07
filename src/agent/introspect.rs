@@ -250,6 +250,8 @@ impl GossipAgent {
             control_lane_refused:         self.task_ctx.control_lane.stats.refused.load(Ordering::Relaxed),
             control_late_duplicates:      self.task_ctx.control_lane.stats.late_duplicates.load(Ordering::Relaxed),
             control_lane_last_connect_ms: self.task_ctx.control_lane.stats.last_connect_ms.load(Ordering::Relaxed),
+            swim_local_health_multiplier:    self.task_ctx.swim_health.multiplier(),
+            swim_suspicions_held_by_traffic: self.task_ctx.swim_health.suspicions_held_by_traffic(),
             anti_entropy_replies_skipped:
                 self.task_ctx.transport_bounds.anti_entropy_replies_skipped.load(Ordering::Relaxed),
             signal_handler_drops:     self.task_ctx.signal_handlers.handler_drops(),

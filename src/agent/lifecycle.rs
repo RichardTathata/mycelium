@@ -1186,6 +1186,8 @@ impl GossipAgent {
         state.set_removed(Arc::clone(&self.task_ctx.removed));
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
+        // §9 O15 (#868): the local health the read loop stamps suspects' frames into.
+        state.set_health(Arc::clone(&self.task_ctx.swim_health));
         let probe_timeout = Duration::from_millis(self.config.swim_probe_timeout_ms);
 
         self.spawn_task(mycelium_core::swim::run_swim_listener(

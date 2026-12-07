@@ -121,6 +121,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   *Check:* `cargo test --lib seed_inbound_tests`.
 
+- **A starved node no longer declares a live peer `Dead` and closes the links that carry its own promises**
+  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §202](docs/guide/deprecations.md#202-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)).
+  Under CPU starvation SWIM read a live peer's ack late, suspected it (in a two-node cluster there is no relay), and
+  `swim_suspicion_timeout_ms` later declared it `Dead`; `BecameDead` closed its data writer and control lane, so a
+  cancel's copies were dropped or its reply had no route. The SWIM failure detector is now Lifeguard-style:
+  - **Local health.** A score from 0 to 3, settled once a protocol period: up when the period saw this node run late
+    (its tick or a probe's timeout fired more than half a probe timeout after it was due, an ack arrived after its
+    probe timed out, it refuted a rumour about itself), down otherwise. The probe and suspicion timeouts are multiplied
+    by `1 + score`, at most 4×. A node whose periods run on time detects exactly as before.
+  - **Liveness from traffic.** A suspect from which a frame was read after the suspicion began and within the stretched
+    window is not promoted to `Dead` (never an anti-entropy reply, never a removed member's frame).
+  - **The bound:** a peer really gone is `Dead` within `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms +
+    8 × swim_probe_timeout_ms` of the later of its suspicion and its last frame (18.9 s at the defaults).
+  - Eviction is unchanged: a `Dead` member still loses its writer and its lane together (B1's M3), a removed member is
+    still dropped (C5), another member's gossiped `Dead` is applied. New: `SystemStats::swim_local_health_multiplier`
+    and `swim_suspicions_held_by_traffic` (`gossip_swim_local_health_multiplier`,
+    `gossip_swim_suspicions_held_by_traffic_total`), `CoreCtx::swim_health`, the module `mycelium_core::swim_health`.
 - **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
   `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
   ae/tally-heartbeat-grace sleep(100ms)`.

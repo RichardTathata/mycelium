@@ -100,6 +100,8 @@ struct HandlerOpts {
     bounds:    Arc<mycelium_core::bounds::TransportBounds>,
     /// The node's removed members (closure plan C5), shared so a test can remove one.
     removed:   Arc<mycelium_core::removal::RemovedSet>,
+    /// The node's SWIM local health (§9 O15), shared so a test can watch a suspect's traffic.
+    swim_health: Arc<mycelium_core::swim_health::SwimHealth>,
 }
 
 fn spawn_handler_with(
@@ -178,6 +180,7 @@ fn spawn_handler_with(
         identity_anchor_conflicts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         peers: Arc::new(papaya::HashMap::new()),
         control_lane: Arc::new(mycelium_core::control_lane::ControlLane::new(false, Arc::new(papaya::HashMap::new()))),
+        swim_health: Arc::clone(&opts.swim_health),
         rate_throttle: Arc::new(papaya::HashMap::new()),
         reorder_buf: None,
         reply_interceptor: None,
@@ -1500,6 +1503,39 @@ fn signed_data_over(update: GossipUpdate, signer: u64, sk: &ed25519_dalek::Signi
     let lo: [u8; 32] = sig[..32].try_into().unwrap();
     let hi: [u8; 32] = sig[32..].try_into().unwrap();
     WireMessage::SignedData { update, signer, signature: (lo, hi) }
+}
+
+/// **The read loop stamps a suspect's frames as evidence of life** (identity-and-lifecycle §9 O15,
+/// #868). A frame decoded from a watched origin (a member SWIM suspects) stamps it; a frame from an
+/// origin nobody suspects is not kept. The one TCP read loop is `handle_connection`, which serves the
+/// data connections and the control lanes alike (`grep -rn "read_frame(" mycelium-core/src src`).
+/// Seen failing first with the stamp removed from `connection.rs`.
+#[tokio::test]
+async fn a_suspects_frames_are_stamped_as_evidence_of_life() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, _rx) = mpsc::channel(10);
+    let suspect = NodeId::new("127.0.0.1", 7311).unwrap();
+    let other = NodeId::new("127.0.0.1", 7312).unwrap();
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    health.sync_watch(&[suspect.id_hash()]);
+    let opts = HandlerOpts { swim_health: Arc::clone(&health), ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+
+    let mut from_other = data_update("o15/other", b"v", 7312, false);
+    from_other.sender = other.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(from_other)).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("o15/other"), 500).await;
+    assert!(!health.is_watched(other.id_hash()), "a frame never starts a watch");
+    assert_eq!(health.last_heard(suspect.id_hash()), None);
+
+    let mut from_suspect = data_update("o15/suspect", b"v", 7311, false);
+    from_suspect.sender = suspect.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(from_suspect)).await;
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(suspect.id_hash()).is_some(), 500).await;
 }
 
 /// **A signature over the tagged message is accepted at the connection** (post-360 plan row F).
@@ -4949,6 +4985,7 @@ async fn test_subscribe_notified_via_gossip() {
             identity_anchor_conflicts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             peers: Arc::new(papaya::HashMap::new()),
             control_lane: Arc::new(mycelium_core::control_lane::ControlLane::new(false, Arc::new(papaya::HashMap::new()))),
+            swim_health: Arc::default(),
             rate_throttle: Arc::new(papaya::HashMap::new()),
             reorder_buf: None,
             reply_interceptor: None,

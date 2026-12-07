@@ -43,6 +43,13 @@ curl -s http://node:8080/stats | jq
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
   failed connect, with the reconnect backoff.
+- `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
+  because its own timers have been firing late or acks reached it after their probes timed out (identity-and-lifecycle
+  §9 O15, #868). Above 1 = this node is starved (CPU, a blocked runtime) and is discounting its own evidence; a peer
+  really gone is then declared `Dead` up to 4× later (18.9 s at the defaults). Always 1 without SWIM.
+- `swim_suspicions_held_by_traffic` — suspects not declared `Dead` at their deadline because frames from them were read
+  within the window (once per suspicion). Rising = probe acks lost while the peer's connections carry traffic (a UDP
+  path blocked one way, or this node reading acks late).
 - `task_count` — Tokio tasks in the JoinSet (~17–20 on a 3-node cluster).
   Unbounded growth = a task leak (usually a per-peer writer not exiting).
 - `individual_flood_fallbacks` — Individual-scoped frames (RPC, consensus promises and refusals, and phase-2 votes

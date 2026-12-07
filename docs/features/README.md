@@ -138,6 +138,7 @@ suite is `scripts/test-check-feature-pages.py`.
 | [Durability receipts](durability-receipts.md) | What an acknowledgement proves, by rung and nothing above it; a timeout is unknown, never a negative | Inspect outcomes and reproduce |
 | [Gossip KV](gossip-kv.md) | Every node's replica of one store, writes gossiped and merged by last-writer-wins on a hybrid logical clock | Discover participants and signal |
 | [Signal mesh](signal-mesh.md) | Scoped, ephemeral events forwarded unconditionally; a node's boundary decides what it acts on | Discover participants and signal |
+| [Failure detection](failure-detector.md) | SWIM probes find which members are up; a node that measures itself late stretches its timeouts, and a suspect whose frames still arrive is not declared dead | Discover participants and signal |
 | [Capability discovery](capability-discovery.md) | Providers advertise what they do, readers resolve by filter, and a stale advertisement evaporates | Discover participants and signal |
 | [The mailbox](mailbox.md) | Events delivered to one node in HLC order through the KV, deleted once handed over | Discover participants and signal |
 | [Service calls: RPC, scatter-gather and bulk](service-calls.md) | One node calling another by kind and waiting for the answer: one target, several, or a payload too large for a frame, fetched over HTTP(S) | Discover participants and signal |

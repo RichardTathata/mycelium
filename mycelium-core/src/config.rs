@@ -1506,6 +1506,11 @@ pub struct GossipConfig {
     /// SWIM direct-probe timeout in milliseconds: how long to wait for a direct `Ack`
     /// before falling back to indirect probing. Default `300`. Set via
     /// `GOSSIP_SWIM_PROBE_TIMEOUT_MS`.
+    ///
+    /// **Stretched by local health** (identity-and-lifecycle §9 O15, #868): a node whose own timers run
+    /// late multiplies this by its local health multiplier, 1 to 4 (`SystemStats::swim_local_health_multiplier`;
+    /// [`crate::swim_health`]). Half of this value is also the lateness a timer of the prober's may show
+    /// before it counts against local health.
     pub swim_probe_timeout_ms: u64,
     /// Number of random relay peers asked to probe the target on our behalf when a direct
     /// probe times out (SWIM indirect probe `k`). Default `3`. Set via `GOSSIP_SWIM_INDIRECT_PROBES`.
@@ -1517,6 +1522,12 @@ pub struct GossipConfig {
     /// Milliseconds a member may stay `Suspect` before being promoted to `Dead` and evicted
     /// if no refutation arrives (SWIM suspicion timeout). Default `4000`. Set via
     /// `GOSSIP_SWIM_SUSPICION_TIMEOUT_MS`.
+    ///
+    /// **Stretched by local health, and held by traffic** (identity-and-lifecycle §9 O15, #868): the
+    /// timeout is multiplied by the node's local health multiplier (1 to 4), and a suspect from which a
+    /// frame was read within that window is not promoted. A peer that is really gone is declared `Dead`
+    /// within `4 × this + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its
+    /// suspicion and its last frame (18.9 s at the defaults; [`crate::swim_health`]).
     pub swim_suspicion_timeout_ms: u64,
     /// Seconds of inactivity after which a peer writer closes its TCP connection.
     ///

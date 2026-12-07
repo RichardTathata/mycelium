@@ -634,6 +634,24 @@ pub async fn handle_connection(
             }
         };
 
+        // Liveness from traffic (identity-and-lifecycle §9 O15, #868): a frame its origin sent is
+        // evidence that origin is alive, whatever SWIM's probes say. Stamped only for a member SWIM
+        // suspects (one relaxed load otherwise). An anti-entropy reply carries others' old writes, so
+        // it is no evidence about anyone; a removed member's frames are dropped below and never count.
+        let origin = match &msg {
+            WireMessage::Ping { sender, .. } | WireMessage::StateRequest { sender, .. }
+            | WireMessage::Signal { sender, .. } => Some(sender.id_hash()),
+            // signed-dispatch: allow (a match pattern on a received frame, not a construction)
+            WireMessage::Data(u) | WireMessage::SignedData { update: u, .. } => Some(u.sender),
+            WireMessage::StateResponse { .. } => None,
+        };
+        if let Some(h) = origin
+            && task_ctx.swim_health.is_watching()
+            && !task_ctx.removed.is_hash_removed(h)
+        {
+            task_ctx.swim_health.note_frame(h);
+        }
+
         match msg {
             WireMessage::Ping { sender, known_peers } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]

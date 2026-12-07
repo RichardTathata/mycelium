@@ -223,6 +223,12 @@ pub struct CoreCtx {
     /// rules), and its counters. Off (`GossipConfig::control_lane = false`) it carries nothing.
     pub control_lane: Arc<crate::control_lane::ControlLane>,
 
+    /// **This node's local health as a SWIM observer**, and the evidence of life it holds for the
+    /// members it suspects (identity-and-lifecycle §9 O15, #868; [`crate::swim_health`]). The read loop
+    /// stamps each decoded frame's origin into it (only a suspect's is kept); the SWIM prober reads it
+    /// before promoting a suspect to `Dead`. Inert without `swim_failure_detector`.
+    pub swim_health: Arc<crate::swim_health::SwimHealth>,
+
     /// **M7 distributed rate-limiting** (WS-C): per-sender locally-decided throttle budget (fps).
     /// Empty unless `rate_observation_enabled`. The rate-decider task sets a fair-share budget for a
     /// sender whose *aggregate* observed rate (summed across all observers via `sys/rate/`) crosses

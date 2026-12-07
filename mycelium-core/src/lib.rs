@@ -70,6 +70,7 @@ pub mod stall;
 pub mod store;
 pub mod stream;
 pub mod swim;
+pub mod swim_health;
 pub mod swim_membership;
 pub mod tls;
 /// A developer's software consent key (identity-and-lifecycle I7, P7): generated, kept private and used to sign.

@@ -67,6 +67,10 @@ struct Entry {
      /// clock as a parameter, and keeping `Instant` here keeps that parameter's public type stable;
      /// the *interval* is what the replay kernel owns (`sim_seam::mono_span`).
     changed: Instant,
+    /// Whether this suspicion has already been held back from `Dead` by the suspect's traffic once
+    /// (counted once per suspicion, [`SwimMembership::promote_expired_suspects_unless`]). Reset by
+    /// every status change.
+    held: bool,
 }
 
 /// The local view of cluster membership.
@@ -124,7 +128,7 @@ impl SwimMembership {
         let prev_alive = matches!(self.members.get(&u.node), Some(e) if e.status == MemberStatus::Alive);
         self.members.insert(
             u.node.clone(),
-            Entry { incarnation: u.incarnation, status: u.status, changed: now },
+            Entry { incarnation: u.incarnation, status: u.status, changed: now, held: false },
         );
 
         match u.status {
@@ -148,6 +152,7 @@ impl SwimMembership {
         if e.status == MemberStatus::Alive {
             e.status = MemberStatus::Suspect;
             e.changed = now;
+            e.held = false;
             Some(MemberUpdate { node: node.clone(), incarnation: e.incarnation, status: MemberStatus::Suspect })
         } else {
             None
@@ -159,15 +164,43 @@ impl SwimMembership {
     /// `Dead`). The entries are retained as `Dead` tombstones so a late `Alive` rumour at
     /// the same incarnation cannot resurrect them (only a higher incarnation can).
     pub fn promote_expired_suspects(&mut self, now: Instant, timeout: std::time::Duration) -> Vec<MemberUpdate> {
+        self.promote_expired_suspects_unless(now, timeout, |_, _| false).0
+    }
+
+    /// [`Self::promote_expired_suspects`], except a suspect for which `alive(node, since)` holds —
+    /// the caller has evidence of life read after `since`, the suspicion's start, and within
+    /// `timeout` of `now` — stays `Suspect` (identity-and-lifecycle §9 O15, #868). Returns the
+    /// confirmed-dead nodes and how many suspicions were held back **for the first time** (a suspicion
+    /// held on several rounds counts once).
+    pub fn promote_expired_suspects_unless(
+        &mut self,
+        now: Instant,
+        timeout: std::time::Duration,
+        mut alive: impl FnMut(&NodeId, &Instant) -> bool,
+    ) -> (Vec<MemberUpdate>, u64) {
         let mut dead = Vec::new();
+        let mut held = 0;
         for (node, e) in self.members.iter_mut() {
             if e.status == MemberStatus::Suspect && crate::sim_seam::mono_span(&e.changed, &now) >= timeout {
+                if alive(node, &e.changed) {
+                    if !e.held {
+                        e.held = true;
+                        held += 1;
+                    }
+                    continue;
+                }
                 e.status = MemberStatus::Dead;
                 e.changed = now;
+                e.held = false;
                 dead.push(MemberUpdate { node: node.clone(), incarnation: e.incarnation, status: MemberStatus::Dead });
             }
         }
-        dead
+        (dead, held)
+    }
+
+    /// The node-id hashes of the members held `Suspect` here.
+    pub fn suspect_hashes(&self) -> Vec<u64> {
+        self.members.iter().filter(|(_, e)| e.status == MemberStatus::Suspect).map(|(n, _)| n.id_hash()).collect()
     }
 
     /// Members currently believed `Alive` (probe/forwarding candidates).
