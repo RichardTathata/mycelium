@@ -1024,15 +1024,24 @@ gateway's flood no longer queues the provider's tasks.
 
 **The mints test's call-to-cancel time, made structural.** Queuing the burst (every mint begun) took 20–30 s on an
 oversubscribed machine, long enough for the 30 s `slow` tool to end on its own or `/mcp` to time the client out before the
-cancel's answer came back. Now the burst is spawned 256 mints at a time, each chunk begun before the next, until every
-mint has begun or half the tool's run less *F* has passed since the client's call, whichever comes first; the mints not
-spawned by then are spawned after the cancel's task, so they queue behind it. (Spawning all of them up front and merely
-stopping the wait left them ahead of the cancel in the runtime's queue: locally its task's first poll then waited 11–20 s.) The round goes on
+cancel's answer came back. Now the burst is spawned 256 mints at a time, with at most a window of spawned mints not
+yet begun (one chunk in round 0, one more each round after), until every mint has begun or half the tool's run less *F*
+has passed since the client's call, whichever comes first. The mints not spawned by then are **never spawned**. What
+holds the revocation's durable write is the WAL's queue of the begun mints' records ahead of it; nothing spawned after
+the cancel may compete with the cancel's own path for the runtime. Two earlier shapes taught that: spawning every mint
+up front and merely stopping the wait left them ahead of the cancel in the runtime's queue (its task's first poll waited
+11–20 s locally); spawning the rest after the cancel starved the cancel's path instead (#931's review, 12 runs a side
+alternated: stops at a median of ~350 ms and a maximum of 1.998 s, the lane's TLS connect up to 1.98 s, against ~60 ms,
+264 ms and 219 ms without them; a 2.097 s bound-1 miss with `connect 1944 ms, dropped 0`, so not SWIM). Those late mints
+had also been what made most rounds conclusive, by slowing the stop: without them round 0 is usually inconclusive and
+round 1, with the wider window and the doubled burst, is the one that holds the write. The round goes on
 with at least *F*'s worth of mints begun (by its own calibration), and fails naming the starvation only below that floor;
 a burst that did not hold the revocation's write to the stop is rejected as inconclusive, as before. A starvation failure
-is otherwise made only after the fact: when the receipt is `NotRunning` with the cancel asked within *F* of the 30 s, or
-when `/mcp` timed the client out, the message names the race and the call-to-cancel time (counted to the cancel actually
-asked, the first poll's wait included). The bound-1 plant test, whose planted wait is its subject, is exempt from that,
+is otherwise made only after the fact: when the receipt is `NotRunning`, or `/mcp` timed the client out, with the cancel
+asked within *F* of the 30 s, the message names the race and the call-to-cancel time (counted to the cancel actually asked,
+the first poll's wait included). A `/mcp` timeout with the cancel asked well inside the race is named as what it is: the
+stop's answer to the client lost or held behind the flood, #868's own product failure (CI job 146290588941), not
+starvation. The bound-1 plant test, whose planted wait is its subject, is exempt from that,
 and so is the forced round (#864), which asserts neither bound 1 nor the receipt. An earlier draft of this (#931's first
 head) failed any round whose cancel came 15 s or more after the call; its own measurements had rounds at 15–27 s that
 held bound 1, so it would have failed runs that pass.
