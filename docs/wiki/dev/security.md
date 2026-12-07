@@ -1171,3 +1171,26 @@ panic, never a fallback) when the OS source fails. It is never the recorded kern
 must not mint a predictable key. So it is not a replay seam, and `check-sim-seams` counts its callers as well as any
 direct draw (`OsRng`, `SysRng`, `getrandom::`). #915's review found the first version exempted the door, which made the
 gate blind to a new draw routed through it.
+
+## JSON parsing: nesting depth is serde_json's, and `raw_value` is on (2026-12-07, RUSTSEC-2026-0650)
+
+Every door that reads a request body parses it with serde_json, most of them straight into `serde_json::Value`:
+`POST /a2a` (`src/agent/a2a.rs`, `a2a_jsonrpc_full`, public by design and parsed before any credential is looked at),
+`POST /mcp` (`src/agent/http/mcp_bridge.rs`, `mcp_handler`; gated by the bearer only where a token model is configured),
+the `/gateway` routes that take `Json<Value>` (`src/agent/http/kv.rs`, `gw_kv_set`), and RPC payloads and KV records
+an admitted member writes (`src/agent/call_cancel.rs`, `admit`). The only bound on nesting depth is serde_json's own
+limit of 128; no code in the tree sets a recursion limit or disables it (no `disable_recursion_limit`, no
+`unbounded_depth`), and none names `RawValue`.
+
+**The limit had a hole.** axum's `json` feature turns on serde_json's `raw_value`, so it is on in every gateway build.
+With it, serde_json before 1.0.157 read an object keyed `$serde_json::private::RawValue` by parsing its string with a
+fresh deserializer, and the depth limit started again at every layer: the advisory's 400-layer payload (1.7 MB, under
+axum's 2 MB body limit) is 48 000 levels deep and aborts the process. Fixed by serde_json 1.0.157, which every
+manifest now requires. Pinned by `deeply_nested_raw_value_json_is_answered_not_a_crash`
+(`src/agent/http/http_tests.rs`): the payload goes to `/mcp` and, under `a2a`, `/a2a` from a child process (a stack
+overflow aborts the whole process, so it cannot run in the harness), and each must answer with a JSON-RPC error while
+`/health` still answers. RUSTSEC-2026-0649 (a `RawValue` deserialized from a `Map` is not validated) has no reader in
+the tree.
+
+**Keep in mind:** a dependency's feature can open a parsing path our code never names. When an advisory is gated on a
+serde_json feature, check `cargo tree -e features -i serde_json`, not our own manifests.

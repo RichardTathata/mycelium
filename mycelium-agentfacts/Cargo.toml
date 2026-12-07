@@ -17,7 +17,7 @@ categories = ["network-programming", "web-programming"]
 mycelium = { path = "..", default-features = false, features = ["tls", "gateway"] }
 
 serde         = { version = "1.0", features = ["derive"] }
-serde_json    = "1.0"
+serde_json    = "1.0.157"
 base64        = "0.22"
 ed25519-dalek = "3"
 # The edge endpoint mounts onto the agent's embedded gateway via `with_http_routes`.
