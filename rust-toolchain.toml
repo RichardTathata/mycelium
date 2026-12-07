@@ -6,8 +6,8 @@
 #
 # Bump this deliberately (its own PR, run the full `-D warnings` matrix first), not
 # implicitly on the runner's whim. Keep it in lockstep with the CI jobs, which pin
-# `dtolnay/rust-toolchain@1.96.0` (the fuzz job stays on nightly by necessity).
+# `dtolnay/rust-toolchain@1.97.0` (the fuzz job stays on nightly by necessity).
 [toolchain]
-channel    = "1.96.0"
+channel    = "1.97.0"
 components = ["clippy", "rustfmt"]
 profile    = "minimal"

@@ -4,7 +4,7 @@
 # the buffer, the seeder, the worker — and the asserts). Bookworm on both stages: the binaries link
 # the build stage's glibc. A debug build, like the confined-fleet image: the suite shows a
 # mechanism, and a release build would double the build time for no change in what it shows.
-FROM rust:1.96-slim-bookworm AS builder
+FROM rust:1.97-slim-bookworm AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY . .

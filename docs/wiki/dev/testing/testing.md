@@ -399,13 +399,18 @@ negative feature gate.
 
 ## Toolchain is pinned — bump it deliberately
 
-`rust-toolchain.toml` pins `channel = "1.96.0"` (was floating `stable`), and the CI jobs pin
-`dtolnay/rust-toolchain@1.96.0` (the fuzz job stays on `@nightly` by necessity). This exists
+`rust-toolchain.toml` pins `channel = "1.97.0"` (was floating `stable` until 2026-07-02; 1.96.0 until 2026-12-06), and
+the CI jobs pin `dtolnay/rust-toolchain@1.97.0` (the fuzz job stays on `@nightly` by necessity). This exists
 because a new stable ships new clippy lints that redden `-D warnings` on unrelated PRs the
 moment a runner picks up a newer stable than a dev has locally — it bit twice in one session
 (`int_plus_one`, `manual_is_multiple_of`; analysis Runs 28–29). To upgrade: bump the file
-**and** every CI `@1.96.0` ref together (19 as of 2026-10-12 — the `effects` and `commitment` jobs floated on
-`@stable` until post-360 row J), in their own PR, after running the full
+**and** every CI `@1.9x.0` ref together (27 in `ci.yml` as of 2026-12-06), the release job's commit-pinned
+`dtolnay/rust-toolchain` (the action's version branch head, `release.yml`), and the builders of the three Dockerfiles
+that build shipped or suite binaries. `Dockerfile.node` takes the full `rust:X.Y.Z-slim-bookworm` tag by digest, so the
+digest covers the compiler. `Dockerfile.stem` and `Dockerfile.confined-fleet` take the tag. The other Dockerfiles
+(`docker/Dockerfile`, `.federation`, `.llm-agent`, `examples/fluid_pipeline/*`) may stay on older `rust:` images. Each
+copies the repository, `rust-toolchain.toml` included, so their image only carries rustup, which installs the pinned
+toolchain at build time. Bump all of these in their own PR, after running the full
 `-D warnings` matrix on the new version — never let it float again.
 
 ## Multi-node consensus tests need listeners everywhere
