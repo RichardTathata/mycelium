@@ -182,6 +182,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads each crate's `rust-version` before it suggests one. The floors are declared, not built: no CI job compiles on
   1.89 (`docs/guide/installation.md`, which said 1.94 for the wasm host, now says its 1.95). The move to wasmtime 51,
   which does need 1.97, is its own change.
+  CI's `Test universe` job, which builds every crate with every feature and then each crate featureless to list
+  tests, ran out of disk on 1.97 (twice); it now builds without debug info (`CARGO_PROFILE_{DEV,TEST}_DEBUG=0`), which
+  lists the same tests.
 
 ## [2.41.0] — 2026-12-05
 

@@ -1421,6 +1421,11 @@ jobs:
     env:
       RUSTFLAGS: --cfg mycelium_unstable_provisional_oids
       RUSTDOCFLAGS: --cfg mycelium_unstable_provisional_oids
+      # This job lists tests and runs none, so it needs no debug info. On Rust 1.97 the full build (every crate, every
+      # feature, then each crate featureless) ran the runner out of disk twice (`No space left on device`, #923 and
+      # #928); on 1.96 it fit. Without debug info the build is a fraction of the size, and what it lists is unchanged.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
