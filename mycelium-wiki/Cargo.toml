@@ -48,7 +48,7 @@ execution-authority = ["control-plane", "git-store", "mycelium/tls"]
 # `rc` so `Arc<str>` section ids (de)serialise (each Arc round-trips to a fresh allocation — fine, ids
 # are small and not shared across the wire).
 serde       = { version = "1", features = ["derive", "rc"] }
-serde_json  = "1"
+serde_json  = "1.0.157"
 tracing     = "0.1"
 
 # Control-plane only (Phase 2). Companion-crate contract: only Mycelium's PUBLIC API.

@@ -1094,6 +1094,80 @@ fn mcp_agent(http_port: u16) -> Arc<GossipAgent> {
     Arc::new(GossipAgent::new(id, cfg))
 }
 
+/// RUSTSEC-2026-0650's payload: `layers` objects keyed `$serde_json::private::RawValue`, each holding the
+/// next as a string inside 120 brackets. Before serde_json 1.0.157 the `Value` visitor parsed that string
+/// with a fresh deserializer, so the 128-deep nesting limit restarted at every layer.
+fn raw_value_token_nesting(layers: usize) -> String {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120))
+            .replace('\\', "\\u005c")
+            .replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+/// **RUSTSEC-2026-0650 at the doors that parse a body into `serde_json::Value`.** `/mcp` (gated, open where no
+/// token model is configured) and `/a2a` (public by design, parsed before any credential is looked at) each read
+/// the request with `serde_json::from_slice::<Value>`. 400 layers (48,000 levels, 1.7 MB, under axum's 2 MB body
+/// limit) overflowed the stack and aborted the whole node. The node must answer, and stay up. A stack overflow
+/// aborts the process, so the request is sent from a child: this test binary re-run on
+/// [`child_sends_deeply_nested_raw_value_json`]. Seen failing first on serde_json 1.0.143: the child aborted
+/// (wait status 6, `has overflowed its stack`) on the first door, `/mcp`. 1.0.157 refuses the nesting
+/// (`unsupported nesting of RawValue`), so each door answers `-32700`.
+#[test]
+fn deeply_nested_raw_value_json_is_answered_not_a_crash() {
+    let name = format!("{}::child_sends_deeply_nested_raw_value_json", module_path!().trim_start_matches("mycelium::"));
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env("MYCELIUM_DEEP_JSON_CHILD", "1")
+        .output()
+        .expect("spawn the child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the child must exit cleanly, not crash: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status);
+    assert!(stdout.contains("deep-json: /mcp answered"), "the child ran the request: {stdout}");
+}
+
+/// The child half of the test above. A no-op unless the parent set the variable.
+#[tokio::test]
+async fn child_sends_deeply_nested_raw_value_json() {
+    if std::env::var("MYCELIUM_DEEP_JSON_CHILD").is_err() { return }
+    let http_port = alloc_port();
+    let gossip_port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg);
+    #[cfg(feature = "a2a")]
+    let agent = agent.with_a2a();
+    let agent = Arc::new(agent);
+    agent.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let body = raw_value_token_nesting(400);
+    assert!(body.len() < 2 * 1024 * 1024, "under axum's default body limit: {}", body.len());
+    let client = reqwest::Client::new();
+    let doors: &[&str] = if cfg!(feature = "a2a") { &["/mcp", "/a2a"] } else { &["/mcp"] };
+    for door in doors {
+        let resp = client.post(format!("http://127.0.0.1:{http_port}{door}"))
+            .header("content-type", "application/json")
+            .body(body.clone())
+            .send().await
+            .unwrap_or_else(|e| panic!("{door}: the node must answer: {e}"));
+        let status = resp.status();
+        let v: serde_json::Value = resp.json().await.unwrap_or_else(|e| panic!("{door}: a JSON answer: {e}"));
+        assert_eq!(status, 200, "{door}: a JSON-RPC answer: {v}");
+        assert!(v.get("error").is_some(), "{door}: the request is refused: {v}");
+        println!("deep-json: {door} answered {v}");
+    }
+    // The node is still up after both.
+    let r = client.get(format!("http://127.0.0.1:{http_port}/health")).send().await.expect("health after");
+    assert!(r.status().is_success());
+    agent.shutdown().await;
+}
+
 #[tokio::test]
 async fn test_mcp_initialize() {
     let http_port = alloc_port();
