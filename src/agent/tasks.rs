@@ -237,13 +237,17 @@ pub(crate) mod send_tally {
     }
 
     impl Tally {
+        /// Release, paired with [`snapshot`](Self::snapshot)'s Acquire: a reader that sees a count also sees every
+        /// count this thread made before it (a frame's sends before its `done|`). The measurement's double collect
+        /// (`consensus_vote_cost_tests::consistent_snapshot`) relies on that order to read one instant; with Relaxed,
+        /// a weakly ordered CPU could show a new `done|` beside an old send count in both reads.
         pub(crate) fn count(&self, label: &str) {
             // `get_or_insert_with` is retry-safe: the closure only builds a zero counter.
             let c = Arc::clone(self.counts.pin().get_or_insert_with(label.to_string(), || Arc::new(AtomicU64::new(0))));
-            c.fetch_add(1, Ordering::Relaxed);
+            c.fetch_add(1, Ordering::Release);
         }
         pub(crate) fn snapshot(&self) -> Vec<(String, u64)> {
-            self.counts.pin().iter().map(|(k, v)| (k.clone(), v.load(Ordering::Relaxed))).collect()
+            self.counts.pin().iter().map(|(k, v)| (k.clone(), v.load(Ordering::Acquire))).collect()
         }
     }
 

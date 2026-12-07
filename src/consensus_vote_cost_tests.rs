@@ -178,7 +178,8 @@ type Snapshot = Vec<(String, Vec<(String, u64)>)>;
 /// across the read (its `frame|` and `done|` counted, its sends not, say). So it is read twice in a row and kept
 /// only if the two reads are equal. Every counter only grows, so a label equal in both reads held that value over the
 /// whole interval between them, and every label did at the instant the first read ended: the first read *is* the
-/// state at that instant (a double collect). A label new in the second read makes the two unequal.
+/// state at that instant (a double collect). A label new in the second read makes the two unequal. The argument
+/// needs each counter's increments seen in program order: `Tally::count` is Release and `Tally::snapshot` Acquire.
 fn consistent_snapshot(mesh: &Mesh) -> Option<Snapshot> {
     let read = || -> Snapshot {
         mesh.agents.iter().zip(&mesh.tallies).map(|(a, t)| {

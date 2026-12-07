@@ -421,7 +421,8 @@ With `g` ballots in flight, the per-ballot ratios fell in the same bands:
   emitted vote reached its proposer under `Individual`, through the flood fallback where there was no route.
 - **Cross-talk decodes:** with `g` ballots in flight, other proposals decoded 6–9 (g = 3), 20–24 (g = 5) and 45–53
   (g = 7) votes a ballot under `Group`. Under `Individual` they decoded 0.
-- **Flood fallbacks:** `individual_flood_fallbacks` (all kinds, every node) read 10–115 a ballot at N = 30 and 10–280
+- **Flood fallbacks:** read from `system_stats` outside the tally snapshot, and reported only, never asserted.
+  `individual_flood_fallbacks` (all kinds, every node) read 10–115 a ballot at N = 30 and 10–280
   at N = 64 under `Group`, from the promises and refusals already sent `Individual`. Under `Individual` it read 31–335
   and 44–968. §2.5's observability point is real: that counter's alert will fire.
 
@@ -434,7 +435,7 @@ With `g` ballots in flight, the per-ballot ratios fell in the same bands:
 - **`Individual`, partial (per remote frame):** §2.3's expected `(1 − k/(N − 1))·(N − k)·k` is about 130 at N = 30 and
   about 505 at N = 64. A simulation of the forwarding rule on uniform random `k`-out graphs gives 126 and 497
   (*inferred*: a Python model of `tasks.rs`'s rule with TTL 5, not run on nodes). The measured figures bracket it,
-  over both in-flight settings, as for `Group`. A high-in-degree electorate measured 55–62 at N = 30 and 105–195 at
+  over both in-flight settings, as for `Group`. A high-in-degree electorate measured 54–62 at N = 30 and 105–195 at
   N = 64; one ballot in flight gave 55–60 and 105–193 of those. A low-in-degree electorate measured 174–219 and
   528–657; one ballot in flight gave 174–195 and 528–657. `P(direct)` is the term the mesh's history moves.
 - **The ratio:** §2.3 reasoned "about as much at 30 nodes, three times at 100". Measured per ballot, for an electorate
