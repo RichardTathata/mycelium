@@ -589,7 +589,8 @@ fn bootstrap_keeper_rank<'a>(bootstrap: &NodeId, member: &'a NodeId) -> (u64, &'
 ///
 /// **A promise about the node's own forwarding only**, computed from its own membership view — no
 /// coordinator, no message. Collectively: with agreeing views exactly `keepers` members keep the
-/// bootstrap peer, and a view missing a fraction of the membership over-counts (about `keepers / fraction`).
+/// bootstrap peer — fewer when `select_bootstrap_keeps`' cap binds (k − 1 < the node's kept bootstrap
+/// peers: several shared seeds and a small k) — and a view missing a fraction of the membership over-counts (about `keepers / fraction`).
 /// **No forwarder can promise the collective "never 0"** (#917's review): at least one member keeps the peer
 /// while one of the `keepers` nearest-ranked members still holds it in its own view; when all of them have
 /// lost it, a member that holds it still defers to them and no one keeps it. The peer's own
@@ -963,7 +964,8 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // relay or the Individual flood fallback takes, so the seed received nothing. Each node
                 // still promises only about its own forwarding: it keeps a bootstrap peer iff, by its own
                 // view, it is one of the `BOOTSTRAP_KEEPERS` members nearest that peer by rendezvous rank.
-                // With agreeing views exactly that many nodes keep the seed, and at least one does while one
+                // With agreeing views exactly that many nodes keep the seed (fewer when the k − 1 cap binds:
+                // several shared seeds and a small k), and at least one does while one
                 // of the nearest three still holds the seed in its view; when all three have lost it the
                 // in-degree can be 0, which the seed reads itself (`inbound_signal_silent_rounds`). A node
                 // keeps at most `k − 1` (none at `k = 1`). The seed's load is a constant (≤ an ordinary node's
