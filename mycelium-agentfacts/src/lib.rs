@@ -254,6 +254,24 @@ mod tests {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 
+    /// **The signed bytes of a large float are pinned** (`deprecations.md` §201). The document and each CRDT field are
+    /// signed over serde_json's own encoding, re-serialised by the verifier. serde_json 1.0.157 writes a positive
+    /// exponent with a `+` (zmij); 1.0.143 wrote `1e16` (ryu). A signature made over one form fails against the other, so
+    /// a change to this rendering is a signature break and must be seen here first. Negative exponents and plain
+    /// decimals are unchanged.
+    #[test]
+    fn the_signed_encoding_of_a_large_float_is_pinned() {
+        assert_eq!(serde_json::to_string(&1e16f64).unwrap(), "1e+16");
+        assert_eq!(serde_json::to_string(&1e-7f64).unwrap(), "1e-7");
+        assert_eq!(serde_json::to_string(&1e15f64).unwrap(), "1000000000000000.0");
+        let doc = serde_json::json!({"max_tokens": 1e16, "rate": 6.022e23, "small": 0.00001});
+        assert_eq!(String::from_utf8(canonical(&doc)).unwrap(), r#"{"max_tokens":1e+16,"rate":6.022e+23,"small":0.00001}"#);
+        assert_eq!(
+            String::from_utf8(crate::crdt::SignedField::canonical("f", &serde_json::json!(1e16), 7)).unwrap(),
+            r#"{"f":"f","t":7,"v":1e+16}"#,
+        );
+    }
+
     async fn tls_agent() -> (Arc<GossipAgent>, std::path::PathBuf) {
         let port = alloc_port();
         let id = NodeId::new("127.0.0.1", port).unwrap();
