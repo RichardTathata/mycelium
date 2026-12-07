@@ -1,6 +1,6 @@
 [package]
 name = "mycelium-tuple-space"
-version = "2.41.0"
+version = "2.41.1"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]
@@ -33,7 +33,7 @@ tracing     = "0.1"
 # Gateway feature only
 axum       = { version = "0.8", optional = true }
 serde      = { version = "1.0", features = ["derive"], optional = true }
-serde_json = { version = "1.0", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 base64     = { version = "0.22", optional = true }
 
 [dev-dependencies]
@@ -42,7 +42,7 @@ base64     = { version = "0.22", optional = true }
 # `compliance` too: `tests/raw_route_scope.rs` (external review 2026-10-31, F1) needs a scoped token table.
 mycelium   = { path = "..", default-features = false, features = ["test-util", "compliance"] }
 reqwest    = { version = "0.12", features = ["json"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 base64     = "0.22"
 proptest   = "1"
 

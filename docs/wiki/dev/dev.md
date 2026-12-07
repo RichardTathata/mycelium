@@ -24,7 +24,7 @@ pages here cite `src/` / `mycelium-core/src/` rather than paraphrasing it.
 
 ## Leaf pages
 
-- **[security.md](security.md)** — the v1.x WS1–WS5 security surface + crown-jewel posture.
+- **[security.md](security.md)** — the v1.x WS1–WS5 security surface + crown-jewel posture; the JSON nesting bound (about 256 with `raw_value`) and the hole serde_json 1.0.157 closed (2026-12-07).
 - **[owner-signed-records.md](owner-signed-records.md)** — the rule (2026-11-12): a security-bearing record in the
   gossip KV is signed by its owner and verified at read; its four conditions, what it does not cover, and the
   inventory of every KV namespace a decision reads — which meet it, which do not.

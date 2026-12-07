@@ -1974,3 +1974,87 @@ async fn a_foreign_senders_replay_is_dropped_before_it_is_read_as_a_twin() {
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
+
+/// RUSTSEC-2026-0650's payload, as `http_tests`' `raw_value_token_nesting` builds it: `layers` objects keyed
+/// `$serde_json::private::RawValue`, each holding the next as a string inside 120 brackets.
+fn raw_value_nesting(layers: usize) -> String {
+    let mut nested = "1".to_string();
+    for _ in 0..layers {
+        let text = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+        nested = format!(r#"{{"$serde_json::private::RawValue":"{text}"}}"#);
+    }
+    nested
+}
+
+/// **RUSTSEC-2026-0650 at a mesh door, not only the gateway's** (#934's review, M1). Every node serves the
+/// cancel-forward, and `call_cancel::admit` parses the request's payload into `serde_json::Value` before it verifies
+/// who sent it — so any peer that can reach the gossip port (in the default plaintext posture, anyone) can send the
+/// advisory's payload (1.7 MB, under `MAX_FRAME_BYTES`) as an RPC. The receiving node must refuse it as not JSON and
+/// stay up. A stack overflow aborts the process, so the pair runs in a child: this test binary re-run on
+/// [`child_sends_deeply_nested_raw_value_json_over_the_mesh`], waited on for at most two minutes and killed by PID
+/// past that. Seen failing first on serde_json 1.0.143: the child aborted (`has overflowed its stack`).
+#[test]
+fn deeply_nested_raw_value_json_at_the_cancel_forward_is_refused_not_a_crash() {
+    use std::process::{Command, Stdio};
+    let name = format!("{}::child_sends_deeply_nested_raw_value_json_over_the_mesh", module_path!().trim_start_matches("mycelium::"));
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env("MYCELIUM_DEEP_JSON_MESH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn the child");
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { let _ = tx.send(child.wait_with_output()); });
+    let out = match rx.recv_timeout(Duration::from_secs(120)) {
+        Ok(out) => out.expect("wait for the child"),
+        Err(_) => {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            panic!("the child did not finish within 120 s (killed, pid {pid})");
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "the child must exit cleanly, not crash: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}", out.status);
+    assert!(stdout.contains("deep-json-mesh: refused malformed"), "the child ran the request: {stdout}");
+}
+
+/// The child half of the test above: two plaintext nodes, A bootstrapping to B; A sends the payload to B's
+/// cancel-forward. A no-op unless the parent set the variable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn child_sends_deeply_nested_raw_value_json_over_the_mesh() {
+    if std::env::var("MYCELIUM_DEEP_JSON_MESH").is_err() {
+        return;
+    }
+    use crate::test_util::alloc_port;
+    use crate::{GossipAgent, GossipConfig};
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let (na, nb) = (NodeId::new("127.0.0.1", pa).unwrap(), NodeId::new("127.0.0.1", pb).unwrap());
+    let mut cb = GossipConfig::default();
+    cb.bind_port = pb;
+    let b = GossipAgent::new(nb.clone(), cb);
+    b.start().await.unwrap();
+    let mut ca = GossipConfig::default();
+    ca.bind_port = pa;
+    ca.bootstrap_peers = vec![nb.clone()];
+    let a = GossipAgent::new(na.clone(), ca);
+    a.start().await.unwrap();
+    assert!(until(|| a.peers().contains(&nb) && b.peers().contains(&na), Duration::from_secs(15)).await, "A and B never connected");
+
+    let body = raw_value_nesting(400);
+    assert!(body.len() < mycelium_core::framing::MAX_KV_WRITE_BYTES, "fits a frame: {}", body.len());
+    let reply = super::rpc::rpc_call_ctx(&a.task_ctx, nb.clone(), Arc::from(CANCEL_RPC_KIND), Bytes::from(body), Duration::from_secs(30))
+        .await
+        .expect("B answers");
+    let v: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!((v["class"].as_str(), v["reason"].as_str()), (Some("refused"), Some("malformed")), "{v}");
+    // B is still up: it answers the next request too.
+    let again = super::rpc::rpc_call_ctx(&a.task_ctx, nb.clone(), Arc::from(CANCEL_RPC_KIND), Bytes::from_static(b"{}"), Duration::from_secs(10))
+        .await
+        .expect("B answers again");
+    assert!(!again.is_empty());
+    println!("deep-json-mesh: refused malformed");
+    a.shutdown().await;
+    b.shutdown().await;
+}

@@ -1,6 +1,6 @@
 [package]
 name = "mycelium-effects"
-version = "2.41.0"
+version = "2.41.1"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]
@@ -53,5 +53,5 @@ bytes = "1"
 mycelium-sim = { path = "../mycelium-sim" }
 # The evidence tests read records back and hash a frame; the composed test builds a carried mandate. Both were
 # the crate's own dependencies until adopter-surface X9 moved the contract into the substrate.
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"

@@ -139,6 +139,7 @@ the notice.
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
 | 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
+| 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -2990,7 +2991,8 @@ honest Python or TypeScript holder could be refused.
   - The possession vector's `mandate_digest_cases` are now `legacy_digest_cases`, beside new `digest_cases`,
     `unsafe_cases` and a `float_grant`. Both vectors gained a tie case, and `tests/fixtures/cs/es_numbers.json` holds
     606 doubles as ECMAScript writes them.
-  - `ryu` (already in the tree through `serde_json`) is now a direct dependency.
+  - `ryu` (then in the tree through `serde_json`) is now a direct dependency. *Corrected 2026-12-07:* serde_json
+    1.0.157 writes its numbers with `zmij`, not `ryu` (§201); `ryu` stays in the tree through `serde_urlencoded`.
 
 Wire **v12** unchanged.
 
@@ -7778,3 +7780,45 @@ default) are unaffected.
 - ***Check:*** `wasm-tools validate --features=-wide-arithmetic component.wasm` passes for a component the host will
   compile.
 - **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.
+
+## 201. serde_json 1.0.157 writes a positive exponent with a `+`, and bytes signed over its encoding change with it (2.41.1)
+
+*Numbered as on `main`.* This section is §201 on the 2.41.x line too, although §188 to §200 do not exist here: they
+are `main`'s unreleased sections, written after v2.41.0 and not in this PATCH. A section's number is its name on both
+lines, so a link to §201 reads the same text whichever line it was written on.
+
+**What changes.** The security bump to serde_json 1.0.157 (RUSTSEC-2026-0650, RUSTSEC-2026-0649; root lockfile from
+1.0.143) changes how a large float is written. serde_json moved from `ryu` to `zmij` for numbers in a release after
+1.0.143 (1.0.150 already uses it), and zmij puts a `+` in a positive exponent: a double of 1e16 or more is written
+`1e+16`, `6.022e+23`,
+`1.7976931348623157e+308` where 1.0.143 wrote `1e16`, `6.022e23`, `1.7976931348623157e308`. An `f32` is affected from
+about 1e13. A negative exponent (`1e-7`) and a plain decimal (`0.00001`, `1000000000000000.0`) are written as before.
+
+**Who is affected.** Anything that signs or hashes serde_json's own encoding and re-serialises to verify:
+
+- `mycelium-agentfacts`: `SignedFacts` (the document's signature, `canonical` in `src/lib.rs`, checked by
+  `SignedFacts::verify`) and `SignedField` (each CRDT field, `crdt.rs`, gossiped between nodes). A document or field
+  holding such a float, signed by 2.41.0, fails verification on this release; **and the reverse**: a field signed on this
+  release holding such a float does not verify on a 2.41.0 node. **During a rolling upgrade** a fleet mixing the two
+  disagrees on such a field until every node is upgraded. A knowledge record
+  (`knowledge::claim`, `src/knowledge.rs`) builds its body by re-serialising the signed document, so the same document
+  holding such a float gives a different record body, and so a different record id, on 2.41.0 and on this release.
+- `mycelium-reason`: a trace anchor (`TraceRecorder::anchor`, `src/trace.rs`) re-hashes the events' `detail`; an anchor
+  recorded by 2.41.0 over a `detail` holding such a float does not match a rehash on this release.
+
+**What does not change.** The RFC 8785 (JCS) forms, the client signature's `cs` and the mandate/grant arguments digest,
+write numbers with `ryu` directly and are unchanged. The I3 legacy arguments digest is unchanged in practice: every
+affected number is 2^53 or more, which the unsafe-integer rule refuses before that digest is taken. Wire **v12**
+unchanged; no frame, KV record or consensus payload of the core is signed over a re-serialised float.
+
+**Will the compiler tell me?** No. It is a change in the bytes produced at run time.
+
+**Migration.** Re-sign an agentfacts document, or re-anchor a reason trace, whose content holds a float of 1e16 or
+more, after upgrading. Upgrade every node of a fleet that gossips signed agentfacts fields before relying on such a
+field. Carry a number that large as a string: it is past 2^53, where JavaScript cannot tell it from its integer form
+anyway.
+
+- ***Check:*** `grep -A1 '^name = "serde_json"$' Cargo.lock` shows `1.0.157`; `cargo test -p mycelium-agentfacts
+  the_signed_encoding_of_a_large_float_is_pinned` passes (it pins `1e+16`).
+- **Code:** `Cargo.lock`, the manifests' `serde_json = "1.0.157"`. Test:
+  `mycelium-agentfacts` `tests::the_signed_encoding_of_a_large_float_is_pinned`.
