@@ -102,7 +102,7 @@ pub fn client_signature_message(
 }
 
 /// SHA-256 of the arguments' canonical form: [`canonical_json`], RFC 8785 (JCS), which the three languages reproduce
-/// byte for byte — `serde_json`'s own encoding writes numbers as ryu does (`1e-5`, `1e16`), Python's `json.dumps` as
+/// byte for byte — `serde_json`'s own encoding writes `0.00001` and (since 1.0.157) `1e+16`, Python's `json.dumps` as
 /// `1e-05` and `1e+16`, JavaScript's as `1e+21` (#742's review, finding 1).
 pub fn client_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
     use sha2::Digest as _;

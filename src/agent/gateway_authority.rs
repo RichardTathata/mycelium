@@ -151,7 +151,9 @@ pub fn arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {
 }
 
 /// The arguments' digest **before** identity-and-lifecycle I3: SHA-256 of `serde_json`'s encoding (members by UTF-8
-/// bytes, numbers as ryu writes them). Accepted beside [`arguments_digest`] for one release, so a grant issued and a
+/// bytes, numbers as serde_json writes them: ryu's digits through 1.0.156, zmij's from 1.0.157, which add a `+` to a
+/// positive exponent — `1e+16`, not `1e16` — only at magnitudes of 2^53 or more, which [`ExecutionAuthority::assess_arguments`]
+/// refuses before this digest is taken). Accepted beside [`arguments_digest`] for one release, so a grant issued and a
 /// possession proof made under the older SDKs is honoured — each match counted
 /// ([`ExecutionAuthority::legacy_digest_matches`]) and named on the record — and refused after it.
 pub fn legacy_arguments_digest(arguments: &serde_json::Value) -> [u8; 32] {

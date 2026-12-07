@@ -46,7 +46,7 @@ pub struct SignedField {
 
 impl SignedField {
     /// Canonical bytes signed/verified — deterministic (sorted-key) JSON of the tuple.
-    fn canonical(field: &str, value: &Value, issued_at_ms: u64) -> Vec<u8> {
+    pub(crate) fn canonical(field: &str, value: &Value, issued_at_ms: u64) -> Vec<u8> {
         serde_json::to_vec(&json!({ "f": field, "t": issued_at_ms, "v": value })).unwrap_or_default()
     }
 

@@ -95,7 +95,7 @@ object_store = { version = "0.14", features = ["aws", "gcp"], optional = true }
 # gateway via `with_http_routes` — the same seam every companion uses.
 axum       = { version = "0.8", optional = true }
 serde      = { version = "1.0", features = ["derive"], optional = true }
-serde_json = { version = "1.0", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 
 # Post-360 row M: confined activations on Linux. Landlock limits the filesystem and TCP ports
 # (landlock-lsm/rust-landlock, the Landlock maintainers' own crate; safe API, deps libc + enumflags2 +
@@ -147,7 +147,7 @@ mycelium = { path = "..", default-features = false, features = ["test-util", "co
 metrics-util = "0.20.4"
 tokio = { version = "1.53.3", features = ["full"] }
 reqwest = { version = "0.12", features = ["json"] }
-serde_json = "1.0"
+serde_json = "1.0.157"
 # #644's review, finding 6: a loopback TLS upstream signed by a test CA, so the egress proxy's https
 # origination is exercised without the network (all four already in the tree under `tls`).
 rcgen        = "0.13"

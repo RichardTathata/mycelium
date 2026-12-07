@@ -149,6 +149,7 @@ the notice.
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
+| 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | unreleased (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -3000,7 +3001,8 @@ honest Python or TypeScript holder could be refused.
   - The possession vector's `mandate_digest_cases` are now `legacy_digest_cases`, beside new `digest_cases`,
     `unsafe_cases` and a `float_grant`. Both vectors gained a tie case, and `tests/fixtures/cs/es_numbers.json` holds
     606 doubles as ECMAScript writes them.
-  - `ryu` (already in the tree through `serde_json`) is now a direct dependency.
+  - `ryu` (then in the tree through `serde_json`) is now a direct dependency. *Corrected 2026-12-07:* serde_json
+    1.0.157 writes its numbers with `zmij`, not `ryu` (§201); `ryu` stays in the tree through `serde_urlencoded`.
 
 Wire **v12** unchanged.
 
@@ -8131,3 +8133,40 @@ pages grown.
   Tests: `host::tests::the_engine_accepts_wide_arithmetic`, `the_engine_refuses_the_threads_proposal`,
   `the_memory_cap_is_the_instances_total_across_memories`, `table_growth_is_bounded`, `memory_grow_costs_fuel_per_page`,
   `a_refused_grow_answers_minus_one_within_its_fuel`, `a_constant_grow_is_charged_before_the_cap_refuses_it`.
+
+## 201. serde_json 1.0.157 writes a positive exponent with a `+`, and bytes signed over its encoding change with it (unreleased)
+
+**What changes.** The security bump to serde_json 1.0.157 (RUSTSEC-2026-0650, RUSTSEC-2026-0649; root lockfile from
+1.0.143) changes how a large float is written. serde_json moved from `ryu` to `zmij` for numbers in a release after
+1.0.143 (1.0.150 already uses it), and zmij puts a `+` in a positive exponent: a double of 1e16 or more is written
+`1e+16`, `6.022e+23`,
+`1.7976931348623157e+308` where 1.0.143 wrote `1e16`, `6.022e23`, `1.7976931348623157e308`. An `f32` is affected from
+about 1e13. A negative exponent (`1e-7`) and a plain decimal (`0.00001`, `1000000000000000.0`) are written as before.
+
+**Who is affected.** Anything that signs or hashes serde_json's own encoding and re-serialises to verify:
+
+- `mycelium-agentfacts`: `SignedFacts` (the document's signature, `canonical` in `src/lib.rs`, checked by
+  `SignedFacts::verify`) and `SignedField` (each CRDT field, `crdt.rs`, gossiped between nodes). A document or field
+  holding such a float, signed by 2.41.0, fails verification on this release, and the reverse. **During a rolling
+  upgrade** a fleet mixing the two disagrees on such a field until every node is upgraded. A knowledge record
+  (`knowledge::claim`, `src/knowledge.rs`) builds its body by re-serialising the signed document, so the same document
+  holding such a float gives a different record body, and so a different record id, on 2.41.0 and on this release.
+- `mycelium-reason`: a trace anchor (`TraceRecorder::anchor`, `src/trace.rs`) re-hashes the events' `detail`; an anchor
+  recorded by 2.41.0 over a `detail` holding such a float does not match a rehash on this release.
+
+**What does not change.** The RFC 8785 (JCS) forms, the client signature's `cs` and the mandate/grant arguments digest,
+write numbers with `ryu` directly and are unchanged. The I3 legacy arguments digest is unchanged in practice: every
+affected number is 2^53 or more, which the unsafe-integer rule refuses before that digest is taken. Wire **v12**
+unchanged; no frame, KV record or consensus payload of the core is signed over a re-serialised float.
+
+**Will the compiler tell me?** No. It is a change in the bytes produced at run time.
+
+**Migration.** Re-sign an agentfacts document, or re-anchor a reason trace, whose content holds a float of 1e16 or
+more, after upgrading. Upgrade every node of a fleet that gossips signed agentfacts fields before relying on such a
+field. Carry a number that large as a string: it is past 2^53, where JavaScript cannot tell it from its integer form
+anyway.
+
+- ***Check:*** `grep -A1 '^name = "serde_json"$' Cargo.lock` shows `1.0.157`; `cargo test -p mycelium-agentfacts
+  the_signed_encoding_of_a_large_float_is_pinned` passes (it pins `1e+16`).
+- **Code:** `Cargo.lock`, the manifests' `serde_json = "1.0.157"`. Test:
+  `mycelium-agentfacts` `tests::the_signed_encoding_of_a_large_float_is_pinned`.
