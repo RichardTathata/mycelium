@@ -336,7 +336,8 @@ KV replication machinery." This change passes it: only the scope Layer III choos
 
 A tap on `consensus.vote` at every node counts admissions. Listeners run on every node. Readiness is a structural poll:
 every node knows `N − 1` peers, holds its full forwarding set and sees the whole roster. The end of a case is also
-structural. Every vote frame a non-proposer emitted was admitted at its proposer. Under `Group`, every frame was
+structural, read on a tally snapshot that holds at one instant (two equal reads in a row; the counters only grow), and
+the figures are computed from that same snapshot. Every vote frame a non-proposer emitted was admitted at its proposer. Under `Group`, every frame was
 admitted at every other member. Every frame that entered a shard has left it, shown by a `done|` marker counted as the
 frame's handling ends. In a full mesh, every frame entered every shard that handles it. A partial mesh has no closed
 form for the `Group` admissions or the shard entries. There, those two are not required, and the tally is also read
@@ -432,9 +433,10 @@ With `g` ballots in flight, the per-ballot ratios fell in the same bands:
   126–196 / 144–298 / 175–339. That is within about 45 %, with the electorate's in-degree deciding which side.
 - **`Individual`, partial (per remote frame):** §2.3's expected `(1 − k/(N − 1))·(N − k)·k` is about 130 at N = 30 and
   about 505 at N = 64. A simulation of the forwarding rule on uniform random `k`-out graphs gives 126 and 497
-  (*inferred*: a Python model of `tasks.rs`'s rule with TTL 5, not run on nodes). The measured figures bracket it:
-  55–60 and 105–193 for a high-in-degree electorate, 174–195 and 528–657 for a low one. `P(direct)` is the term the
-  mesh's history moves.
+  (*inferred*: a Python model of `tasks.rs`'s rule with TTL 5, not run on nodes). The measured figures bracket it,
+  over both in-flight settings, as for `Group`. A high-in-degree electorate measured 55–62 at N = 30 and 105–195 at
+  N = 64; one ballot in flight gave 55–60 and 105–193 of those. A low-in-degree electorate measured 174–219 and
+  528–657; one ballot in flight gave 174–195 and 528–657. `P(direct)` is the term the mesh's history moves.
 - **The ratio:** §2.3 reasoned "about as much at 30 nodes, three times at 100". Measured per ballot, for an electorate
   with below-average in-degree: **1.2–1.5× at 30 nodes and 2.9–3.2× at 64**. For one with above-average in-degree:
   0.25–0.5×. 100 and 1 000 nodes were not measured.

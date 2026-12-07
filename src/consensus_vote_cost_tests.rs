@@ -170,6 +170,37 @@ impl Mesh {
     }
 }
 
+/// Every node's tally: `(node, sorted (label, count))`.
+type Snapshot = Vec<(String, Vec<(String, u64)>)>;
+
+/// The tally as it stood at **one instant**, or `None` if it moved while being read. Reading the nodes one after
+/// another, and each node's labels one after another, is not atomic: a frame being handled meanwhile can be torn
+/// across the read (its `frame|` and `done|` counted, its sends not, say). So it is read twice in a row and kept
+/// only if the two reads are equal. Every counter only grows, so a label equal in both reads held that value over the
+/// whole interval between them, and every label did at the instant the first read ended: the first read *is* the
+/// state at that instant (a double collect). A label new in the second read makes the two unequal.
+fn consistent_snapshot(mesh: &Mesh) -> Option<Snapshot> {
+    let read = || -> Snapshot {
+        mesh.agents.iter().zip(&mesh.tallies).map(|(a, t)| {
+            let mut v = t.snapshot();
+            v.sort();
+            (a.node_id().to_string(), v)
+        }).collect()
+    };
+    let first = read();
+    (first == read()).then_some(first)
+}
+
+/// Polls until a consistent snapshot satisfies `done`, and returns that snapshot.
+async fn settle(mesh: &Mesh, done: impl Fn(&Snapshot) -> bool) -> Option<Snapshot> {
+    let mut found = None;
+    until(Duration::from_secs(30), || match consistent_snapshot(mesh) {
+        Some(snap) if done(&snap) => { found = Some(snap); true }
+        _ => false,
+    }).await;
+    found
+}
+
 /// One case's result, per ballot unless named otherwise.
 #[derive(Debug, Clone)]
 struct Cost {
@@ -260,12 +291,10 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     // A partial mesh has no such closed form (a `Group` frame need not reach every member), so there the `Group`
     // admissions and the shard totals are not required, and the tally is then read once it stops moving.
     let full_mesh = n == g;
-    let settled = |require_group: bool| {
-        let per_node: Vec<(String, Vec<(String, u64)>)> =
-            mesh.agents.iter().zip(&mesh.tallies).map(|(a, t)| (a.node_id().to_string(), t.snapshot())).collect();
+    let settled = |per_node: &Snapshot, require_group: bool| {
         slots.iter().all(|(slot, p)| {
             let (mut emitted, mut emitted_remote, mut at_p, mut admitted, mut entered, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-            for (node, snap) in &per_node {
+            for (node, snap) in per_node {
                 for (key, cnt) in snap {
                     match key.split('|').collect::<Vec<_>>().as_slice() {
                         ["frame", "send", sl, _, _, origin] if sl == slot => {
@@ -290,16 +319,21 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             emitted_remote > 0 && at_p >= emitted_remote && group_ok && entered == done && shards_ok
         })
     };
-    let all_in = until(Duration::from_secs(30), || settled(true)).await;
+    // Every condition is read on a snapshot that is the tally's state at one instant (`consistent_snapshot`), and the
+    // figures below are computed from that same snapshot, never from a later read. A vote a member emits late — the
+    // listener still votes after a commit of the same value — is then either wholly in it, with every consequence the
+    // conditions demand, or wholly outside it.
+    let mut settled_on = settle(&mesh, |snap| settled(snap, true)).await;
     if full_mesh {
-        assert!(all_in, "N={n} g={g} {tag}: the votes never settled: {:?}", mesh.counts());
-    } else if !all_in {
+        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled: {:?}", mesh.counts());
+    } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
-        assert!(until(Duration::from_secs(30), || settled(false)).await,
-            "N={n} g={g} {tag}: not every vote reached its proposer: {:?}", mesh.counts());
+        settled_on = settle(&mesh, |snap| settled(snap, false)).await;
+        assert!(settled_on.is_some(), "N={n} g={g} {tag}: not every vote reached its proposer: {:?}", mesh.counts());
     }
     if !full_mesh {
-        // A relay's frame can still be on the wire between two shards: read the tally once it stops moving.
+        // A relay's frame can still be on the wire between two shards, where no counter sees it: read the tally once
+        // it stops moving, and settle again on a consistent snapshot of it.
         let mut last = mesh.counts();
         let mut stable = 0;
         while stable < 5 {
@@ -307,11 +341,12 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             let now = mesh.counts();
             if now == last { stable += 1; } else { stable = 0; last = now; }
         }
+        settled_on = settle(&mesh, |snap| settled(snap, false)).await;
+        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the tally never settled: {:?}", mesh.counts());
     }
     let fallbacks_after: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
 
-    let per_node: Vec<(String, Vec<(String, u64)>)> =
-        mesh.agents.iter().zip(&mesh.tallies).map(|(a, t)| (a.node_id().to_string(), t.snapshot())).collect();
+    let per_node = settled_on.expect("a settled snapshot");
     let mut t = [0u64; 8]; // votes, own_votes, sends, own_sends, deliveries, at_proposer, decodes_own, decodes_other
     let mut per_ballot = Vec::new();
     let mut scope_seen = std::collections::BTreeSet::new();

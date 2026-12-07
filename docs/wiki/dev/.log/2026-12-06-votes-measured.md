@@ -21,5 +21,10 @@
     tests.
   - The full-mesh end of a case is structural: admissions, shard entries and a per-frame `done|` marker. No quiet
     period.
+  - Those conditions, and the figures, are read on one snapshot that holds at one instant. It is a double collect:
+    two equal reads in a row of counters that only grow. A late vote, or a frame being handled, cannot be torn
+    across it.
+- Lesson: reading many monotonic counters one after another is not a snapshot. Read twice and keep the read only if
+  the two agree, then compute everything from that read.
 - Lesson: a "the target is a forwarding target with probability `k/(N − 1)`" model is wrong for a mesh minutes old.
   Measure the in-degree before reading a routing cost.
