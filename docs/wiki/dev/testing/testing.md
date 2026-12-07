@@ -881,6 +881,13 @@ a peer in its table, and a reply dropped for want of one is not sent again, so t
 must hold the caller's view *and* the callee's (here, both `peers()` tables), as the [structural-polling](#structural-polling-not-fixed-sleeps)
 section's "poll it in both directions" says for keys.
 
+**A flake can be the product's failure detector, starved** (2026-12-07, #868). The mints test's 12.8 s stop was SWIM
+declaring a healthy peer `Dead` on a runtime its own flood had saturated, which evicts the control lane the cancel rides.
+The test-only half is done: the provider runs on a runtime of its own, and the test bounds its call-to-cancel time.
+**This does not close #868:** a gateway starved by its own flood can still declare a healthy provider `Dead`; the open
+product fix is a failure detector aware of its own node's health (Lifeguard's local health multiplier) or a runtime of
+its own for the control plane. See [the section below](#two-in-process-nodes-on-one-runtime-share-its-starvation-868-2026-12-07).
+
 ## A client deadline below the server's budget is a defect, not a flake
 
 "Never fix a flake by widening a timeout" (above) has a sharp exception that is easy to
@@ -994,3 +1001,49 @@ permitted work proceeds. They are listed in #926: `mycelium-reason/tests/gateway
 `mycelium-wasm-host/tests/hosted_capability_enforcement.rs`, and the multi-thread tests among the `Strict` sites in
 `src/`. None has been seen to flake. When writing or changing such a test, prefer `Lenient` with a barrier read unless
 its subject is evidence durability.
+
+## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
+
+**The flake.** `under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`
+(`src/agent/call_cancel_tests.rs`) failed on CI twice in one day: once the provider's stop came 12.8 s after the cancel
+(*F* = 2 s), and once the client's `cancelled` answer never came. The lane's counters in the first named the shape: three
+copies dropped with no failed connect, then a 3.76 s reconnect.
+
+**The root cause is SWIM, not the lane.** The gateway's mint flood (10⁴ tasks) left each node's SWIM listener and
+prober waiting seconds for a worker. A probe's 300 ms timeout then lapsed, and two nodes have no relay to ask
+(`swim.rs`, `relay_candidates`, `probe_indirect`). So each node suspected the other dozens of times a run, and when
+a suspicion outlived the 4 s timeout, `BecameDead` removed the peer and evicted **both** its data writer and its control
+lane (`swim.rs`, `apply_effect`). The cancel's copies on both were dropped. They reached the provider only after SWIM
+re-admitted it, a reconnect, and the forward's next re-send. Probed locally (debug, 6 copies of the test under 20 busy
+loops): 80–146 suspicions a run, and a mid-run `Dead` of the provider declared by the gateway, which evicted 3 132 frames.
+CI ran no SWIM probes; the attribution there is inferred from the counters.
+
+**What the test does now.** In every test in `call_cancel_tests.rs` built on `pair`, the provider runs on a runtime of
+its own (`pair_on_own_runtimes`, `src/agent/call_mint_tests.rs`), as it does on a host of its own in production: the
+gateway's flood no longer queues the provider's tasks. The mints test also bounds the call-to-cancel time. Queuing the
+burst took 20–30 s on an oversubscribed machine, long enough for the 30 s `slow` tool to end on its own or `/mcp` to time
+the client out before the cancel's answer came back. A round now fails with a message naming the starvation when the
+cancel would be asked past half the tool's run.
+
+**What the change was measured to do, and not do.** Same probe build, same load (6 copies, 20 busy loops, CI's round-1
+path forced), shared runtime against the provider's own, six runs each, counted up to the last round's drain:
+- the gateway's suspicions of the provider fell from 23–66 a run to 7–28: the provider now answers its probes promptly;
+- the provider's suspicions of the gateway did not fall (20–65 before, 22–61 after). They come from the *gateway's*
+  starved SWIM listener answering late, which a runtime for the provider cannot change;
+- no provider-side `Dead` was seen in either batch, so the batch neither shows that one was removed nor that one
+  remains. One gateway-side `Dead` was seen before the change, and none after. Six runs a side cannot tell those apart.
+- three of the six runs after the change hit the 30 s race above (the budget check was switched off for the
+  measurement): `NotRunning` at 29.4–29.9 s from call to cancel, and once a burst that never finished beginning. With
+  the provider unloaded the calibration measures a faster mint, sizes a larger burst, and queuing it takes longer on an
+  oversubscribed machine. The budget check turns those into a failure that names the starvation; it does not make them
+  pass.
+
+**This does not close #868.** A gateway starved by its own flood still runs its own SWIM on the starved runtime, so it
+can still declare a healthy provider `Dead` and evict the lane the cancel rides. That is a product defect, and the
+test's rounds can still meet it, as can the provider's own view of a gateway too starved to answer its probes. The open fix, waiting on a design decision, is a failure detector aware of its own
+node's health (Lifeguard's local health multiplier: a node whose timers run late stretches its own timeouts, and counts
+traffic it has read from the peer before it declares it dead), or a runtime of its own for the control plane. See #868.
+
+**The general rule.** Two in-process nodes on one runtime are not two hosts. A load put on one of them reaches the
+other's timers too, including its failure detector's. A test that loads one node and measures a promise of the other
+gives the other a runtime of its own, or says why not.

@@ -4,7 +4,7 @@
 
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};
 use super::call_issuer;
-use super::call_mint_tests::{node, pair, until, Opts, F_MS, MCP, N};
+use super::call_mint_tests::{node, pair_on_own_runtimes, until, Opts, F_MS, MCP, N};
 use super::gateway_authority::call_checkpoint_key;
 use crate::mandate::authority::SignedRevocationCheckpoint;
 use crate::{CancelClass, NodeId};
@@ -36,7 +36,7 @@ fn stat(n: &super::call_mint_tests::N, family: &str, label: &str) -> u64 {
 /// failing first with `answer` planted to skip `hold_call_revocation` (answer `not_running`): the call ran on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_forward_stops_a_running_call_without_the_kv() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -69,7 +69,7 @@ async fn a_cancel_forward_stops_a_running_call_without_the_kv() {
 /// receipt said nothing of the provider's stop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_call_returns_the_providers_receipt_and_counts_it() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -102,7 +102,7 @@ async fn cancel_call_returns_the_providers_receipt_and_counts_it() {
 /// checkpoint stopped the call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_forward_from_another_node_is_refused_and_the_call_keeps_running() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -129,7 +129,7 @@ async fn a_cancel_forward_from_another_node_is_refused_and_the_call_keeps_runnin
 /// failed forward mapped to `NotRunning`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_answer_is_delivery_unknown_and_the_kv_still_stops_the_call() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -155,7 +155,7 @@ async fn no_answer_is_delivery_unknown_and_the_kv_still_stops_the_call() {
 /// first with `hold_call_revocation` planted to hold nothing for a scope it has no window for (`NotHeld`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_arriving_after_its_cancel_forward_is_refused_revoked() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let (framed, term) = g.framed(p.a.node_id(), "quick").await;
     let receipt = g.a.cancel_call(&term).await.expect("recorded");
     // The call has not reached the provider, which never registered it: it cannot say the call is not running
@@ -178,7 +178,7 @@ async fn a_call_arriving_after_its_cancel_forward_is_refused_revoked() {
 /// receipt said `Stopped`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_of_work_whose_agent_made_no_promise_to_stop_is_unbounded() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, plain: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, plain: true, more_doors: true, ..Opts::default() }).await;
     let key = format!("tools/unstoppable/{}", p.a.node_id());
     assert!(until(|| g.kv(&key).is_some(), Duration::from_secs(20)).await);
     let g = Arc::new(g);
@@ -207,7 +207,7 @@ async fn mcp(n: &super::call_mint_tests::N, token: &str, body: serde_json::Value
 /// table's key planted without its principal: Bob's notification stopped Alice's call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn notifications_cancelled_cancels_the_callers_own_call_and_no_one_elses() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move {
@@ -268,7 +268,7 @@ async fn the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses() {
 /// out: the call was sent and ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_before_the_mint_sends_nothing_and_revokes_the_term() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let sink = Arc::new(CallSink::default());
     assert!(matches!(call_cancel::cancel_at_door(g.ctx(), &sink).await, Ok(DoorCancel::BeforeMint)));
     let caller = super::gateway_caller::ResolvedPrincipal { principal: "token:gw/alice".into(), scopes: vec!["mcp:invoke".into()], subject_token: None };
@@ -304,7 +304,7 @@ async fn a2a(n: &super::call_mint_tests::N, token: &str, method: &str, params: s
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tasks_cancel_revokes_before_it_removes_and_only_for_the_tasks_owner() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -360,7 +360,7 @@ async fn collect_keeps_the_live_issued_calls_and_drops_the_dead_past_a_resize() 
 /// answered `not_running`): `NotRunning` with the tool started and unfinished.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unenforcing_provider_answers_not_registered_never_not_running() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, no_enforce: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, no_enforce: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -383,7 +383,7 @@ async fn an_unenforcing_provider_answers_not_registered_never_not_running() {
 /// `not_running`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_plain_rules_call_with_no_call_mandate_is_not_registered() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, plain: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, plain: true, ..Opts::default() }).await;
     // Framed by the gateway with a second slot that is not a mandate (`malformed`): under the plain rule the call
     // runs, unregistered. Its term is `c{n}` of the envelope, as any minted term would be.
     let n_seen = std::sync::Mutex::new(0u64);
@@ -413,7 +413,7 @@ async fn a_plain_rules_call_with_no_call_mandate_is_not_registered() {
 /// and answer `Held` without offering the checkpoint: the call ran.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_hold_alone_refuses_a_call_that_arrives_after_its_cancel() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let (framed, term) = g.framed(p.a.node_id(), "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
     let v = forward_from(g.ctx(), p.a.node_id(), &revoking).await;
@@ -436,7 +436,7 @@ async fn the_hold_alone_refuses_a_call_that_arrives_after_its_cancel() {
 /// unconfirmed stop record. Seen failing first with the `Some(false)` arm planted to answer `stopped`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unconfirmed_release_recorded_before_the_forward_is_unbounded() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, plain: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, plain: true, more_doors: true, ..Opts::default() }).await;
     let key = format!("tools/unstoppable/{}", p.a.node_id());
     assert!(until(|| g.kv(&key).is_some(), Duration::from_secs(20)).await);
     let g = Arc::new(g);
@@ -461,7 +461,7 @@ async fn an_unconfirmed_release_recorded_before_the_forward_is_unbounded() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resent_pending_task_runs_no_second_call_and_its_cancel_stays() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await);
     let g = Arc::new(g);
     let send = serde_json::json!({"id": "t-r", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
@@ -613,7 +613,7 @@ async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: 
 /// the 20 s registration wait). It does not hide a drop: a request dropped on a full writer queue (#864's hop, fixed)
 /// is the held-writer tests' (`src/request_room_tests.rs`, `call_not_sent_tests.rs`).
 async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode, burst: Burst, round_one: bool, first_poll_delay: Duration) {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
     let target = p.a.node_id().clone();
     // The disk's pace, then a burst sized to it: about 3·F of syncs, at least 400 and at most 50 000 units — long
@@ -688,6 +688,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             eprintln!("round {round} at its call: {at_call}");
         }
         let g2 = Arc::clone(&g);
+        // #868: the client's call starts two 30 s clocks — the `slow` tool's own run at the provider and `/mcp`'s dispatch
+        // timeout at the gateway — and the cancel must come well inside both, or the round races them unseen.
+        let called = std::time::Instant::now();
         let answered = tokio::spawn(async move { g2.client_call("slow").await });
         // #864/#865: on a miss, say which hop held the call. The bound is `N::running`'s.
         let mints_before = g.ctx().call_issuer.mints.load(Ordering::Relaxed);
@@ -713,6 +716,21 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // path runs; it is printed on its own below, not counted in bound 1. Whether a gateway saturated by its own
         // work must answer for it is #868's question, kept open there.
         let spawned = std::time::Instant::now();
+        // #868: the call-to-cancel time, bounded. Queuing the burst (every mint begun) is what takes it: seconds on an
+        // idle machine, 20–30 s on an oversubscribed one, where the `slow` tool then ended on its own (`NotRunning`) or
+        // `/mcp` timed the client out before the cancel's answer came back — failures that named neither cause. A round
+        // whose cancel is not asked with half the tool's run still to go shows nothing about bound 1: it fails here,
+        // naming the starvation. The forced round asserts neither bound 1 nor the answer, so it only reports it.
+        let call_to_cancel = spawned.saturating_duration_since(called);
+        let budget = Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS / 2);
+        eprintln!("§9 O10, {mode:?} round {round}: the cancel is asked {call_to_cancel:?} after the client's call (budget {budget:?}; the burst of {n} took that long to queue)");
+        assert!(
+            forced || call_to_cancel < budget,
+            "round {round}: the machine is too starved for this test to show bound 1 — the cancel would be asked {call_to_cancel:?} after the client's call, \
+             past half the `slow` tool's {}s run and `/mcp`'s 30 s dispatch timeout, both counting from the call (budget {budget:?}): queuing \
+             {n} mints, each begun, took that long. Neither a stop nor the client's answer would then be the cancel's (#868)",
+            super::call_mint_tests::SLOW_TOOL_SECS,
+        );
         let (g2, t2, at_provider) = (Arc::clone(&g), term.clone(), Arc::clone(&p.authority));
         let cancel = tokio::spawn(async move {
             // A planted delay before the cancel is asked: the shape of this task waiting for a worker behind the burst.
@@ -844,7 +862,7 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
 /// below), not behind its disk (#824's review, S1). The gate holds the disk without depending on it. Seen failing first, both modes, with the old order planted (`finish_revoke` awaited before the forward is
 /// spawned in `call_cancel::cancel`): the call ran on at the provider until the gate was released.
 async fn the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(mode: crate::config::SyncMode) {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, wal: Some((mode, 1_000_000)), ..Opts::default() }).await;
     let g = Arc::new(g);
     let checkpoint_seq = |term: &str| serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), term)).unwrap()).unwrap().checkpoint.seq;
     let g2 = Arc::clone(&g);
@@ -922,7 +940,7 @@ async fn bound_1_is_counted_from_the_cancel_not_from_a_late_first_poll_of_its_ta
 /// main at 7e9486f7: nothing was forwarded, and the call ran on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not_durable() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -952,7 +970,7 @@ async fn a_cancel_the_disk_refuses_still_stops_the_call_and_cancel_call_says_not
 /// the call stops at the provider all the same. Seen failing first on main at 7e9486f7: the call ran on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_notifications_cancelled_the_disk_refuses_still_stops_the_call() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move {
@@ -977,7 +995,7 @@ async fn a_notifications_cancelled_the_disk_refuses_still_stops_the_call() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_stops_the_skill() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1009,7 +1027,7 @@ async fn a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_sto
 /// gate was released, *"running_count 1 (wanted 0)"*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_forward_goes_out_while_the_durable_write_is_held_at_every_door() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, more_doors: cfg!(feature = "a2a"), ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: cfg!(feature = "a2a"), ..Opts::default() }).await;
     let g = Arc::new(g);
     let checkpoint_seq = |term: &str| serde_json::from_slice::<SignedRevocationCheckpoint>(&g.kv(&call_checkpoint_key(&g.gateway(), term)).unwrap()).unwrap().checkpoint.seq;
 
@@ -1233,7 +1251,7 @@ async fn synced_from(n: &N, peer: &NodeId, held: impl Fn() -> bool, within: Dura
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1274,7 +1292,7 @@ async fn a_call_that_completes_while_its_cancel_is_recorded_is_answered_complete
 /// never counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_cancel_call_still_forwards_and_counts_the_providers_answer() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1304,7 +1322,7 @@ async fn a_dropped_cancel_call_still_forwards_and_counts_the_providers_answer() 
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1349,7 +1367,7 @@ fn forwards(n: &super::call_mint_tests::N) -> serde_json::Value {
 /// planted to 1): the call ran on until the write was released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_forward_whose_first_sends_are_dropped_is_sent_again_and_stops_the_call_inside_bound_1() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1395,7 +1413,7 @@ async fn a_cancel_forward_whose_first_sends_are_dropped_is_sent_again_and_stops_
 /// (`MAX_CANCEL_FORWARD_ATTEMPTS` planted to 1): the receipt was `DeliveryUnknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repeated_cancel_forward_is_answered_from_what_the_provider_holds_and_changes_nothing() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1449,7 +1467,7 @@ async fn a_repeated_cancel_forward_is_answered_from_what_the_provider_holds_and_
 /// drained its tasks, and the shutdown held until it aborted them).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_cancel_forward_is_sent_past_the_calls_window_or_after_shutdown() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ttl_secs: Some(2), ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ttl_secs: Some(2), ..Opts::default() }).await;
     let g = Arc::new(g);
     let node = g.a.node_id().to_string();
     call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(node.clone(), Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)));
@@ -1507,7 +1525,7 @@ async fn no_cancel_forward_is_sent_past_the_calls_window_or_after_shutdown() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_answer() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     call_cancel::test_hooks::CONFIRM_WAITS_CAP.pin().insert(p.a.node_id().to_string(), 1);
@@ -1545,7 +1563,7 @@ async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_ans
 /// forward): `joined` 0 and three schedules' attempts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repeated_cancels_of_one_term_run_one_forward() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let node = g.a.node_id().to_string();
     call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(node.clone(), Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX)));
@@ -1598,7 +1616,7 @@ async fn repeated_cancels_of_one_term_run_one_forward() {
 /// and was dropped, as every copy would until a re-sign at about 271.5 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
@@ -1633,7 +1651,7 @@ async fn a_panic_in_the_providers_answer_leaves_nothing_for_a_repeat_to_wait_on(
 /// forward, sent nothing and was answered `DeliveryUnknown` after 6 s.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_panic_in_the_gateways_forward_leaves_nothing_for_a_later_cancel_to_join() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let (_, term) = g.framed(p.a.node_id(), "quick").await;
     call_cancel::test_hooks::PANIC_IN_FORWARD.pin().insert(g.a.node_id().to_string(), ());
     let r = tokio::time::timeout(Duration::from_secs(20), g.a.cancel_call(&term)).await.expect("answered").expect("recorded");
@@ -1680,7 +1698,7 @@ fn repeats(n: &N) -> (u64, u64) {
 /// `answers_exact_repeats`): the repeat reached the replay window, was dropped as `Replayed`, and was never answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_exact_repeat_is_answered_from_the_providers_answer_without_a_verify() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
@@ -1708,7 +1726,7 @@ async fn an_exact_repeat_is_answered_from_the_providers_answer_without_a_verify(
 /// signs left out): the altered frame was answered the cached class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_frame_with_the_same_id_that_is_not_byte_identical_takes_the_full_path() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
@@ -1730,7 +1748,7 @@ async fn a_frame_with_the_same_id_that_is_not_byte_identical_takes_the_full_path
 /// refusal (`bad_signature`) and the call ran on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forged_copy_arriving_first_does_not_suppress_the_genuine_cancel() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1765,7 +1783,7 @@ async fn a_forged_copy_arriving_first_does_not_suppress_the_genuine_cancel() {
 /// answered, `provider_exact_repeats` 4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replayed_captured_envelope_gets_only_the_cached_answer_never_new_work() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1811,7 +1829,7 @@ async fn a_replayed_captured_envelope_gets_only_the_cached_answer_never_new_work
 /// with the lookup planted off (the re-sends dropped at the replay window: the receipt `DeliveryUnknown`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forward_re_sends_its_signed_bytes_and_signs_again_near_max_age() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let (gn, to) = (g.a.node_id().to_string(), p.a.node_id().clone());
     let sent = Arc::new(papaya::HashMap::new());
     call_cancel::test_hooks::SENT_FRAMES.pin().insert(gn.clone(), Arc::clone(&sent));
@@ -1853,7 +1871,7 @@ async fn a_forward_re_sends_its_signed_bytes_and_signs_again_near_max_age() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_storm_at_a_slow_provider_sends_fewer_attempts_and_drops_fewer() {
     const TERMS: u64 = 64;
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let to = p.a.node_id().clone();
     let mut terms = Vec::new();
@@ -1907,7 +1925,7 @@ fn emit_raw(from: &super::TaskCtx, to: &NodeId, nonce: u64, framed: &Bytes) {
 /// remembered at the receive boundary, before `admit`): the set held one more after the refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_frame_the_cancel_check_refuses_does_not_occupy_the_set() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
@@ -1934,7 +1952,7 @@ async fn a_frame_the_cancel_check_refuses_does_not_occupy_the_set() {
 /// recorded and answered): 33 answered, none dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_entry_answers_no_nonce_twice_and_no_more_than_its_cap() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
@@ -1965,7 +1983,7 @@ async fn an_entry_answers_no_nonce_twice_and_no_more_than_its_cap() {
 /// head's order planted back (the twin check first): nothing counted dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_foreign_senders_replay_is_dropped_before_it_is_read_as_a_twin() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let to = p.a.node_id().clone();
     let (_, term) = g.framed(&to, "quick").await;
     let revoking = call_issuer::test_sign_checkpoint(g.ctx(), &term, 2, g.now(), true);
