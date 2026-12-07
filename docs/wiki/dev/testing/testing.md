@@ -883,7 +883,7 @@ section's "poll it in both directions" says for keys.
 
 **A flake can be the product's failure detector, starved** (2026-12-07, #868). The mints test's 12.8 s stop was SWIM
 declaring a healthy peer `Dead` on a runtime its own flood had saturated, which evicts the control lane the cancel rides.
-The test-only half is done: the provider runs on a runtime of its own, and the test bounds its call-to-cancel time.
+The test-only half is done: the provider runs on a runtime of its own, and the test caps how long it queues its burst.
 **This does not close #868:** a gateway starved by its own flood can still declare a healthy provider `Dead`; the open
 product fix is a failure detector aware of its own node's health (Lifeguard's local health multiplier) or a runtime of
 its own for the control plane. See [the section below](#two-in-process-nodes-on-one-runtime-share-its-starvation-868-2026-12-07).
@@ -1020,10 +1020,22 @@ CI ran no SWIM probes; the attribution there is inferred from the counters.
 
 **What the test does now.** In every test in `call_cancel_tests.rs` built on `pair`, the provider runs on a runtime of
 its own (`pair_on_own_runtimes`, `src/agent/call_mint_tests.rs`), as it does on a host of its own in production: the
-gateway's flood no longer queues the provider's tasks. The mints test also bounds the call-to-cancel time. Queuing the
-burst took 20–30 s on an oversubscribed machine, long enough for the 30 s `slow` tool to end on its own or `/mcp` to time
-the client out before the cancel's answer came back. A round now fails with a message naming the starvation when the
-cancel would be asked past half the tool's run.
+gateway's flood no longer queues the provider's tasks.
+
+**The mints test's call-to-cancel time, made structural.** Queuing the burst (every mint begun) took 20–30 s on an
+oversubscribed machine, long enough for the 30 s `slow` tool to end on its own or `/mcp` to time the client out before the
+cancel's answer came back. Now the burst is spawned 256 mints at a time, each chunk begun before the next, until every
+mint has begun or half the tool's run less *F* has passed since the client's call, whichever comes first; the mints not
+spawned by then are spawned after the cancel's task, so they queue behind it. (Spawning all of them up front and merely
+stopping the wait left them ahead of the cancel in the runtime's queue: locally its task's first poll then waited 11–20 s.) The round goes on
+with at least *F*'s worth of mints begun (by its own calibration), and fails naming the starvation only below that floor;
+a burst that did not hold the revocation's write to the stop is rejected as inconclusive, as before. A starvation failure
+is otherwise made only after the fact: when the receipt is `NotRunning` with the cancel asked within *F* of the 30 s, or
+when `/mcp` timed the client out, the message names the race and the call-to-cancel time (counted to the cancel actually
+asked, the first poll's wait included). The bound-1 plant test, whose planted wait is its subject, is exempt from that,
+and so is the forced round (#864), which asserts neither bound 1 nor the receipt. An earlier draft of this (#931's first
+head) failed any round whose cancel came 15 s or more after the call; its own measurements had rounds at 15–27 s that
+held bound 1, so it would have failed runs that pass.
 
 **What the change was measured to do, and not do.** Same probe build, same load (6 copies, 20 busy loops, CI's round-1
 path forced), shared runtime against the provider's own, six runs each, counted up to the last round's drain:
@@ -1032,11 +1044,10 @@ path forced), shared runtime against the provider's own, six runs each, counted 
   starved SWIM listener answering late, which a runtime for the provider cannot change;
 - no provider-side `Dead` was seen in either batch, so the batch neither shows that one was removed nor that one
   remains. One gateway-side `Dead` was seen before the change, and none after. Six runs a side cannot tell those apart.
-- three of the six runs after the change hit the 30 s race above (the budget check was switched off for the
-  measurement): `NotRunning` at 29.4–29.9 s from call to cancel, and once a burst that never finished beginning. With
-  the provider unloaded the calibration measures a faster mint, sizes a larger burst, and queuing it takes longer on an
-  oversubscribed machine. The budget check turns those into a failure that names the starvation; it does not make them
-  pass.
+- three of the six runs after the change hit the 30 s race above (before the burst's deadline existed): `NotRunning` at
+  29.4–29.9 s from call to cancel, and once a burst that never finished beginning. With the provider unloaded the
+  calibration measures a faster mint, sizes a larger burst, and queuing all of it takes longer on an oversubscribed
+  machine — which is what the deadline on the burst is for.
 
 **This does not close #868.** A gateway starved by its own flood still runs its own SWIM on the starved runtime, so it
 can still declare a healthy provider `Dead` and evict the lane the cancel rides. That is a product defect, and the
@@ -1046,4 +1057,9 @@ traffic it has read from the peer before it declares it dead), or a runtime of i
 
 **The general rule.** Two in-process nodes on one runtime are not two hosts. A load put on one of them reaches the
 other's timers too, including its failure detector's. A test that loads one node and measures a promise of the other
-gives the other a runtime of its own, or says why not.
+gives the other a runtime of its own, or says why not. **Not applied, and why:** the CI soak
+`a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` (`src/agent/call_soak_tests.rs`) also loads the
+gateway and asserts bound 1 at the provider, on one runtime. Its load is batches of 20 calls (ten cancels at once), not a
+flood of 10⁴ tasks, and it has not flaked on this mechanism; its `fleet` is shared with the 10⁵ release soak whose result
+`docs/operations/what-is-proven.md` dates, measured on one runtime. Moving its provider changes that measurement's
+conditions, so it waits for a flake that names this mechanism or for the soak's next dated run.

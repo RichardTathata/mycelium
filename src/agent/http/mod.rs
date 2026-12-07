@@ -136,6 +136,9 @@ pub(crate) use grants::{decide_grant, GrantDecision, GrantRefusal};
 pub(crate) use mcp_bridge::{TEST_DISPATCH_TIMEOUT_MS, TEST_LAST_TIMEOUT};
 #[cfg(feature = "a2a")]
 pub(crate) use mcp_bridge::note_misplaced_causal_headers;
+/// `/mcp`'s dispatch timeout, read by the cancel tests' 30 s race (#868).
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) use mcp_bridge::mcp_dispatch_timeout;
 mod mesh;
 #[cfg(all(feature = "gateway", feature = "tls"))]
 mod served_call;

@@ -525,25 +525,67 @@ enum Burst {
     Mints,
 }
 
-/// Queue `n` units of `burst` at `g`'s WAL, ahead of whatever is asked next; the mints' tasks, still writing.
-async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, n: usize, _tag: &str) -> Vec<tokio::task::JoinHandle<()>> {
+/// How [`queue_burst`] spawns its units and waits for them to begin.
+#[derive(Clone, Copy, Debug)]
+enum Begin {
+    /// All `n` at once, every one begun (the calibration), within 30 s.
+    All,
+    /// The burst ahead of a cancel (#868): spawned [`BURST_CHUNK`] at a time, each chunk begun before the next, until all
+    /// `n` are or `by` passes, whichever comes first — and then at least `floor` begun, or the round fails naming the
+    /// starvation. The units not spawned by then are the caller's to spawn after the cancel, behind it: a unit spawned
+    /// but not yet begun would sit ahead of the cancel's task in the runtime's queue.
+    AllOrBy { by: std::time::Instant, floor: usize, round: usize },
+}
+
+/// How many mints [`Begin::AllOrBy`] spawns before it waits for them to begin.
+const BURST_CHUNK: usize = 256;
+
+/// One unit of `burst`, spawned: a mint whose first write is handed to the WAL in the same poll that counts it in
+/// `begun`.
+fn spawn_unit(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, begun: &Arc<std::sync::atomic::AtomicUsize>) -> tokio::task::JoinHandle<()> {
     match burst {
         Burst::Mints => {
-            // Each task's first write is handed to the WAL in the same poll that counts it begun.
-            let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            let tasks = (0..n)
-                .map(|_| {
-                    let (g, target, begun) = (Arc::clone(g), target.clone(), Arc::clone(&begun));
-                    tokio::spawn(async move {
-                        let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "quick", "arguments": {"aisle": 4}}}).to_string();
-                        let (_, minted) = super::gateway_caller::frame_minting(g.ctx(), &target, &g.gateway(), &[], MCP, Bytes::from(payload), None, None, None, None, g.now());
-                        begun.fetch_add(1, Ordering::SeqCst);
-                        call_issuer::record(g.ctx(), minted.expect("minted")).await.expect("a mint's records are on disk");
-                    })
-                })
-                .collect();
+            let (g, target, begun) = (Arc::clone(g), target.clone(), Arc::clone(begun));
+            tokio::spawn(async move {
+                let payload = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "quick", "arguments": {"aisle": 4}}}).to_string();
+                let (_, minted) = super::gateway_caller::frame_minting(g.ctx(), &target, &g.gateway(), &[], MCP, Bytes::from(payload), None, None, None, None, g.now());
+                begun.fetch_add(1, Ordering::SeqCst);
+                call_issuer::record(g.ctx(), minted.expect("minted")).await.expect("a mint's records are on disk");
+            })
+        }
+    }
+}
+
+/// Queue units of `burst` at `g`'s WAL, ahead of whatever is asked next, as `begin` says: the units' tasks, still
+/// writing; how many had begun when it returned; and how many of the `n` it did not spawn.
+async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, n: usize, begin: Begin) -> (Vec<tokio::task::JoinHandle<()>>, usize, usize) {
+    let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    match begin {
+        Begin::All => {
+            let tasks: Vec<_> = (0..n).map(|_| spawn_unit(g, target, burst, &begun)).collect();
             assert!(until(|| begun.load(Ordering::SeqCst) == n, Duration::from_secs(30)).await, "every mint of the burst began");
-            tasks
+            (tasks, n, 0)
+        }
+        Begin::AllOrBy { by, floor, round } => {
+            let started = std::time::Instant::now();
+            let mut tasks = Vec::with_capacity(n);
+            while tasks.len() < n && std::time::Instant::now() < by {
+                let k = BURST_CHUNK.min(n - tasks.len());
+                tasks.extend((0..k).map(|_| spawn_unit(g, target, burst, &begun)));
+                let spawned = tasks.len();
+                let _ = until(|| begun.load(Ordering::SeqCst) >= spawned, by.saturating_duration_since(std::time::Instant::now())).await;
+            }
+            let b = begun.load(Ordering::SeqCst);
+            assert!(
+                b >= floor,
+                "round {round}: the machine is too starved for this test to show bound 1 (#868) — {b} of {n} mints had begun \
+                 {:?} into queuing the burst, fewer than the {floor} that drain in F = {F_MS} ms by this run's calibration. \
+                 The cancel could not be asked behind F's worth of the gateway's own writes before half the `slow` tool's \
+                 run had gone",
+                started.elapsed(),
+            );
+            let rest = n - tasks.len();
+            (tasks, b, rest)
         }
     }
 }
@@ -552,7 +594,7 @@ async fn queue_burst(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst:
 /// a burst to this machine's disk, so a fast disk is given a longer burst rather than a pass.
 async fn drain_time(g: &Arc<super::call_mint_tests::N>, target: &NodeId, burst: Burst, n: usize) -> Duration {
     let began = std::time::Instant::now();
-    let tasks = queue_burst(g, target, burst, n, "calibration").await;
+    let (tasks, _, _) = queue_burst(g, target, burst, n, Begin::All).await;
     for t in tasks {
         t.await.expect("a mint of the calibration ran");
     }
@@ -707,7 +749,18 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         }
         // The client's call is the newest mint: the calibration's, and any earlier round's, came before it.
         let term = g.ctx().call_issuer.issued_terms().into_iter().max_by_key(|t| t[1..].parse::<u64>().unwrap_or(0)).expect("minted");
-        let tasks = queue_burst(&g, &target, burst, n, "burst").await;
+        // #868: the burst is spawned a chunk at a time until every mint has begun or `by` passes, whichever comes first.
+        // On an oversubscribed machine beginning 10⁴ mints took 20–30 s, and a cancel asked that late raced the `slow`
+        // tool's own end and `/mcp`'s dispatch timeout, both 30 s from the call. `by` is half the tool's run less *F*:
+        // the cancel is then asked, and the stop is due inside bound 1, by half the run, leaving the other half for the
+        // stop's answer to reach the client by the shared path, behind the flood (A1, unbounded; seconds on CI). The
+        // mints not spawned by then are spawned after the cancel's task, so they queue behind it. The floor is *F*'s
+        // worth by the calibration: a burst that could not hold the revocation's write past *F* proves nothing, and the
+        // conclusiveness check below rejects one that did not hold it to the stop.
+        let by = called + Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS) / 2 - Duration::from_millis(F_MS);
+        // The forced round asks only whether the call registered behind the flood (#864): no floor.
+        let floor = if forced { 0 } else { ((F_MS as u128 * 1_000_000) / per.as_nanos().max(1)) as usize };
+        let (mut tasks, begun, rest) = queue_burst(&g, &target, burst, n, Begin::AllOrBy { by, floor, round }).await;
         // Bound 1 is counted from the cancel: `cancel_call`'s entry, read inside the task that calls it. The task is
         // spawned on the runtime the burst's 10⁴ mint tasks fill, and its first poll can come late: probed locally at
         // 33–659 ms under load while the cancel path itself, to the provider's `WorkGuard` drop, took 4–364 ms; on CI's
@@ -716,21 +769,6 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // path runs; it is printed on its own below, not counted in bound 1. Whether a gateway saturated by its own
         // work must answer for it is #868's question, kept open there.
         let spawned = std::time::Instant::now();
-        // #868: the call-to-cancel time, bounded. Queuing the burst (every mint begun) is what takes it: seconds on an
-        // idle machine, 20–30 s on an oversubscribed one, where the `slow` tool then ended on its own (`NotRunning`) or
-        // `/mcp` timed the client out before the cancel's answer came back — failures that named neither cause. A round
-        // whose cancel is not asked with half the tool's run still to go shows nothing about bound 1: it fails here,
-        // naming the starvation. The forced round asserts neither bound 1 nor the answer, so it only reports it.
-        let call_to_cancel = spawned.saturating_duration_since(called);
-        let budget = Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS / 2);
-        eprintln!("§9 O10, {mode:?} round {round}: the cancel is asked {call_to_cancel:?} after the client's call (budget {budget:?}; the burst of {n} took that long to queue)");
-        assert!(
-            forced || call_to_cancel < budget,
-            "round {round}: the machine is too starved for this test to show bound 1 — the cancel would be asked {call_to_cancel:?} after the client's call, \
-             past half the `slow` tool's {}s run and `/mcp`'s 30 s dispatch timeout, both counting from the call (budget {budget:?}): queuing \
-             {n} mints, each begun, took that long. Neither a stop nor the client's answer would then be the cancel's (#868)",
-            super::call_mint_tests::SLOW_TOOL_SECS,
-        );
         let (g2, t2, at_provider) = (Arc::clone(&g), term.clone(), Arc::clone(&p.authority));
         let cancel = tokio::spawn(async move {
             // A planted delay before the cancel is asked: the shape of this task waiting for a worker behind the burst.
@@ -741,6 +779,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             let r = g2.a.cancel_call(&t2).await;
             (r, asked, std::time::Instant::now(), at_provider.running_count())
         });
+        // #868: the burst's units not spawned by its deadline queue now, behind the cancel's task.
+        let late = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        tasks.extend((0..rest).map(|_| spawn_unit(&g, &target, burst, &late)));
         // The gateway's record read in the same poll that sees the stop.
         let seq_at_stop = std::sync::atomic::AtomicU64::new(0);
         // B1's T1b: how far the burst had got to the provider when the stop was seen — its `call/` records there against
@@ -768,6 +809,17 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         // The cancel's own clock; a cancel that never answered falls back to the spawn, the earlier (stricter) instant.
         let asked = answered_cancel.as_ref().ok().and_then(|r| r.as_ref().ok()).map_or(spawned, |(_, asked, _, _)| *asked);
         let first_poll = asked.saturating_duration_since(spawned);
+        // #868: from the client's call to the cancel actually asked, the first poll's wait included. Reported in every
+        // round; read below only when the receipt or the client's answer shows the 30 s race.
+        let call_to_cancel = asked.saturating_duration_since(called);
+        let race = Duration::from_secs(super::call_mint_tests::SLOW_TOOL_SECS).min(super::http::mcp_dispatch_timeout(g.a.node_id()));
+        let starved = |what: &str| -> String {
+            format!(
+                "round {round}: the machine was too starved for this test to show bound 1 (#868) — {what}: the cancel was asked {call_to_cancel:?} \
+                 after the client's call ({begun} of {n} mints begun, the cancel's task first ran {first_poll:?} after its spawn), against the \
+                 {race:?} after which the `slow` tool ends on its own and `/mcp` stops waiting"
+            )
+        };
         let stop_took = stop_seen.saturating_duration_since(asked);
         for t in tasks {
             t.await.expect("a mint of the burst ran");
@@ -783,7 +835,7 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             // `not_sent`. Bound 1 and the receipt are recorded, not asserted — see the doc comment.
             let not_sent = g.ctx().request_sends.not_sent.load(Ordering::Relaxed);
             eprintln!(
-                "§9 O10, {mode:?} round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}: the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms; the cancel's task first ran {first_poll:?} after its spawn), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
+                "§9 O10, {mode:?} round {round} (forced, #864; informational, not asserted) behind {n} {burst:?}, {begun} begun before the cancel (asked {call_to_cancel:?} after the client's call): the call registered after round 0's flood; the provider's stop seen {stop_took:?} after the cancel (stopped {stopped}; F = {F_MS} ms; the cancel's task first ran {first_poll:?} after its spawn), the gateway's record then at sequence {seq_at_stop}; the cancel {:?}; forwards {}",
                 answered_cancel.as_ref().map(|r| r.as_ref().map(|(receipt, _, acked, _)| (receipt, acked.saturating_duration_since(asked)))),
                 g.ctx().call_issuer.cancel_forwards.to_json()
             );
@@ -797,7 +849,7 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         let (receipt, _, acked, running_at_ack) = answered_cancel.expect("the cancel is answered").unwrap();
         let ack_took = acked.saturating_duration_since(asked);
         eprintln!(
-            "§9 O10, {mode:?} round {round} behind {n} {burst:?} (one drains in {per:?} here): the provider's stop seen {stop_took:?} after the cancel (whose task first ran {first_poll:?} after its spawn, not counted), the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
+            "§9 O10, {mode:?} round {round} behind {n} {burst:?}, {begun} begun before the cancel (one drains in {per:?} here; the cancel asked {call_to_cancel:?} after the client's call): the provider's stop seen {stop_took:?} after the cancel (whose task first ran {first_poll:?} after its spawn, not counted), the gateway's record then at sequence {seq_at_stop}; the cancel acknowledged {ack_took:?} after it; receipt {receipt:?}; forwards {}",
             g.ctx().call_issuer.cancel_forwards.to_json()
         );
         eprintln!("{t1b}");
@@ -807,6 +859,11 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
             "the provider's stop came {stop_took:?} after `cancel_call` began, outside bound 1 (F = {F_MS} ms), behind {n} {burst:?} (the cancel's task first ran {first_poll:?} after its spawn, not counted; acknowledged {ack_took:?} after it began)"
         );
         let receipt = receipt.expect("the revocation is on disk");
+        // #868, after the fact: a call that ended on its own before the cancel reached it is the 30 s race, not a broken
+        // promise. Not for the bound-1 plant, whose planted wait is its subject.
+        if first_poll_delay.is_zero() && receipt.class == CancelClass::NotRunning && call_to_cancel + Duration::from_millis(F_MS) >= race {
+            panic!("{}", starved("the receipt is NotRunning"));
+        }
         // The receipt names its rung: a `Stopped` answer is given only once the work has ended.
         if receipt.class == CancelClass::Stopped {
             assert_eq!(running_at_ack, 0, "cancel_call answered Stopped ({ack_took:?}) while the provider still ran the call");
@@ -817,6 +874,9 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         assert!(matches!(receipt.class, CancelClass::Stopped | CancelClass::DeliveryUnknown), "the provider's stop, or no answer in time: {receipt:?}");
         assert_eq!(seq_of(&term), Some(2), "acknowledged with the revoking checkpoint in the gateway's own record");
         let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();
+        if first_poll_delay.is_zero() && reply.to_string().contains("tool invocation timed out") {
+            panic!("{}", starved(&format!("`/mcp` timed the client out: {reply}")));
+        }
         assert!(reply.to_string().contains("cancelled"), "{reply}");
         if !first_poll_delay.is_zero() {
             // The planted delay lets the burst drain before the cancel is asked, so whether the round is conclusive is not
