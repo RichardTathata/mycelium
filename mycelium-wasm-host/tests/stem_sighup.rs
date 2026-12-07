@@ -222,7 +222,10 @@ fn sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_ke
     replace(&units, &unit_file(&head, &format!("[\"http://127.0.0.1:{a}\", \"http://127.0.0.1:{b}\"]")));
     sighup(child);
     wait_for("B served after SIGHUP", child, &log, 30, || proxy.try_get(b, "after-hup") == Ok(200));
-    assert!(log_of(&log).contains("SIGHUP: egress allow-list applied"), "the reload is logged");
+    // The reload is logged. Waited for, not read once: the stem logs the list it applied after the proxy already
+    // serves it (the line names the list now in force, so it follows the apply), and a loaded runner can widen
+    // that window past the poll that saw B served (#881).
+    wait_for("the reload's log line", child, &log, 30, || log_of(&log).contains("SIGHUP: egress allow-list applied"));
     assert!(at_b.lock().unwrap().iter().any(|l| l.starts_with("GET /after-hup")), "{:?}", at_b.lock().unwrap());
     assert!(child.try_wait().unwrap().is_none(), "no restart: the stem is still the same process");
 
