@@ -7795,7 +7795,9 @@ about 1e13. A negative exponent (`1e-7`) and a plain decimal (`0.00001`, `100000
 - `mycelium-agentfacts`: `SignedFacts` (the document's signature, `canonical` in `src/lib.rs`, checked by
   `SignedFacts::verify`) and `SignedField` (each CRDT field, `crdt.rs`, gossiped between nodes). A document or field
   holding such a float, signed by 2.41.0, fails verification on this release, and the reverse. **During a rolling
-  upgrade** a fleet mixing the two disagrees on such a field until every node is upgraded.
+  upgrade** a fleet mixing the two disagrees on such a field until every node is upgraded. A knowledge record
+  (`knowledge::claim`, `src/knowledge.rs`) builds its body by re-serialising the signed document, so the same document
+  holding such a float gives a different record body, and so a different record id, on 2.41.0 and on this release.
 - `mycelium-reason`: a trace anchor (`TraceRecorder::anchor`, `src/trace.rs`) re-hashes the events' `detail`; an anchor
   recorded by 2.41.0 over a `detail` holding such a float does not match a rehash on this release.
 
