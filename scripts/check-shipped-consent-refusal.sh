@@ -6,10 +6,12 @@
 # the deprecations' references; what it checks now is that none of the four refuses for the OID:
 #   1. `tls issue --consent`: a consent certificate is issued, carrying the grade under 1.3.6.1.4.1.67762.7.1 and
 #      nothing under the retired arc;
-#   2. `gateway_consent_principals`: `mycelium doctor` — which says what `start()` would — no longer refuses the table
-#      for the build;
-#   3. the grant decision door: a running node does not answer a consent principal's decision
-#      `consent_grade_oid_provisional` (the body's key and signature are filler, so it is refused for another reason);
+#   2. `gateway_consent_principals`: `mycelium doctor` — which says what `start()` would — exits 0 and prints
+#      `start(): would start` for a configuration holding the table;
+#   3. the grant decision door: a running node answers a consent principal's decision `403 not_the_decider`. The body
+#      is well formed (it names its grade and what was shown) and its key and signature are filler, so the door reads
+#      the P-256 key and checks the signature — reached only with the gate open; a closed gate answers
+#      `422 consent_grade_oid_provisional` before the key is read (`grant_decision::verify`);
 #   4. `dev consent key` (I7's PR 3a): a consent key is created under the home it was given.
 # The rules are unit-tested (`the_grade_extensions_oid_and_each_grades_der_are_pinned`,
 # `a_consent_certificate_under_the_retired_arc_is_not_read_as_a_grade`); only a binary built without
@@ -28,7 +30,7 @@ work=$(mktemp -d)
 node_pid=""
 cleanup() {
   if [[ -n "$node_pid" ]]; then kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true; fi
-  rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/home"
+  rm -rf -- "${work:?}/ca" "${work:?}/out" "${work:?}/home" "${work:?}/certs"
   rm -f -- "${work:?}/k.pem" "${work:?}/pub.pem" "${work:?}/err" "${work:?}/table.toml" "${work:?}/doctor" \
     "${work:?}/node.toml" "${work:?}/node.log" "${work:?}/answer" "${work:?}/dev.err" "${work:?}/text"
   rmdir -- "$work"
@@ -61,17 +63,19 @@ http=$((port + 1))
 printf 'bind_port = %s\nhttp_port = %s\n[[gateway_consent_principals]]\nname = "dev"\nscopes = ["grant:issue"]\nsigned_with = "tty"\n' "$port" "$http" > "$work/table.toml"
 set +e
 "$bin" doctor "$work/table.toml" > "$work/doctor" 2>&1
+code=$?
 set -e
-if grep -q "consent certificates are not read by this build" "$work/doctor"; then
-  echo "::error::a shipped-configuration binary refuses a gateway_consent_principals table for the build: $(cat "$work/doctor")"
+if [[ $code -ne 0 ]] || ! grep -qx "start(): would start" "$work/doctor"; then
+  echo "::error::a shipped-configuration binary would not start with a gateway_consent_principals table (doctor exit $code): $(cat "$work/doctor")"
   exit 1
 fi
-echo "check-shipped-consent-refusal: gateway_consent_principals not refused for the build"
+echo "check-shipped-consent-refusal: doctor exit 0, start(): would start, with a gateway_consent_principals table"
 
-# 3. The decision door. The decider is a consent principal; the key and signature are filler of the right lengths, so
-#    the door refuses it — for the filler (no consent key is published, the body names nothing it was shown), never
-#    for the grade's OID, which a shipped build now reads.
-printf 'bind_port = %s\nhttp_port = %s\ngateway_identity_issuer = "fleet"\n[[gateway_named_tokens]]\nname = "relay"\ntoken = "relay-secret"\nscopes = ["grant:relay"]\n' "$port" "$http" > "$work/node.toml"
+# 3. The decision door. The decider is a consent principal; the body names its grade and a `shown` block, and the key
+#    and signature are filler of the right lengths (a zero point is on no curve), so the door gets past the gate and the
+#    body's checks, reads the P-256 key, and refuses the signature: `403 not_the_decider`. The node has a [tls] identity,
+#    without which the door would answer `unverifiable` first.
+printf 'bind_port = %s\nhttp_port = %s\ngateway_identity_issuer = "fleet"\n[[gateway_named_tokens]]\nname = "relay"\ntoken = "relay-secret"\nscopes = ["grant:relay"]\n[tls]\nauto_cert_dir = "%s"\n' "$port" "$http" "$work/certs" > "$work/node.toml"
 "$bin" -c "$work/node.toml" > "$work/node.log" 2>&1 &
 node_pid=$!
 echo "check-shipped-consent-refusal: started a node, pid $node_pid, on 127.0.0.1:$port (gateway $http)"
@@ -87,18 +91,19 @@ if [[ $up -ne 1 ]]; then
 fi
 k=$(head -c 65 /dev/zero | base64 | tr -d '\n')
 sig=$(head -c 70 /dev/zero | base64 | tr -d '\n')
-body=$(printf '{"decision":"issue","ttl_secs":60,"signed":{"decider":"consent:fleet/dev","node":"127.0.0.1:%s","agent":"token:fleet/forecaster","request":"r1","t":1,"k":"%s","sig":"%s","grade":"tty"}}' "$port" "$k" "$sig")
+shown='{"tool":"weather.forecast","resource":"tool:weather.forecast@127.0.0.1","arguments_digest":"00","request_expires_at_ms":1}'
+body=$(printf '{"decision":"issue","ttl_secs":60,"signed":{"decider":"consent:fleet/dev","node":"127.0.0.1:%s","agent":"token:fleet/forecaster","request":"r1","t":1,"k":"%s","sig":"%s","grade":"tty","shown":%s}}' "$port" "$k" "$sig" "$shown")
 status=$(curl -s -o "$work/answer" -w '%{http_code}' -X POST -H 'Authorization: Bearer relay-secret' -H 'content-type: application/json' \
   --data "$body" "http://127.0.0.1:$http/gateway/grants/token%3Afleet%2Fforecaster/r1")
 kill "$node_pid" 2>/dev/null || true
 wait "$node_pid" 2>/dev/null || true
 echo "check-shipped-consent-refusal: stopped the node, pid $node_pid"
 node_pid=""
-if [[ "$status" != 4* ]] || grep -q 'consent_grade_oid_provisional' "$work/answer"; then
-  echo "::error::a shipped-configuration node answered a filler consent decision HTTP $status, or refused it for the grade's OID: $(cat "$work/answer")"
+if [[ "$status" != "403" ]] || ! grep -q '"not_the_decider"' "$work/answer"; then
+  echo "::error::a shipped-configuration node did not judge a filler consent decision's P-256 signature (want 403 not_the_decider, got HTTP $status): $(cat "$work/answer")"
   exit 1
 fi
-echo "check-shipped-consent-refusal: a filler consent decision refused at the door, not for the OID, HTTP $status: $(cat "$work/answer")"
+echo "check-shipped-consent-refusal: the door read the consent key and refused the filler signature, HTTP 403 not_the_decider: $(cat "$work/answer")"
 
 # 4. `dev consent key`: the developer's side creates a consent key under the home it was given.
 set +e

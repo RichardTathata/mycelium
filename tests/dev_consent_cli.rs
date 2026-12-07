@@ -12,7 +12,7 @@
 //! say (I7's residual B). The gateway is a stub in this file that serves two fixed routes and keeps what is posted to
 //! it; the signed bodies it receives are verified here with `SignedDecision::verify_signature`. A real node verifying
 //! and recording `dev`'s decision is `src/agent/dev_consent_tests.rs`. Every child is bounded (240 s in the helper).
-#![cfg(all(unix, feature = "cli", feature = "tls", feature = "gateway", feature = "provisional-consent-grade"))]
+#![cfg(all(unix, feature = "cli", feature = "tls", feature = "gateway"))]
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

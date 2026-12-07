@@ -294,8 +294,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and its self-test requires that. **Kept, as the conservative choice pending the maintainer:** the features
   `provisional-consent-grade` and `provisional-ca-generation` stay test-only (they expose only the switches that close a
   gate on one thread and the test signer), still need `--cfg mycelium_unstable_provisional_oids` (§185), and a release
-  build enabling either is still refused. *Check:* no node counts `consent_certificates_provisional`; a consent
-  certificate or test successor minted by a test build before this change is re-issued.
+  build enabling either is still refused. **Upgrade order:** every node runs v2.42.0 or later before a successor CA
+  enters any node's roots and before `ca-commit.pem` is copied to any node — an older node reads the successor's
+  `caGeneration` as generation 0 and leaves its legacy class open (I2, R1); `tls commit` prints this reminder.
+  `CaGenerationError` and `CaCommitError` become `#[non_exhaustive]` (a match keeps a `_` arm). *Check:* no node
+  counts `consent_certificates_provisional` (it counts only a certificate the fleet CA issued); a consent certificate
+  or test successor minted by a test build before this change is re-issued.
 
 - **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
   `deprecations.md` §188). `gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot's `store_entries` and

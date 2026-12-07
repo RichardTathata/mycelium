@@ -556,7 +556,6 @@ async fn the_client_cert_door_checks_its_issuer_and_audits_the_bearer() {
 }
 
 // ---- Identity-and-lifecycle I7, PR 1: the consent certificate under its own principal ----
-#[cfg(feature = "provisional-consent-grade")]
 mod consent {
     use super::*;
 
@@ -763,6 +762,7 @@ mod consent {
     /// `consent_key_standing` answers `Unknown` and `provisional_grade` counts it. The plant: the same certificate
     /// published with the gate open is `Current`. Seen failing first with `consent_identity` ungated (published, and
     /// `Current` with the gate closed).
+    #[cfg(feature = "provisional-consent-grade")]
     #[tokio::test]
     async fn with_the_provisional_gate_closed_the_door_refuses_and_the_fold_counts_a_consent_certificate() {
         let dir = fresh("consent-gate");
@@ -785,6 +785,61 @@ mod consent {
         super::super::client_cert::clear_cert_cache_for_test(&a.task_ctx.client_certs);
         a.publish_client_cert(&der).expect("plant: published with the gate open");
         assert_eq!(a.consent_key_standing(CONSENT, &point), ClientKeyStanding::Current);
+        a.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A consent certificate for `consent:fleet/{name}` whose grade sits under the **retired** arc `32473.7.1`, signed
+    /// by the CA whose key is `ca_key_pem` (rcgen's default subject, as a node's own CA has) — what a test build minted
+    /// before the registered PEN 67762.
+    fn retired_consent(ca_key_pem: &str, name: &str, serial: u64) -> (Vec<u8>, [u8; 65]) {
+        let ca_key = rcgen::KeyPair::from_pem(ca_key_pem).unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
+        ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let kp = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+        let uri = mycelium_core::tls::consent_uri("fleet", name);
+        p.subject_alt_names = vec![rcgen::SanType::URI(rcgen::Ia5String::try_from(uri).unwrap())];
+        p.serial_number = Some(rcgen::SerialNumber::from(serial));
+        p.not_before = rcgen::date_time_ymd(2024, 1, 1);
+        p.not_after = rcgen::date_time_ymd(2099, 1, 1);
+        p.custom_extensions = vec![rcgen::CustomExtension::from_oid_content(mycelium_core::tls::RETIRED_CONSENT_GRADE_OID, crate::ConsentGrade::Tty.extension_der())];
+        (p.signed_by(&kp, &ca, &ca_key).unwrap().der().to_vec(), kp.public_key_raw().try_into().unwrap())
+    }
+
+    /// **A retired-arc consent certificate is counted only once the fleet CA is shown to have issued it** (#919's
+    /// review). The fleet CA's certificate under `32473.7.1` is refused at the door by name
+    /// (`consent_grade_oid_provisional`) and counted, and a member's copy of it in the KV is counted by the fold. A
+    /// **self-signed** one — anyone can mint it — is refused at the door as `not_issued_by_the_fleet_ca` and moves
+    /// `provisional_grade` neither there nor at the fold. Built in every build: it needs no test switch. Seen failing
+    /// first with the count ahead of the chain check (the self-signed certificate was refused
+    /// `consent_grade_oid_provisional` and counted).
+    #[tokio::test]
+    async fn a_retired_arc_consent_certificate_is_counted_only_when_the_fleet_ca_issued_it() {
+        let dir = fresh("consent-retired-count");
+        let port = alloc_port();
+        let a = started(config(&dir, port, false), port).await;
+        let count = || a.task_ctx.client_certs.provisional_grade.load(std::sync::atomic::Ordering::Relaxed);
+        let fleet_key = std::fs::read_to_string(dir.join("certs").join("ca-key.pem")).unwrap();
+        let (ours, ours_point) = retired_consent(&fleet_key, "forecaster", 1_700_000_000_000);
+        let stranger = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap().serialize_pem();
+        let (forged, forged_point) = retired_consent(&stranger, "forecaster", 1_700_000_000_001);
+        assert!(mycelium_core::tls::consent_identity_closed_by_provisional_oid(&forged), "plant: the forged one carries the retired arc");
+        assert_eq!(a.publish_client_cert(&forged).err(), Some(PublishRefusal::NotIssuedByTheFleetCa), "a self-signed one is not the fleet's");
+        assert_eq!(count(), 0, "COUNTED: a self-signed certificate at the door");
+        let forged_path = crate::consent_cert_key(CONSENT, &forged_point);
+        let _ = crate::agent::helpers::kv_set(&a.task_ctx, Arc::from(forged_path.as_str()), bytes::Bytes::from(forged.clone()));
+        assert_eq!(a.consent_key_standing(CONSENT, &forged_point), ClientKeyStanding::Unknown);
+        assert_eq!(count(), 0, "COUNTED: a self-signed certificate at the fold");
+        assert_eq!(a.publish_client_cert(&ours).err(), Some(PublishRefusal::ProvisionalConsentGrade), "the fleet's own, refused by name");
+        assert_eq!(count(), 1, "the fleet's own is counted at the door");
+        let ours_path = crate::consent_cert_key(CONSENT, &ours_point);
+        let _ = crate::agent::helpers::kv_set(&a.task_ctx, Arc::from(ours_path.as_str()), bytes::Bytes::from(ours.clone()));
+        assert_eq!(a.consent_key_standing(CONSENT, &ours_point), ClientKeyStanding::Unknown, "never read");
+        assert_eq!(count(), 2, "and at the fold");
         a.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

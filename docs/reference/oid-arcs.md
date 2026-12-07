@@ -47,6 +47,6 @@ and none reads them as the registered extension:
 | Retired OID | Was | Read now as | Constant |
 |---|---|---|---|
 | `1.3.6.1.4.1.32473.2.1` | `caGeneration` | a CA carrying it is refused by name (`CaGenerationError::Retired`). It is never read as generation 0 | [`RETIRED_CA_GENERATION_OID`](../../mycelium-core/src/tls.rs) |
-| `1.3.6.1.4.1.32473.7.1` | the consent grade | no consent identity. The door refuses it (`consent_grade_oid_provisional`) and the fold counts it | [`RETIRED_CONSENT_GRADE_OID`](../../mycelium-core/src/tls.rs) |
+| `1.3.6.1.4.1.32473.7.1` | the consent grade | no consent identity, alone or beside a registered grade (never reinterpreted). The door refuses it (`consent_grade_oid_provisional`); the door and the fold count it once its chain verifies to the fleet CA | [`RETIRED_CONSENT_GRADE_OID`](../../mycelium-core/src/tls.rs) |
 
 Upgrade notes: [`deprecations.md`](../guide/deprecations.md) §196.

@@ -286,7 +286,6 @@ mod tls {
     /// review, finding 7): the principal, the grade beside `grade_source: "operator"` (what the operator vouches for),
     /// the certificate's path and SPKI SHA-256, and **no `key`** — none is written, and nothing secret is printed. Seen
     /// failing first with the golden expecting `grade_source` before the binary printed it.
-    #[cfg(feature = "provisional-consent-grade")]
     #[test]
     fn tls_issue_consent_as_json_matches_its_golden_and_names_no_key() {
         let (ca, out, keys) = (scratch("consent-ca"), scratch("consent-out"), scratch("consent-keys"));

@@ -26,10 +26,11 @@ request and signs what is typed. The macOS Secure Enclave key and its Swift shim
   `gateway_consent_principals` table and runs every `mycelium dev consent` verb (CI's
   `scripts/check-shipped-consent-refusal.sh` runs the binary as it ships through each).
   - **The retired arc fails closed in every build.** Until v2.42.0 the OID was a provisional placeholder under the
-    documentation PEN 32473 (RFC 5612), written only by test builds. A consent certificate whose grade sits under
-    `1.3.6.1.4.1.32473.7.1` is no consent identity: the fold ignores it and counts it
-    (`consent_certificates_provisional` on `GET /stats`) and the door refuses it by name
-    (`422 consent_grade_oid_provisional`). Re-issue such a certificate.
+    documentation PEN 32473 (RFC 5612), written only by test builds. A consent certificate carrying a grade under
+    `1.3.6.1.4.1.32473.7.1` — alone, twice or beside a registered grade, which is then not read either — is no consent
+    identity: the fold ignores it, the door refuses it by name (`422 consent_grade_oid_provisional`), and both count it
+    (`consent_certificates_provisional` on `GET /stats`) once its chain verifies to the fleet CA; a self-signed one is
+    `not_issued_by_the_fleet_ca`, uncounted. Re-issue such a certificate.
   - **The test switch stays.** The test-only feature `provisional-consent-grade` (which still compiles only with
     `--cfg mycelium_unstable_provisional_oids`, `deprecations.md` §185) now opens no OID path: it exposes the switch
     that closes the grade's gate on one thread, so the refusals behind it stay tested, and the test signer. The

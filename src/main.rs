@@ -1129,6 +1129,10 @@ fn tls_commit(args: Vec<String>, json: bool) -> i32 {
             println!("committed: {} names the successor CA in {successor}", commitment.display());
             println!("copy {} into each node's certificate directory (`[tls] auto_cert_dir`); a node pins the first commitment it is given", commitment.display());
             println!("keep both ca-key.pem files on this host; a CA commits once");
+            // Mixed versions (deprecations.md §196, #919's review): a node before v2.42.0 reads this successor's
+            // caGeneration (1.3.6.1.4.1.67762.2.1) as an unknown extension, so generation 0 there, and its legacy class
+            // stays open (I2, R1).
+            println!("upgrade every node to v2.42.0 or later before you copy {} to any node or put the successor in any node's roots: an older node reads the successor as generation 0 (deprecations.md §196)", commitment.display());
             for said in warnings {
                 eprintln!("warning: {said}");
             }
@@ -1792,7 +1796,6 @@ mod tls_cli_tests {
     }
 
     #[test]
-    #[cfg(feature = "provisional-consent-grade")]
     fn the_consent_issue_flow_refuses_by_name_and_needs_force_over_an_existing_certificate() {
         let (ca, out, keys) = (scratch("consent-ca"), scratch("consent-out"), scratch("consent-keys"));
         assert_eq!(tls_ca(vec!["--out".into(), ca.display().to_string()], false), 0);

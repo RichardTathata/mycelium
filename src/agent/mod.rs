@@ -227,7 +227,7 @@ mod client_grant_tests;
 mod client_cert_tests;
 #[cfg(all(test, feature = "tls"))]
 mod succession_tests;
-#[cfg(all(test, feature = "tls", feature = "provisional-ca-generation"))]
+#[cfg(all(test, feature = "tls"))]
 mod ca_commit_tests;
 #[cfg(feature = "compliance")]
 mod knowledge_keys;

@@ -85,9 +85,9 @@ impl GossipAgent {
             }
         }
         // `gateway_consent_principals` (identity-and-lifecycle I7, A): the same class twice. A build without the
-        // decision routes (`gateway` + `tls`) would accept the table and admit no consent decider; and while the
-        // consent grade extension's OID is provisional, a build that is not a test build reads no consent
-        // certificate, so it would accept the table and never honour it.
+        // decision routes (`gateway` + `tls`) would accept the table and admit no consent decider; and a build whose
+        // gate for the grade's OID is closed (a provisional OID; since the registered PEN 67762 only a test's switch)
+        // reads no consent certificate, so it would accept the table and never honour it.
         if !self.config.gateway_consent_principals.is_empty() {
             #[cfg(not(all(feature = "gateway", feature = "tls")))]
             return Err(GossipError::InvalidField {

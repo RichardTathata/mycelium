@@ -111,7 +111,7 @@ fn a_prompt_is_rendered_from_the_record_alone() {
     assert!(!prompt.text.contains("os_presence"), "a software key's prompt claims no presence grade");
 }
 
-#[cfg(all(unix, feature = "provisional-consent-grade"))]
+#[cfg(unix)]
 mod with_a_key {
     use super::*;
 
@@ -177,6 +177,7 @@ mod with_a_key {
     /// **With the provisional gate closed no certificate is checked and nothing is signed**, by name — the entries a
     /// closed directory lookup does not already stop: `Enrolment::check` on a key and a certificate in hand, and
     /// `Enrolment::sign` on an enrolment made while the gate was open.
+    #[cfg(feature = "provisional-consent-grade")]
     #[test]
     fn with_the_gate_closed_no_certificate_is_checked_and_nothing_is_signed() {
         let root = scratch("gate-enrol");

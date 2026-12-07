@@ -496,6 +496,9 @@ struct TbsWalk {
     uris: Vec<String>,
     /// `Some(value)` for exactly one grade extension (the `extnValue` OCTET STRING's contents); `None` for none.
     grade_ext: Option<Vec<u8>>,
+    /// The value of every grade extension under the **retired** arc [`RETIRED_CONSENT_GRADE_OID`], however many: never
+    /// read as a grade, only to refuse the certificate by name ([`consent_read`]).
+    retired_grade_exts: Vec<Vec<u8>>,
 }
 
 /// The bounds-checked DER walk [`cert_identity`] and [`consent_identity`] share. `None` for anything that is not a
@@ -504,13 +507,8 @@ struct TbsWalk {
 /// Never panics.
 #[cfg(feature = "tls")]
 fn tbs_walk(der: &[u8]) -> Option<TbsWalk> {
-    tbs_walk_reading_grade_under(der, &consent_grade_oid_der())
-}
-
-/// [`tbs_walk`], reading the grade extension under `grade_oid` (DER content octets): the registered arc for every
-/// reader, the retired one only to name a certificate that carries it ([`consent_identity_closed_by_provisional_oid`]).
-#[cfg(feature = "tls")]
-fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk> {
+    let grade_oid = consent_grade_oid_der();
+    let retired_oid = oid_der(RETIRED_CONSENT_GRADE_OID);
     let (tag, cert, _) = der_tlv(der)?;
     if tag != 0x30 { return None; }
     let (tag, tbs, _) = der_tlv(cert)?;
@@ -542,6 +540,7 @@ fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk>
     }
     let mut uris = Vec::new();
     let mut grade_ext: Option<Vec<u8>> = None;
+    let mut retired_grade_exts: Vec<Vec<u8>> = Vec::new();
     while !rest.is_empty() {
         let (tag, body, n) = der_tlv(rest)?;
         rest = n;
@@ -556,8 +555,9 @@ fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk>
             let (tag, oid, mut e) = der_tlv(ext)?;
             if tag != 0x06 { return None; }
             let san = oid == [0x55, 0x1D, 0x11]; // 2.5.29.17 subjectAltName
-            let grade = oid == grade_oid;
-            if !san && !grade { continue; }
+            let grade = oid == grade_oid.as_slice();
+            let retired = oid == retired_oid.as_slice();
+            if !san && !grade && !retired { continue; }
             let (mut tag, mut value, mut n2) = der_tlv(e)?;
             if tag == 0x01 {
                 // critical BOOLEAN
@@ -566,6 +566,10 @@ fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk>
             }
             let _ = n2;
             if tag != 0x04 { return None; }
+            if retired {
+                retired_grade_exts.push(value.to_vec());
+                continue;
+            }
             if grade {
                 if grade_ext.is_some() { return None; }
                 grade_ext = Some(value.to_vec());
@@ -583,7 +587,7 @@ fn tbs_walk_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<TbsWalk>
             }
         }
     }
-    Some(TbsWalk { issued_ms, uris, grade_ext })
+    Some(TbsWalk { issued_ms, uris, grade_ext, retired_grade_exts })
 }
 
 /// The scheme a **consent** certificate names its principal by (identity-and-lifecycle I7, H1):
@@ -855,8 +859,10 @@ pub fn ca_generation_extension_der(generation: u64) -> Vec<u8> {
     out
 }
 
-/// Why a CA certificate's generation cannot be read.
+/// Why a CA certificate's generation cannot be read. `#[non_exhaustive]` since v2.42.0 (`deprecations.md` §196, after
+/// §109's precedent): a match on it keeps a `_` arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaGenerationError {
     /// The certificate cannot be walked, carries the extension twice, or its value is not one minimal non-negative
     /// DER `INTEGER` that fits a `u64`. Never read as 0 (R1: a successor read as generation 0 would leave legacy open).
@@ -1076,7 +1082,8 @@ impl ConsentIdentity {
 /// uncompressed point), exactly one `mycelium-consent://{issuer}/{name}` URI with two valid segments and a name not in
 /// [`RESERVED_CLIENT_NAMES`], no `mycelium://` or `mycelium-client://` URI beside it, and exactly one grade extension
 /// naming a [`ConsentGrade`] under [`CONSENT_GRADE_OID`], over a point on the curve. `None` otherwise — **no grade, no
-/// consent**: a grade under the retired arc [`RETIRED_CONSENT_GRADE_OID`] is no grade — and `None` in every build
+/// consent**: a grade under the retired arc [`RETIRED_CONSENT_GRADE_OID`] is no grade, and a certificate carrying one
+/// is refused whole, even beside a registered grade — and `None` in every build
 /// where [`consent_grade_oid_open`] is false ([`consent_identity_closed_by_provisional_oid`] tells both cases apart,
 /// for a counter and a named refusal). Says nothing about who issued it: judge the chain with [`NodeTls::verify_member_cert`] first. Never
 /// panics.
@@ -1089,25 +1096,46 @@ pub fn consent_identity(der: &[u8]) -> Option<ConsentIdentity> {
 }
 
 /// Whether `der` is a consent certificate this build does not read **only** because of its grade's OID (#800's
-/// review, finding 1): its grade sits under the retired documentation-PEN arc [`RETIRED_CONSENT_GRADE_OID`] (in every
-/// build), or the gate is closed ([`consent_grade_oid_open`]). What the fold counts and the door refuses by name.
+/// review, finding 1): it carries a grade under the retired documentation-PEN arc [`RETIRED_CONSENT_GRADE_OID`] (in
+/// every build — alone, twice, or beside a registered grade), or the gate is closed ([`consent_grade_oid_open`]).
+/// What the fold counts and the door refuses by name. A certificate with any malformed grade extension, under either
+/// arc, is not named here: it is no consent certificate (`not_a_client_certificate`).
 #[cfg(feature = "tls")]
 pub fn consent_identity_closed_by_provisional_oid(der: &[u8]) -> bool {
-    let read_as_registered = consent_identity_reading_grade_under(der, &consent_grade_oid_der()).is_some();
-    let under_retired_arc =
-        !read_as_registered && consent_identity_reading_grade_under(der, &oid_der(RETIRED_CONSENT_GRADE_OID)).is_some();
-    under_retired_arc || (!consent_grade_oid_open() && read_as_registered)
+    match consent_read(der) {
+        ConsentRead::Retired => true,
+        ConsentRead::Identity(_) => !consent_grade_oid_open(),
+        ConsentRead::NotConsent => false,
+    }
+}
+
+/// What the walk makes of a certificate as a consent certificate, before the gate.
+#[cfg(feature = "tls")]
+enum ConsentRead {
+    Identity(ConsentIdentity),
+    /// Well formed, and carrying a grade under the retired arc: refused by name, never read — not even the registered
+    /// grade beside it (an OID is never re-read under another meaning; the CA path's `Retired` likewise).
+    Retired,
+    NotConsent,
 }
 
 #[cfg(feature = "tls")]
 fn consent_identity_ungated(der: &[u8]) -> Option<ConsentIdentity> {
-    consent_identity_reading_grade_under(der, &consent_grade_oid_der())
+    match consent_read(der) {
+        ConsentRead::Identity(id) => Some(id),
+        ConsentRead::Retired | ConsentRead::NotConsent => None,
+    }
 }
 
 #[cfg(feature = "tls")]
-fn consent_identity_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<ConsentIdentity> {
+fn consent_read(der: &[u8]) -> ConsentRead {
+    consent_read_walked(der).unwrap_or(ConsentRead::NotConsent)
+}
+
+#[cfg(feature = "tls")]
+fn consent_read_walked(der: &[u8]) -> Option<ConsentRead> {
     let point = imp::p256_point_from_cert_der(der)?;
-    let walk = tbs_walk_reading_grade_under(der, grade_oid)?;
+    let walk = tbs_walk(der)?;
     if walk.uris.iter().any(|u| u.starts_with("mycelium://") || u.starts_with(CLIENT_URI_SCHEME)) {
         return None;
     }
@@ -1120,8 +1148,20 @@ fn consent_identity_reading_grade_under(der: &[u8], grade_oid: &[u8]) -> Option<
     if !valid_client_segment(issuer) || !valid_client_segment(name) || RESERVED_CLIENT_NAMES.contains(&name) {
         return None;
     }
-    let grade = ConsentGrade::from_extension_der(walk.grade_ext.as_deref()?)?;
-    Some(ConsentIdentity { issuer: issuer.to_string(), name: name.to_string(), point, grade, issued_ms: walk.issued_ms })
+    // Every grade extension must be well formed, under either arc: a malformed one makes this no consent certificate,
+    // never a retired one.
+    let registered = match walk.grade_ext.as_deref() {
+        Some(v) => Some(ConsentGrade::from_extension_der(v)?),
+        None => None,
+    };
+    if !walk.retired_grade_exts.is_empty() {
+        for v in &walk.retired_grade_exts {
+            ConsentGrade::from_extension_der(v)?;
+        }
+        return Some(ConsentRead::Retired);
+    }
+    let grade = registered?;
+    Some(ConsentRead::Identity(ConsentIdentity { issuer: issuer.to_string(), name: name.to_string(), point, grade, issued_ms: walk.issued_ms }))
 }
 
 /// The fixed DER header of a P-256 `SubjectPublicKeyInfo` over an uncompressed point (RFC 5480):
@@ -1382,7 +1422,9 @@ pub struct CaCommitment {
 }
 
 /// Why a commitment is not one this node can assess. Each is a refusal by name; none is ever read as "no commitment".
+/// `#[non_exhaustive]` since v2.42.0 (`deprecations.md` §196).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CaCommitError {
     /// The document is not exactly one certificate and one commitment section of the one version, or carries a key.
     Malformed(String),
@@ -4498,12 +4540,17 @@ mod ca_race_tests {
     }
 
     /// **A consent certificate under the retired arc is no consent identity, in every build** (the registered PEN
-    /// 67762, 2026-11-24). A certificate that a test build minted before the registration — its grade under the
+    /// 67762; `deprecations.md` §196). A certificate a test build minted before the registration — its grade under the
     /// documentation-PEN arc `1.3.6.1.4.1.32473.7.1` — reads as no consent identity with the gate open, and
-    /// `consent_identity_closed_by_provisional_oid` names it, so the door refuses it by name and the fold counts it;
-    /// the same mint under the registered arc reads, and is not named. Seen failing first with the retired arc's
-    /// check removed from `consent_identity_closed_by_provisional_oid` (the old certificate was not named), and with
-    /// `CONSENT_GRADE_OID` planted back at the old arc (the old certificate read as a consent identity).
+    /// `consent_identity_closed_by_provisional_oid` names it, so the door refuses it by name and the fold counts it.
+    /// **Fail closed, never reinterpret** (#919's review), as the CA path's `Retired` does: a certificate carrying a
+    /// retired grade **beside** a registered one is refused and named too, never read as the registered grade; two
+    /// retired grades are named retired; a malformed grade under either arc beside a retired one is named nothing —
+    /// it is no consent certificate (`not_a_client_certificate`). The same mint under the registered arc alone reads,
+    /// and is not named. Seen failing first with the retired arc's check removed from
+    /// `consent_identity_closed_by_provisional_oid` (the old certificate was not named), with `CONSENT_GRADE_OID`
+    /// planted back at the old arc (the old certificate read as a consent identity), and — before #919's review was
+    /// answered — on the old reader: `both` read `Tty`, `twice` was not named, `malformed_beside` was named.
     #[test]
     fn a_consent_certificate_under_the_retired_arc_is_not_read_as_a_grade() {
         let dir = fresh_dir("consent-retired");
@@ -4513,9 +4560,13 @@ mod ca_race_tests {
         let consent = super::consent_uri("fleet", "richard");
         let tty = super::ConsentGrade::Tty.extension_der();
         let retired = |v: Vec<u8>| rcgen::CustomExtension::from_oid_content(super::RETIRED_CONSENT_GRADE_OID, v);
-        let registered = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![grade_ext(tty.clone())], 3);
-        let old = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![retired(tty.clone())], 3);
-        let both = minted(&ca_key, &p256, std::slice::from_ref(&consent), vec![retired(super::ConsentGrade::Recording.extension_der()), grade_ext(tty.clone())], 3);
+        let mint = |exts: Vec<rcgen::CustomExtension>| minted(&ca_key, &p256, std::slice::from_ref(&consent), exts, 3);
+        let registered = mint(vec![grade_ext(tty.clone())]);
+        let old = mint(vec![retired(tty.clone())]);
+        let both = mint(vec![retired(super::ConsentGrade::Recording.extension_der()), grade_ext(tty.clone())]);
+        let twice = mint(vec![retired(tty.clone()), retired(tty.clone())]);
+        let malformed_beside = mint(vec![grade_ext(vec![0x0c, 0x03, b'x', b'y', b'z']), retired(tty.clone())]);
+        let malformed_retired = mint(vec![retired(vec![0x0c, 0x03, b'x', b'y', b'z'])]);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(super::consent_grade_oid_open(), "plant: the gate is open");
         assert_eq!(super::consent_identity(&registered).map(|i| i.grade), Some(super::ConsentGrade::Tty), "plant: the registered arc reads");
@@ -4524,8 +4575,14 @@ mod ca_race_tests {
         assert!(super::consent_identity_closed_by_provisional_oid(&old), "the retired arc is named, for the door and the fold");
         assert!(super::client_identity(&old).is_none(), "nor read as a client");
         assert!(super::cert_identity(&old).is_none(), "nor as a mesh identity");
-        // Beside the registered grade, the retired one is never what is read.
-        assert_eq!(super::consent_identity(&both).map(|i| i.grade), Some(super::ConsentGrade::Tty), "the registered grade, not the retired one");
+        assert_eq!(super::consent_identity(&both), None, "READ: the registered grade beside a retired one");
+        assert!(super::consent_identity_closed_by_provisional_oid(&both), "beside a registered grade, the retired arc is named");
+        assert_eq!(super::consent_identity(&twice), None, "READ: two retired grades");
+        assert!(super::consent_identity_closed_by_provisional_oid(&twice), "two retired grades are named retired");
+        assert_eq!(super::consent_identity(&malformed_beside), None, "READ: a malformed registered grade");
+        assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_beside), "a malformed grade is not named retired");
+        assert_eq!(super::consent_identity(&malformed_retired), None);
+        assert!(!super::consent_identity_closed_by_provisional_oid(&malformed_retired), "a malformed retired grade is not named retired");
     }
 
     /// **The one P-256 verifier, and its gate** (I7, P2; #800's review finding 1, at the verifier). An ASN.1 DER ECDSA
