@@ -22,6 +22,21 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.41.1 release — 2026-12-07 (tag `v2.41.1`) — serde_json 1.0.157 for RUSTSEC-2026-0650 and -0649
+
+A **security PATCH** cut from the v2.41.0 tag on `release-2.41.x`, not from `main`, which carries unreleased MINOR
+material (§188–§200). One fix from `main`, nothing else. **#932:** serde_json 1.0.143 → 1.0.157 in all three audited
+lockfiles, and every manifest that names serde_json asks for `1.0.157`. RUSTSEC-2026-0650 was reachable without a
+credential: axum's `json` turns on serde_json's `raw_value`, under which the 128-deep nesting limit restarted at each
+`$serde_json::private::RawValue` layer, and `POST /a2a` (public, parsed before any credential) and `POST /mcp` (open
+where no token model is set) parse the body into `Value`; the advisory's 1.7 MB payload aborted the node. Pinned by
+`deeply_nested_raw_value_json_at_{mcp,a2a}_is_refused_not_a_crash`, each from its own child process. -0649 has no
+reader. **The bump changes bytes:** serde_json 1.0.157 writes numbers with `zmij`, so a double of 1e16 or more is
+`1e+16`, and agentfacts' `SignedFacts` / `SignedField`, a knowledge record's id and reason's trace anchor change where
+they hold one (`deprecations.md` §201, kept at its `main` number on this line; pinned by
+`the_signed_encoding_of_a_large_float_is_pinned`). The JCS forms and the I3 digest do not move. Wire v12 unchanged; no
+API change. Log: `.log/2026-12-07-release-v2.41.1.md`.
+
 ## v2.41.0 release — 2026-12-05 (tag `v2.41.0`) — wave 1b in part, I7-S, the critique's first rows, the engineering review
 
 A **MINOR** cut from `main` at `59863356` (#886) on `release-2.41.0`, once the engineering review's wave and I7-S's
