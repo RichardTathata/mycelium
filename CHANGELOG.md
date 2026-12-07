@@ -226,32 +226,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- **serde_json 1.0.157, for RUSTSEC-2026-0650 and RUSTSEC-2026-0649.** Every audited lockfile moves to 1.0.157 (the
-  root from 1.0.143, `examples/conway-gpu` from 1.0.150, `fuzz/` from 1.0.151), and every manifest that names
-  serde_json now asks for `1.0.157` or later, so a downstream resolve cannot pick a vulnerable version. The wasm guest
-  fixtures under `mycelium-wasm-host/tests/fixtures/` keep `"1"`: they are built out of band and their `.wasm` is
-  committed. No other crate moves.
-  - **RUSTSEC-2026-0650, a stack overflow, was reachable by a remote party.** Our default build enables serde_json's
-    `raw_value` feature (through axum's `json`), and with it the `Value` deserializer reads an object keyed
-    `$serde_json::private::RawValue` by parsing its string with a fresh deserializer, so the 128-deep nesting limit
-    restarts at every layer. A 1.7 MB body of 400 such layers aborted the node. Doors that parse a request body into
-    `serde_json::Value`: `POST /a2a` (feature `a2a`; public by design, and parsed before any credential is looked at,
-    `src/agent/a2a.rs`), `POST /mcp` (behind the bearer where a token model is configured, open where none is,
-    `src/agent/http/mcp_bridge.rs`), `POST /gateway/kv`, `POST /gateway/units/declare` and the other `/gateway` routes
-    that take a `Json<Value>` (behind the bearer), and RPC payloads and KV records an admitted member sends (`src/agent/call_cancel.rs`, among
-    others). The regression tests `deeply_nested_raw_value_json_at_mcp_is_refused_not_a_crash` and, under `a2a`,
-    `…_at_a2a_…` send the advisory's payload to each door from its own child process and require `-32700` and a node
-    still up; on 1.0.143 each child died of a stack overflow. 1.0.157 still unwraps one token layer, so the effective
-    nesting bound is about 256, not 128.
-  - **RUSTSEC-2026-0649, RawValue built from a `Map` without validation, is not reachable.** No crate in the tree
-    deserializes a `RawValue` (axum names it only in a test); our code never names `RawValue` and never sets or
-    disables a recursion limit.
-  - **Large floats are written differently, and some signed bytes with them** (`deprecations.md` §201). serde_json
-    1.0.157 writes numbers with `zmij`, not `ryu`, and puts a `+` in a positive exponent: `1e+16`, not `1e16` (a double
-    of 1e16 or more). Bytes signed over serde_json's own encoding change where they hold such a float: a
-    `mycelium-agentfacts` document (`SignedFacts`) and CRDT field (`SignedField`, gossiped), and a `mycelium-reason`
-    trace anchor. A fleet mixing 2.41.0 and this release disagrees on such a field until every node is upgraded. The
-    RFC 8785 digests (`ryu` directly) and the I3 legacy digest (such numbers are refused before it) are unchanged.
 - **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
   `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
   reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source
@@ -368,6 +342,92 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     the host does not call them.
 
   **Check:** `grep -A1 '^name = "wasmtime"$' Cargo.lock` shows `51.0.1`.
+
+## [2.41.1] — 2026-12-07
+
+A security PATCH cut from the v2.41.0 tag. **RUSTSEC-2026-0650's payload (a 1.7 MB body of nested
+`$serde_json::private::RawValue` objects) aborts a 2.41.0 node with a stack overflow, sent over HTTP or over the mesh;
+a 2.41.1 node refuses it and stays up.** Who can send it:
+- **without a credential, over HTTP:** a node with `gateway_a2a = true` (`POST /a2a` is public by design; the published
+  binary is built with `a2a`, but the switch defaults to `false`), and a node serving `POST /mcp` with no token model
+  configured (off loopback, such a gateway refuses to start unless `gateway_allow_unauthenticated` is set);
+- **with a bearer token:** the routes behind it (`/mcp` where a token model is set, `/gateway/kv`,
+  `/gateway/units/declare` and the other `/gateway` routes that take a JSON body);
+- **over the mesh, any peer that reaches the gossip port** (in the default plaintext posture, anyone who can connect):
+  every node of a `gateway` + `tls` build, the published binary included, serves the cancel-forward and parses its
+  payload into `Value` before it checks the sender (`call_cancel::admit`).
+
+**Check:** `mycelium --version` prints `2.41.1` on every node; a build from source holds serde_json `1.0.157` in its
+`Cargo.lock`. **Upgrade every node, not only the gateways** (the upgrade order below). Wire **v12** unchanged
+(`PREV = 11`); no on-disk change, no public API change. It carries #932 from `main` and nothing else.
+
+### Upgrade notes
+
+- **§201 — large floats are written differently, and bytes signed over them change** (`docs/guide/deprecations.md`
+  [§201](docs/guide/deprecations.md#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)).
+  serde_json 1.0.157 writes a double of 1e16 or more with a `+` in its exponent (`1e+16`, where 2.41.0 wrote `1e16`), and
+  an `f32` from about 1e13.
+  Where such a float is inside bytes signed or hashed over serde_json's own encoding, the bytes change:
+  - a `mycelium-agentfacts` document's signature (`SignedFacts`) and each gossiped CRDT field (`SignedField`): one
+    signed by 2.41.0 fails verification on 2.41.1, and **the reverse**: a field signed on 2.41.1 holding such a float
+    does not verify on a 2.41.0 node;
+  - a knowledge record built from such a document (`mycelium-agentfacts` `knowledge::claim`) gets a different body,
+    and so a **different record id**;
+  - a `mycelium-reason` trace anchor (`TraceRecorder::anchor`) over an event `detail` holding such a float does not
+    match a rehash on 2.41.1.
+
+  The RFC 8785 (JCS) forms, the client signature's `cs` and the mandate/grant arguments digest write numbers with
+  `ryu` directly and do not change; the I3 legacy digest refuses such numbers first. No core frame, KV record or
+  consensus payload is signed over a re-serialised float.
+- **Upgrade order: every node.** Upgrading the nodes that serve a gateway first closes the unauthenticated HTTP doors,
+  but it does not close the abort: every node parses mesh payloads into `serde_json::Value`, and any peer can send
+  one. The mesh doors:
+  - the cancel-forward, on every node of a `gateway` + `tls` build: `call_cancel::admit` parses the payload before it
+    verifies the sender (`src/agent/call_cancel.rs`);
+  - provider enforcement, where it is on for a protected kind: `causal_meta` and `derive_call` parse an `mcp.invoke`
+    or tool call's payload (`src/agent/provider_enforcement.rs`);
+  - an agent waiting on an approval reads Cluster-scope veto signals as JSON (`src/agent/state_machine.rs`).
+
+  A frame carries up to `MAX_FRAME_BYTES` (10 MiB), so the payload fits. Then, for §201: a fleet that gossips signed
+  agentfacts fields holding such floats disagrees on them while it runs mixed, so upgrade every node before relying on
+  such a field, then re-sign (or re-anchor) what holds one. A number that large is best carried as a string.
+- **Manifests** that name serde_json ask for `1.0.157` (the train crates, `mycelium-reason`, the templates and the coop
+  example), so a downstream resolve cannot pick a vulnerable version. `mycelium-reason` stays 0.12.0: only its
+  manifest's floor moved.
+- **Companions are unchanged:** `mycelium-py` 0.2.16, `mycelium-ts` 0.2.10, `mycelium-reason` 0.12.0,
+  `mycelium-guardrails` 1.1.1, `langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium` 0.1.2.
+
+### Security
+
+- **serde_json 1.0.157, for RUSTSEC-2026-0650 and RUSTSEC-2026-0649** (#932). Every audited lockfile moves to 1.0.157
+  (the root from 1.0.143, `examples/conway-gpu` from 1.0.150, `fuzz/` from 1.0.151); no other package changes version
+  (1.0.157 depends on `serde_core` and `zmij`, both already locked). The wasm guest fixtures under
+  `mycelium-wasm-host/tests/fixtures/` keep `"1"`: they are built out of band and their `.wasm` is committed.
+  - **RUSTSEC-2026-0650, a stack overflow, was reachable by a remote party.** Our default build enables serde_json's
+    `raw_value` feature (through axum's `json`), and with it the `Value` deserializer reads an object keyed
+    `$serde_json::private::RawValue` by parsing its string with a fresh deserializer, so the 128-deep nesting limit
+    restarts at every layer. A 1.7 MB body of 400 such layers aborted the node. Doors that parse a request body into
+    `serde_json::Value`: `POST /a2a` (feature `a2a`; public by design, and parsed before any credential is looked at,
+    `src/agent/a2a.rs`), `POST /mcp` (behind the bearer where a token model is configured, open where none is,
+    `src/agent/http/mcp_bridge.rs`), `POST /gateway/kv`, `POST /gateway/units/declare` and the other `/gateway` routes
+    that take a `Json<Value>` (behind the bearer), and RPC payloads and KV records an admitted member sends
+    (`src/agent/call_cancel.rs`, among others). The regression tests
+    `deeply_nested_raw_value_json_at_mcp_is_refused_not_a_crash` and, under `a2a`,
+    `deeply_nested_raw_value_json_at_a2a_is_refused_not_a_crash` send the advisory's payload to each door from its own
+    child process and require `-32700` and a node still up; on 1.0.143 the child dies of a stack overflow. **The mesh
+    too** (#934's review): `deeply_nested_raw_value_json_at_the_cancel_forward_is_refused_not_a_crash` sends it from
+    one plaintext node to another's cancel-forward, as an RPC, and requires `refused` / `malformed` and a node that
+    answers again; on 1.0.143 the child aborts (`tokio-rt-worker` has overflowed its stack). 1.0.157
+    still unwraps one token layer, so the effective nesting bound is about 256, not 128.
+  - **RUSTSEC-2026-0649, RawValue built from a `Map` without validation, is not reachable.** No crate in the tree
+    deserializes a `RawValue` (axum names it only in a test); our code never names `RawValue` and never sets or
+    disables a recursion limit.
+  - **Affected releases:** every earlier release. Each locks serde_json 1.0.143 (inside the advisory's range, 1.0.29
+    up to 1.0.157) with `raw_value` on in every gateway build.
+  - **Check:** `grep -A1 '^name = "serde_json"$' Cargo.lock` shows `1.0.157`, and `cargo audit -f Cargo.lock` reports
+    neither advisory.
+  - **The float change** this bump brings is the upgrade note above (§201). It is pinned by `mycelium-agentfacts`
+    `the_signed_encoding_of_a_large_float_is_pinned`, which fails on 1.0.143 (left `1e16`, right `1e+16`).
 
 ## [2.41.0] — 2026-12-05
 

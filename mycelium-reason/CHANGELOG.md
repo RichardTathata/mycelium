@@ -8,6 +8,12 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
+- **The manifest asks for `serde_json = "1.0.157"`** (was `"1"`), for RUSTSEC-2026-0650 (mycelium 2.41.1, #932), so a
+  downstream resolve cannot pick a vulnerable serde_json. No code change, and the version stays 0.12.0 until the next
+  cut. One byte change comes with 1.0.157: a trace anchor (`TraceRecorder::anchor`) over an event `detail` holding a
+  float of 1e16 or more is computed over `1e+16`, not `1e16`, so it does not match an anchor recorded before the bump
+  (mycelium's `deprecations.md` §201).
+
 ## [0.12.0] — 2026-12-04
 
 On mycelium v2.41.0. `RouteError` gained a variant (a breaking change for an exhaustive `match`). Requires `mycelium`
