@@ -944,3 +944,37 @@ each a way to write a soak that passes while showing nothing:
 The nodes' own log can be read beside a failed run: `I4_SOAK_TRACE=mycelium=warn,mycelium_core=warn` (the `cli`
 feature's `tracing-subscriber`); `I4_SOAK_N`, `I4_SOAK_BATCH`, `I4_SOAK_TTL` and `I4_SOAK_PERSIST=1` reshape the
 ignored run.
+
+## A `Strict` evidence journal makes a test's verdict depend on the disk (#920, 2026-12-06)
+
+An evidence journal acknowledges an append only after `sync_data` (`src/agent/journal.rs`). An append not acknowledged
+within `ACK_TIMEOUT` (5 s) is `DeliveryUnknown`. Under `EvidenceProfile::Strict`, `ae_record`
+(`src/agent/http/authz.rs`) then refuses the decision as `evidence_not_recorded`. This applies on every rung, the
+shadow rung included, as `docs/features/exposure-policy.md` states.
+
+**Which runtimes.** Under a **multi-thread** runtime, the journal's writer (a `tokio::spawn` task) blocks one worker in
+`sync_data` while the caller's `tokio::time::timeout` fires on another. A disk that stalls for 5 s therefore refuses
+the decision. Under a **current-thread** runtime the blocking sync runs on the only thread. The writer sends its ack
+before the caller is polled again, and `Timeout::poll` polls the inner future before the deadline (tokio 1.53.3,
+`src/time/timeout.rs`), so the ack wins however long the sync took. That is why `tests/causal_closure.rs` (a
+`#[tokio::test]`) and `the_shadow_profile_counts_and_holds_nothing` in `src/agent/exposure_tests.rs` are not exposed.
+
+**The failure.** A CI job hit a general I/O stall: `declaration_schema` took 1.50 s (0.02 s when passing),
+`causal_closure` 6.11 s (2.03 s in a passing main run), and `exposure_doors` 23.5 s (about 7.2 s). In that job, both
+shadow tests in `tests/exposure_doors.rs` (multi-thread, two workers) were refused. A planted 6 s writer stall
+reproduces this, and also fails the enforcing `every_door_holds…`.
+
+**What `tests/exposure_doors.rs` does now.** It opens its journal `Lenient`, so a door's decision does not depend on
+the disk. It reads records through `Node::records`, which first appends its own record and waits for the ack. The
+barrier rests on an ordering argument, not on a demonstration: the journal has a single writer that writes in order,
+so once the barrier is acknowledged, every record ahead of it is on disk. The planted stall does not exercise it,
+because the harness passes with the barrier removed and the plant in. The `Strict` refusal itself is tested with
+`EvidenceJournal::stalled`, which drops every acknowledgement at once and waits on no disk
+(`a_shadow_door_refuses_what_a_strict_journal_cannot_record`, `src/agent/exposure_tests.rs`). A test that asserts
+only an *empty* journal does not depend on the disk and may stay `Strict`.
+
+**Not yet the rule everywhere.** Other multi-thread tests still open a real-disk `Strict` journal and assert that
+permitted work proceeds. They are listed in #926: `mycelium-reason/tests/gateway.rs`,
+`mycelium-wasm-host/tests/hosted_capability_enforcement.rs`, and the multi-thread tests among the `Strict` sites in
+`src/`. None has been seen to flake. When writing or changing such a test, prefer `Lenient` with a barrier read unless
+its subject is evidence durability.

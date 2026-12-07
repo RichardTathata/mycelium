@@ -655,6 +655,41 @@ mod doors {
         a.shutdown().await;
     }
 
+    /// **The shadow rung's one evidence exception** (#920): a selected door under `observe` admits what the evaluator
+    /// refuses only when its decision is recorded. Under a `Strict` journal whose append is not acknowledged, the door
+    /// refuses `evidence_not_recorded` — `Strict` promises no action proceeds without its record, on any rung
+    /// (`docs/features/exposure-policy.md`, the four cases still refused on the shadow rung). Under `Lenient` the same door
+    /// admits. A stalled journal drops every acknowledgement at once, so this holds without waiting on a disk; a CI
+    /// runner's disk that stalled past the journal's five-second window was how `tests/exposure_doors.rs`'s shadow tests
+    /// met it, which is why that harness now opens its journal `Lenient`.
+    #[cfg(feature = "compliance")]
+    #[tokio::test]
+    async fn a_shadow_door_refuses_what_a_strict_journal_cannot_record() {
+        for (profile, refused) in [(EvidenceProfile::Strict, true), (EvidenceProfile::Lenient, false)] {
+            let p = crate::test_util::alloc_port();
+            let mut cfg = GossipConfig::default();
+            cfg.bind_address = "127.0.0.1".parse().unwrap();
+            cfg.bind_port = p;
+            let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
+            a.with_evidence_journal(EvidenceJournal::stalled(profile));
+            // The evaluator maps no door operation, so it refuses the emit and the shadow rung is what admits it.
+            a.with_action_evaluator(Arc::new(evaluator()));
+            a.with_exposure_policy(Arc::new(size_one("enforcement_point")));
+            a.with_exposure_source(Fixed::of(vec![record(H, None, 0)]));
+            a.start().await.unwrap();
+            a.set_control_profile(Profile::Observe);
+            let causal = crate::causal::CausalFields { parent: Some(H.into()), correlation: None };
+            let r = a.emit_in("k", crate::SignalScope::Cluster, bytes::Bytes::new(), &causal).await;
+            if refused {
+                let r = r.expect_err("a Strict journal that could not record the decision admitted the shadow door");
+                assert_eq!(r.reason, "evidence_not_recorded", "{r}");
+            } else {
+                assert!(r.is_ok(), "a Lenient journal's shadow door refused: {r:?}");
+            }
+            a.shutdown().await;
+        }
+    }
+
     fn describe(p: &Preflight) -> String {
         match p {
             Preflight::Inert => "inert".into(),

@@ -14,7 +14,7 @@ use mycelium::causal::CausalFields;
 use mycelium::control::Profile;
 use mycelium::door::{DoorRefusal, DOOR_OPERATIONS};
 use mycelium::exposure::{ExposureLimit, ExposurePolicy, ExposureRule, ExposureSource, UnresolvedRecord, EXEMPT_OPERATIONS};
-use mycelium::{CapFilter, EvidenceJournal, EvidenceProfile, GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule, ServiceHandle, SignalScope};
+use mycelium::{CapFilter, EvidenceJournal, EvidenceProfile, GossipAgent, JournalError, GossipConfig, NodeId, ReferenceEvaluator, Rule, ServiceHandle, SignalScope};
 use mycelium_blackboard::{BoardConfig, BoardRole, Blackboard, BlackboardError, Predicate};
 use mycelium_tuple_space::{TupleConfig, TupleError, TupleRole, TupleSpace};
 
@@ -60,6 +60,7 @@ struct Node {
     bb: Arc<Blackboard>,
     base: String,
     journal: std::path::PathBuf,
+    evidence: Arc<EvidenceJournal>,
 }
 
 async fn node(tag: &str, policy: Option<ExposurePolicy>) -> Node {
@@ -77,7 +78,14 @@ async fn node_with(tag: &str, policy: Option<ExposurePolicy>, evaluator: Referen
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let journal = dir.join("evidence.log");
-    agent.with_evidence_journal(EvidenceJournal::open(&journal, EvidenceProfile::Strict).unwrap());
+    // `Lenient`, so what a door decides does not depend on how fast this machine's disk syncs (#920). Under `Strict` a
+    // record whose acknowledgement outlives the journal's window (`ACK_TIMEOUT`, five seconds) is refused
+    // `evidence_not_recorded` on every rung, the shadow rung included — the stated exception on the feature page, pinned
+    // by `a_shadow_door_refuses_what_a_strict_journal_cannot_record` in `src/agent/exposure_tests.rs` — and a CI runner
+    // whose disk stalled for that long failed both shadow tests here. The records these tests read are read behind a
+    // barrier (`Node::records`), so a record whose acknowledgement was late is still found.
+    let evidence = EvidenceJournal::open(&journal, EvidenceProfile::Lenient).unwrap();
+    agent.with_evidence_journal(Arc::clone(&evidence));
     agent.with_action_evaluator(Arc::new(evaluator));
     if let Some(p) = policy {
         agent.with_exposure_policy(Arc::new(p));
@@ -99,7 +107,7 @@ async fn node_with(tag: &str, policy: Option<ExposurePolicy>, evaluator: Referen
     agent.with_http_routes(Arc::clone(&ts).http_router());
     agent.with_http_routes(Arc::clone(&bb).http_router());
     agent.start().await.unwrap();
-    Node { agent, ts, bb, base: format!("http://127.0.0.1:{http}"), journal }
+    Node { agent, ts, bb, base: format!("http://127.0.0.1:{http}"), journal, evidence }
 }
 
 impl Node {
@@ -180,7 +188,21 @@ impl Node {
         out
     }
 
-    fn records(&self) -> Vec<serde_json::Value> {
+    /// The decision records in the journal, read once every record appended before this call is on disk.
+    ///
+    /// The barrier: the journal has one writer, which writes in order, so once a record appended here is acknowledged
+    /// every record ahead of it is written — including a door's whose acknowledgement came too late for the door, which
+    /// a `Lenient` journal admitted without it. A lost acknowledgement is only late, so the barrier is appended again;
+    /// any other error is a journal that cannot write, and fails the test. The barrier is not JSON, so it is not read
+    /// back as a record.
+    async fn records(&self) -> Vec<serde_json::Value> {
+        loop {
+            match self.evidence.append(b"barrier".to_vec()).await {
+                Ok(_) => break,
+                Err(JournalError::DeliveryUnknown) => continue,
+                Err(e) => panic!("the evidence journal cannot write: {e}"),
+            }
+        }
         mycelium::read_evidence_journal(&self.journal)
             .unwrap()
             .iter()
@@ -294,7 +316,7 @@ async fn in_shadow_a_door_admits_what_a_default_deny_evaluator_refuses() {
     for (op, status) in n.gateway_doors(serde_json::Value::Null).await {
         assert_ne!(status, 403, "{op}: the shadow rung refused at the route");
     }
-    let records = n.records();
+    let records = n.records().await;
     let shadowed = records
         .iter()
         .find(|r| r["enforcement_point"] == "node:signal/emit" && r["decision"] != "permit")
@@ -394,7 +416,7 @@ async fn a_scatter_with_a_bad_address_is_refused_whole_before_the_door_decides()
         answers.push((case, status, r.json::<serde_json::Value>().await.unwrap_or_default()));
     }
     let depth = n.ts.depth(Some("in")).await.unwrap().iter().map(|d| d.depth).sum::<u32>();
-    let decided: Vec<serde_json::Value> = n.records().into_iter().filter(|r| r["enforcement_point"] == "gateway:scatter").collect();
+    let decided: Vec<serde_json::Value> = n.records().await.into_iter().filter(|r| r["enforcement_point"] == "gateway:scatter").collect();
     n.agent.shutdown().await;
 
     let mut moved = Vec::new();
@@ -524,7 +546,7 @@ async fn a_rule_selects_a_door_by_actor_and_by_resource() {
         .unwrap();
     assert_eq!(route.status().as_u16(), 403, "the anonymous caller's dependent emit was admitted");
     assert!(n.agent.emit_in("k", SignalScope::Cluster, Bytes::new(), &dependent()).await.is_ok(), "the node's own verb was held by a rule on another actor");
-    assert!(!n.records().iter().any(|r| r["enforcement_point"] == "node:signal/emit"), "the unselected verb was decided: {:?}", n.records());
+    assert!(!n.records().await.iter().any(|r| r["enforcement_point"] == "node:signal/emit"), "the unselected verb was decided: {:?}", n.records().await);
     n.agent.shutdown().await;
 
     let n = node("resource", Some(rule("*", "*", "tuple:work/in"))).await;
@@ -533,7 +555,7 @@ async fn a_rule_selects_a_door_by_actor_and_by_resource() {
     assert!(matches!(n.ts.take_in("in", Duration::from_secs(1), &dependent()).await, Err(TupleError::Refused(_))), "the named stage's take was admitted");
     assert!(n.ts.take_in("other", Duration::from_secs(1), &dependent()).await.is_ok(), "another stage's take was held");
     assert!(n.agent.emit_in("k", SignalScope::Cluster, Bytes::new(), &dependent()).await.is_ok(), "an emit was held by a rule on a stage");
-    let records = n.records();
+    let records = n.records().await;
     assert!(records.iter().any(|r| r["resource"] == "tuple:work/in"), "the selected take was not decided: {records:?}");
     assert!(!records.iter().any(|r| r["resource"] == "tuple:work/other" || r["resource"] == "signal:k"), "an unselected door was decided: {records:?}");
     n.agent.shutdown().await;
@@ -564,7 +586,7 @@ async fn a_door_no_rule_selects_is_untouched() {
             assert_ne!(status, 400, "{tag}/{op}: an untouched route read its `_meta`");
         }
         assert_eq!(n.agent.exposure_counts(), Default::default(), "{tag}");
-        assert!(n.records().is_empty(), "{tag}: an untouched door wrote a record: {:?}", n.records());
+        assert!(n.records().await.is_empty(), "{tag}: an untouched door wrote a record: {:?}", n.records().await);
         n.agent.shutdown().await;
     }
 }
@@ -576,7 +598,7 @@ async fn a_selected_door_records_the_causal_fields_under_its_own_point() {
     let n = node("lineage", Some(policy("*"))).await;
     n.agent.set_control_profile(Profile::EnforceLocal);
     n.agent.emit_in("k", SignalScope::Cluster, Bytes::new(), &independent()).await.unwrap();
-    let records = n.records();
+    let records = n.records().await;
     let decision = records
         .iter()
         .find(|r| r["enforcement_point"] == "node:signal/emit" && r["decision"] == "permit")
