@@ -337,7 +337,7 @@ fn mcp_session(headers: &axum::http::HeaderMap) -> String {
 }
 
 /// How long `/mcp` waits for a tool's answer: 30 s, or a test's override for this gateway node.
-fn mcp_dispatch_timeout(_node: &crate::node_id::NodeId) -> Duration {
+pub(crate) fn mcp_dispatch_timeout(_node: &crate::node_id::NodeId) -> Duration {
     #[cfg(test)]
     if let Some(ms) = TEST_DISPATCH_TIMEOUT_MS.pin().get(&_node.to_string()).copied() {
         return Duration::from_millis(ms);

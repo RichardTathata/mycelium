@@ -72,6 +72,24 @@ pub(super) struct N {
     pub(super) http_port: u16,
     pub(super) started: Arc<AtomicUsize>,
     pub(super) finished: Arc<AtomicUsize>,
+    /// The runtime this node's tasks run on, when it is not the test's own ([`pair_on_own_runtimes`]); shut down
+    /// when the node is dropped.
+    runtime: Option<OwnRuntime>,
+}
+
+/// How long the provider's `slow` tool runs before it completes on its own.
+pub(super) const SLOW_TOOL_SECS: u64 = 30;
+
+/// A node's own runtime ([`pair_on_own_runtimes`]). Dropped from inside the test's runtime, where a blocking drop
+/// panics, so it is shut down in the background.
+struct OwnRuntime(Option<tokio::runtime::Runtime>);
+
+impl Drop for OwnRuntime {
+    fn drop(&mut self) {
+        if let Some(rt) = self.0.take() {
+            rt.shutdown_background();
+        }
+    }
 }
 
 /// One node: a gateway (named token `alice`, `mcp:invoke`), an enforcing provider, an execution authority with
@@ -140,7 +158,7 @@ pub(super) async fn node(opts: Opts) -> N {
     a.start().await.unwrap();
     let (started, finished) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     if opts.tools {
-        for (tool, secs) in [("slow", 30u64), ("quick", 0)] {
+        for (tool, secs) in [("slow", SLOW_TOOL_SECS), ("quick", 0)] {
             let (s, f) = (Arc::clone(&started), Arc::clone(&finished));
             std::mem::forget(a.mcp().register_mcp_tool(tool, serde_json::json!({"type": "object"}), move |_| {
                 let (s, f) = (Arc::clone(&s), Arc::clone(&f));
@@ -194,7 +212,7 @@ pub(super) async fn node(opts: Opts) -> N {
         });
     }
     assert!(until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), Duration::from_secs(20)).await, "the gateway is listening");
-    N { a, authority, dir, http_port, started, finished }
+    N { a, authority, dir, http_port, started, finished, runtime: None }
 }
 
 impl N {
@@ -268,12 +286,34 @@ pub(super) async fn until(cond: impl Fn() -> bool, within: Duration) -> bool {
 /// Two nodes under one CA: `g` the gateway (`gopts`), `p` the provider serving the tools; ready when each holds the
 /// other's key and `g` sees both of `p`'s tools.
 pub(super) async fn pair(gopts: Opts) -> (N, N, std::path::PathBuf) {
+    pair_with(gopts, false).await
+}
+
+/// [`pair`], with the provider on **a runtime of its own** (4 workers, as the test's), as it is on a host of its own in
+/// production (#868). On one shared runtime the gateway's own load — a mint flood of 10⁴ tasks — starves the
+/// provider's tasks too: its SWIM listener and prober among them, so the provider suspected the gateway dozens of
+/// times a run and could declare it `Dead`, evicting its connections and dropping the tool's answer. What a gateway
+/// saturated by its own work does to its own tasks is #868's open product question, and this does not change it.
+pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathBuf) {
+    pair_with(gopts, true).await
+}
+
+async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
     let (plain, more_doors, no_enforce) = (gopts.plain, gopts.more_doors, gopts.no_enforce);
     let (persist, no_lane) = (gopts.provider_persist, gopts.provider_no_lane);
     let cert_dir = std::env::temp_dir().join(format!("i4-mint-ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let p = node(Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, persist, no_lane, ..Opts::default() }).await;
+    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, persist, no_lane, ..Opts::default() };
+    let p = if provider_runtime {
+        // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");
+        let mut p = rt.spawn(node(popts)).await.expect("the provider starts on its own runtime");
+        p.runtime = Some(OwnRuntime(Some(rt)));
+        p
+    } else {
+        node(popts).await
+    };
     let knows = |x: &GossipAgent, n: &NodeId| x.task_ctx.peer_keys.pin().get(n).is_some_and(|k| !k.is_empty());
     assert!(until(|| knows(&g.a, p.a.node_id()) && knows(&p.a, g.a.node_id()), Duration::from_secs(20)).await, "the nodes learned each other's keys");
     // Both tools: a test that calls `quick` straight after this was answered `tool not found: quick` under load when
