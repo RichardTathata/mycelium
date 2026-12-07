@@ -188,13 +188,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   CI's `Test universe` job, which builds every crate with every feature and then each crate featureless to list
   tests, ran out of disk on 1.97 (twice); it now builds without debug info (`CARGO_PROFILE_{DEV,TEST}_DEBUG=0`), which
   lists the same tests.
-- **The WASM host moves to wasmtime 51.0.1, off the 48 LTS line** (rust-ecosystem-watch W4; `deprecations.md` §199,
+- **The WASM host moves to wasmtime 51.0.1, off the 48 LTS line** (rust-ecosystem-watch W4; `deprecations.md` §200,
   §187). `wasmtime` / `wasmtime-wasi` 48.0.11 → 51.0.1, with the cranelift family 0.135.11 → 0.138.1, pulley and wiggle
   48.0.11 → 51.0.1, the wasm-tools family 0.254.2 → 0.263.0 / 0.264.0 and `object` 0.39.1 → 0.40.0. `wasmtime-wasi` 51 no
   longer depends on `cap-primitives` (it, `fs-set-times`, `io-lifetimes`, `winx` and three more leave the lockfile);
   the host preopens no directory, so its filesystem implementation is not reachable from a hosted component. 51 needs
-  Rust 1.97.0, the toolchain the previous change pinned. **No source change in the host's code**, only its two pinned
-  tests. **No advisory is open against either version:** `cargo audit --deny warnings` is clean on the lockfile before
+  Rust 1.97.0, the toolchain the previous change pinned. The bump itself needs no change to the host's code; the
+  review of it found three gaps in the sandbox, older than the bump, which are closed here (below). **No advisory is open against either version:** `cargo audit --deny warnings` is clean on the lockfile before
   and after, and every wasmtime and wasmtime-wasi advisory in the RustSec database to date (91 and 11; the newest,
   RUSTSEC-2026-0633 to -0648 of 2026-12-04) lists 51.0.1 as patched. This is not a security release.
   - **Features:** 51.0.1's `default` set equals 48.0.11's, so the explicit list (every default but `cache`) is
@@ -203,11 +203,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - **Behaviour an adopter can see** (each pinned by a test in `mycelium-wasm-host/src/host.rs`):
     - **A component that uses wide arithmetic compiles again** (`the_engine_accepts_wide_arithmetic`). §187 refused it
       on 48, where the proposal was off and at wasmtime's Tier 2, and named its return: a line where it is Tier 1 and on
-      by default. On 51 it is both.
-    - **`memory.grow` costs one unit of fuel per page grown** on a metered host, after the grow succeeds
-      (`memory_grow_costs_fuel_per_page`). A grow the memory cap refuses answers -1 within a budget far smaller than its
-      page count (`a_refused_grow_answers_minus_one_within_its_fuel`), so the concern that kept 48's no-charge default
-      (a charge taken *before* the grow) does not apply.
+      by default. On 51 it is on by default and Tier 1 on x86_64; the aarch64 targets are Tier 2 for every proposal.
+    - **`memory.grow` costs one unit of fuel per page grown** on a metered host (`memory_grow_costs_fuel_per_page`).
+      For a page count computed at run time the charge comes after the grow succeeds, so a grow the memory cap refuses
+      answers -1 within a budget far smaller than its page count (`a_refused_grow_answers_minus_one_within_its_fuel`).
+      **A constant count of 128 pages or fewer is charged before the grow** (Cranelift's `pre_translate_bulk_op`), so a
+      refused `i32.const 100 memory.grow` still costs about 100 units (`a_constant_grow_is_charged_before_the_cap_refuses_it`).
+  - **Sandbox gaps closed** (found by the bump's review; each seen failing first, then fixed):
+    - **The threads proposal is off** (`cfg.wasm_threads(false)`; `the_engine_refuses_the_threads_proposal`). It was on
+      in every wasmtime the host has run, and it is Tier 2 on 51, outside wasmtime's security policy; by §187's rule the
+      host does not enable it. A component that uses a shared memory or an atomic instruction is refused at compile.
+    - **The memory cap is the instance's total** (`InstanceLimits`; `the_memory_cap_is_the_instances_total_across_memories`).
+      `StoreLimits::memory_size` bounded each memory on its own, so a component with several memories could hold the
+      256 MiB cap once per memory (a review grew eight to 200 MiB each, 1.6 GiB). The limiter now sums them.
+    - **Tables are bounded** at 1 000 000 elements across the instance (`DEFAULT_TABLE_ELEMENTS_LIMIT`, about 8 MiB;
+      `table_growth_is_bounded`). `table.grow` had no bound before (a review reached 1.6 GB RSS), and start-up runs with
+      unlimited fuel.
     - `mycelium-wasm-host` and `examples/coop` declare `rust-version = 1.97` (was 1.95).
   - **Read and checked against the host, and not reachable or not changed:** wasmtime 49–51's release notes. Epoch
     deadline callbacks take a `StoreHookState` (50; the host sets `epoch_deadline_trap`, no callback). The number of

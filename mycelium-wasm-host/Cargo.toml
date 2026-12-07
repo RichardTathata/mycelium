@@ -32,8 +32,9 @@ mycelium-sim = { path = "../mycelium-sim", optional = true }
 # 2026-12-06: 48.0.11 → 51.0.1, the current line (rust-ecosystem-watch W4), once `rust-toolchain.toml` moved to
 # 1.97.0. `cargo audit` is clean on both; every wasmtime and wasmtime-wasi advisory to date lists 51.0.1 as patched.
 # Two of 48's defaults the host leaned on change with the line, each pinned by a test in src/host.rs: the
-# wide-arithmetic proposal is on again, now at wasmtime's Tier 1 (deprecations.md §187, §199), and `memory.grow`
-# costs fuel per page after a grow succeeds. The cost of leaving the LTS line: each wasmtime major can raise its
+# wide-arithmetic proposal is on again, now at wasmtime's Tier 1 on x86_64 (deprecations.md §187, §200), and
+# `memory.grow` costs fuel per page. `threads` stays compiled in (the crate feature), but the engine turns the
+# proposal off (`cfg.wasm_threads(false)`, src/host.rs): it is Tier 2 on 51. The cost of leaving the LTS line: each wasmtime major can raise its
 # `rust-version`, so a future advisory fixed only above the pinned toolchain needs a toolchain bump first (or a
 # return to an LTS line: 48 is supported until 2028).
 wasmtime = { version = "51.0.1", default-features = false, features = [
