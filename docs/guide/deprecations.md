@@ -8004,7 +8004,8 @@ the move found gaps. What an operator, a publisher or an embedder can see:
 - **A component that uses the threads proposal is refused at compile.** The proposal (shared memories and the atomic
   instructions) was on in every wasmtime the host has run, and it is Tier 2 on 51, outside wasmtime's security policy;
   by §187's rule the host does not enable what its line's security fixes do not cover. The install fails with
-  `WasmHostError::Instantiate`, naming the proposal (`threads support is not enabled`). No Rust target enables atomics
+  `WasmHostError::Instantiate`, naming the proposal: `threads must be enabled for shared memories` for a shared memory,
+  `threads support is not enabled` for an atomic instruction. No Rust target enables atomics
   for a component by default (`wasm32-wasip2` is single-threaded).
 - **The memory cap is the instance's total.** `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB) and `HostState::with_memory_limit`
   bounded each linear memory on its own, so a component with several memories (multi-memory, or several core instances
@@ -8012,8 +8013,10 @@ the move found gaps. What an operator, a publisher or an embedder can see:
   256 MiB cap. The limiter now sums every memory of the instance. **Tables are bounded too**: at most 1 000 000
   elements across the instance's tables (`DEFAULT_TABLE_ELEMENTS_LIMIT`, about 8 MiB); before, `table.grow` had no bound
   but the deadline, and start-up runs without fuel. A grow past either bound answers -1 (`memory.grow`, `table.grow`);
-  an initial allocation past it refuses instantiation. A component whose memories together stay under the cap, which is
-  every one the fixtures and examples build, sees no change.
+  an initial allocation past it refuses instantiation. A GC heap allocation (the GC proposal's structs and arrays)
+  counts toward the same memory total, and a refused one traps with `GC heap out of memory` instead of answering -1. A
+  component whose memories together stay under the cap, which is every one the fixtures and examples build, sees no
+  change.
 - **`memory.grow` costs one unit of fuel per page on a metered host.** 48 charged nothing per page; 49 introduced the
   charge, and 51 keeps it. For a page count computed at run time the charge comes after a grow succeeds, so a grow the
   memory cap refuses answers -1 and is not charged its page count. **A constant count of 128 pages or fewer is charged

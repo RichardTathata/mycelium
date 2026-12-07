@@ -37,7 +37,8 @@ neither installs nor stages a component (`kind_not_declared`); `wasmtime` is con
   unit file), and a memory cap of `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB) unless set with `with_memory_limit`. The cap
   is the instance's total across its linear memories, since a component can hold several. Its tables are bounded at
   `DEFAULT_TABLE_ELEMENTS_LIMIT` (1 000 000 elements) in total. A grow past either bound answers -1, and an initial
-  allocation past it refuses instantiation.
+  allocation past it refuses instantiation. A GC heap allocation counts toward the same memory total, and a refused
+  one traps with `GC heap out of memory` instead of answering -1.
 - The world is [`mycelium-wasm-host/wit/host.wit`](../../mycelium-wasm-host/wit/host.wit).
 - `a_component_cannot_emit_a_protected_kind_but_can_emit_in_its_own_namespace`, in
   [`mycelium-wasm-host/src/host.rs`](../../mycelium-wasm-host/src/host.rs).
@@ -92,7 +93,8 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   install, finishing late, is retired without ever being activated, so it never answers beside the new build and
   writes no `tools/{name}/{node}` (`a_stale_install_never_serves_before_its_hold_retires_it`). Code that calls
   `ArtifactRuntime::install` itself calls `activate` to start serving.
-- **Not built:** a component's resource use beyond memory, tables, fuel and the deadline; a guest-to-guest boundary beyond the
+- **Not built:** a component's resource use beyond memory, wasm tables, fuel and the deadline. Component-model
+  resource handle tables (`resource.new`) are bounded only by fuel and the deadline. Also not built: a guest-to-guest boundary beyond the
   per-component namespace; anything but what the world imports — the host is only as safe as wasmtime, which is why
   its advisories are releases here. A call past its deadline or fuel is stopped and recorded by name.
 - **Evidence:** the ledger rows
