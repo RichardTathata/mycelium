@@ -75,7 +75,7 @@ does not depend on membership).
   `k + k/3` peers drops its bootstrap peers from that set (the de-pin, which keeps a shared seed from carrying `O(N)`
   connections); before 2026-12-06 every node dropped them, and a seed they all named received no signal and could not
   commit a ballot it proposed. Now three members per bootstrap peer keep it, chosen by a rendezvous rank each node
-  computes from its own view: exactly three with agreeing views, and at least one while one of the three
+  computes from its own view: exactly three with agreeing views (fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds)), and at least one while one of the three
   nearest-ranked members still holds the seed in its own view. When all three have lost it, the in-degree can be 0
   (about 0.1% when one view in ten has lost the seed, 12.5% when half have). The seed reads that on
   `inbound_signal_silent_rounds` (`SystemStats`, `/stats`): consecutive health ticks with no signal frame from a peer.

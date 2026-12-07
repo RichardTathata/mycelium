@@ -287,7 +287,7 @@ in-degree went to 0 a few ticks after the mesh settled (N ≥ 12 on defaults) �
 reached it, its own ballots timed out with no votes, and RPC to it was lost. The fix keeps the de-pin and exempts a
 constant number of **keepers**: a node keeps a bootstrap peer in its set iff, by its own membership view, it is one
 of `BOOTSTRAP_KEEPERS` (3) members nearest that peer by a SHA-256 rendezvous rank (`keeps_bootstrap_route`). Each node
-promises only about its own forwarding; with agreeing views exactly three nodes keep the seed. **No forwarder can
+promises only about its own forwarding; with agreeing views exactly three nodes keep the seed, fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds). **No forwarder can
 promise the collective "never 0", since none knows another's view.** The rule gives at least one keeper while one of
 the three nearest-ranked members still holds the seed in its own view. When all three have lost it (a false death,
 sparse membership), a member that holds it still defers to them and the in-degree can be 0. With each view losing the

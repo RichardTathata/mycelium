@@ -57,7 +57,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `src/agent/tasks.rs`). A kept peer is pinned in the set, never shuffled or trimmed out, and a node keeps at most
     `k − 1` of them, so its active set stays within `k` (a hard `max_active_connections` stays hard); at `k = 1` it
     keeps none and the de-pin applies in full, as before.
-  - With agreeing views the seed's in-degree is exactly 3 at any N; with views holding a fraction *q* of the
+  - With agreeing views the seed's in-degree is exactly 3 at any N, fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds); with views holding a fraction *q* of the
     membership it is about `3/q`. It is at least one **while one of the three nearest-ranked members still holds the
     seed in its own view**. When all three have lost it (a false death, sparse membership) a member that holds it
     still defers to them and the in-degree can be 0. With each view losing the seed independently, that is about 0.1%

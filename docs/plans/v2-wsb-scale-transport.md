@@ -304,7 +304,7 @@ above checked keys the *seed* writes — the outbound direction. Inbound was nev
 only route a relay or the Individual flood fallback takes, so with every node de-pinning the shared seed, no signal
 of any scope reached it, and its own ballots timed out (reproduced in-process at N=14). The de-pin now exempts
 `BOOTSTRAP_KEEPERS` (3) members per bootstrap peer, chosen by rendezvous rank from each node's own view
-(`src/agent/tasks.rs`, `keeps_bootstrap_route`): with agreeing views the seed's in-degree is exactly 3, with views
+(`src/agent/tasks.rs`, `keeps_bootstrap_route`): with agreeing views the seed's in-degree is exactly 3 (fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds)), with views
 holding a fraction *q* of the membership about `3/q` (≈12 at the Docker run's q≈¼), and at least one while one of
 the three nearest-ranked members still holds the seed in its view. It can be 0 when all three have lost it: about 0.1%
 when one view in ten has lost the seed, 12.5% when half have (#917's review). The seed reads that on

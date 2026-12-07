@@ -8037,7 +8037,7 @@ removed them, so a seed every node named had **no** inbound forwarding connectio
 scope (#917). Now a node keeps a bootstrap peer through the de-pin iff, by its own membership view, it is one of
 `BOOTSTRAP_KEEPERS` (3) members nearest that peer by a SHA-256 rendezvous rank. So a shared seed:
 
-- holds an inbound forwarding connection from exactly three members when views agree (about `3/q` when each view holds
+- holds an inbound forwarding connection from exactly three members when views agree, fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds) (about `3/q` when each view holds
   a fraction *q* of the membership). It holds at least one **while one of the three nearest-ranked members still holds
   the seed in its own view**. When all three have lost it, the in-degree can be 0: with each view losing the seed
   independently, about 0.1% when one view in ten has lost it and 12.5% when half have. The seed reads that on
