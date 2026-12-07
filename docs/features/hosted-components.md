@@ -8,9 +8,12 @@ confined emit, a log — never the node's own handles: its KV lives under `comp/
 leave, and it may emit only kinds under `comp/{namespace}/…` (or kinds the host listed for it) and never a protected
 RPC kind, nor one of the substrate's own kinds (`consensus.*`, `sys.*`, `invoke.bulk`) or an RPC reply kind —
 refused even when listed ([deprecations §103](../guide/deprecations.md)) — because an emit from inside the process would reach that kind's handlers past the door that checks
-authority. Each instance has a memory cap and a wall-clock deadline per call; where `fuel_per_call` or
+authority. Each instance has a memory cap (the total across all its linear memories), a bound on its table elements,
+and a wall-clock deadline per call; where `fuel_per_call` or
 `operator_fuel_per_call` is set, fuel is metered by who signed the entry, and with neither set nothing is metered;
-and guest code runs on a blocking thread, never on the node's async workers.
+and guest code runs on a blocking thread, never on the node's async workers. The engine compiles only proposals inside
+wasmtime's security policy: the threads proposal (shared memories, atomics) is refused at compile
+([deprecations §200](../guide/deprecations.md#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)).
 
 ## When to use it, and when not
 
@@ -31,7 +34,11 @@ neither installs nor stages a component (`kind_not_declared`); `wasmtime` is con
   per component, with [`with_protected_kinds`](../../mycelium-wasm-host/src/host.rs) for the node's own
   `protected_rpc_kinds` — only the built-in protected kinds are refused without it; the provisioner's runtime passes the
   node's list — and [`with_emit_kinds`](../../mycelium-wasm-host/src/host.rs) for further kinds (not settable from a
-  unit file) and a memory cap of `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB) unless set.
+  unit file), and a memory cap of `DEFAULT_MEMORY_LIMIT_BYTES` (256 MiB) unless set with `with_memory_limit`. The cap
+  is the instance's total across its linear memories, since a component can hold several. Its tables are bounded at
+  `DEFAULT_TABLE_ELEMENTS_LIMIT` (1 000 000 elements) in total. A grow past either bound answers -1, and an initial
+  allocation past it refuses instantiation. A GC heap allocation counts toward the same memory total, and a refused
+  one traps with `GC heap out of memory` instead of answering -1.
 - The world is [`mycelium-wasm-host/wit/host.wit`](../../mycelium-wasm-host/wit/host.wit).
 - `a_component_cannot_emit_a_protected_kind_but_can_emit_in_its_own_namespace`, in
   [`mycelium-wasm-host/src/host.rs`](../../mycelium-wasm-host/src/host.rs).
@@ -86,7 +93,8 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   install, finishing late, is retired without ever being activated, so it never answers beside the new build and
   writes no `tools/{name}/{node}` (`a_stale_install_never_serves_before_its_hold_retires_it`). Code that calls
   `ArtifactRuntime::install` itself calls `activate` to start serving.
-- **Not built:** a component's resource use beyond memory, fuel and the deadline; a guest-to-guest boundary beyond the
+- **Not built:** a component's resource use beyond memory, wasm tables, fuel and the deadline. Component-model
+  resource handle tables (`resource.new`) are bounded only by fuel and the deadline. Also not built: a guest-to-guest boundary beyond the
   per-component namespace; anything but what the world imports — the host is only as safe as wasmtime, which is why
   its advisories are releases here. A call past its deadline or fuel is stopped and recorded by name.
 - **Evidence:** the ledger rows

@@ -2,7 +2,7 @@
 name = "mycelium-wasm-host"
 version = "2.41.0"
 edition = "2024"
-rust-version = "1.95"  # wasmtime 48.0.11 declares 1.95.0
+rust-version = "1.97"  # wasmtime 51.0.1 declares 1.97.0
 authors = ["Dr. Richard Nicholson <tathatasystems@proton.me>"]
 description = "WASM Component host for Mycelium (v2.0 WS-E M12): pull + instantiate sandboxed capability components that talk to the local node through a capability-scoped WIT world — the runtime code-mobility / OSGi-bundle analogue, built on Mycelium's public API"
 license = "AGPL-3.0-only"
@@ -24,19 +24,20 @@ mycelium-sim = { path = "../mycelium-sim", optional = true }
 # 0.13.4, zstd-safe 7.4.0, zstd-sys 2.1.2, all within the cache's `zstd ^0.13` requirement); `cache` stays off
 # because nothing here uses it. CI's audit step never ignored those four ids, so there is no entry to remove.
 # On every wasmtime bump, re-diff this list against that release's `default` (minus `cache`): a
-# default feature added upstream is not picked up here. Re-diffed 2026-12-05 against 48.0.11, 50.0.4 and
-# 51.0.1: all three have the same `default` as 49.0.7.
+# default feature added upstream is not picked up here. Re-diffed 2026-12-06 against 51.0.1: the same `default`
+# as 48.0.11 and 49.0.7.
 #
-# 2026-12-05: 49.0.7 → 48.0.11, the **48 LTS line**. Fourteen advisories dated 2026-12-04 (RUSTSEC-2026-0633
-# to -0643 and -0646 to -0648) have no 49.x fix: the fixed releases are 51.0.1, 50.0.4, 48.0.11 and 36.0.24. 50.x
-# and 51.x declare `rust-version = 1.97.0`, above the workspace's pinned 1.96.0 (`rust-toolchain.toml`, whose
-# bump is its own PR), and 48 is wasmtime's long-term-support release (patched for two years), with
-# `rust-version = 1.95.0`. 51.0.1 was built against this crate on 1.97.0 with no source change, so leaving the
-# LTS line is a toolchain bump and a version bump, nothing more. Each advisory and whether the host as configured
-# reaches it: CHANGELOG.md, Unreleased, Security. Two defaults differ from 49: wide arithmetic is off (deprecations.md
-# §187) and `memory.grow` costs no fuel per page; the host keeps 48's defaults for both (see the tests in src/host.rs). On the next bump, stay on 48.x (`^48`) unless the toolchain
-# has moved to what the newer line declares.
-wasmtime = { version = "48.0.11", default-features = false, features = [
+# 2026-12-05: 49.0.7 → 48.0.11, the 48 LTS line, for fourteen advisories of 2026-12-04 with no 49.x fix, because
+# 50.x and 51.x declared `rust-version = 1.97.0`, above the then-pinned toolchain (v2.41.0).
+# 2026-12-06: 48.0.11 → 51.0.1, the current line (rust-ecosystem-watch W4), once `rust-toolchain.toml` moved to
+# 1.97.0. `cargo audit` is clean on both; every wasmtime and wasmtime-wasi advisory to date lists 51.0.1 as patched.
+# Two of 48's defaults the host leaned on change with the line, each pinned by a test in src/host.rs: the
+# wide-arithmetic proposal is on again, now at wasmtime's Tier 1 on x86_64 (deprecations.md §187, §200), and
+# `memory.grow` costs fuel per page. `threads` stays compiled in (the crate feature), but the engine turns the
+# proposal off (`cfg.wasm_threads(false)`, src/host.rs): it is Tier 2 on 51. The cost of leaving the LTS line: each wasmtime major can raise its
+# `rust-version`, so a future advisory fixed only above the pinned toolchain needs a toolchain bump first (or a
+# return to an LTS line: 48 is supported until 2028).
+wasmtime = { version = "51.0.1", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling",
     "parallel-compilation", "cranelift", "pooling-allocator", "demangle", "addr2line", "coredump",
     "debug-builtins", "runtime", "component-model", "component-model-async", "threads",
@@ -45,7 +46,11 @@ wasmtime = { version = "48.0.11", default-features = false, features = [
 # WASI host implementation. Real components (std-based guests) import wasi:* from libc
 # init; the host provides a *restricted, deny-by-default* WASI context (no fs/net/env/stdio)
 # as part of the sandbox — a component's only doors are our scoped imports + minimal WASI.
-wasmtime-wasi = "48.0.11"
+# `p1` and `p2` only, 48's default set; re-diff it on every bump, as for `wasmtime` above. 51 adds `p3` (WASI
+# 0.3) to the default, which the host does not link (`p2::add_to_linker_sync`, src/host.rs) and which would compile
+# WASI 0.3's implementation, and its advisory surface, into every stem. WASI 0.3 is its own design question
+# (rust-ecosystem-watch W4).
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p1", "p2"] }
 
 anyhow   = "1"
 # The ArtifactRuntime kind-dispatch trait (docs/design/artifact-library.md §4) is async —

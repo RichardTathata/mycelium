@@ -13,7 +13,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use mycelium::{KvHandle, MeshHandle, NodeId, SignalScope};
 use wasmtime::component::{Component, HasSelf, Linker};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{Config, Engine, Store};
+#[cfg(test)]
+use wasmtime::StoreLimitsBuilder;
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use mycelium::CapFilter;
@@ -98,6 +100,57 @@ impl WasiView for HostState {
 /// [`HostState::with_memory_limit`].
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
 
+/// The most table elements one component instance may hold by default, across all its tables: 1 000 000 (about
+/// 8 MiB at a pointer each). Real components hold a few thousand (function tables for indirect calls). Before this
+/// bound `table.grow` had none but the call deadline, and start-up runs with unlimited fuel
+/// (`deprecations.md` §200).
+pub const DEFAULT_TABLE_ELEMENTS_LIMIT: usize = 1_000_000;
+
+/// The store's resource limiter: the instance's **total** linear memory across all its memories, and its total table
+/// elements across all its tables (`deprecations.md` §200). wasmtime's `StoreLimits` bounds each memory and each table
+/// on its own, so a component with several memories (multi-memory, or several core instances each with its own) could
+/// hold the cap once per memory. Each allowed growth is added to a running total, and a growth that would take the
+/// total past the cap is answered no (the guest sees `-1`; an initial allocation refuses instantiation). A growth past
+/// the memory's or table's own declared maximum is answered no before it is counted. A growth allowed here that then
+/// fails is not given back, so the count can only over-state what the instance holds. One instance per store, so the
+/// totals are the instance's. Shared memories are not reported to a limiter; the engine refuses them
+/// (`cfg.wasm_threads(false)`).
+pub(crate) struct InstanceLimits {
+    memory_cap:   usize,
+    memory_held:  usize,
+    table_cap:    usize,
+    table_held:   usize,
+}
+
+impl InstanceLimits {
+    pub(crate) fn new(memory_bytes: usize, table_elements: usize) -> Self {
+        Self { memory_cap: memory_bytes, memory_held: 0, table_cap: table_elements, table_held: 0 }
+    }
+
+    fn admit(held: &mut usize, cap: usize, current: usize, desired: usize, maximum: Option<usize>) -> bool {
+        if maximum.is_some_and(|max| desired > max) {
+            return false;
+        }
+        match held.checked_add(desired.saturating_sub(current)) {
+            Some(total) if total <= cap => {
+                *held = total;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+impl wasmtime::ResourceLimiter for InstanceLimits {
+    fn memory_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> wasmtime::Result<bool> {
+        Ok(Self::admit(&mut self.memory_held, self.memory_cap, current, desired, maximum))
+    }
+
+    fn table_growing(&mut self, current: usize, desired: usize, maximum: Option<usize>) -> wasmtime::Result<bool> {
+        Ok(Self::admit(&mut self.table_held, self.table_cap, current, desired, maximum))
+    }
+}
+
 /// The longest one guest call may run by default, in wall-clock time: 5 s. Fuel bounds a call in
 /// *instructions* and only where an engine is metered; this bounds every call in *time*, metered or
 /// not and whoever signed the entry, so a guest that loops gives its thread back. Epoch checks run
@@ -169,11 +222,12 @@ pub struct HostState {
     emit_kinds: Vec<String>,
     /// The node's `GossipConfig::protected_rpc_kinds`, refused at `emit` beside the built-ins.
     protected:  Vec<String>,
-    /// The store's resource limiter: the most linear memory this instance may hold
-    /// ([`DEFAULT_MEMORY_LIMIT_BYTES`] unless [`with_memory_limit`](Self::with_memory_limit)).
-    /// A `memory.grow` past it is answered no (the guest sees `-1`, or traps on its own
-    /// allocator's failure); an initial allocation past it refuses instantiation.
-    limits:     StoreLimits,
+    /// The store's resource limiter: the most linear memory this instance may hold, in total across its memories
+    /// ([`DEFAULT_MEMORY_LIMIT_BYTES`] unless [`with_memory_limit`](Self::with_memory_limit)), and the most table
+    /// elements across its tables ([`DEFAULT_TABLE_ELEMENTS_LIMIT`]). A `memory.grow` or `table.grow` past either is
+    /// answered no (the guest sees `-1`, or traps on its own allocator's failure); an initial allocation past it
+    /// refuses instantiation.
+    limits:     InstanceLimits,
     // A *restricted, deny-by-default* WASI context: std-based guests import wasi:* from libc
     // init, so the host must provide it — but with no filesystem, network, env, or inherited
     // stdio. The guest's only real doors remain our scoped kv/mesh/log imports.
@@ -191,7 +245,7 @@ impl HostState {
             mesh,
             emit_kinds: Vec::new(),
             protected: Vec::new(),
-            limits: StoreLimitsBuilder::new().memory_size(DEFAULT_MEMORY_LIMIT_BYTES).build(),
+            limits: InstanceLimits::new(DEFAULT_MEMORY_LIMIT_BYTES, DEFAULT_TABLE_ELEMENTS_LIMIT),
             wasi: WasiCtxBuilder::new().build(), // deny-by-default: no fs/net/env/stdio
             table: ResourceTable::new(),
         }
@@ -211,11 +265,10 @@ impl HostState {
         self
     }
 
-    /// The most linear memory this component may hold, in bytes (default
-    /// [`DEFAULT_MEMORY_LIMIT_BYTES`]). Enforced by the store's limiter at every `memory.grow`
-    /// and at instantiation.
+    /// The most linear memory this component may hold, in bytes, in total across all its memories (default
+    /// [`DEFAULT_MEMORY_LIMIT_BYTES`]). Enforced by the store's limiter at every `memory.grow` and at instantiation.
     pub fn with_memory_limit(mut self, bytes: usize) -> Self {
-        self.limits = StoreLimitsBuilder::new().memory_size(bytes).build();
+        self.limits = InstanceLimits::new(bytes, DEFAULT_TABLE_ELEMENTS_LIMIT);
         self
     }
 
@@ -362,6 +415,9 @@ impl WasmHost {
         if metered {
             cfg.consume_fuel(true);
         }
+        // `deprecations.md` §200: the threads proposal (shared memories, atomics) is Tier 2 on wasmtime 51, outside its
+        // security policy, so by §187's rule the host does not compile it. Wide arithmetic stays on: Tier 1 on x86_64.
+        cfg.wasm_threads(false);
         // Row D: every engine can interrupt a guest at a wall-clock deadline. A host with no
         // deadline still compiles the checks in (a few instructions per loop header) and sets a
         // deadline nothing reaches; the price of keeping the bound one builder call away.
@@ -826,31 +882,30 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// #896, `deprecations.md` §187: the host's engine refuses the wide-arithmetic proposal. wasmtime 49 turned it on
-    /// by default; 48, the LTS line the host runs on, has it off and at its Tier 2, outside wasmtime's security policy
-    /// (only Tier 1 bugs are security vulnerabilities), so the host leaves it off rather than run untrusted guests on
-    /// it. A component built with `+wide-arithmetic` that installed on v2.40.1 fails to compile here, by name. Seen
-    /// failing first with `cfg.wasm_wide_arithmetic(true)` added to the engine's `Config`.
+    /// `deprecations.md` §187, §200: the host's engine accepts the wide-arithmetic proposal again. On wasmtime 48, the
+    /// LTS line v2.41.0 ran, it was off and at wasmtime's Tier 2, outside its security policy, so the host left it off
+    /// (§187). On 51 it is on by default and Tier 1 on x86_64 (the aarch64 targets are Tier 2 for every proposal;
+    /// `docs/stability-tiers.md` at v51.0.1), which §187 named as the condition for its return. This pins the default: a bump that turns it off again, or a `Config` line that does,
+    /// is seen. On 48.0.11 its opposite held: v2.41.0's `the_engine_refuses_wide_arithmetic` passed there.
     #[test]
-    fn the_engine_refuses_wide_arithmetic() {
+    fn the_engine_accepts_wide_arithmetic() {
         let host = WasmHost::new().expect("engine");
         let plain = r#"(module (func (export "f") (param i64 i64) (result i64) local.get 0 local.get 1 i64.add))"#;
         wasmtime::Module::new(host.engine(), plain).expect("the control: a module without the proposal compiles");
         let wide = r#"(module (func (export "f") (param i64 i64 i64 i64) (result i64 i64)
             local.get 0 local.get 1 local.get 2 local.get 3 i64.add128))"#;
-        let err = wasmtime::Module::new(host.engine(), wide).expect_err("a wide-arithmetic module compiled");
-        let msg = format!("{err:?}");
-        assert!(msg.contains("wide arithmetic"), "refused for another reason: {msg}");
+        wasmtime::Module::new(host.engine(), wide).expect("a wide-arithmetic module is refused");
     }
 
-    /// #896: on a metered host, `memory.grow` costs the same fuel whatever the page count. wasmtime 49 charged one unit
-    /// per page grown, after the grow succeeded; 48 charges none, and 48's per-page knob
-    /// (`OperatorCost::variable.memory_grow_per_page`) would charge *before* the grow, so a grow the memory cap
-    /// refuses would still cost its whole page count and could end the call out of fuel instead of answering -1. The
-    /// host leaves it at 48's default; the memory cap and the call deadline bound a grow's work. This pins it, so a
-    /// bump that changes the charge is seen. Seen failing first with the knob set to 1 on the engine's `Config`.
+    /// `deprecations.md` §200: on a metered host, `memory.grow` costs one unit of fuel per page grown. wasmtime 49
+    /// introduced the charge, 48 (v2.41.0) had none, and 51 keeps 49's. For a page count computed at run time the charge
+    /// comes after the grow, so a grow the memory cap refuses is not charged its page count: it answers -1 and the call
+    /// carries on (`a_refused_grow_answers_minus_one_within_its_fuel`). A constant count of 128 or fewer is charged
+    /// before the grow (`a_constant_grow_is_charged_before_the_cap_refuses_it`). This pins the charge, so a bump that
+    /// changes it is seen. On 48.0.11 both grows cost the same: v2.41.0's `memory_grow_costs_no_fuel_per_page` passed
+    /// there.
     #[test]
-    fn memory_grow_costs_no_fuel_per_page() {
+    fn memory_grow_costs_fuel_per_page() {
         let host = WasmHost::metered().expect("engine");
         let wat = r#"(module (memory 1) (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#;
         let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
@@ -863,6 +918,101 @@ mod tests {
             assert_eq!(grow.call(&mut store, pages).expect("call"), 1, "the grow from one page succeeded");
             1_000_000 - store.get_fuel().expect("metered")
         };
-        assert_eq!(spent(1), spent(64), "memory.grow's fuel depends on the page count");
+        assert_eq!(spent(64) - spent(1), 63, "memory.grow is not charged one unit per page grown");
+    }
+
+    /// `deprecations.md` §200: a grow whose page count is computed at run time and which the memory cap refuses answers
+    /// -1 on a metered host, within a budget far smaller than its page count, rather than ending the call out of fuel. The reason v2.41.0 kept 48's no-charge default was a
+    /// charge taken *before* the grow; 51 charges after a grow that succeeds. Seen failing with the limiter removed: the
+    /// 10 000-page grow then succeeds and its charge exhausts the 1 000-unit budget, so the call traps out of fuel.
+    #[test]
+    fn a_refused_grow_answers_minus_one_within_its_fuel() {
+        let host = WasmHost::metered().expect("engine");
+        let wat = r#"(module (memory 1) (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let mut store = Store::new(host.engine(), StoreLimitsBuilder::new().memory_size(2 * 65_536).build());
+        store.limiter(|l| l);
+        store.set_fuel(1_000).expect("metered");
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let grow = instance.get_typed_func::<i32, i32>(&mut store, "grow").expect("export");
+        let answer = grow.call(&mut store, 10_000).expect("the refused grow trapped");
+        assert_eq!(answer, -1, "the cap did not refuse the grow");
+        assert!(store.get_fuel().expect("metered") > 0, "the refused grow spent the whole budget");
+    }
+
+    /// `deprecations.md` §200: a constant page count of 128 or fewer is charged *before* the grow (Cranelift 0.138's
+    /// `pre_translate_bulk_op`, the small-bulk-op path), so a refused `i32.const 100 memory.grow` still costs its page
+    /// count. This pins the exception to the after-the-grow charge; a bump that moves it is seen. It passed when written:
+    /// it pins upstream behaviour, it does not test a change of ours.
+    #[test]
+    fn a_constant_grow_is_charged_before_the_cap_refuses_it() {
+        let host = WasmHost::metered().expect("engine");
+        let wat = r#"(module (memory 1) (func (export "grow") (result i32) i32.const 100 memory.grow))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let mut store = Store::new(host.engine(), StoreLimitsBuilder::new().memory_size(2 * 65_536).build());
+        store.limiter(|l| l);
+        store.set_fuel(1_000).expect("metered");
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let grow = instance.get_typed_func::<(), i32>(&mut store, "grow").expect("export");
+        assert_eq!(grow.call(&mut store, ()).expect("call"), -1, "the cap did not refuse the grow");
+        let spent = 1_000 - store.get_fuel().expect("metered");
+        assert!(spent >= 100, "a refused constant grow of 100 pages cost {spent}, not its page count");
+    }
+
+    /// `deprecations.md` §200: the engine refuses the threads proposal (a shared memory, an atomic instruction) at
+    /// compile. It is Tier 2 on wasmtime 51, outside wasmtime's security policy. Seen failing first without
+    /// `cfg.wasm_threads(false)`: the shared memory compiled.
+    #[test]
+    fn the_engine_refuses_the_threads_proposal() {
+        let host = WasmHost::new().expect("engine");
+        let shared = r#"(module (memory 1 1 shared))"#;
+        let err = wasmtime::Module::new(host.engine(), shared).expect_err("a shared memory compiled");
+        assert!(format!("{err:?}").contains("threads"), "refused for another reason: {err:?}");
+        let atomic = r#"(module (memory 1) (func (export "f") (result i32) i32.const 0 i32.atomic.load))"#;
+        let err = wasmtime::Module::new(host.engine(), atomic).expect_err("an atomic load compiled");
+        assert!(format!("{err:?}").contains("threads"), "refused for another reason: {err:?}");
+    }
+
+    /// `deprecations.md` §200: the memory cap is the instance's total across its memories. Three memories, each grown by
+    /// 2 MiB under a 4 MiB cap: the first grow fits, the second and third would take the total past it. Seen failing
+    /// first with the limiter bounding each memory on its own (`StoreLimits::memory_size`, as before): the second grew.
+    #[test]
+    fn the_memory_cap_is_the_instances_total_across_memories() {
+        let host = WasmHost::new().expect("engine");
+        let wat = r#"(module (memory $a 1) (memory $b 1) (memory $c 1)
+            (func (export "grow") (param i32) (result i32)
+                (if (result i32) (i32.eq (local.get 0) (i32.const 0))
+                    (then (memory.grow $a (i32.const 32)))
+                    (else (if (result i32) (i32.eq (local.get 0) (i32.const 1))
+                        (then (memory.grow $b (i32.const 32)))
+                        (else (memory.grow $c (i32.const 32))))))))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let mut store = Store::new(host.engine(), InstanceLimits::new(4 * 1024 * 1024, DEFAULT_TABLE_ELEMENTS_LIMIT));
+        store.limiter(|l| l);
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let grow = instance.get_typed_func::<i32, i32>(&mut store, "grow").expect("export");
+        assert_eq!(grow.call(&mut store, 0).expect("call"), 1, "the first memory's grow was refused");
+        assert_eq!(grow.call(&mut store, 1).expect("call"), -1, "two memories held past the 4 MiB total");
+        assert_eq!(grow.call(&mut store, 2).expect("call"), -1, "three memories held past the 4 MiB total");
+    }
+
+    /// `deprecations.md` §200: table elements are bounded across the instance. Seen failing first with no table bound
+    /// (`StoreLimits` without `table_elements`, as before): the 2 000 000-element grow succeeded.
+    #[test]
+    fn table_growth_is_bounded() {
+        let host = WasmHost::new().expect("engine");
+        let wat = r#"(module (table 1 funcref)
+            (func (export "grow") (param i32) (result i32) (table.grow (ref.null func) (local.get 0))))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let mut store = Store::new(host.engine(), InstanceLimits::new(DEFAULT_MEMORY_LIMIT_BYTES, DEFAULT_TABLE_ELEMENTS_LIMIT));
+        store.limiter(|l| l);
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let grow = instance.get_typed_func::<i32, i32>(&mut store, "grow").expect("export");
+        assert_eq!(grow.call(&mut store, 1_000).expect("call"), 1, "a small table grow was refused");
+        assert_eq!(grow.call(&mut store, 2_000_000).expect("call"), -1, "a table grew past the element bound");
     }
 }

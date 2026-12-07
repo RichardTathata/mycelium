@@ -459,6 +459,7 @@ ids = ["unit:[[serve]]", "concept:serve", "cargo:mycelium-wasm-host/llm"]
 
 [[feature]]
 name = "Hosted WASM components"
+# The page states the instance limits (memory total, table elements) and the refused threads proposal; deprecations §200.
 page = "hosted-components.md"
 example = "mcp_toolgrowth"
 ids = ["rule:host.emit_admission", "crate:mycelium-wasm-host"]
