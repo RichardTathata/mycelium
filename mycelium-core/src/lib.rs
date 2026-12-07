@@ -60,6 +60,7 @@ pub mod outbound;
 pub mod removal;
 pub mod schema_handle;
 pub mod seen;
+pub mod self_connect;
 pub mod signal;
 pub mod stall;
 pub mod store;

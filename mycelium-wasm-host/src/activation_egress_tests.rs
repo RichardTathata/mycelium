@@ -1128,3 +1128,40 @@ async fn an_encoded_response_is_refused_where_a_value_could_hide_in_it() {
     assert!(asked.lock().unwrap()[0].contains("accept-encoding: identity"), "{:?}", asked.lock().unwrap());
     let _ = std::fs::remove_file(&file);
 }
+
+/// **Test-only (Linux):** the one upstream port whose `CONNECT` dial binds its socket to `127.0.0.1:{port}` before it
+/// connects — a certain self-connect, where the kernel picks that source port by chance (#895). 0 = none.
+#[cfg(target_os = "linux")]
+pub(super) static DIAL_FROM_OWN_PORT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(target_os = "linux")]
+pub(super) async fn dial_from_own_address(port: u16) -> std::io::Result<tokio::net::TcpStream> {
+    let a = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let s = tokio::net::TcpSocket::new_v4()?;
+    s.bind(a)?;
+    s.connect(a).await
+}
+
+/// #895: a listed host on this machine whose port is closed, "reached" by a `CONNECT` upstream connected to itself,
+/// is refused `502` with reason `self_connect` and counted in `refused`, and no tunnel opens; the port is free at once.
+/// Linux only (macOS refuses the connect with `EINVAL`). Seen failing first with the check removed: the proxy answered
+/// `200` and opened a tunnel into a socket that echoes the command's bytes back.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_self_connected_connect_upstream_is_refused_and_counted() {
+    // A port nothing listens on: the listed host is down.
+    let port = mycelium::test_util::alloc_port();
+    let p = start_limited(vec![format!("http://127.0.0.1:{port}")], ProxyLimits::default());
+    let refused_before = p.counts().refused;
+    DIAL_FROM_OWN_PORT.store(u32::from(port), Ordering::SeqCst);
+    let answer = raw(p.port(), &token_header(&p), &format!("CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
+    DIAL_FROM_OWN_PORT.store(0, Ordering::SeqCst);
+    assert!(answer.starts_with("HTTP/1.1 502"), "a self-connected upstream must be refused 502, not tunnelled: {answer}");
+    assert!(answer.contains("self-connect"), "the refusal names the self-connect: {answer}");
+    assert_eq!(p.counts().refused, refused_before + 1, "the refusal is counted");
+    assert_eq!(p.counts().tunnelled, 0, "no tunnel opened");
+    // Released with a reset: the host can bind its port again at once.
+    let l = tokio::net::TcpSocket::new_v4().unwrap();
+    l.set_reuseaddr(true).unwrap();
+    l.bind(std::net::SocketAddr::from(([127, 0, 0, 1], port))).expect("the port is free after the refusal");
+}

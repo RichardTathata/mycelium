@@ -145,6 +145,7 @@ the notice.
 | 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-unreleased-engineering-review-2026-11-26-9-r25)) |
 | 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
+| 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | unreleased (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -7926,6 +7927,44 @@ serves it (§137). Only a declared bridge refuses a name another source on the n
   (`agent::mcp_declared::tests::the_bridge_urls_path_and_query_reach_no_caller_log_or_stats`); a parked forward is
   answered when its bridge is withdrawn (`agent::mcp_declared::tests::a_hung_forward_does_not_keep_the_bridges_tools_advertised`).
 - **Code:** `src/agent/mcp.rs` (`BridgeTransport`, `BridgeFailure`, `forward_bridged`, `BRIDGED_FORWARD_TIMEOUT`).
+
+## 193. A dial that connects to itself is refused and counted (unreleased, #895)
+
+**What changes.** On Linux, a connect to a closed port on the same host can return a socket connected to itself: the
+kernel's ephemeral source port equals the destination port, and TCP's simultaneous open joins the socket to itself. A
+peer writer (and a control lane) used to keep such a socket as its connection to the peer, and the socket held the
+peer's `ip:port`, so the peer could not start again on its own port (`AddrInUse`, its `SO_REUSEADDR` notwithstanding).
+Now every dial that owns its socket compares the socket's two ends after the connect, before any byte is written; one
+address at both ends is closed at once with a reset (zero linger), which frees the port with no `TIME_WAIT`:
+
+- **A peer data writer or a control lane:** the dial fails as a connect failure — `Connect to {peer} refused:
+  self-connect: …`, the same reconnect backoff, a frame held through it counted in `dropped_frames` as before; for a
+  lane, a down peer, not a refusal. Counted on the node: **`GET /stats` `outbound_self_connects_refused`**, new field
+  **`SystemStats::outbound_self_connects_refused`**, and with `metrics` **`gossip_outbound_self_connects_total`**.
+- **The effects HTTP destination** (`effects::http::HttpDestination`): `EffectRefusal::Failed("connect: self-connect:
+  …")`; nothing was written, so nothing acted.
+- **The activation egress proxy's `CONNECT` upstream:** refused `502` with reason `self_connect`, counted in `refused`
+  and `mycelium_activation_egress_total{event="self_connect"}`. The proxy's plain-HTTP forward goes through `reqwest`,
+  which does not expose its socket: the same event answers `502 upstream_failed` there.
+
+**What it does not do.** It does not keep a down peer's port free. A legitimate long-lived connection can still draw
+that port as its ephemeral source port, and two writers dialling each other can cross-connect. Keeping peer ports out
+of the ephemeral range does (#904). The `reqwest` clients do not expose their sockets: a self-connect there fails the
+request (no client accepts its own request as the answer) and is not pooled, but it holds the port for the request plus
+`TIME_WAIT` (about 60 s), because hyper closes it with a plain FIN.
+
+New public items: the module `mycelium_core::self_connect` (re-exported as `mycelium::self_connect`): `check`, the
+call every dial site makes — it compares the socket's two ends and resets a self-connected one (zero linger) — and
+`refuse`, the comparison alone, and `SelfConnected`; `TransportBounds::outbound_self_connects_refused`; `WriterTiming::self_connects`.
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats` or `WriterTiming` built by struct expression (neither is
+`#[non_exhaustive]`; as in §188) — add the field. No, for the dial: a behaviour change at run time, and only on a path
+that was never a connection to the peer.
+
+- ***Check:*** on Linux, a writer whose dial binds to the peer's own address (a certain self-connect) counts one
+  refusal and the peer then binds its port
+  (`writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port`).
+- **Code:** `mycelium-core/src/self_connect.rs`; the dial in `mycelium-core/src/writer.rs` (`run_peer_writer`).
 
 ## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (unreleased)
 

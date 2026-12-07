@@ -481,6 +481,22 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
 - **Outbound writer** — connect + TLS under `handshake_timeout_ms`, each batch of writes and its flush
   under the progress bound, and shutdown/eviction interrupt both (`mycelium-core/src/writer.rs`). They
   were polled only between frames, so a peer that accepts and never reads parked the task.
+- **A dial that connects to itself is never a connection** (#895, 2026-12-06). On Linux a connect to a closed port on
+  this host can return a socket joined to itself (the ephemeral source port equals the destination port: TCP
+  simultaneous open). Kept, it holds the down peer's `ip:port` and the peer's restart fails `AddrInUse` whatever its
+  `SO_REUSEADDR`. A node promises only about its own sockets, and both addresses belong to the socket in hand, so the
+  check (`mycelium_core::self_connect::check(socket)`, which compares `local_addr` with `peer_addr`) needs nothing from
+  the peer or the kernel: every dial that owns its socket passes it through `check` after the connect and before a byte
+  is written, and `check` closes a self-connected socket with a reset (zero linger: a plain close leaves it in
+  `CLOSING`/`TIME_WAIT`, still holding the port against a bind without its own reuse) — the peer writer and control lane
+  (a connect failure, the reconnect backoff, `outbound_self_connects_refused`), the effects HTTP destination
+  (`Failed`) and the activation egress proxy's `CONNECT` upstream (`502 self_connect`). The `reqwest` clients do not
+  see their sockets; a self-connect there reads back its own request, which no HTTP or TLS client accepts, so it does
+  not hang and is not pooled — but hyper closes the errored connection with a plain FIN, so the port is held for the
+  request **plus `TIME_WAIT`** (about 60 s). The egress proxy's plain-HTTP forward is such a client: the same event
+  answers `502 upstream_failed` there, not `self_connect`. A new outbound dial that owns its socket runs `check`.
+  The guard is not the remedy for a down peer's port: a legitimate connection can still draw that port as its
+  ephemeral source, and two writers can cross-connect. Keeping peer ports out of the ephemeral range is (#904).
 - **A writer counts every frame it accepted and did not write, by what is known of it** (#867's enumeration,
   2026-12-02). An ack names its rung, and a timeout is unknown, never a negative: a frame that **never left** — taken
   during the reconnect backoff, held through a failed connect or a connect timeout, oversize, or queued (or in hand

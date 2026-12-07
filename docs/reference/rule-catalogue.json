@@ -771,7 +771,8 @@
             "peer_uid_unknown",
             "fd_budget",
             "credential_host_tunnel",
-            "encoded_response"
+            "encoded_response",
+            "self_connect"
           ]
         }
       ],
