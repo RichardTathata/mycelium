@@ -807,8 +807,10 @@ joined exact repeat is counted by a task the lead's answer wakes (`ExactRepeats:
 `src/agent/exact_repeats.rs`), and `rpc::respond` emits that answer as it wakes it. A re-send still queued when the
 lead answered is counted when the receive loop takes it. So the gateway's receipt can arrive before the provider's
 count, and a test that reads the count once reads 0 under load. Poll the count with `until`, a structural condition
-with a bound. Do not sleep, and do not read it once. A count that the answer's sender makes *before* it sends (the
-repeat answered from a stored reply: `note_answered`, then `rpc_respond_ctx`) is ordered by the reply that test awaits.
+with a bound. Do not sleep, and do not read it once. A repeat is counted before its *own* reply is sent, on both paths
+(from a stored reply, and once a joined repeat's wait ends: `note_answered`, then `rpc_respond_ctx`), so a test that
+awaits the repeat's own reply reads an ordered count. What leaves this test's read unordered is that it awaits the
+*lead's* reply, not the repeat's.
 
 Companion integration tests now reach the same allocator: `alloc_port` is exposed under the
 core's `test-util` cargo feature (Run-39 floor fix), and every companion with a real-agent

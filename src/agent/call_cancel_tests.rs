@@ -1518,8 +1518,8 @@ async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_ans
     let term = g.ctx().call_issuer.issued_terms().pop().expect("minted");
     let receipt = tokio::time::timeout(Duration::from_secs(20), g.a.cancel_call(&term)).await.expect("answered").expect("recorded");
     call_cancel::test_hooks::CONFIRM_WAITS_CAP.pin().remove(&p.a.node_id().to_string());
-    let (f, pf) = (forwards(&g), forwards(&p));
-    assert_eq!(receipt.class, CancelClass::Stopped, "the first attempt's waited answer, not a re-send's unwaited one: {receipt:?}; gateway {f}, provider {pf}");
+    let (f, pf_at_receipt) = (forwards(&g), forwards(&p));
+    assert_eq!(receipt.class, CancelClass::Stopped, "the first attempt's waited answer, not a re-send's unwaited one: {receipt:?}; gateway {f}, provider {pf_at_receipt}");
     assert!(f["retries"].as_u64() >= Some(1), "a re-send went while the provider waited: {f}");
     // §9 O14: the re-send is the first attempt's signed bytes, so it joins the wait as an exact repeat, before the
     // receive boundary; a re-send signed afresh would join it in `serve` (`provider_joined`). Either is a join.
