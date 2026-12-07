@@ -152,6 +152,7 @@ the notice.
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
+| 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per forwarding member per resync window (`health_check_interval_secs × peer_eviction_intervals`), an empty exchange when the stores agree | No — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-each-forwarding-member-once-per-resync-window-unreleased-927)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8348,3 +8349,28 @@ anyway.
   the_signed_encoding_of_a_large_float_is_pinned` passes (it pins `1e+16`).
 - **Code:** `Cargo.lock`, the manifests' `serde_json = "1.0.157"`. Test:
   `mycelium-agentfacts` `tests::the_signed_encoding_of_a_large_float_is_pinned`.
+
+## 202. With SWIM off, a node re-syncs each forwarding member once per resync window (unreleased, #927)
+
+**What changes.** A node's health monitor pulls state (a `StateRequest` carrying its Merkle digest) from each member of
+its forwarding set at most once per resync window, `health_check_interval_secs × peer_eviction_intervals` (30 s at
+the defaults). Under SWIM it already did. Without SWIM it pulled only at startup, on a first ping, when a bootstrap
+peer appeared and when a peer joined its forwarding set, so a frame dropped between two settled peers was never
+repaired: a signed write that beat its signer's `sys/identity` (dropped fail-closed as "unknown signer"), a frame taken
+during a writer's reconnect backoff or dropped on a full queue, a `kv_write_local`. The federation suite's gateway lost
+a provider's `sys/caller-context/{node}` marker this way and refused calls through it until a restart. Now such a
+write arrives at the next pull. A peer newly added to the forwarding set is still pulled from at once, as before.
+
+**Cost.** One `StateRequest` per forwarding member per window; when the stores agree the responder's hash fast-path
+answers with an empty `StateResponse`, and the responder still answers a connection at most once per health interval.
+No configuration, API or wire change.
+
+**Will the compiler tell me?** No: a behaviour change at run time.
+
+**Migration.** None for correctness. A harness that waits for a write a peer may have dropped (the federation suite's
+`holds_marker`) can count on it within one window plus a health tick.
+
+- ***Check:*** `cargo test --lib --features test-frame-filter swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy`
+  — two nodes with SWIM off settle, B drops A's one gossip frame for a key, A never writes it again, and B holds it
+  within the window.
+- **Code:** `src/agent/tasks.rs` (`run_health_monitor`, the anti-entropy block).

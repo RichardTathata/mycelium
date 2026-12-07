@@ -1325,10 +1325,14 @@ pub async fn handle_connection(
                             }
                         }
                     }
-                    // Unknown signer → fail-closed. The value will arrive via anti-entropy
-                    // (StateRequest fires immediately on reconnect, carrying the signer's
-                    // sys/identity/ key). Accepting unsigned frames during the bootstrap
-                    // window would defeat the purpose of signed writes.
+                    // Unknown signer → fail-closed. The value arrives by anti-entropy: this node's
+                    // health monitor re-syncs each forwarding member once per resync window
+                    // (`health_check_interval_secs × peer_eviction_intervals`), with SWIM or without,
+                    // and the response carries the signer's sys/identity/ key and the dropped value
+                    // (`mycelium::agent::tasks::run_health_monitor`; #927 — no reconnect follows a
+                    // drop, so before the periodic re-sync ran without SWIM the value was lost).
+                    // Accepting unsigned frames during the bootstrap window would defeat the purpose
+                    // of signed writes.
                     else {
                         warn!(
                             "SignedData from unknown signer {:#x} via {}, dropping (identity not yet received)",

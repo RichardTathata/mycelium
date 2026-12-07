@@ -496,6 +496,30 @@ per-peer writer drops a `FrameTooLarge` frame *without* tearing down the connect
 `test_oversized_value_is_rejected_outright_and_cluster_stays_healthy`. History: analysis
 Run 28 Finding 1 (`docs/analysis/ratings.md`).
 
+## Every receive-side drop is repaired by the periodic re-sync, with SWIM or without (2026-12-07, #927)
+
+A frame the receive path drops is not re-sent by anyone: a `SignedData` whose signer's `sys/identity` has not yet
+arrived (fail-closed, `mycelium-core/src/connection.rs`), a frame a writer takes during its reconnect backoff
+(`mycelium-core/src/writer.rs`), a frame dropped on a full queue, a `StateRequest` ignored from a peer not yet known,
+and a `kv_write_local` (`mycelium-core/src/ops.rs`), which is never gossiped at all. Each relies on a later
+anti-entropy pull. **That pull is the receiver's own promise:** a writer promises its write once and cannot see
+whether a peer refused it; only the receiver can keep itself current, so each node pulls from every member of its
+forwarding set at most once per resync window (`health_check_interval_secs × peer_eviction_intervals`, 30 s at the
+defaults; `run_health_monitor`, `src/agent/tasks.rs`). The responder's per-connection cooldown and the hash fast-path
+keep the cost to about `k` empty exchanges per window when the stores agree.
+
+**Until #927 that held only under SWIM.** Without SWIM — which `domain_profile = "enforced"` requires, so every
+federation domain — the pull ran only on events: startup, a first ping, a bootstrap peer appearing, a forwarding-set
+add. A frame dropped after them was lost for good: the federation suite's gateway dropped a provider's
+`sys/caller-context/{node}` marker as "unknown signer", the provider re-asserts the marker only when its own store
+lacks it, and calls through that gateway failed (#802's rule). The non-SWIM branch now runs the same window, and a
+newly added member is still synced at once (the v1 on-add trigger). **Do not "fix" a drop of this family by asking the
+writer to re-send** (re-writing a marker with a fresh stamp each period, say): the writer cannot know who missed it,
+and the re-write is a gossip round per node per period. Gate:
+`lib_tests::swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy` (the test frame filter drops
+one gossip frame between settled peers; seen failing first on main). The repair bound is one window plus a tick, not
+immediate: a sooner trigger, such as a pull when a peer's identity is first accepted, is not built.
+
 ## Transport bounds: one socket, peer or kind holds a bounded share (2026-10-10, row B)
 
 What a single participant can hold of a node's transport is bounded, and each bound is a named

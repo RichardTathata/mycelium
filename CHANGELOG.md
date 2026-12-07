@@ -63,6 +63,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **With SWIM off, a write a peer dropped on the way in is repaired** (#927; `deprecations.md` §202). A node without
+  SWIM (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) pulled state only at startup, on
+  a first ping, when a bootstrap peer appeared and when a peer joined its forwarding set; the periodic re-sync of
+  settled forwarding members ran only under SWIM. So a frame dropped between two settled peers was lost for good —
+  a signed write that beat its signer's `sys/identity` (dropped fail-closed as "unknown signer"), a frame taken during
+  a writer's reconnect backoff or dropped on a full queue, a `kv_write_local`. The federation suite's gateway lost a
+  provider's `sys/caller-context/{node}` marker this way (the provider re-asserts it only when its own store lacks it)
+  and refused calls through that gateway. The health monitor now re-syncs each forwarding member once per resync
+  window (`health_check_interval_secs × peer_eviction_intervals`, 30 s at the defaults) with SWIM or without, and
+  still pulls from a newly added member at once (`run_health_monitor`, `src/agent/tasks.rs`). The connection's
+  unknown-signer comment, which promised a reconnect that never came, now names this pull. ***Check:***
+  `cargo test --lib --features test-frame-filter swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy`
+  (seen failing first on main). Related: #563, a `cap/` advertisement missed at startup and seen only at its 30 s
+  refresh. A sooner trigger, such as a pull when a peer's identity is first accepted, is not built.
 - **A seed every node bootstraps to receives signals again after SWIM's de-pin** (#917; `deprecations.md` §199).
   Once a node knew more than `k + k/3` peers (N ≥ 12 on defaults), it removed all its bootstrap peers from its active
   set, which is also its forwarding set, and from the reconcile pool. When every node named one seed, the seed was in

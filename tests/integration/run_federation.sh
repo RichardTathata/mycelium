@@ -91,7 +91,8 @@ has_cap()      { admin "$1" tables | jq -e --arg k "cap/$A1:57000/demo/whoami" '
 # holds the capability but not yet the marker answers "skill not found", so the capability alone is not readiness. The
 # two are separate keys, and a provider's first signed writes can be dropped by a gateway that has not yet learned its
 # identity and arrive only with a later anti-entropy pull (the run of 2026-11-17 on #805: gw1 held `cap/` for a1 and
-# not its marker, and the two leg-1 calls through gw1 were refused "skill not found").
+# not its marker, and the two leg-1 calls through gw1 were refused "skill not found"). With SWIM off that pull is the
+# periodic re-sync, once per resync window (30 s at the defaults); before #927 it never came for a settled peer.
 holds_marker() { admin "$1" tables | jq -e --arg k "sys/caller-context/$2:57000" '.entries[] | select(.key == $k)'; }
 commits()      { post "http://$1:8301/fed-admin/propose" "{\"slot\":\"$2\",\"value\":\"$3\"}" | jq -e '.committed == true'; }
 # An exclusive outcome proposed to the whole cluster: refused, nothing committed (`cons.safety_profile`).

@@ -843,10 +843,15 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     // (each re-add used to re-request state, and the responder spawns a persistent idle-timeout
     // reply writer — so a popular peer like the seed accreted O(N) warm writers; Stage-4
     // divergence). The resync cooldown reuses the liveness window: re-sync a forwarding member
-    // about once per it.
+    // about once per it. Since #927 the same rule runs without SWIM (see the anti-entropy block below).
     let mut last_anti_entropy: AHashMap<NodeId, Instant> = AHashMap::new();
     let resync_cooldown =
         Duration::from_secs(interval_secs.saturating_mul(peer_eviction_intervals).max(1));
+    // Without SWIM the startup pull above has just asked each bootstrap peer: their periodic re-sync starts from it.
+    if !swim_enabled {
+        let pulled_at = mycelium_core::sim_seam::mono_instant();
+        for peer in &bootstrap_no_self { last_anti_entropy.insert(peer.clone(), pulled_at); }
+    }
 
     loop {
         // M10: adopt a live cadence change on the next cycle (recreate only on change).
@@ -914,10 +919,13 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                         let mut reconnect_peers = reconnect_iter.peekable();
                         if reconnect_peers.peek().is_some() {
                             let digest = crate::store::store_bucket_hashes(&kv_state);
+                            let pulled_at = mycelium_core::sim_seam::mono_instant();
                             for peer in reconnect_peers {
                                 request_state(peer, &peer_writers, hot.writer_depth(), backoff,
                                     &idle_timeout, &shutdown_tx, &node_id, &hash_acc,
                                     &dropped_frames, digest.clone(), tls.clone(), &unsent);
+                                // The periodic re-sync below counts its window from this pull (#927).
+                                last_anti_entropy.insert(peer.clone(), pulled_at);
                             }
                         }
                     }
@@ -1042,42 +1050,53 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     let active: Arc<[NodeId]> = cached_ping_targets.iter().cloned().collect();
                     let _ = peer_list_tx.send(active);
                 }
-                // Anti-entropy. Without SWIM: sync each newly-added forwarding peer once (the v1
-                // on-add trigger). With SWIM: decouple anti-entropy from the add/remove churn —
-                // sync each CURRENT forwarding member at most once per `resync_cooldown`. The
-                // forwarding set is bounded by k, so a popular peer (the seed) is
-                // anti-entropy-targeted by only ~k nodes per window, not by every node that
-                // briefly churned it into its set — which is what made it accrete O(N) warm
-                // reply writers (Stage-4 seed_out divergence). As a bonus this re-syncs stable
-                // members periodically (the old on-add trigger never re-synced them, so a frame
-                // dropped between two settled peers could only heal via some third peer); when
-                // stores already agree the responder's hash fast-path makes it an empty exchange.
-                if swim_enabled {
-                    let now = Instant::now();
-                    let due_peers: Vec<&NodeId> = cached_ping_targets.iter()
-                        .filter(|peer| last_anti_entropy
+                // Anti-entropy: sync each CURRENT forwarding member at most once per `resync_cooldown`, with
+                // SWIM or without. Decoupled from the add/remove churn: the forwarding set is bounded by k, so a
+                // popular peer (the seed) is anti-entropy-targeted by only ~k nodes per window, not by every node
+                // that briefly churned it into its set — which is what made it accrete O(N) warm reply writers
+                // (Stage-4 seed_out divergence). When stores already agree the responder's hash fast-path makes
+                // the exchange empty.
+                //
+                // **The periodic re-sync is the repair every receive-side drop relies on (#927).** A frame is
+                // dropped on the receive path and not re-sent: a `SignedData` whose signer's identity has not
+                // arrived (fail-closed, `mycelium_core::connection`), a writer's reconnect backoff, a full queue, a
+                // `kv_write_local` that is never gossiped. The writer promised its write once; only the receiver
+                // can keep itself current, and it does so by pulling from its forwarding members. Until #927 the
+                // pull ran without SWIM only on events — startup, a first ping, a bootstrap peer appearing, a
+                // forwarding-set add — so a frame dropped between two settled peers was never repaired (a
+                // provider's caller-context marker stayed missing at the gateway, and calls through it failed).
+                //
+                // Without SWIM a newly added member is still synced at once, whatever its window (the v1
+                // on-add trigger), and a member is re-synced only once it is a live peer: an unreachable
+                // bootstrap peer kept as a discovery aid is pinged, not pulled from, each tick.
+                let now = mycelium_core::sim_seam::mono_instant();
+                let due_peers: Vec<&NodeId> = cached_ping_targets.iter()
+                    .filter(|peer| {
+                        let window_over = last_anti_entropy
                             .get(*peer)
-                            .is_none_or(|t| now.duration_since(*t) >= resync_cooldown))
-                        .collect();
-                    // One digest per tick (not per peer) — a full store scan amortised
-                    // across every due peer; the Merkle delta keeps each response small.
-                    if !due_peers.is_empty() {
-                        let digest = crate::store::store_bucket_hashes(&kv_state);
-                        for peer in due_peers {
-                            request_state(peer, &peer_writers, hot.writer_depth(), backoff,
-                                &idle_timeout, &shutdown_tx, &node_id, &hash_acc,
-                                &dropped_frames, digest.clone(), tls.clone(), &unsent);
-                            last_anti_entropy.insert(peer.clone(), now);
+                            .is_none_or(|t| mycelium_core::sim_seam::mono_span(t, &now) >= resync_cooldown);
+                        if swim_enabled {
+                            window_over
+                        } else {
+                            added.contains(*peer) || (window_over && current_peer_set.contains(*peer))
                         }
-                    }
-                    last_anti_entropy.retain(|p, _| current_peer_set.contains(p));
-                } else if !added.is_empty() {
+                    })
+                    .collect();
+                // One digest per tick (not per peer) — a full store scan amortised
+                // across every due peer; the Merkle delta keeps each response small.
+                if !due_peers.is_empty() {
                     let digest = crate::store::store_bucket_hashes(&kv_state);
-                    for peer in &added {
+                    for peer in due_peers {
                         request_state(peer, &peer_writers, hot.writer_depth(), backoff,
                             &idle_timeout, &shutdown_tx, &node_id, &hash_acc,
                             &dropped_frames, digest.clone(), tls.clone(), &unsent);
+                        last_anti_entropy.insert(peer.clone(), now);
                     }
+                }
+                if swim_enabled {
+                    last_anti_entropy.retain(|p, _| current_peer_set.contains(p));
+                } else {
+                    last_anti_entropy.retain(|p, _| cached_ping_targets.contains(p));
                 }
                 for peer in &removed {
                     ping_sender_cache.remove(peer);

@@ -68,6 +68,12 @@ local replica, in a browser.
   [`/stats`](../operations/observability.md#reading-stats); `gossip_outbound_self_connects_total`). **Not built:**
   keeping a down peer's port free of a legitimate connection that drew it as an ephemeral source port, or of two
   writers' cross-connect; keeping peer ports out of the ephemeral range does (#904).
+- **A frame dropped on the way in is repaired within one resync window, with SWIM or without** (#927): each node
+  pulls state from every member of its forwarding set at most once per `health_check_interval_secs ×
+  peer_eviction_intervals` (30 s at the defaults), so a write a peer refused or never received — a signed write that
+  beat its signer's identity, a frame lost in a writer's reconnect backoff or on a full queue — arrives at the next
+  pull. When the stores agree the exchange is empty. Until #927 a node without SWIM pulled only at startup, on a first
+  ping and when a peer joined its forwarding set, so a frame dropped between two settled peers was never repaired.
 - **A prefix scan** (`scan_prefix`, `GET /gateway/kv/keys?prefix=`) returns every live key that starts with the
   prefix, byte for byte. A prefix containing a `/` reads one bucket of the store's first-segment index; one without a
   `/` (including the empty prefix) reads the whole store, so it costs O(store) — pass a `/`-terminated prefix when you

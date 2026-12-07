@@ -22126,3 +22126,61 @@ async fn a_join_by_hand_in_the_same_window_is_not_undone() {
     assert!(dropped, "the projection ends");
     assert!(member, "the application's own join stands");
 }
+
+// ── #927: with SWIM off, a frame dropped between settled peers is repaired ─────────────────────────
+
+/// **#927: with SWIM off, a gossip frame dropped between two settled peers is repaired by anti-entropy.** The
+/// federation suite's gateway dropped a provider's `sys/caller-context/{node}` marker as "SignedData from unknown
+/// signer" (the frame beat the signer's `sys/identity` to it), and nothing repaired it: without SWIM the health monitor
+/// pulled state only on events — startup, a first ping, a bootstrap peer appearing, a forwarding-set add — and never
+/// re-synced a peer it had already settled with, so a frame dropped after those events was lost for good (the owner
+/// writes the marker once). The test frame filter stands in for every receive-side drop of that family (unknown
+/// signer, a writer's reconnect backoff, a full queue): B drops A's one gossip frame for the key, once, after both
+/// nodes' event triggers have fired (three of B's health ticks with A known), and A never writes the key again. B
+/// must still converge, through the periodic re-sync of its forwarding members that SWIM's branch already had.
+/// Seen failing first on main `1f62e816`: "B never received the dropped write".
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test]
+async fn swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy() {
+    use crate::store::FrameView;
+    use std::sync::atomic::AtomicBool;
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
+    let mk = |port: u16, boots: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = boots;
+        cfg.swim_failure_detector = false;
+        cfg.health_check_interval_secs = 4;
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.reconnect_backoff_secs = 1;
+        GossipAgent::new(id(port), cfg)
+    };
+    let a = mk(pa, vec![]);
+    let b = mk(pb, vec![id(pa)]);
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    poll_until(|| a.peers().contains(&id(pb)) && b.peers().contains(&id(pa)), 10_000).await;
+    // Every event trigger of B's toward A fires in the first health tick that knows A; three silent ticks (no signal
+    // frames flow here) are well past it, and past the responses to those pulls.
+    poll_until(|| b.system_stats().inbound_signal_silent_rounds >= 3, 30_000).await;
+    let key = "test/927/dropped";
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&dropped);
+    b.task_ctx.kv_state.frame_filter.pin().insert(927, Arc::new(move |v: &FrameView<'_>| match v {
+        FrameView::Kv { key: k, .. } if *k == key => !flag.swap(true, Ordering::SeqCst),
+        _ => false,
+    }));
+    let _ = a.kv().set(key.to_string(), Bytes::from_static(b"once"));
+    poll_until(|| dropped.load(Ordering::SeqCst), 10_000).await;
+    // The repair bound: one re-sync cooldown (interval × peer_eviction_intervals = 12 s) plus a tick, with margin.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let mut repaired = false;
+    while tokio::time::Instant::now() < deadline {
+        if b.kv().get(key).is_some() { repaired = true; break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(repaired, "B never received the dropped write: no anti-entropy between settled peers with SWIM off (#927)");
+}
