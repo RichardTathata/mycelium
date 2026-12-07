@@ -25,6 +25,15 @@ plant() {
 # The operating system's generator (#806's second confirm round, D6): a draw is a nondeterministic input, so an
 # unrouted one must be counted. (A routed one — inside `sim_seam::input` — is counted too, and sits in the baseline.)
 plant os_rng           $'fn f() { let mut b = [0u8; 16]; rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b); }'
+# The same source under the names it has since ed25519-dalek 3 (rand_core 0.10 has no `OsRng`; 2026-12-06): getrandom's
+# functions and its `SysRng`. Production goes through `sim_seam::os_random_fill`, which the gate exempts with the seam.
+plant os_getrandom     $'fn f() { let mut b = [0u8; 16]; getrandom::fill(&mut b).unwrap(); }'
+plant os_sys_rng       $'fn f() -> u64 { rand_core::TryRng::try_next_u64(&mut getrandom::SysRng).unwrap() }'
+# The door itself (#915's review, M1): `sim_seam::os_random_*` and `generate_signing_key` are not replay seams, so a
+# new caller is a new unreplayable draw and must move the baseline in the open, like a direct `getrandom::` call.
+plant os_door_u64      $'pub fn planted_draw() -> u64 { mycelium_core::sim_seam::os_random_u64().unwrap() }'
+plant os_door_fill     $'fn f() { let mut b = [0u8; 16]; crate::sim_seam::os_random_fill(&mut b).unwrap(); }'
+plant os_door_key      $'fn f() { let _ = sim_seam::generate_signing_key(); }'
 plant top_alias        $'use tokio::time as tt;\nfn f() { let _ = tt::sleep(d); }'
 plant pub_use_alias    $'pub use tokio::time as tt;\nfn f() { let _ = tt::sleep(d); }'
 plant grouped_inline   $'use tokio::{time as tt, io};\nfn f() { let _ = tt::sleep(d); }'

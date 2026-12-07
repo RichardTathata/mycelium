@@ -61,6 +61,48 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   *Check:* none.
 
+- **The C7 bypass matrix now fails when a revocation does not reach a member's doors**
+  (`test_c7_the_bypass_matrix_no_door_runs_revoked_work`). It gave a client and a member two different grants for one
+  scope and epoch on one node, and `GrantVerifier::check` answers the second `ConflictingAppointments`: a member's
+  direct call and the SDK serve stream were refused on that conflict, revoked or not, so the test passed with the
+  revoking checkpoint taken out. Each appointment is now verified on its own node; every revocation row has a plant;
+  a control arm offers the same checkpoint seq revoking nothing, and every revocation row runs; under the revocation
+  each refusal names the verdict `the appointment is revoked`, except the three streamed `/a2a` sends, whose failed
+  event carries only `authority not established`. The evidence journal shows which point decided: under the
+  revocation `/mcp`, the `/a2a` sends and the federated call are refused at the gateway with C's provider deciding
+  nothing, and a client's mandate in the gateway's envelope, sent straight to the provider, is refused there. Rows
+  refused at the route whatever the mandate (C1) are asserted in both arms and labelled as such; `scatter`, `mailbox/deliver`, `shard/emit`,
+  `overlay/emit_reliable`, `GET /gateway/mailbox/{kind}`, `GET /gateway/rpc/serve/mcp.invoke` and the gateway half of
+  `/gateway/federation/call` are added, and `/gateway/llm/*` is probed absent in a build without `llm`. The closure
+  plan's C7 row and `what-is-proven.md` carry a dated correction.
+
+  Test only; no library change. *Check:* none.
+
+- **A dial that connects to itself is refused and counted, so it no longer holds a down local peer's port** (#895;
+  the remedy for a peer port taken by a legitimate connection or a cross-connect is keeping peer ports out of the
+  ephemeral range, #904; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)).
+  On Linux a connect to a closed port on this host can return a socket connected to itself (the ephemeral source port
+  equals the destination port; TCP simultaneous open). A peer writer kept it as its connection, and it held the peer's
+  `ip:port`, so the peer's restart failed with `AddrInUse` despite `SO_REUSEADDR`. Every dial that owns its socket now
+  compares the socket's two ends after the connect and before any byte is written (`mycelium_core::self_connect`,
+  re-exported as `mycelium::self_connect`), and closes one with a single address at both ends with a reset (zero
+  linger), so the port is free at once, with no `TIME_WAIT`:
+  - the peer data writer and the control lane: a connect failure with the usual backoff, counted on
+    **`GET /stats` `outbound_self_connects_refused`** (`SystemStats::outbound_self_connects_refused`; with `metrics`,
+    `gossip_outbound_self_connects_total`);
+  - the effects HTTP destination: `EffectRefusal::Failed`, nothing written;
+  - the activation egress proxy's `CONNECT` upstream: `502`, reason `self_connect`, counted in `refused` (its plain-HTTP
+    forward goes through `reqwest`: the same event answers `502 upstream_failed`).
+
+  The `reqwest` clients (federation, MCP, A2A, LLM, OIDC, bulk, `declare`, the wasm host's sources, `mycelium-reason`'s
+  Ollama client) do not see their sockets; a self-connect there reads back its own request, which no HTTP or TLS client
+  accepts, so it does not hang and is not pooled; hyper's plain FIN close holds the port for the request plus
+  `TIME_WAIT` (about 60 s). SWIM's probes are UDP from the
+  node's bound port. `SystemStats` and `WriterTiming` gain a field (a struct-literal break, §193).
+  *Check (Linux):* `writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port`,
+  `effects::http::tests::a_self_connected_dial_is_refused_as_failed_before_anything_is_written`,
+  `activation_egress::tests::a_self_connected_connect_upstream_is_refused_and_counted`.
+
 - **No test, example or script picks a port by binding `:0` and releasing it** (#897). The released number is in the
   OS ephemeral range, where another socket can take it before the node binds it. `tests/causal_closure.rs` failed so
   in the v2.41.0 release gates.
@@ -72,6 +114,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     lists deliberate holds in `scripts/port-release-baseline.txt`.
 
   Test and harness only; no library change. *Check:* none.
+- **No `.rs` test, example or bench hard-codes a port in `alloc_port`'s band** (#904). A listener hard-coded in
+  16000..32000 can share a number with a concurrent test's `alloc_port` silently (the node's listener sets
+  `SO_REUSEADDR` + `SO_REUSEPORT`), and a dialled ghost there can be turned live.
+  - Listeners: the tuple-space companion's nine pid-derived bases (`base + pid % 400`, `base + 1`) take one
+    `alloc_port` each; `examples/semantic_coordination.rs` uses `tests/support/ports.rs`; `three_arm_workdist`'s
+    `PORT_BASE` default moves to 11500, its runner's band. Three hand-copied allocators in `tests/` now include
+    `tests/support/ports.rs`.
+  - Dialled ghosts (`scatter`, `bulk`, `rpc`) come from the new `test_util::refusing_port` and `REFUSING_BAND`
+    (15700..15799). It skips a port anything listens on, on any address: the probe binds `0.0.0.0` and `[::]` without
+    `SO_REUSEADDR`. The core's copy in `writer.rs` gets the same probe. Its old check, a `std` bind of 127.0.0.1,
+    succeeded on macOS beside a `0.0.0.0` listener.
+  - Identifier-only `NodeId`s and KV-key node segments (`emergent`, `lib_tests`, `schema_handle_tests`, the coop
+    `diagnostics` example, the throughput bench, a rendered consent URL) move into the refusing band. Seven sets of
+    them sat in a live test whose own `alloc_port` number could equal one.
+  - `scripts/check-port-release.py` gains rule R7: a literal in 16000..32000 in a `.rs` port context fails `make check`.
+
+  Test and harness only; `test_util` is test-only (`test-util` feature). *Check:* none.
 
 ### Documentation
 
@@ -136,6 +195,33 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`gossip_kv_writes_total` and `gossip_kv_deletes_total` count every local write** (engineering review 2026-11-26,
   §9, R27; `deprecations.md` §191): the gateway's zero-ack `PUT`/`DELETE` and every other writer that applies to the
   store directly were uncounted (`mycelium_core::ops::count_local_write`).
+
+### Security
+
+- **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
+  `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
+  reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source
+  break:** every public function that takes an `ed25519_dalek` type (`mycelium_core::tls::sign_bytes`,
+  `CaCommitment::sign`, `PresentedCall::sign`, the audit and role-claim `sign`s, the companions' signers) now takes
+  3.x's, so a caller depends on `ed25519-dalek = "3"`. **No byte changes:** a golden fixture written by 2.2.0 before the
+  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, the verifying keys, the PKCS#8 key encoding and twelve
+  signing sites' records; the other sites sign through the same pinned primitive) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
+  `from_bytes`, `is_weak`, `verify_strict` and `verify` on both versions. Key generation draws 32 bytes from the OS
+  through one seam, `mycelium_core::sim_seam::os_random_fill` (getrandom 0.4, already in the tree), and the direct
+  `rand_core` 0.6 dependency is gone. The door returns an error when the OS source fails, and each caller refuses (a
+  `GossipError` at key generation and the CA mint; `503 os_random_unavailable` on `rpc/serve`, where the stream id used
+  to be drawn with a panic). `check-sim-seams` now counts `SysRng`, `getrandom::` and the door's own callers beside
+  `OsRng`, since the door is not a replay seam.
+- **The GPU demo is on wgpu 31, so `paste` (RUSTSEC-2024-0436, unmaintained) has left the tree** (rust-ecosystem-watch
+  W11). wgpu 29 moved its Metal backend from `metal` to `objc2-metal` (gfx-rs/wgpu#5641); `examples/conway-gpu` moves
+  from wgpu 22, and its lockfile's ignore is gone.
+- **The advisories CI still accepts are watched mechanically** (rust-ecosystem-watch W9, "Watched advisories").
+  `scripts/check-advisory-exits.py` checks, for each id the `audit` job ignores, whether RustSec lists a patched version
+  or the crate that pulls it in has released without it. It fails when an ignored id has no row. The new CI job
+  `advisory-exits` runs it on every push to `main` and weekly, never on a pull request, and goes red with a warning
+  naming the advisory when its exit opens. Two rows today: `chrono` (RUSTSEC-2026-0543, #908) and `humantime`
+  (RUSTSEC-2026-0542, #909), both through `object_store` 0.14.2. Upstream has merged humantime's removal
+  (apache/arrow-rs-object-store#938) but not yet released it.
 
 ### Changed
 

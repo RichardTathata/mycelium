@@ -205,7 +205,9 @@ impl Fleet {
 pub fn keys(domain: &str) -> i32 {
     std::fs::create_dir_all("secrets").and_then(|_| std::fs::create_dir_all("exchange")).unwrap_or_else(|e| refuse(&e.to_string()));
     for (what, seed) in [("signing", format!("secrets/{domain}.seed")), ("operator", format!("secrets/{domain}.operator.seed"))] {
-        let key = SigningKey::generate(&mut rand_core::OsRng);
+        let mut secret = [0u8; 32];
+        getrandom::fill(&mut secret).unwrap_or_else(|e| refuse(&format!("the OS random source: {e}")));
+        let key = SigningKey::from_bytes(&secret);
         write_secret(&PathBuf::from(&seed), &hex(&key.to_bytes()));
         let public = seed.replace("secrets/", "exchange/").replace(".seed", ".pub");
         std::fs::write(&public, hex(&key.verifying_key().to_bytes())).unwrap_or_else(|e| refuse(&e.to_string()));
@@ -220,7 +222,7 @@ pub fn keys(domain: &str) -> i32 {
 pub fn tokens(node: &str) -> i32 {
     let fleet = Fleet::load().unwrap_or_else(|e| refuse(&e));
     let d = fleet.domain(&domain_of(node));
-    let token = || { let mut b = [0u8; 16]; rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b); hex(&b) };
+    let token = || { let mut b = [0u8; 16]; getrandom::fill(&mut b).unwrap_or_else(|e| refuse(&format!("the OS random source: {e}"))); hex(&b) };
     let mut entries: Vec<String> = d.partner.values().flat_map(|p| p.permit.keys())
         .map(|caller| caller.rsplit('/').next().unwrap_or(caller).to_string())
         .map(|name| format!("{name}|{}|federation:invoke,federation:read,fleet:read", token()))

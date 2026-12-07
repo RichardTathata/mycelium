@@ -37,7 +37,7 @@ fuzz-internals = []
 model-internals = ["consensus"]
 # Enables mTLS on the gossip TCP port, keypair-backed node identity, and
 # consensus payload signing. Adds tokio-rustls, rcgen, and ed25519-dalek.
-tls = ["mycelium-core/tls", "dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:rand_core", "dep:arc-swap", "dep:webpki", "reqwest?/rustls-tls-manual-roots", "dep:rustix"]
+tls = ["mycelium-core/tls", "dep:tokio-rustls", "dep:rustls", "dep:rcgen", "dep:ed25519-dalek", "dep:arc-swap", "dep:webpki", "reqwest?/rustls-tls-manual-roots", "dep:rustix"]
 # Enables OTEL span export from SkillRunner (opentelemetry-otlp gRPC).
 otel = ["dep:opentelemetry", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry", "dep:opentelemetry_sdk"]
 # Exposes a Prometheus /metrics endpoint on the gateway HTTP port.
@@ -53,7 +53,7 @@ llm = ["gateway"]
 # Compliance layer (v1.x completion — see docs/plans/v1x-completion.md): RBAC /
 # identity roles, gateway endpoint ACLs, tamper-evident audit trail. Implies
 # `gateway` (the auth/audit HTTP surface) + `tls` (signed identity + roles) and
-# pulls in `sha2` for the audit hash-chain (already in the tree via ed25519-dalek).
+# pulls in `sha2` for the audit hash-chain (an unconditional dependency, below).
 compliance = ["mycelium-core/compliance", "gateway", "tls", "dep:jsonwebtoken"]
 # Exposes `test_util::alloc_port` (a bind-verified port allocator) for companion integration
 # tests. Test-only — no runtime deps, never enable in a production build.
@@ -154,15 +154,16 @@ rcgen          = { version = "0.13", optional = true }
 # and reading the SPKI with the same code that validates chains is the point: the alternative was a
 # second, hand-rolled scan over attacker-supplied DER.
 webpki         = { package = "rustls-webpki", version = "0.103", optional = true }
-ed25519-dalek  = { version = "2",    features = ["rand_core", "pkcs8"], optional = true }
-rand_core      = { version = "0.6",  features = ["getrandom"],         optional = true }
+# ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10). No `rand_core` feature: a key is
+# 32 bytes from the OS through `mycelium_core::sim_seam::os_random_fill` and `SigningKey::from_bytes`.
+ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }
 # Lock-free atomic swap of the live TLS identity (hot cert rotation, WS5).
 arc-swap       = { version = "1",    optional = true }
 
 # SHA-256 for the node-local journal's content hashes (`agent::journal`, ungated since item 4
 # PR 3 — the rights ledger needs it in every build), the audit hash-chain and the AE argument
-# digest. Unconditional: a minimal build gains one small pure-Rust crate, already in the tree for
-# every `tls` build via ed25519-dalek.
+# digest. Unconditional: a minimal build gains one small pure-Rust crate. ed25519-dalek 3 uses sha2 0.11, so a `tls`
+# build compiles both lines until these callers move to 0.11 (wasmtime and cranelift still pin 0.10).
 sha2           = "0.10"
 # OIDC JWT validation for SSO (optional — enabled by the "compliance" feature).
 # Uses `ring` (already in the tree via rustls) for RS256/ES256 verification.

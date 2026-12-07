@@ -174,9 +174,10 @@ fn capability_resolve(c: &mut Criterion) {
     for n_providers in [1usize, 10, 50, 100] {
         let agent = bench_agent();
 
-        // Seed providers.  Port 20001..=20100 gives unique valid NodeId strings.
+        // Seed providers.  Ports 15700..=15799 (the refusing band: nothing listens
+        // there, testing.md § Ports) give unique valid NodeId strings.
         for i in 0..n_providers {
-            let key = format!("cap/127.0.0.1:{}/compute/gpu", 20_001 + i);
+            let key = format!("cap/127.0.0.1:{}/compute/gpu", 15_700 + i);
             let _ = agent.kv().set(key, encoded.clone());
         }
 

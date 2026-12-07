@@ -52,6 +52,11 @@ pub struct TransportBounds {
     /// was accepted (#867's enumeration, rows 7, 8 and 9): its queue, and a frame it held before any write. Also in
     /// `dropped_frames`, of which this is the eviction door. `GET /stats` `frames_dropped_on_evict`.
     pub frames_dropped_on_evict: Arc<AtomicU64>,
+    /// Outbound dials (a peer data writer's or a control lane's) refused because the socket connected to itself — a
+    /// TCP simultaneous open with its own ephemeral port, on a dial to a closed port on this host (#895). The socket is
+    /// dropped at once, releasing the port a down peer must bind to come back; the dial fails as a connect failure.
+    /// `GET /stats` `outbound_self_connects_refused`, `SystemStats::outbound_self_connects_refused`.
+    pub outbound_self_connects_refused: Arc<AtomicU64>,
     /// `StateRequest`s this node did not answer because a reply to the same peer was still in
     /// flight. See `SystemStats::anti_entropy_replies_skipped`.
     pub anti_entropy_replies_skipped: AtomicU64,

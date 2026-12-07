@@ -6,7 +6,7 @@ use crate::{GossipAgent, GossipConfig, NodeId, SchemaError, SchemaPublishResult}
 use bytes::Bytes;
 
 fn make_agent() -> GossipAgent {
-    let node = NodeId::new("127.0.0.1", 19300).unwrap();
+    let node = NodeId::new("127.0.0.1", 15_730).unwrap();
     GossipAgent::new(node, GossipConfig::default())
 }
 

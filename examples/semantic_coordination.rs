@@ -29,14 +29,18 @@ use bytes::Bytes;
 use mycelium::{CapFilter, CapValue, Capability, GossipAgent, GossipConfig, NodeId, SignalScope};
 use std::{sync::Arc, time::Duration};
 
+#[path = "../tests/support/ports.rs"]
+mod ports;
+
 #[tokio::main]
 async fn main() {
     // ── Setup ─────────────────────────────────────────────────────────────────
     // Two agents sharing the same in-process KV view simulate two independent
     // teams advertising the same capability type with different schema versions.
-    let node_a = NodeId::new("127.0.0.1", 19100).unwrap();
-    let node_b = NodeId::new("127.0.0.1", 19101).unwrap();
-    let node_c = NodeId::new("127.0.0.1", 19102).unwrap();
+    // Never started, so nothing binds; the ports still come from the allocator (not a literal in its band, #904).
+    let node_a = NodeId::new("127.0.0.1", ports::alloc_port()).unwrap();
+    let node_b = NodeId::new("127.0.0.1", ports::alloc_port()).unwrap();
+    let node_c = NodeId::new("127.0.0.1", ports::alloc_port()).unwrap();
 
     let cfg = || {
         let mut cfg = GossipConfig::default();

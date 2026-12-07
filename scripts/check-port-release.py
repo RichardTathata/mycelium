@@ -7,7 +7,8 @@ every outbound connection's source port too. Between the release and the node's 
 the node's start fails with `AddrInUse`. It failed `tests/causal_closure.rs` in the v2.41.0 release gates, after the
 wiki had recorded the idiom as gone from `tests/`. Use `test_util::alloc_port` (`tests/support/ports.rs` where
 `test-util` is not enabled), or keep the bound socket and hand it over. A port that must refuse connects comes from
-the refusing band (`mycelium-core/src/writer.rs::refusing_port`, testing.md § Ports).
+the refusing band (`test_util::refusing_port`, or `mycelium-core/src/writer.rs::refusing_port` in the core's own tests;
+testing.md § Ports).
 
 Shapes named. Each bind is read with the next six lines joined, so a rustfmt chain split over lines is seen:
   R1  Rust, the socket a temporary: a bind to port 0, then `.await`, `?`, `.unwrap()`, `.expect(…)` or
@@ -25,15 +26,27 @@ Shapes named. Each bind is read with the next six lines joined, so a rustfmt cha
   R6  A port literal in 16000..32000 in a shell script, a workflow or a compose file (`PORT=…`, `port: …`, `:NNNNN`,
       `--port NNNNN`, `-p NNNNN`, and in `.yml`/`.yaml` a compose mapping `"NNNNN:8080"`). That band is
       `alloc_port`'s; a harness hard-codes ports below 16000.
+  R7  The same band in a `.rs` file, in a port context (#904): `NodeId::new(host, N…)` and `SocketAddr::new(ip, N)`,
+      read with the next four lines joined so a call rustfmt splits is seen; a name with `port` as a word in it given
+      the number by `=` or as a struct field (`bind_port = N`, `let port: u16 = N + …`, `bind_port: N`,
+      `http_port: Some(N)`); a `u16` binding (`let base: u16 = N + pid % 400`); a line deriving it from
+      `process::id()`; an address `127.0.0.1:N` / `localhost:N` in a string, or a literal formatted into
+      `"…127.0.0.1:{}"`; an env default `("PORT_BASE", N)`; a tuple `("127.0.0.1", N)` or `(Ipv4Addr::…, N)`;
+      `--port N`. Underscored literals (`20_000`) count. A port a test listens on comes from
+      `alloc_port`; a ghost it dials from `test_util::refusing_port` (15700..15799); a `NodeId` that is only an
+      identifier takes a literal in that refusing band, so a dial to it, should one ever happen, is refused.
 Bind-to-port-0 forms: the strings `"127.0.0.1:0"`, `"0.0.0.0:0"`, `"localhost:0"`, `"[::1]:0"`, `"[::]:0"`, `":0"`;
 the tuples `("127.0.0.1", 0)` and likewise, `(Ipv4Addr::…, 0)`; `SocketAddr::from(([…], 0))`.
 
 Not caught, stated: a socket moved into a function that drops it, a port read through a helper this script does not
 know, an address built at run time, and a function whose end the scan cannot find (it stops at the next `fn`).
 Not scanned at all: Python `socket.create_server((h, 0))`; TypeScript `listen({ port: 0 })`; a socket bound by
-`.bind(addr)` where the zero address is a variable (`TcpSocket::bind(addr)` with no zero form on that line); and port
-literals in `.rs` files (several in 16000..32000 predate this gate and are tracked in #904). Review covers
-those.
+`.bind(addr)` where the zero address is a variable (`TcpSocket::bind(addr)` with no zero form on that line); port
+literals in any file but `.sh`, `.yml`, `.yaml` (R6) and `.rs` (R7) — a Python, TypeScript or TOML harness port is
+not read; and comments. R7 reads one line at a time (two calls excepted, above), so in Rust it misses: a band number
+given as a bare argument (`start_node(20000)`), in an array (`[20000, 20001]`) or a range (`for p in 20000..20010`);
+one held in a name with no `port` in it and no `u16` on its line; a `port:` field split from its value over lines;
+and a port computed at run time. Review covers those.
 
 A site that holds or releases its socket deliberately is listed in `scripts/port-release-baseline.txt` as
 `path:symbol:rule xN  # reason`: its enclosing function, the rule that names it and how many sites that key covers.
@@ -67,6 +80,29 @@ PY_BIND = re.compile(r"""\.bind\(\(\s*["'](?:127\.0\.0\.1|0\.0\.0\.0|localhost|:
 JS_LISTEN0 = re.compile(r"\.listen\(\s*0\b")
 # A compose port mapping, the host port before the colon: `"18500:8080"`, `- 18500:8080`.
 COMPOSE = re.compile(r"(?:^|[\s\"'\[,])(1[6-9]\d{3}|2\d{4}|3[01]\d{3}):\d{1,5}(?!\d)")
+# R7: a literal in 16000..32000 (underscores allowed) in a Rust port context.
+BAND = r"(?<![\w.])(1[6-9]_?\d{3}|2\d_?\d{3}|3[01]_?\d{3})(?![\d_])"
+ADDR = r"(?:127\.0\.0\.1|0\.0\.0\.0|localhost|\[::1?\])"
+# A name with `port` as a word in it (`port`, `bind_port`, `PORT_BASE`, not `report`).
+PORT_NAME = r"\b(?:\w*_)?(?i:port)\w*"
+# Read over the call's line and the next RS_JOIN, so a call rustfmt splits over lines is seen; a match counts on the
+# line the call starts on.
+RS_JOIN = 4
+RS_PORT_JOINED = [re.compile(p) for p in (
+    r"NodeId::new\(\s*(?:\"[^\"]*\"|[^,()\"]*(?:\([^()]*\))?[^,()\"]*)\s*,\s*" + BAND,
+    r"SocketAddr(?:V4|V6)?::new\(\s*(?:[^;()]|\([^;()]*\))*?,\s*" + BAND + r"\s*,?\s*\)",
+)]
+RS_PORT = [re.compile(p) for p in (
+    PORT_NAME + r"\s*(?:(?::\s*[\w:<>]+\s*)?=|:)\s*(?:Some\(\s*)?" + BAND,
+    r"\b(?:let|const|static)\s+(?:mut\s+)?\w+\s*:\s*u16\s*=\s*[^;]*?" + BAND,
+    r"process::id\(\).*?" + BAND,
+    BAND + r"[^;]*?process::id\(\)",
+    ADDR + r":" + BAND,
+    ADDR + r":\{[^}]*\}[^\"]*\"[^;]*?" + BAND,
+    PORT_NAME + r"\"\s*,\s*" + BAND,
+    r"\(\s*(?:\"" + HOSTS + r"\"|(?:std::net::)?(?:Ipv4Addr|Ipv6Addr|IpAddr)::\w+)\s*,\s*" + BAND,
+    r"--port(?:[= ]|\"\s*,\s*\")" + BAND,
+)]
 FIXED = re.compile(r"(?:(?i:port)\w*[\"']?\s*[=:]\s*[\"']?(?:\$\{\w+:-)?|--port[= ]|\s-p\s+|:)"
                    r"(1[6-9]\d{3}|2\d{4}|3[01]\d{3})(?!\d)")
 
@@ -213,11 +249,38 @@ def scan_fixed(path, lines):
     return found
 
 
+def code_part(line):
+    """The line up to a `//` comment that is not inside a string literal."""
+    spans = [m.span() for m in STRINGS.finditer(line)]
+    for m in re.finditer(r"//", line):
+        if not any(a <= m.start() < b for a, b in spans):
+            return line[:m.start()]
+    return line
+
+
+def scan_rust_fixed(path, lines):
+    found = []
+    codes = [code_part(line) for line in lines]
+    for i, line in enumerate(lines):
+        code = codes[i]
+        joined = " ".join(codes[i:i + RS_JOIN + 1])
+        ports = []
+        hits = [m for rx in RS_PORT for m in rx.finditer(code)]
+        hits += [m for rx in RS_PORT_JOINED for m in rx.finditer(joined) if m.start() < len(code)]
+        for m in hits:
+            if m.group(m.lastindex) not in ports:
+                ports.append(m.group(m.lastindex))
+        for port in ports:
+            found.append((path, i + 1, "R7", "port:" + port.replace("_", ""), line.strip()))
+    return found
+
+
 def scan_text(path, text):
     lines = text.splitlines()
     found = []
     if path.endswith(".rs"):
         found += scan_rust(path, lines)
+        found += scan_rust_fixed(path, lines)
     if path.endswith((".py", ".sh")):
         found += scan_python(path, lines)
     if path.endswith((".ts", ".mjs", ".js")):
@@ -326,6 +389,30 @@ PLANTS = {
     "rv2_copied_return.rs": ('fn free_port() -> u16 {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    let p = l.local_addr().unwrap().port();\n    return p;\n}\n', "R2"),
     "rv2_one_line_block.rs": ('fn f() {\n    let p = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap().port() };\n    use_port(p);\n}\n', "R2"),
     "rv2_compose.yml": ('services:\n  node:\n    ports:\n      - "18500:8080"\n', "R6"),
+    # #904: a port literal in alloc_port's band in Rust (each was on main when R7 landed, in one of these shapes)
+    "r7_nodeid.rs": ('fn f() {\n    let ghost = NodeId::new("127.0.0.1", 19993).unwrap();\n}\n', "R7"),
+    "r7_nodeid_sum.rs": ('fn f() {\n    let peers: Vec<NodeId> = (0..40).map(|i| NodeId::new("127.0.0.1", 20_000 + i).unwrap()).collect();\n}\n', "R7"),
+    "r7_bind_port.rs": ('fn f() {\n    let mut cfg = GossipConfig::default(); cfg.bind_port = 21400;\n}\n', "R7"),
+    "r7_http_port.rs": ('fn f() {\n    cfg.http_port = Some(24_001);\n}\n', "R7"),
+    "r7_pid_base.rs": ('fn f() {\n    let base: u16 = 27400 + (std::process::id() % 400) as u16 * 3;\n}\n', "R7"),
+    "r7_pid_port.rs": ('fn f() {\n    let p = (std::process::id() % 400) as u16 + 21400;\n}\n', "R7"),
+    "r7_format.rs": ('fn f() {\n    assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 26200 + i), "1"));\n}\n', "R7"),
+    "r7_url.rs": ('fn f() {\n    let url = "http://127.0.0.1:19577/health";\n}\n', "R7"),
+    "r7_env.rs": ('fn f() {\n    let port_base: u16 = envu("PORT_BASE", 29400) as u16;\n}\n', "R7"),
+    "r7_tuple.rs": ('fn f() {\n    let l = std::net::TcpListener::bind(("127.0.0.1", 18_080)).unwrap();\n}\n', "R7"),
+    "r7_ipv4.rs": ('fn f() {\n    let a = SocketAddr::from((Ipv4Addr::LOCALHOST, 30001));\n}\n', "R7"),
+    "r7_cli.rs": ('fn f() {\n    cmd.args(["--port", "17000"]);\n}\n', "R7"),
+    # #914's review: forms the first R7 missed, and one plant per pattern that no other pattern matches (so deleting
+    # any one pattern fails this self-test)
+    "r7_struct_bind_port.rs": ('fn f() {\n    let cfg = GossipConfig { bind_port: 21_000, ..Default::default() };\n}\n', "R7"),
+    "r7_struct_http_port.rs": ('fn f() {\n    let cfg = GossipConfig { http_port: Some(24_001), ..Default::default() };\n}\n', "R7"),
+    "r7_nodeid_host.rs": ('fn f() {\n    let n = NodeId::new("10.0.0.5", 20000).unwrap();\n}\n', "R7"),
+    "r7_nodeid_var.rs": ('fn f() {\n    let n = NodeId::new(host, 20000).unwrap();\n}\n', "R7"),
+    "r7_nodeid_split.rs": ('fn f() {\n    let n = NodeId::new(\n        &host,\n        20_500,\n    )\n    .unwrap();\n}\n', "R7"),
+    "r7_socketaddr_new.rs": ('fn f() {\n    let a = SocketAddr::new(ip, 20000);\n}\n', "R7"),
+    "r7_u16_only.rs": ('fn f() {\n    let p: u16 = foo(20000);\n}\n', "R7"),
+    "r7_band_then_pid.rs": ('fn f() {\n    let p = 21400 + std::process::id() as u16 % 400;\n}\n', "R7"),
+    "r7_env_only.rs": ('fn f() {\n    let b = env_or("PORT_BASE", 29400);\n}\n', "R7"),
     "rv2_attr_fn.rs": ('#[tokio::test] async fn x() {\n    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();\n    l.local_addr().unwrap().port()\n}\n', "R2"),
 }
 # Attribution: (file, body, expected symbol of its one site).
@@ -344,6 +431,15 @@ CLEAN = {
     "server.py": ('def serve():\n    s = socket.socket()\n    s.bind(("127.0.0.1", 0))\n    s.listen(1)\n    port = s.getsockname()[1]\n    conn, _ = s.accept()\n'),
     "server.ts": ("const srv = http.createServer(handler);\nsrv.listen(0, () => {\n  port = (srv.address() as AddressInfo).port;\n});\n"),
     "served.rs": ('async fn body_server() -> u16 {\n    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();\n    let port = listener.local_addr().unwrap().port();\n    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });\n    port\n}\n'),
+    "rs_not_ports.rs": ('fn f() {\n    let mut buf = vec![0u8; 16384];\n    let (agent, port) = plain_gateway(30_000, 2).await;\n'
+                        '    poll_until(|| done(), 20_000).await;\n    const SPAN: u32 = 16_000; // 16000..32000, below 32768\n'
+                        '    let ghost = NodeId::new("127.0.0.1", 15_700 + i).unwrap();\n    let url = "http://127.0.0.1:9050";\n'
+                        '    // NodeId::new("127.0.0.1", 19993) in a comment\n    let p = alloc_port(); cfg.bind_port = p;\n'
+                        '    let s = Settings { report_interval: 20_000, port: alloc_port(), ..Default::default() };\n'
+                        '    let n = NodeId::new(\n        "127.0.0.1",\n        p,\n    );\n    let t = timeout(\n        20_000,\n    );\n}\n'
+                        'fn g(port: u16, http_port: Option<u16>) {}\n'),
+    # #914's review: a joined read must stop at the call's closing paren
+    "rs_socketaddr_then_call.rs": ('fn f() {\n    let v = vec![\n        SocketAddr::new(ip, p),\n        wait(x, 20_000),\n    ];\n}\n'),
     "low.sh": ('PORT=15400\nGATEWAY="http://localhost:9050"\n# alloc_port uses 16000..32000\n'),
 }
 
@@ -409,7 +505,9 @@ def main():
         for path, line, rule, sym, text in new:
             print(f"  {path}:{line} [{rule}] ({path}:{sym}:{rule}) {text}")
         print("Use test_util::alloc_port (tests/support/ports.rs without test-util), keep the bound socket, or move a\n"
-              "hard-coded port below 16000; a deliberate site goes in scripts/port-release-baseline.txt with its reason.")
+              "hard-coded port below 16000: a ghost a test dials comes from test_util::refusing_port, and a NodeId that is\n"
+              "only an identifier takes a number in the refusing band 15700..15799. A deliberate site goes in\n"
+              "scripts/port-release-baseline.txt with its reason.")
         rc = 1
     if problems:
         print("check-port-release: the baseline does not match the sites:\n  " + "\n  ".join(problems))

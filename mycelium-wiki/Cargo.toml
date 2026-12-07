@@ -67,7 +67,7 @@ axum        = { version = "0.8", optional = true }
 mycelium = { path = "..", default-features = false, features = ["test-util"] }
 tempfile = "3"
 # test-only: signing the revocation checkpoints the execution-authority tests offer.
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 # Phase-5 work-distribution gate: the tuple space supplies council leases; test-only composition
 # (the production coupling is nil — workers and curators meet only through the store + RPC).
 mycelium-tuple-space = { path = "../mycelium-tuple-space" }

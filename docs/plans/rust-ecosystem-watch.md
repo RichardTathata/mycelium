@@ -218,44 +218,84 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 
 ### W9. `object_store` and its two unmaintained dependencies
 
-- **State:** `watch`.
+- **State:** `watch`, **mechanically**: two watched advisories (below), each with an exit, a check and an issue. The
+  maintainer's rule (2026-12-06): *update the same week the exit lands.*
 - **Upstream:** [object_store on crates.io](https://crates.io/crates/object_store);
   [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) (`chrono` unmaintained) and
   [RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542) (`humantime` unmaintained). The advisory files are dated
-  2026-09-14; they first failed CI's audit on 2026-11-17. Neither names a defect or a fixed version.
+  2026-09-14; they first failed CI's audit on 2026-11-17. Neither names a defect or a fixed version (`patched = []`).
 - **Why it is here, given rule 5:** rule 5 leaves security-advisory *upgrades* to the audit job. These two have no
   defect and no fixed version, so there is nothing to upgrade to. This row tracks the exit instead: `object_store`
   dropping or replacing the two crates.
 - **Where Mycelium is:** `object_store = "0.14"` is an optional dependency of `mycelium-wasm-host`
-  (`mycelium-wasm-host/Cargo.toml:75`, feature `object_store`); `Cargo.lock` resolves 0.14.2, which pulls `chrono`
+  (`mycelium-wasm-host/Cargo.toml:88`, feature `object_store`); `Cargo.lock` resolves 0.14.2, which pulls `chrono`
   0.4.45 and `humantime` 2.4.0. The published stem is built with the feature (`release.yml`, `STEM_FEATURES`); no node
   binary contains either crate. Mycelium calls neither crate itself.
 - **What was decided (the maintainer, 2026-11-17):** CI's audit step ignores those two advisory ids for the root
   `Cargo.lock`, with a dated comment (`.github/workflows/ci.yml`, the `audit` job). The ignore names the two ids only:
   a defect in either crate would be a new advisory and still fail the step.
 - **Cost and risk:** an unmaintained crate gets no fixes. The exposure is the stem's object-store path.
-- **Next:** at each monthly review, check `object_store`'s releases for one that drops or replaces either crate, then
-  upgrade and remove the ignore. If either crate gets a defect advisory first, this row becomes a security PATCH, not
-  a watch.
+
+#### Watched advisories
+
+Each accepted advisory id in ci.yml's `audit` job has a row in `scripts/check-advisory-exits.py`, which checks its exit
+against RustSec and crates.io. The CI job `advisory-exits` runs it on every push to `main` and on the weekly schedule
+(never on a pull request: its answer depends on upstream, not on the change). It fails, with a warning naming the
+advisory, **when an exit opens**, and also when ci.yml ignores an id that has no row, or a row's id is no longer
+ignored. Run it by hand with `python3 scripts/check-advisory-exits.py` (`--list` prints the rows, no network).
+
+| Advisory | Crate (locked) | Via | Exit condition | Upstream to follow | Ours | When it opens |
+|---|---|---|---|---|---|---|
+| [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.45 | `object_store` 0.14.2 | an `object_store` release that no longer depends on `chrono`, or a patched `chrono`. `chrono` is in `object_store`'s public API (`ObjectMeta::last_modified`, `GetOptions::if_modified_since`), so this needs upstream's next **breaking** release | [apache/arrow-rs-object-store#909](https://github.com/apache/arrow-rs-object-store/issues/909) (open; upstream prefers `jiff` and taking time types out of the API) | [#908](https://github.com/RichardTathata/mycelium/issues/908) | update the same week it lands |
+| [RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542) | `humantime` 2.4.0 | `object_store` 0.14.2 | an `object_store` release that no longer depends on `humantime`, or a patched `humantime` | [apache/arrow-rs-object-store#938](https://github.com/apache/arrow-rs-object-store/pull/938), *replace unmaintained humantime dependency with a copy*, **merged 2026-12-05, not yet released** (newest release 0.14.2); its issue [#910](https://github.com/apache/arrow-rs-object-store/issues/910) is closed. The next `object_store` release is the exit | [#909](https://github.com/RichardTathata/mycelium/issues/909) | update the same week it lands |
+
+**Check command** (both rows): `python3 scripts/check-advisory-exits.py` — for each row it reads the advisory's
+`patched` list from the RustSec advisory database and the dependencies of the newest stable `object_store` on
+crates.io, and prints the locked and newest versions. Exit status 0: still blocked; 1: an exit is open (or ci.yml and
+the rows disagree); 2: it could not check.
+
+**When an exit opens:** upgrade `object_store` in `mycelium-wasm-host/Cargo.toml` (and `cargo update -p
+object_store`), run the wasm host's suites with `--features object_store`, remove the `--ignore` from ci.yml and the row
+from the script, update this row, close the issue. If either crate gets a defect advisory first, this row becomes a
+security PATCH, not a watch.
 
 ### W10. `curve25519-dalek` 4 and its AVX-512 advisory
 
-- **State:** `watch`.
+- **State:** `adopted` — closed by the ed25519-dalek 3 upgrade (2026-12-06; the PR is in the review log).
 - **Upstream:** [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) (2026-11-29): a scalar-multiplication
-  arithmetic bug in `curve25519-dalek`'s AVX-512 backend; patched in >= 5.1.0. It first failed CI's audit on 2026-11-29.
-- **Where Mycelium is:** `Cargo.lock` and `fuzz/Cargo.lock` resolve `curve25519-dalek` 4.1.3 through `ed25519-dalek` 2.2.0
-  (signing everywhere). The AVX-512 backend is compiled only under `cfg(all(curve25519_dalek_backend = "simd", nightly))`
-  (`curve25519-dalek-4.1.3/src/backend/mod.rs:49-62`); every shipped build is on stable 1.96.0, so no library, node or
-  stem binary contains it. The fuzz targets build with nightly and could take that path on an AVX-512 machine; they
-  are test tooling, not shipped.
-- **What was decided (the maintainer, 2026-11-29):** CI's audit step ignores RUSTSEC-2026-0620 for the root and fuzz
-  lockfiles, with a dated comment (`.github/workflows/ci.yml`, the `audit` job). Only that id: any other advisory still
-  fails the step.
-- **Cost and risk:** a build of Mycelium with a nightly compiler would compile the affected path. A release is never
-  built that way.
-- **Next:** at each monthly review, check for an `ed25519-dalek` release on `curve25519-dalek` >= 5.1; then upgrade
-  (signing across the tree: the full suites, the golden fixtures, the cross-language vectors) and remove the ignore.
-  If a shipped build ever moves to nightly, this row becomes a security PATCH, not a watch.
+  arithmetic bug in `curve25519-dalek`'s AVX-512 backend; patched in >= 5.1.0. `ed25519-dalek` 3.0.0 (2026-07-06, MSRV
+  1.85) is built on `curve25519-dalek` 5.
+- **The exit, as it was written here on 2026-11-29:** *"check for an `ed25519-dalek` release on `curve25519-dalek` >= 5.1;
+  then upgrade (signing across the tree: the full suites, the golden fixtures, the cross-language vectors) and remove the
+  ignore."* Each promise, with what delivers it:
+  - *an `ed25519-dalek` release on `curve25519-dalek` >= 5.1:* `ed25519-dalek` 3.0.0 requires `curve25519-dalek` ^5.0.0;
+    `Cargo.lock` and `fuzz/Cargo.lock` now resolve `ed25519-dalek` 3.0.0 and `curve25519-dalek` 5.1.0. No 4.x remains in
+    either lockfile (`grep -A1 'name = "curve25519-dalek"' Cargo.lock fuzz/Cargo.lock`).
+  - *the golden fixtures:* `tests/fixtures/ed25519/vectors.json`, written by 2.2.0 before the upgrade, holds the RFC 8032
+    vectors, signatures over fixed seeds and messages, the verifying keys, the PKCS#8 key encoding, an acceptance table,
+    and the records of twelve signing sites, while the other sites (the KV update (`framing.rs`), `CaCommitment::sign`, the revocation records, the identity proof, the OIDC exchange, the federation edge's `signed`, the grant records, the knowledge heads and the wasm host's rights head) sign through the same pinned
+    primitive and are not pinned record by record (`mycelium-core/src/ed25519_golden_tests.rs`, `src/ed25519_golden_tests.rs`, and
+    the `ed25519_golden` modules of `mycelium-commitment`, `mycelium-agentfacts` and `mycelium-wasm-host`'s catalog);
+    on 3.0.0 every entry is byte-identical. The persistence fixtures (`tests/fixtures/persistence/`) replay unchanged.
+  - *the cross-language vectors:* `tests/fixtures/{cs,decision,possession}/vector.json` still verify and reproduce in
+    Rust (`client_sig_tests`, `client_grant_tests`); the Python and TypeScript SDKs do not use dalek.
+  - *the full suites:* the CLAUDE.md test lines and `make check` (the PR records each run).
+  - *remove the ignore:* RUSTSEC-2026-0620 is gone from ci.yml's `audit` job for both lockfiles, with its comments;
+    `cargo audit --deny warnings` passes on every tracked lockfile with only W9's two ids ignored.
+- **Acceptance:** unchanged. The 914 C2SP/CCTV edge-case vectors (dalek's `VALIDATIONVECTORS`) give the same
+  parse / weak / `verify_strict` / `verify` answer on 2.2.0 and 3.0.0, and the acceptance table in the golden fixture
+  pins eight of those shapes for CI.
+
+### W11. `paste`, unmaintained, in the GPU demo through wgpu's Metal backend
+
+- **State:** `adopted` — closed by the same PR as W10 (2026-12-06), because its exit had already opened.
+- **Upstream:** [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436) (`paste` unmaintained). It reached
+  `examples/conway-gpu/Cargo.lock` through `metal` 0.29 (`wgpu-hal` 22's Metal backend; its own issue
+  [gfx-rs/metal-rs#403](https://github.com/gfx-rs/metal-rs/issues/403) is open). wgpu moved its Metal backend to
+  `objc2-metal` in [gfx-rs/wgpu#5641](https://github.com/gfx-rs/wgpu/pull/5641) (merged 2026-01-28, first released in
+  wgpu 29): `wgpu-hal` 29 and later depend on `objc2-metal`, not `metal`.
+- **What changed:** `examples/conway-gpu` moves from wgpu 22 to wgpu 31; its lockfile holds no `paste`, and the ignore is
+  gone from ci.yml. The excluded demo crate is in no shipped build; CI's `conway-gpu` job builds it.
 
 ## Review log
 
@@ -272,3 +312,4 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 | 2026-11-22 | maintainer + Claude | **W1:** `plan` now has its row, [security-operations SO3](security-operations.md) (release attestations, verified in the workflow before upload; D10). Built in SO3's PR; `adopted` at the first attested tag. |
 | 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
 | 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; released in v2.41.0. No state change. |
+| 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |

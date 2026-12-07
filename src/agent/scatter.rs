@@ -97,8 +97,8 @@ mod tests {
         agent_a.start().await.unwrap();
 
         // Ghost targets that won't reply
-        let ghost1 = NodeId::new("127.0.0.1", 19991).unwrap();
-        let ghost2 = NodeId::new("127.0.0.1", 19992).unwrap();
+        let ghost1 = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
+        let ghost2 = NodeId::new("127.0.0.1", crate::test_util::refusing_port()).unwrap();
         let result = agent_a.service().scatter_gather(
             vec![ghost1, ghost2], "noop", Bytes::new(),
             Duration::from_millis(200), 1,

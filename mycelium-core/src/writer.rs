@@ -68,6 +68,12 @@ static TEST_IDLE_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<Writ
 static TEST_BEFORE_UPGRADE: std::sync::LazyLock<papaya::HashMap<String, Arc<dyn Fn(&crate::outbound::WriterTx) + Send + Sync>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only (Linux):** keyed as [`TEST_WRITE_HOLD`], a writer's dial binds its socket to the peer's own address
+/// before it connects — the source port the kernel picks by chance in #895, chosen here so the self-connect is certain.
+#[cfg(all(test, target_os = "linux"))]
+static TEST_DIAL_FROM_PEER_ADDR: std::sync::LazyLock<papaya::HashSet<String>> =
+    std::sync::LazyLock::new(papaya::HashSet::new);
+
 /// **Test-only:** a hold a writer waits in until [`WriteHold::release`].
 #[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
 #[doc(hidden)]
@@ -140,6 +146,9 @@ pub struct WriterTiming {
     /// (`SystemStats::frames_dropped_on_evict`, #867); they are in `dropped_frames` as well. `None` counts them
     /// only there.
     pub dropped_on_evict: Option<Arc<AtomicU64>>,
+    /// Where a dial that connected to itself is counted (`SystemStats::outbound_self_connects_refused`, #895): the
+    /// writer drops the socket and fails the connect. `None` counts it only in the log line (tests).
+    pub self_connects: Option<Arc<AtomicU64>>,
 }
 
 impl WriterTiming {
@@ -152,6 +161,7 @@ impl WriterTiming {
             stalls:  None,
             fate_unknown: None,
             dropped_on_evict: None,
+            self_connects: None,
         }
     }
 
@@ -162,9 +172,11 @@ impl WriterTiming {
     }
 
     /// Counts into the node's transport counters: expired progress bounds (`outbound_stalls`), batches of unknown
-    /// fate (`frames_fate_unknown`) and frames dropped as a writer stopped (`frames_dropped_on_evict`).
+    /// fate (`frames_fate_unknown`), frames dropped as a writer stopped (`frames_dropped_on_evict`) and dials refused
+    /// because they connected to themselves (`outbound_self_connects_refused`, #895).
     pub fn counting_bounds(mut self, bounds: &crate::bounds::TransportBounds) -> Self {
         self.stalls = Some(Arc::clone(&bounds.outbound_stalls));
+        self.self_connects = Some(Arc::clone(&bounds.outbound_self_connects_refused));
         self.fate_unknown = Some(Arc::clone(&bounds.frames_fate_unknown));
         self.dropped_on_evict = Some(Arc::clone(&bounds.frames_dropped_on_evict));
         self
@@ -401,8 +413,33 @@ pub async fn run_peer_writer(
                     let hold = TEST_CONNECT_HOLD.pin().get(&hook).cloned();
                     if let Some(h) = hold { h.wait().await; }
                 }
-                let s = TcpStream::connect(peer.to_socket_addr()).await
-                    .map_err(|e| format!("Connect to {peer} failed: {e}"))?;
+                #[cfg(all(test, target_os = "linux"))]
+                let dialled = if TEST_DIAL_FROM_PEER_ADDR.pin().contains(&hook) {
+                    async {
+                        let sock = tokio::net::TcpSocket::new_v4()?;
+                        sock.bind(peer.to_socket_addr())?;
+                        sock.connect(peer.to_socket_addr()).await
+                    }.await
+                } else {
+                    TcpStream::connect(peer.to_socket_addr()).await
+                };
+                #[cfg(not(all(test, target_os = "linux")))]
+                let dialled = TcpStream::connect(peer.to_socket_addr()).await;
+                let dialled = dialled.map_err(|e| format!("Connect to {peer} failed: {e}"))?;
+                // #895: a dial to a closed port on this host can connect to itself (TCP simultaneous open with its own
+                // ephemeral port). Kept, it would hold the port the peer must bind to come back. This node promises only
+                // about its own socket: one whose two ends are one address is never the peer, so it is dropped before a
+                // byte is written, counted, and the dial fails as a connect failure — the same backoff, and for a lane a
+                // down peer, not a refusal (`tcp_up` stays false). Closed with a reset, so the port is free at once.
+                let s = match crate::self_connect::check(dialled) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        if let Some(c) = timing.self_connects.as_ref() { c.fetch_add(1, Ordering::Relaxed); }
+                        #[cfg(feature = "metrics")]
+                        metrics::counter!("gossip_outbound_self_connects_total").increment(1);
+                        return Err(format!("Connect to {peer} refused: {e}"));
+                    }
+                };
                 tcp_up.store(true, Ordering::Relaxed);
                 let _ = s.set_nodelay(true);
                 #[cfg(unix)]
@@ -972,10 +1009,11 @@ mod tests {
 
     /// A port nothing listens on, so a connect to it is refused at once: one from **15700..15800, the band reserved for
     /// refusing ports** (testing.md § Ports). Nothing binds there — no allocator walks it (`alloc_port` is
-    /// 16000..32000), no harness hard-codes a port in it, and it is below every OS ephemeral floor, so neither a
+    /// 16000..32000), no harness hard-codes a listener in it, and it is below every OS ephemeral floor, so neither a
     /// `bind(:0)` nor an outbound connection's source port can land on it and a dial to it cannot self-connect (#895).
-    /// Bind-checked, so a foreign listener there is skipped rather than dialled. Two tests sharing a number is harmless:
-    /// both only dial it.
+    /// A port anything listens on, on any address, is skipped (`nothing_listens_on`), so a foreign listener there is
+    /// never dialled; the root crate's `test_util::refusing_port` is the same rule. Two tests sharing a number is
+    /// harmless: both only dial it.
     ///
     /// Not a listener bound to `:0` and dropped (#897): that number is in the ephemeral range, where another socket can
     /// be handed it and turn the "dead" peer live. Not a socket held bound and never listening either: macOS drops the
@@ -988,11 +1026,47 @@ mod tests {
         let _ = NEXT.compare_exchange(0, std::process::id() % SPAN + 1, Ordering::Relaxed, Ordering::Relaxed);
         for _ in 0..SPAN {
             let p = (LO + NEXT.fetch_add(1, Ordering::Relaxed) % SPAN) as u16;
-            if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+            if nothing_listens_on(p) {
                 return p;
             }
         }
         panic!("every port in the refusing band 15700..15800 is taken");
+    }
+
+    /// Whether nothing listens on `p` on **any** address: a bind of `0.0.0.0` and then of `[::]`, each **without**
+    /// `SO_REUSEADDR`, fails beside a listener on that wildcard or on any one address of its family (and, on a dual-stack
+    /// host, beside a `[::]` listener for the IPv4 bind). A `std` bind of 127.0.0.1 sets `SO_REUSEADDR`, and on macOS
+    /// it succeeds beside a `0.0.0.0` listener, which then accepts the "refused" connect (#914's review). Neither probe
+    /// listens, so neither leaves a TIME_WAIT. A host with no IPv6 cannot hold a `[::]` listener: there only `AddrInUse`
+    /// counts as held.
+    fn nothing_listens_on(p: u16) -> bool {
+        use socket2::{Domain, Socket, Type};
+        let probe = |domain: Domain, addr: std::net::SocketAddr| {
+            Socket::new(domain, Type::STREAM, None).and_then(|s| s.bind(&addr.into()))
+        };
+        if probe(Domain::IPV4, std::net::SocketAddr::from(([0, 0, 0, 0], p))).is_err() {
+            return false;
+        }
+        !matches!(probe(Domain::IPV6, std::net::SocketAddr::from(([0u16; 8], p))),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse)
+    }
+
+    /// **A wildcard listener holds a refusing-band port** (#914's review): a listener on `0.0.0.0` or `[::]` takes
+    /// the connects to 127.0.0.1, so `refusing_port` must skip its port. A `std` bind of 127.0.0.1 sets
+    /// `SO_REUSEADDR`, and on macOS that bind succeeds beside a wildcard listener. Mirrors the root crate's
+    /// `test_util::tests::a_port_a_wildcard_listener_holds_is_not_refusing`.
+    #[test]
+    fn a_port_a_wildcard_listener_holds_is_not_refusing() {
+        for wildcard in ["0.0.0.0", "::"] {
+            // Held on a port the OS picks and kept for the whole check: never a refusing-band port, which another
+            // test's `refusing_port` may have handed out and would then connect to (#914's review).
+            let Ok(held) = std::net::TcpListener::bind((wildcard, 0)) else {
+                assert_eq!(wildcard, "::", "no port could be held on 0.0.0.0");
+                continue; // a host without IPv6
+            };
+            let p = held.local_addr().expect("the held listener's address").port();
+            assert!(!nothing_listens_on(p), "port {p} is held on {wildcard}, and the probe called it free");
+        }
     }
 
     /// A LIVE entry (pending sentinel: `abort_handle == None` ⇒ `is_live()`), returning a receiver on
@@ -1173,7 +1247,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_millis(100), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1190,7 +1264,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_millis(100), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1210,7 +1284,7 @@ mod tests {
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
         let stalls = Arc::new(AtomicU64::new(0));
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_millis(300), min_rate: 0 }, stalls: Some(Arc::clone(&stalls)), fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_millis(300), min_rate: 0 }, stalls: Some(Arc::clone(&stalls)), fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let tx = get_or_spawn_writer(&peer, &writers, 4096, Duration::from_secs(30), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         flood(&tx).await;
@@ -1267,7 +1341,7 @@ mod tests {
         let hold = WriteHold::new();
         TEST_WRITE_HOLD.pin().insert(peer.to_string(), Arc::clone(&hold));
         let idle = Duration::from_secs(2);
-        let timing = WriterTiming { idle, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
@@ -1313,7 +1387,7 @@ mod tests {
         let (_sd, sd_rx) = watch::channel(false);
         let (_psd, psd_rx) = watch::channel(false);
         let (idle, connect) = (Duration::from_millis(500), Duration::from_millis(1_000));
-        let timing = WriterTiming { idle, connect, stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle, connect, stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let sent = std::time::Instant::now();
         let handle = tokio::spawn(run_peer_writer(
             peer.clone(), rx, Duration::from_secs(30), timing, sd_rx, psd_rx,
@@ -1359,7 +1433,7 @@ mod tests {
         let writers: papaya::HashMap<NodeId, WriterEntry> = papaya::HashMap::new();
         let (sd, _sd_rx) = watch::channel(false);
         let sd = Arc::new(sd);
-        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(5), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None };
+        let timing = WriterTiming { idle: Duration::ZERO, connect: Duration::from_secs(5), stall: crate::stall::StallBound { stall: Duration::from_secs(5), min_rate: 0 }, stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: None };
         let tx = get_or_spawn_writer(&peer, &writers, 16, Duration::from_secs(30), &timing,
                                      &sd, &Arc::new(AtomicU64::new(0)), None, &Default::default()).unwrap();
         let frame_len = 4 * 1024 * 1024;
@@ -1372,6 +1446,62 @@ mod tests {
         assert_eq!(received.load(Ordering::Relaxed), want,
                    "a reader making steady progress must receive the whole frame");
         let _ = sd.send(true);
+    }
+
+    // ── #895: a dial that connects to itself ──
+
+    /// #895: a dial to a down peer on this host that connected to itself (TCP simultaneous open with its own ephemeral
+    /// port) is dropped before a byte is written and counted, so the peer can bind its own port again. The dial here
+    /// binds its socket to the peer's address first — on Linux a certain self-connect; in production the kernel picks
+    /// that source port by chance. Seen failing first with the guard removed: the writer kept the socket as a live
+    /// connection, and the peer's bind of its port, with `SO_REUSEADDR` as the node's listener sets it, failed with
+    /// `AddrInUse`.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port() {
+        // A port nothing listens on, from the refusing band (#897): the peer is down.
+        let port = refusing_port();
+        let peer = id(port);
+        TEST_DIAL_FROM_PEER_ADDR.pin().insert(peer.to_string());
+        let (tx, rx, _unsent) = queue(8);
+        let (sd, sd_rx) = watch::channel(false);
+        let (_psd, psd_rx) = watch::channel(false);
+        let self_connects = Arc::new(AtomicU64::new(0));
+        let timing = WriterTiming {
+            idle: Duration::ZERO, connect: Duration::from_secs(5),
+            stall: crate::stall::StallBound { stall: Duration::from_secs(60), min_rate: 0 },
+            stalls: None, fate_unknown: None, dropped_on_evict: None, self_connects: Some(Arc::clone(&self_connects)),
+        };
+        let connected = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicU64::new(0));
+        // A 60 s backoff: one dial in the test's life.
+        let handle = tokio::spawn(run_peer_writer(
+            peer.clone(), rx, Duration::from_secs(60), timing, sd_rx, psd_rx,
+            Arc::clone(&dropped), Arc::new(AtomicU64::new(0)), Arc::default(), None, Arc::clone(&connected), None,
+        ));
+        assert!(tx.send_counted(Bytes::from_static(b"one")).await);
+        // Structural: the dial is over once it has either connected or been refused.
+        assert!(wait_until(|| connected.load(Ordering::SeqCst) || self_connects.load(Ordering::SeqCst) > 0, Duration::from_secs(30)).await,
+                "the writer's dial never finished");
+        // The peer comes back on its own port, as `agent/tasks.rs::new_listener` binds it.
+        let sock = tokio::net::TcpSocket::new_v4().unwrap();
+        sock.set_reuseaddr(true).unwrap();
+        let bound = sock.bind(peer.to_socket_addr());
+        TEST_DIAL_FROM_PEER_ADDR.pin().remove(&peer.to_string());
+        let _ = sd.send(true);
+        tokio::time::timeout(Duration::from_secs(30), handle).await.expect("the writer stops at shutdown").unwrap();
+        assert!(bound.is_ok(), "the peer could not bind its own port: {bound:?} — the writer kept a self-connected socket");
+        assert!(!connected.load(Ordering::SeqCst), "a self-connected socket was taken as a connection to the peer");
+        assert_eq!(self_connects.load(Ordering::SeqCst), 1, "the refused self-connect is counted once");
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the frame held through the failed dial never left, and is counted");
+    }
+
+    /// #895: the node's transport counters carry the self-connect count to every data writer.
+    #[test]
+    fn counting_bounds_counts_self_connects_on_the_node() {
+        let bounds = crate::bounds::TransportBounds::default();
+        let t = WriterTiming::with_idle(Duration::ZERO).counting_bounds(&bounds);
+        assert!(Arc::ptr_eq(t.self_connects.as_ref().unwrap(), &bounds.outbound_self_connects_refused));
     }
 
     // ── #867's enumeration: every frame a writer accepted and did not write is counted, by what is known of it ──
@@ -1409,6 +1539,7 @@ mod tests {
             WriterTiming {
                 idle, connect, stall: crate::stall::StallBound { stall, min_rate: 0 }, stalls: None,
                 fate_unknown: Some(Arc::clone(&self.fate)), dropped_on_evict: Some(Arc::clone(&self.evict)),
+                self_connects: None,
             }
         }
 

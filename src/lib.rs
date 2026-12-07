@@ -384,6 +384,8 @@ pub use agent::grant_decision::{sign_grant_decision, sign_grant_decision_graded,
 /// site that can only be seamed in a `sim` build is a call site nobody seams (the wasm host's
 /// self-election draw, 2026-10-03).
 pub use mycelium_core::sim_seam;
+/// The self-connect test every outbound dial that owns its socket runs after the connect (#895).
+pub use mycelium_core::self_connect;
 /// The rule catalogue's descriptor types (plan I1): each crate registers its decision points as
 /// `&'static [RuleDescriptor]`; this crate's are `rules::RULES`.
 pub use mycelium_core::rule;
@@ -867,6 +869,11 @@ pub mod test_util;
 
 #[cfg(test)]
 mod lib_tests;
+
+/// Ed25519 golden vectors for some of this crate's signing sites (`tests/fixtures/ed25519/vectors.json`, the ed25519-dalek 2 → 3
+/// upgrade).
+#[cfg(all(test, feature = "tls"))]
+mod ed25519_golden_tests;
 
 #[cfg(test)]
 mod resource_bounds_tests;

@@ -39,7 +39,7 @@
 //! | `WARMUP_SECS`     | 8       | cluster formation wait before arrivals |
 //! | `SEED`            | 1       | drives worker speeds, drift trajectory, arrivals — same seed ⇒ same fleet in every arm |
 //! | `DISPATCH_CONCURRENCY` | 64 | dispatcher tasks (push arms); each holds its job RPC until completion |
-//! | `PORT_BASE`       | 29400   | loopback port range start |
+//! | `PORT_BASE`       | 11500   | loopback port range start: below 16000, in `three_arm_runner.sh`'s band (testing.md § Ports) |
 //!
 //! Output: one CSV summary line on stdout (header with `CSV_HEADER=1`).
 
@@ -143,7 +143,7 @@ async fn main() {
     let warmup_secs = envu("WARMUP_SECS", 8);
     let seed = envu("SEED", 1);
     let dispatch_conc = envu("DISPATCH_CONCURRENCY", 64) as usize;
-    let port_base: u16 = envu("PORT_BASE", 29400) as u16;
+    let port_base: u16 = envu("PORT_BASE", 11500) as u16;
 
     // Aggregate capacity is exactly n / mean_service (speeds are mean-1), so
     // the offered rate is independent of H and δ̄ by construction.

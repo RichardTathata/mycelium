@@ -824,7 +824,13 @@ impl Inner {
         let Some(upstream_slot) = self.upstream_slot().await else {
             return self.refuse(StatusCode::SERVICE_UNAVAILABLE, &host, "fd_budget", "this proxy's share of the stem's egress descriptors stayed spent".into());
         };
-        let dial = tokio::net::TcpStream::connect((host.as_str(), port));
+        let dial = async {
+            #[cfg(all(test, target_os = "linux"))]
+            if tests::DIAL_FROM_OWN_PORT.load(Ordering::SeqCst) == u32::from(port) {
+                return tests::dial_from_own_address(port).await;
+            }
+            tokio::net::TcpStream::connect((host.as_str(), port)).await
+        };
         let upstream = tokio::select! {
             r = dial => r,
             _ = mycelium::sim_seam::sleep_ms("activation_egress.connect", CONNECT_TIMEOUT_MS) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out")),
@@ -835,6 +841,13 @@ impl Inner {
                 tracing::info!(activation = %self.label, host = %host, error = %e, "activation egress: CONNECT upstream failed");
                 return full(StatusCode::BAD_GATEWAY, format!("mycelium egress proxy ({}): {host}:{port}: {e}\n", self.label));
             }
+        };
+        // #895: a listed host on this machine whose port is closed can be "reached" by a socket connected to itself; a
+        // tunnel over it would echo the command's bytes back and hold the port. Dropped before the tunnel opens, counted
+        // as a refusal (`refused`, `mycelium_activation_egress_total{event="self_connect"}`).
+        let upstream = match mycelium::self_connect::check(upstream) {
+            Ok(s) => s,
+            Err(e) => return self.refuse(StatusCode::BAD_GATEWAY, &host, "self_connect", format!("{host}:{port}: {e}")),
         };
         self.tunnelled.fetch_add(1, Ordering::Relaxed);
         count(&self.label, "tunnelled");

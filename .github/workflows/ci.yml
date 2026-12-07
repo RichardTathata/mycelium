@@ -1162,9 +1162,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@cargo-audit
       # Fails on a vulnerability and, since R9 of the external review (2026-11-06), on any warning — unmaintained,
-      # unsound, yanked (`--deny warnings`) — unless the lockfile's line below names it with a date and a reason. The
-      # fuzz lockfile accepts nothing; the root one accepts two, dated below. A newly published advisory therefore turns this job red without a code
-      # change; accept it here, per lockfile and in the open, or fix it.
+      # unsound, yanked (`--deny warnings`) — unless the lockfile's line below names it with a date and a reason. Only
+      # the root lockfile accepts anything (two ids, dated below); every other lockfile accepts nothing. A newly published
+      # advisory therefore turns this job red without a code change; accept it here, per lockfile and in the open, or fix
+      # it. Every accepted id has a row in scripts/check-advisory-exits.py, which the `advisory-exits` job runs to say
+      # when its way out opens (rust-ecosystem-watch, "Watched advisories").
       # Every tracked lockfile, by discovery — not the root one only. Until 2026-10-16 this ran
       # `cargo audit` on `Cargo.lock` alone, and `examples/conway-gpu/Cargo.lock` sat on five
       # advisories (rustls, h2) that no job could see (#625's review, finding 3).
@@ -1177,23 +1179,13 @@ jobs:
             audited=$((audited + 1)); [ "$lock" = "Cargo.lock" ] && root=1
             ignore=()
             case "$lock" in
-              # 2026-11-06 — `paste` 1.0.15, unmaintained (no defect advisory). Only in the excluded GPU demo crate, through
-              # `metal` (wgpu's Metal backend): a build-time procedural macro, in no shipped build. Remove when wgpu drops it.
-              examples/conway-gpu/Cargo.lock) ignore=(--ignore RUSTSEC-2024-0436) ;;
               # 2026-11-17 — `chrono` 0.4.45 (RUSTSEC-2026-0543) and `humantime` 2.4.0 (RUSTSEC-2026-0542), both
               # *unmaintained* (no defect advisory, no fixed version). Both reach the tree only through `object_store`
               # 0.14.2, the wasm host's optional `object_store` feature: in the published stem, in no node binary.
               # Mycelium calls neither. The maintainer accepted them on 2026-11-17 (rust-ecosystem-watch W9); a defect
-              # in either would be a new advisory id and still fail this step. Remove when `object_store` drops them.
-              # 2026-11-29 — `curve25519-dalek` 4.1.3 (RUSTSEC-2026-0620, a scalar-multiplication bug in its AVX-512
-              # backend), through `ed25519-dalek` 2.2.0. That backend is compiled only with a nightly compiler
-              # (`#[cfg(all(curve25519_dalek_backend = "simd", nightly))]`, `src/backend/mod.rs`); every shipped build uses
-              # stable 1.96.0, so it is in no library, node or stem build. The fix (>= 5.1.0) needs an `ed25519-dalek` built
-              # on dalek 5. The maintainer accepted it on 2026-11-29 (rust-ecosystem-watch W10); remove when that upgrade lands.
-              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0542 --ignore RUSTSEC-2026-0620) ;;
-              # 2026-11-29 — RUSTSEC-2026-0620 as above. The fuzz targets build with nightly (cargo-fuzz), so the AVX-512
-              # path can run there on an AVX-512 machine: test tooling, not a shipped artifact. Same exit as above (W10).
-              fuzz/Cargo.lock) ignore=(--ignore RUSTSEC-2026-0620) ;;
+              # in either would be a new advisory id and still fail this step. Remove when `object_store` drops them:
+              # the `advisory-exits` job checks for that release (#908, #909).
+              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0542) ;;
             esac
             cargo audit --deny warnings "${ignore[@]}" -f "$lock" || { status=1; echo "::error file=$lock::cargo audit failed for $lock (an advisory, or the audit could not run)"; }
             echo "::endgroup::"
@@ -1201,6 +1193,19 @@ jobs:
           if [ "$root" -ne 1 ]; then echo "::error::the root Cargo.lock was not audited ($audited lockfile(s) found)"; exit 1; fi
           echo "audited $audited lockfile(s)"
           exit $status
+
+  advisory-exits:
+    name: Advisory exits (watched advisories)
+    runs-on: ubuntu-latest
+    # The other half of the `audit` job's ignore list (rust-ecosystem-watch, "Watched advisories"): for each advisory
+    # it accepts, has a patched version or an upstream release that drops the crate appeared? Red when one has, with a
+    # warning naming the advisory, so the upgrade is made the week the exit opens; red too when an accepted id has no
+    # watch row. Never on a pull request (its answer depends on crates.io and RustSec, not on the change under review):
+    # main pushes and the weekly schedule, like `fuzz`.
+    if: github.event_name != 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check-advisory-exits.py
 
   afn-smoke:
     name: AFN fluid-pipeline smoke (pull + push)

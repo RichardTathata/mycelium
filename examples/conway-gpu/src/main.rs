@@ -156,7 +156,7 @@ impl GpuConway {
     async fn new(initial: &[u8]) -> Self {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::METAL | wgpu::Backends::VULKAN | wgpu::Backends::DX12,
-            ..Default::default()
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -173,8 +173,8 @@ impl GpuConway {
                 label: None,
                 required_features: wgpu::Features::empty(),
                 required_limits: wgpu::Limits::default(),
-                memory_hints: Default::default(),
-            }, None)
+                ..Default::default()
+            })
             .await
             .expect("device creation failed");
 
@@ -258,14 +258,14 @@ impl GpuConway {
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
-            bind_group_layouts: &[&bgl],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("conway"),
             layout: Some(&layout),
             module: &shader,
-            entry_point: "main",
+            entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
         });
@@ -301,11 +301,11 @@ impl GpuConway {
         let slice = self.readback.slice(..);
         let (tx, rx) = tokio::sync::oneshot::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
-        self.device.poll(wgpu::Maintain::Wait);
+        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("device poll");
         rx.await.unwrap().unwrap();
 
         let data = {
-            let view = slice.get_mapped_range();
+            let view = slice.get_mapped_range().expect("the readback buffer is mapped");
             let u32s: &[u32] = bytemuck::cast_slice(&view);
             u32s.iter().map(|&v| v as u8).collect::<Vec<u8>>()
         };

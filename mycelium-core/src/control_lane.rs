@@ -344,6 +344,8 @@ impl ControlLane {
             // A lane counts what it does not write in its own `dropped` (#867).
             fate_unknown: None,
             dropped_on_evict: None,
+            // A lane's dial is a dial like the data writer's: a self-connect is refused and counted on the node (#895).
+            self_connects: Some(Arc::clone(&ctx.transport_bounds.outbound_self_connects_refused)),
         };
         let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
         let tls = ctx.tls.get().cloned();

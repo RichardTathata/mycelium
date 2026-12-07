@@ -21,6 +21,7 @@ an auditor enumerated surfaces from the code instead of the description:
 | A3 marked merged with its history source unbuilt | the evaluator's tests | the PR, not the plan row's promises |
 | S5's *corrupt content stays distinguishable* not built | the client's new error | the client half of the promise |
 | five node-free Python test files in no CI job | CI green | an explicit file list, which fails open |
+| the C7 bypass matrix's member rows (2026-12-06): refused on `ConflictingAppointments` — two grants for one scope and epoch on one node — and passing with the revoking checkpoint removed | the matrix itself, green since 2026-09-26 | the refusal it expected, not its cause: no plant for those doors, no unrevoked control. A refusal test needs a plant, a control that differs only in the cause, and the verdict asserted by name |
 
 ## The five rules
 

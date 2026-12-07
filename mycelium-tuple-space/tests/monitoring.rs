@@ -26,8 +26,7 @@ async fn kv_num(agent: &GossipAgent, key: &str) -> Option<u64> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn metrics_keys_reflect_activity() {
-    let base: u16 = 24400 + (std::process::id() % 400) as u16;
-    let agent = start_agent(base).await;
+    let agent = start_agent(mycelium::test_util::alloc_port()).await;
     let cfg = TupleConfig {
         namespace: Arc::from("mon"),
         role: TupleRole::Primary,
@@ -65,8 +64,7 @@ async fn metrics_keys_reflect_activity() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pressure_pheromone_hysteresis() {
-    let base: u16 = 23400 + (std::process::id() % 400) as u16;
-    let agent = start_agent(base).await;
+    let agent = start_agent(mycelium::test_util::alloc_port()).await;
     let cfg = TupleConfig {
         namespace: Arc::from("bp"),
         role: TupleRole::Primary,

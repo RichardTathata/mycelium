@@ -74,10 +74,10 @@ fn ts_cfg(ns: &str, role: TupleRole) -> TupleConfig {
 /// acked items do not resurrect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failover_preserves_items_and_ids() {
-    let base: u16 = 27400 + (std::process::id() % 400) as u16 * 3;
+    let base = alloc_port();
     let a_primary = start_agent(base, None).await;
-    let a_secondary = start_agent(base + 1, Some(base)).await;
-    let a_client = start_agent(base + 2, Some(base)).await;
+    let a_secondary = start_agent(alloc_port(), Some(base)).await;
+    let a_client = start_agent(alloc_port(), Some(base)).await;
     wait_peered(&[&a_primary, &a_secondary, &a_client]).await;
 
     let primary = TupleSpace::new(Arc::clone(&a_primary), ts_cfg("fo", TupleRole::Primary))
@@ -269,8 +269,7 @@ async fn auto_election_is_deterministic() {
 /// claimed and disappears on ack.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inflight_keys_track_claims() {
-    let base: u16 = 25400 + (std::process::id() % 400) as u16;
-    let agent = start_agent(base, None).await;
+    let agent = start_agent(alloc_port(), None).await;
 
     let primary = TupleSpace::new(Arc::clone(&agent), ts_cfg("ifk", TupleRole::Primary))
         .await
