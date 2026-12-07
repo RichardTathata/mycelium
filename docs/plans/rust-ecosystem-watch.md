@@ -108,8 +108,12 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
   - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
-    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 48, the LTS line (`mycelium-wasm-host/Cargo.toml`), since
-    2026-12-05: 50.x and 51.x need Rust 1.97.0, above the toolchain then pinned (1.96.0; 1.97.0 since 2026-12-06).
+    `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.1, the current line (`mycelium-wasm-host/Cargo.toml`),
+    since 2026-12-06. It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0), because 50.x and 51.x need Rust
+    1.97.0 and the toolchain was then 1.96.0. `wasmtime-wasi` is built with `p1` and `p2` only: WASI 0.3 (`p3`, in 51's
+    default) is not compiled in.
+  - On 51, component-model async and wide arithmetic are at wasmtime's Tier 1 (`docs/stability-tiers.md` at v51.0.1);
+    on 48 neither was. Wide arithmetic compiles again (`deprecations.md` §199, lifting §187).
   - Guest calls run off the async workers, under fuel, a call deadline and a memory cap.
 - **What it buys:** capabilities that stream through several components while Mycelium controls their permitted
   external actions; portable, composable capability packages.
@@ -128,8 +132,11 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     moving to the 48 LTS line, 48.0.11, released in v2.41.0. Six are reachable by a hosted component or treated as
     reachable (CHANGELOG, 2.41.0, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
     component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
-    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release. The toolchain move is built
-    (2026-12-06, the PR in the review log). The wasmtime 51 move is stacked on it.
+    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release. Both are built (2026-12-06; #923, and #928 stacked on it).
+  - **The cost of the current line:** each wasmtime major can raise its `rust-version` (49 needed 1.96, 50 and 51 need
+    1.97, 52.0.0-rc.1 declares 1.98). An advisory fixed only on a line above the pinned toolchain needs a toolchain
+    bump first, or a return to the 48 LTS line (supported to about 2028-08). Check the crates index's `rust-version`
+    before choosing the target release.
   - Async components change the confinement model: streams that cross components need new answers for the fuel
     budget, the call deadline and the memory cap. This is interface and host design, not a dependency bump.
 - **Next:** `spike` when `wasm32-wasip3` is tier 2 on stable. The spike's question: what fuel, deadline and memory
@@ -315,3 +322,4 @@ security PATCH, not a watch.
 | 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; released in v2.41.0. No state change. |
 | 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |
 | 2026-12-06 | Claude | **W4, W6:** the pinned toolchain moves 1.96.0 → 1.97.0 (`rust-toolchain.toml`, every CI and release pin, three Dockerfiles' builders, `Dockerfile.node`'s by the full `1.97.0` tag and digest), the first of the two PRs agreed on 2026-12-05 (#923); `rust-version` unchanged (1.89; 1.95 for the wasm host). The move to wasmtime 51 is the second. No state change. |
+| 2026-12-06 | Claude | **W4:** wasmtime 48.0.11 → 51.0.1, the second of the two PRs agreed on 2026-12-05, on the 1.97.0 toolchain. `cargo audit` clean before and after; every wasmtime (91) and wasmtime-wasi (11) advisory in RustSec lists 51.0.1 as patched; none is open against 51. Release notes for 49–51 read against the host: wide arithmetic compiles again (Tier 1 on 51; §199 lifts §187), `memory.grow` costs fuel per page after a successful grow (pinned, and a refused grow is not charged), `wasmtime-wasi` built without 51's new default `p3`. State stays `watch`: the row's subject, the host's use of WASI 0.3 and async components, has not moved. |

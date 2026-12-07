@@ -2,7 +2,7 @@
 name = "mycelium-coop-examples"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95"  # the `wasm` feature links mycelium-wasm-host (wasmtime 48.0.11 declares 1.95.0)
+rust-version = "1.97"  # the `wasm` feature links mycelium-wasm-host (wasmtime 51.0.1 declares 1.97.0)
 publish = false
 description = "Food-Rescue Co-op example suite — runnable demos of the mailbox, governance, autonomic provisioning, federation, and tuple-space capabilities, composed in one constructive world. See docs/plans/example-suite.md."
 

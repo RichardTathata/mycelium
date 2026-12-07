@@ -138,7 +138,7 @@ the notice.
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | 2.41.0 (#867's enumeration) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
-| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)) |
+| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)); **lifted, unreleased:** wasmtime 51 compiles it again ([§199](#199-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-memorygrow-costs-fuel-per-page-and-the-hosts-floor-is-rust-197-unreleased)) |
 
 | 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats` or `FleetSnapshot` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held ([§188](#188-the-entry-figure-counts-live-entries-and-tombstones-are-counted-beside-it-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear ([§189](#189-the-two-latency-metrics-are-prometheus-histograms-unreleased-engineering-review-2026-11-26-9-r27)) |
@@ -146,6 +146,7 @@ the notice.
 | 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
+| 199 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a metered component whose `agent_budget` has no room for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; leave room in the budget for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the fuel charge and the lifted refusal are behaviour changes ([§199](#199-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-memorygrow-costs-fuel-per-page-and-the-hosts-floor-is-rust-197-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7792,6 +7793,10 @@ default) are unaffected.
   compile.
 - **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.
 
+*Lifted, unreleased (2026-12-06):* the host moved to wasmtime 51, where the proposal is Tier 1 and on by default, the
+condition this entry named. A component that uses it compiles again (§199); the test is now
+`host::tests::the_engine_accepts_wide_arithmetic`.
+
 ## 188. The entry figure counts live entries, and tombstones are counted beside it (unreleased, engineering review 2026-11-26, §9, R27)
 
 **What changes.** A node's *entry* figure was the store's slot count — live entries **and tombstones** — in four places,
@@ -7984,3 +7989,40 @@ getrandom's `sys_rng` feature. The `two-domains` template and the examples show 
 - **Code:** `Cargo.toml`, `mycelium-core/Cargo.toml` (`ed25519-dalek = "3"`), `mycelium-core/src/sim_seam.rs`
   (`os_random_fill`, `os_random_u64`, `generate_signing_key`).
 
+
+## 199. The WASM host runs on wasmtime 51: wide arithmetic compiles again, `memory.grow` costs fuel per page, and the host's floor is Rust 1.97 (unreleased)
+
+**What changes.** `mycelium-wasm-host` moves from wasmtime 48.0.11 (the 48 long-term-support line, v2.41.0) to 51.0.1,
+the current line (rust-ecosystem-watch W4). Three things an operator, a publisher or an embedder can see:
+
+- **A component that uses wide arithmetic compiles again.** §187 refused it because 48 had the proposal off and at
+  wasmtime's Tier 2, outside its security policy, and said it would return on a line where the proposal is Tier 1 and
+  on by default. On 51 it is both (`docs/stability-tiers.md` at v51.0.1). A component refused on v2.41.0 for
+  `i64.add128`, `i64.sub128`, `i64.mul_wide_s` or `i64.mul_wide_u` now installs and runs, as it did on v2.40.1.
+- **`memory.grow` costs one unit of fuel per page grown on a metered host**, charged after the grow succeeds. 48 charged
+  nothing per page; 49 introduced the charge, and 51 keeps it. A grow the memory cap refuses is not charged its page
+  count: it answers -1 and the call carries on. A component that grows its memory near the end of a tight
+  `agent_budget` can run out of fuel where it did not on v2.41.0, by at most its page count (a 64 KiB page costs one
+  unit; the default 256 MiB cap is 4096 pages). Wasmtime also now charges `Config::operator_cost` inside constant
+  expressions and a module's start function (49) and for host allocations made with `Val` (50), each a few units.
+- **`mycelium-wasm-host` declares `rust-version = 1.97`** (was 1.95), what wasmtime 51.0.1 declares, and so does
+  `examples/coop`, whose `wasm` feature links the host. The library crates stay at 1.89.
+
+**What does not change.** The host's `Config` sets the same three things (component model, fuel on a metered host,
+epoch interruption). The WASI context is the same deny-by-default `WasiCtxBuilder::new().build()`, linked through
+`p2::add_to_linker_sync`; `wasmtime-wasi` is built with `p1` and `p2` only, as on 48 (51's default adds `p3`, which the
+host does not link). The wasmtime feature list is unchanged (51.0.1's `default` equals 48.0.11's; `cache` stays off).
+The memory cap, the call deadline and the egress and confinement rules are the host's own and do not move.
+
+**Will the compiler tell me?** For the floor, yes: a toolchain below 1.97 refuses to build `mycelium-wasm-host` (cargo
+names the `rust-version`). For the other two, no: both are behaviour at install and at run time.
+
+**Migration.** Build with Rust 1.97 or later. A publisher who rebuilt a component without `+wide-arithmetic` for
+v2.41.0 need not change it back. An operator whose metered components run close to their `agent_budget` and grow memory
+late in a call can raise the budget by the pages grown.
+
+- ***Check:*** `grep -A1 '^name = "wasmtime"$' Cargo.lock` shows `51.0.1`; `cargo audit --deny warnings -f Cargo.lock`
+  (with the ignores CI's `audit` job names) is clean.
+- **Code:** `mycelium-wasm-host/Cargo.toml`, `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Tests:
+  `host::tests::the_engine_accepts_wide_arithmetic`, `host::tests::memory_grow_costs_fuel_per_page`,
+  `host::tests::a_refused_grow_answers_minus_one_within_its_fuel`.

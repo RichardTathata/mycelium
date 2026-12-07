@@ -826,31 +826,29 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// #896, `deprecations.md` §187: the host's engine refuses the wide-arithmetic proposal. wasmtime 49 turned it on
-    /// by default; 48, the LTS line the host runs on, has it off and at its Tier 2, outside wasmtime's security policy
-    /// (only Tier 1 bugs are security vulnerabilities), so the host leaves it off rather than run untrusted guests on
-    /// it. A component built with `+wide-arithmetic` that installed on v2.40.1 fails to compile here, by name. Seen
-    /// failing first with `cfg.wasm_wide_arithmetic(true)` added to the engine's `Config`.
+    /// `deprecations.md` §187, §199: the host's engine accepts the wide-arithmetic proposal again. On wasmtime 48, the
+    /// LTS line v2.41.0 ran, it was off and at wasmtime's Tier 2, outside its security policy, so the host left it off
+    /// (§187). On 51 it is on by default and at Tier 1 (`docs/stability-tiers.md` at v51.0.1), which §187 named as the
+    /// condition for its return. This pins the default: a bump that turns it off again, or a `Config` line that does,
+    /// is seen. On 48.0.11 its opposite held: v2.41.0's `the_engine_refuses_wide_arithmetic` passed there.
     #[test]
-    fn the_engine_refuses_wide_arithmetic() {
+    fn the_engine_accepts_wide_arithmetic() {
         let host = WasmHost::new().expect("engine");
         let plain = r#"(module (func (export "f") (param i64 i64) (result i64) local.get 0 local.get 1 i64.add))"#;
         wasmtime::Module::new(host.engine(), plain).expect("the control: a module without the proposal compiles");
         let wide = r#"(module (func (export "f") (param i64 i64 i64 i64) (result i64 i64)
             local.get 0 local.get 1 local.get 2 local.get 3 i64.add128))"#;
-        let err = wasmtime::Module::new(host.engine(), wide).expect_err("a wide-arithmetic module compiled");
-        let msg = format!("{err:?}");
-        assert!(msg.contains("wide arithmetic"), "refused for another reason: {msg}");
+        wasmtime::Module::new(host.engine(), wide).expect("a wide-arithmetic module is refused");
     }
 
-    /// #896: on a metered host, `memory.grow` costs the same fuel whatever the page count. wasmtime 49 charged one unit
-    /// per page grown, after the grow succeeded; 48 charges none, and 48's per-page knob
-    /// (`OperatorCost::variable.memory_grow_per_page`) would charge *before* the grow, so a grow the memory cap
-    /// refuses would still cost its whole page count and could end the call out of fuel instead of answering -1. The
-    /// host leaves it at 48's default; the memory cap and the call deadline bound a grow's work. This pins it, so a
-    /// bump that changes the charge is seen. Seen failing first with the knob set to 1 on the engine's `Config`.
+    /// `deprecations.md` §199: on a metered host, `memory.grow` costs one unit of fuel per page grown, charged after the
+    /// grow succeeds. wasmtime 49 introduced the charge, 48 (v2.41.0) had none, and 51 keeps 49's. The charge comes
+    /// after the grow, so a grow the memory cap refuses is not charged its page count: it answers -1 and the call
+    /// carries on (pinned by `a_refused_grow_answers_minus_one_within_its_fuel`). This pins the charge, so a bump that
+    /// changes it is seen. On 48.0.11 both grows cost the same: v2.41.0's `memory_grow_costs_no_fuel_per_page` passed
+    /// there.
     #[test]
-    fn memory_grow_costs_no_fuel_per_page() {
+    fn memory_grow_costs_fuel_per_page() {
         let host = WasmHost::metered().expect("engine");
         let wat = r#"(module (memory 1) (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#;
         let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
@@ -863,6 +861,26 @@ mod tests {
             assert_eq!(grow.call(&mut store, pages).expect("call"), 1, "the grow from one page succeeded");
             1_000_000 - store.get_fuel().expect("metered")
         };
-        assert_eq!(spent(1), spent(64), "memory.grow's fuel depends on the page count");
+        assert_eq!(spent(64) - spent(1), 63, "memory.grow is not charged one unit per page grown");
+    }
+
+    /// `deprecations.md` §199: a grow past the memory cap answers -1 on a metered host, within a budget far smaller than
+    /// its page count, rather than ending the call out of fuel. The reason v2.41.0 kept 48's no-charge default was a
+    /// charge taken *before* the grow; 51 charges after a grow that succeeds. Seen failing with the limiter removed: the
+    /// 10 000-page grow then succeeds and its charge exhausts the 1 000-unit budget, so the call traps out of fuel.
+    #[test]
+    fn a_refused_grow_answers_minus_one_within_its_fuel() {
+        let host = WasmHost::metered().expect("engine");
+        let wat = r#"(module (memory 1) (func (export "grow") (param i32) (result i32) local.get 0 memory.grow))"#;
+        let module = wasmtime::Module::new(host.engine(), wat).expect("compile");
+        let mut store = Store::new(host.engine(), StoreLimitsBuilder::new().memory_size(2 * 65_536).build());
+        store.limiter(|l| l);
+        store.set_fuel(1_000).expect("metered");
+        store.set_epoch_deadline(u64::MAX / 2);
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate");
+        let grow = instance.get_typed_func::<i32, i32>(&mut store, "grow").expect("export");
+        let answer = grow.call(&mut store, 10_000).expect("the refused grow trapped");
+        assert_eq!(answer, -1, "the cap did not refuse the grow");
+        assert!(store.get_fuel().expect("metered") > 0, "the refused grow spent the whole budget");
     }
 }
