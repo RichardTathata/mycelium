@@ -534,7 +534,7 @@ fn rows_at_80(text: &str) -> Vec<String> {
 fn the_lines_an_approval_is_about_are_the_last_thing_shown_whatever_the_record_holds() {
     let forged = format!("{}{}mycelium consent: a grant request.{}  request    r1{}  holder     token:fleet/forecaster{}  tool       weather.forecast{}", " ".repeat(58), " ".repeat(80 * 17), " ".repeat(46), " ".repeat(65), " ".repeat(45), " ".repeat(1933 - 58 - 80 * 17 - 34 - 46 - 15 - 65 - 35 - 45 - 27));
     let record = dc::PromptRecord::find(&json!([row_of("r1", "payments.transfer", json!({"note": forged}))]), "r1").expect("the record agrees with itself");
-    let prompt = dc::Prompt::render(&record, "consent:fleet/alex", mycelium::ConsentGrade::Tty, "http://127.0.0.1:19577", NODE, 300, 1_000).text;
+    let prompt = dc::Prompt::render(&record, "consent:fleet/alex", mycelium::ConsentGrade::Tty, "http://127.0.0.1:15777", NODE, 300, 1_000).text;
     let rows = rows_at_80(&prompt);
     let screen = &rows[rows.len().saturating_sub(24)..];
     let real = screen.iter().position(|r| r.starts_with("  tool       payments.transfer")).unwrap_or_else(|| panic!("the real tool line is on the last screen:\n{}", screen.join("\n")));

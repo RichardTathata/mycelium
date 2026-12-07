@@ -23,8 +23,7 @@ fn b64(data: &[u8]) -> String {
 #[cfg(feature = "gateway")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn keyed_join_over_the_gateway() {
-    let base: u16 = 23200 + (std::process::id() % 380) as u16 * 2;
-    let http_port = base + 1;
+    let (base, http_port) = (mycelium::test_util::alloc_port(), mycelium::test_util::alloc_port());
 
     let mut cfg = GossipConfig::default();
     cfg.bind_port = base;

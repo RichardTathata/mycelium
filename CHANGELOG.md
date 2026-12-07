@@ -114,6 +114,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     lists deliberate holds in `scripts/port-release-baseline.txt`.
 
   Test and harness only; no library change. *Check:* none.
+- **No `.rs` test, example or bench hard-codes a port in `alloc_port`'s band** (#904). A listener hard-coded in
+  16000..32000 can share a number with a concurrent test's `alloc_port` silently (the node's listener sets
+  `SO_REUSEADDR` + `SO_REUSEPORT`), and a dialled ghost there can be turned live.
+  - Listeners: the tuple-space companion's nine pid-derived bases (`base + pid % 400`, `base + 1`) take one
+    `alloc_port` each; `examples/semantic_coordination.rs` uses `tests/support/ports.rs`; `three_arm_workdist`'s
+    `PORT_BASE` default moves to 11500, its runner's band. Three hand-copied allocators in `tests/` now include
+    `tests/support/ports.rs`.
+  - Dialled ghosts (`scatter`, `bulk`, `rpc`) come from the new `test_util::refusing_port` and `REFUSING_BAND`
+    (15700..15799). It skips a port anything listens on, on any address: the probe binds `0.0.0.0` and `[::]` without
+    `SO_REUSEADDR`. The core's copy in `writer.rs` gets the same probe. Its old check, a `std` bind of 127.0.0.1,
+    succeeded on macOS beside a `0.0.0.0` listener.
+  - Identifier-only `NodeId`s and KV-key node segments (`emergent`, `lib_tests`, `schema_handle_tests`, the coop
+    `diagnostics` example, the throughput bench, a rendered consent URL) move into the refusing band. Seven sets of
+    them sat in a live test whose own `alloc_port` number could equal one.
+  - `scripts/check-port-release.py` gains rule R7: a literal in 16000..32000 in a `.rs` port context fails `make check`.
+
+  Test and harness only; `test_util` is test-only (`test-util` feature). *Check:* none.
 
 ### Documentation
 

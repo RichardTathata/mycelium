@@ -42,10 +42,10 @@ async fn wait_for_primary(ts: &TupleSpace, agent: &GossipAgent) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rpc_roundtrip_two_nodes() {
-    // Per-process ports so consecutive runs never collide on TIME_WAIT sockets.
-    let base: u16 = 29400 + (std::process::id() % 500) as u16 * 2;
+    // Ports from the allocator (#904), not a pid-derived base in its band.
+    let base = mycelium::test_util::alloc_port();
     let primary_agent = start_agent(base, None).await;
-    let client_agent = start_agent(base + 1, Some(base)).await;
+    let client_agent = start_agent(mycelium::test_util::alloc_port(), Some(base)).await;
 
     // Form the cluster BEFORE advertising the capability: the first
     // advertisement gossips immediately to connected peers; re-assertion is

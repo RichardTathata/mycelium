@@ -47,7 +47,7 @@ fn make_agent() -> GossipAgent {
 /// port in the NodeId so `agent/{node}/state` KV keys parse correctly.
 pub(crate) fn make_agent_for_sm_tests() -> GossipAgent {
     GossipAgent::new(
-        NodeId::new("127.0.0.1", 19876).unwrap(),
+        NodeId::new("127.0.0.1", 15_776).unwrap(),
         GossipConfig::default(),
     )
 }
@@ -10799,7 +10799,7 @@ async fn test_p1_governed_group_conflict_detector_fires_and_clears_end_to_end() 
 
     // Emergent auto-join pushes the group to 4 live members — over the cap. Inject them as
     // `grp/workers/{node}` entries (the node segment must round-trip through NodeId::parse).
-    let members: Vec<NodeId> = (0..4).map(|i| NodeId::new("127.0.0.1", 25000 + i).unwrap()).collect();
+    let members: Vec<NodeId> = (0..4).map(|i| NodeId::new("127.0.0.1", 15_700 + i).unwrap()).collect();
     for m in &members {
         assert!(agent.kv().set(format!("grp/workers/{m}"), "1"));
     }
@@ -10856,7 +10856,7 @@ async fn test_fleet_snapshot_agrees_across_three_nodes_at_convergence() {
     // Seed a conflict + a coverage gap on node A; KV floods to all three.
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        let m = NodeId::new("127.0.0.1", 26000 + i).unwrap();
+        let m = NodeId::new("127.0.0.1", 15_700 + i).unwrap();
         assert!(a.kv().set(format!("grp/workers/{m}"), "1"));
     }
     let req = ReqEntry { filter: CapFilter::new("ai", "llm"), refresh_interval_ms: 60_000 };
@@ -10931,7 +10931,7 @@ async fn test_explain_fanout_assembles_cross_node_ring_and_names_non_responders(
     // loops confirm it and record a `governed_group_conflict` onset event into their own rings.
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        let m = NodeId::new("127.0.0.1", 26100 + i).unwrap();
+        let m = NodeId::new("127.0.0.1", 15_700 + i).unwrap();
         assert!(a.kv().set(format!("grp/workers/{m}"), "1"));
     }
     // Wait until both A and B have recorded the onset event locally (hysteresis ≈ 4 s).
@@ -10988,7 +10988,7 @@ async fn test_fleet_diagnosis_names_a_real_governed_group_conflict() {
     // Seed a real conflict: governor caps 'workers' at [1, 2]; four live members.
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 26200 + i), "1"));
+        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 15_700 + i), "1"));
     }
 
     // The diagnosis (over the real snapshot) names the workers conflict, actionably.
@@ -11021,7 +11021,7 @@ async fn probe_diagnosis_observes_but_never_corrects_a_conflict() {
     a.start().await.unwrap();
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 27400 + i), "1"));
+        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 15_700 + i), "1"));
     }
     let observed = || a.fleet_snapshot().governed_groups.iter()
         .find(|g| g.group == "workers").map(|g| g.observed).unwrap_or(0);
@@ -11071,7 +11071,7 @@ async fn probe_every_diagnosis_finding_is_operator_legible() {
     // Pathology 1: a governed-group conflict.
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 27500 + i), "1"));
+        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 15_700 + i), "1"));
     }
     // Pathology 2: a capability-coverage gap (a demand with no provider).
     let req = ReqEntry { filter: CapFilter::new("ai", "llm"), refresh_interval_ms: 60_000 };
@@ -11102,7 +11102,7 @@ async fn probe_r31_diagnosis_is_idempotent_no_accumulating_state() {
     a.start().await.unwrap();
     assert!(a.publish_membership_intent(MembershipIntent::new("workers", 1, Some(2))));
     for i in 0..4 {
-        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 27600 + i), "1"));
+        assert!(a.kv().set(format!("grp/workers/127.0.0.1:{}", 15_700 + i), "1"));
     }
     let req = ReqEntry { filter: CapFilter::new("ai", "llm"), refresh_interval_ms: 60_000 };
     assert!(a.kv().set(format!("req/127.0.0.1:{p}/ai/llm"), req.encode()));
