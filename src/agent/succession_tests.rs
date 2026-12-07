@@ -269,7 +269,6 @@ async fn live_cert_pem_nodes_widen_cut_over_and_narrow_without_a_restart() {
 // The successor here is minted at generation 1 (`mint_ca_at`), so narrowing to it closes legacy (R1). What drives each
 // change of roots is the test, through `GossipAgent::change_roots`; the record that drives it in a fleet is PR 2b.
 
-#[cfg(feature = "provisional-ca-generation")]
 fn pem(der: &[u8]) -> String {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(der);
@@ -282,7 +281,6 @@ fn pem(der: &[u8]) -> String {
     out
 }
 
-#[cfg(feature = "provisional-ca-generation")]
 /// A gen-0 fleet CA and its generation-1 successor: directories and certificates' DER.
 fn ca_and_successor(base: &Path) -> ((PathBuf, Vec<u8>), (PathBuf, Vec<u8>)) {
     let d1 = base.join("ca1");
@@ -347,7 +345,6 @@ async fn started(id: &NodeId, cfg: &GossipConfig) -> Arc<GossipAgent> {
 /// stated). The same holds on a node **started** on the successor's files with no `succession/` — the operator's recovery,
 /// or a node installed after the succession (#768's H2) — and without `[persistence]`. Seen failing first with
 /// `legacy_closed` reading false everywhere: the narrowed node did not close.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key() {
     let base = fresh_dir("r1");
@@ -440,7 +437,6 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
 /// successor's files with the record still hidden keeps N anchored from the journal, the old-CA certificate restored and
 /// dropped again by the first fold. Seen failing first with rev 0.9's prune from the store (a kept certificate dropped
 /// when no store record offers it): the old-CA certificate was gone as soon as the successor record overwrote its record.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_at_narrowing() {
     let base = fresh_dir("r4");
@@ -497,7 +493,6 @@ async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_a
 /// judging and its merge (a plant), A narrows to the successor alone. The fold merges nothing and reports it did not
 /// complete, so no old-CA certificate is kept; the next fold runs under the new roots. Seen failing first with the
 /// generation check removed from the merge: the old-CA certificate was kept after the fold.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fold_whose_merge_meets_a_change_of_roots_merges_nothing() {
     let base = fresh_dir("m3");
@@ -532,7 +527,6 @@ async fn a_fold_whose_merge_meets_a_change_of_roots_merges_nothing() {
 /// `Raised` entry (no certificate) still decodes and holds its mark as before on a restart outside any succession, and
 /// reads `Unknown` after a change of roots until a verifying record re-establishes it. Seen failing first with the mark
 /// left un-judged (`mark_stands` always true): D stayed `Current` after narrowing.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn client_marks_are_re_judged_at_a_change_of_roots() {
     use client_cert::{client_key_standing, ClientKeyStanding::*};
@@ -646,7 +640,6 @@ async fn a_rotation_and_a_change_of_roots_have_one_owner() {
 /// never reaches F — before, it crossed the old session, F still trusting A's records — and A's inbound session from F
 /// is closed on F's next frame and counted. Seen failing first with the writer's re-judgment removed: A's write reached
 /// F after the narrow.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_established_session_to_an_old_root_peer_is_dropped_at_narrowing() {
     let base = fresh_dir("m6");
@@ -765,7 +758,6 @@ async fn retain_trusted_with_an_empty_standing_and_legacy_closed_keeps_nothing()
 /// N's kept certificate fails; the next fold, once the backoff has passed, offers it again, and it is journaled — the
 /// merge offers every kept certificate, not only new ones. Seen failing first with the merge offering only certificates
 /// it did not hold before: the certificate was never journaled.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
     let base = fresh_dir("n2");
@@ -835,7 +827,6 @@ async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
-#[cfg(feature = "provisional-ca-generation")]
 fn persisted(base: &Path) -> crate::config::PersistenceConfig {
     crate::config::PersistenceConfig {
         base_path: base.join("persist"),
@@ -854,7 +845,6 @@ fn persisted(base: &Path) -> crate::config::PersistenceConfig {
 /// sixteen newest keys as N's anchors, with every record hidden from the store. Seen failing first with the budget
 /// refusing whenever the journal is full: anchors were refused, `anchors_durable_for(kept_certs())` answered `false`,
 /// and the restarted node anchored N on older keys.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
     let base = fresh_dir("compact");
@@ -908,7 +898,6 @@ async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
 /// again, which is what a Narrowed phase waits on. The budget's own background compaction is held off, so only the
 /// change of roots can have made room. Seen failing first with the compaction removed from `change_roots`: the kept
 /// certificate was not journaled when it returned.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
     let base = fresh_dir("compact-roots");
@@ -955,7 +944,6 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
 /// journal is then compacted — or not, the control — and the node restarted on CA2's files with N's key in
 /// `peer_keys`. Either way N still has its entry and no trusted key. The reviewer's test, adopted. Seen failing first
 /// with every dead record removable: after the compaction and the restart N had no entry and its old key was trusted.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
     for compact in [false, true] {
@@ -1156,7 +1144,6 @@ async fn tickets_are_answered_under_a_busy_fold_and_changing_roots() {
 /// meets a narrowing of the roots inside its merge (the `MERGE_PLANT`), so it merges nothing and runs again. At the
 /// second fold's start the ticket is not answered; after it, it is. Seen failing first with every fold answering,
 /// whole or not: the cut fold answered the ticket.
-#[cfg(feature = "provisional-ca-generation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fold_cut_short_by_a_change_of_roots_answers_no_ticket() {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};

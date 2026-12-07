@@ -2,10 +2,13 @@
 # Release blockers that a constant in the tree states (identity-and-lifecycle I7, #800's review finding 1).
 #
 # WHY IT EXISTS
-#   Two provisional OIDs: the consent grade extension's (`CONSENT_GRADE_OID`, I7) and the CA generation extension's
+#   Two OIDs: the consent grade extension's (`CONSENT_GRADE_OID`, I7) and the CA generation extension's
 #   (`CA_GENERATION_OID`, identity-and-lifecycle I2, PR 2a), each beside its `…_IS_PROVISIONAL` constant in
-#   mycelium-core/src/tls.rs. Each sits under the documentation PEN until the registered IANA Private Enterprise Number
-#   arc arrives, and a certificate that carries an OID is permanent.
+#   mycelium-core/src/tls.rs. A certificate that carries an OID is permanent. **Both are registered** (deprecations.md
+#   §196): they moved from the documentation PEN 32473 (RFC 5612) to the project's IANA Private Enterprise Number 67762
+#   (docs/reference/oid-arcs.md), and both constants are `false`. The checks below stay, so an OID set provisional
+#   again — or a new one put behind the same gate — is reported and held to the same release rule. The self-test reads
+#   the tree too: `--release` over it reports no blocker and no warning.
 #
 #   THE RULE (the maintainer's decision of 2026-12-04, narrowing decision (e) of 2026-11-15, under which no release
 #   could be cut while either constant was `true`): **a release is blocked when a published artifact enables a
@@ -45,8 +48,8 @@
 #   Environment values are merged across the two files, so it may over-report.
 #
 #   THE THIRD CONSTANT, NOT NARROWED (2026-12-04). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is behind neither
-#   feature: it gates nothing at run time. A consent decision is refused by a build without `provisional-consent-grade`,
-#   but the replay it marks (a signed grant decision admitted again for the same request once its answer, `…/issued`,
+#   feature: it gates nothing at run time. A consent decision was refused by a build without `provisional-consent-grade`
+#   while the grade's OID was provisional (every build reads one since the registered arc), but the replay it marks (a signed grant decision admitted again for the same request once its answer, `…/issued`,
 #   is tombstoned) is reachable through a *service* decider's decision (`token:`, Ed25519) in a build without either
 #   provisional feature — every release build, which enables `tls` — and identity-and-lifecycle row I7-S covers every
 #   decider. So it still blocks `--release` by itself, as before, while it is `true`. I7-S's second PR (the addressed
@@ -56,9 +59,11 @@
 #   that would write the generation extension: a successor is a generation-1 CA. While
 #   `CA_GENERATION_OID_IS_PROVISIONAL` is `true`, that function must ask `ca_generation_oid_open()` before it
 #   writes anything (itself, or through the one delegation THE WRITER RULE allows) — so a shipped binary refuses by
-#   name and writes nothing (CI's `scripts/check-shipped-ca-generation-refusal.sh` shows the binary doing so). A
-#   `commit_successor` without the check fails this script in either mode: nothing new ships under a provisional
-#   OID. A function added later that writes the extension is added to GATED_WRITERS below.
+#   name and writes nothing. A `commit_successor` without the check fails this script in either mode: nothing new
+#   ships under a provisional OID. A function added later that writes the extension is added to GATED_WRITERS below.
+#   Since the registered arc the constant is `false`, so this rule is dormant (the gate check stays in the code) and a
+#   shipped binary commits under 1.3.6.1.4.1.67762.2.1 — CI's `scripts/check-shipped-ca-generation-refusal.sh` shows
+#   it doing so, and refusing a CA under the retired arc 32473.2.1.
 #
 #   THE WRITER RULE (narrowed after the independent review of #812, which planted four shapes that passed). While
 #   the constant is `true`, every definition of a listed writer must hold the gate itself — an
@@ -311,6 +316,12 @@ RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,ship
   refused ws-deps "(2h) features from [workspace.dependencies]"
   # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
   if ! run --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
+  # The tree itself (the registered IANA PEN 67762, deprecations.md §196): both OIDs registered and I7-S closed, so
+  # --release passes, reports no blocker, and names no constant — a constant set `true` again is seen here.
+  local tree_out
+  if ! tree_out=$(run --release 2>&1); then echo "self-test: the tree failed --release: $tree_out"; ok=0; fi
+  if ! grep -q '^check-release-blockers: no blocker$' <<<"$tree_out"; then echo "self-test: the tree's --release did not report no blocker: $tree_out"; ok=0; fi
+  if grep -qE '_IS_PROVISIONAL|CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN' <<<"$tree_out"; then echo "self-test: the tree's --release names a constant: $tree_out"; ok=0; fi
   if [[ -n "$dir" && -d "$dir/trees" ]]; then rm -rf -- "$dir/trees"; fi
   rm -f "$dir/oids.rs"
   rm -f "$dir/blocked.rs" "$dir/blocked-gen.rs" "$dir/blocked-shown.rs" "$dir/clear.rs" "$dir/missing.rs" "$dir/missing-shown.rs" "$dir/ungated.rs" "$dir/gated.rs" "$dir/comment.rs" "$dir/late.rs" "$dir/crate.rs" "$dir/wrapped.rs" "$dir/wrapped-ungated.rs" \

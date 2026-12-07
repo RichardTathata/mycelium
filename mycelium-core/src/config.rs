@@ -1949,9 +1949,9 @@ pub struct GossipConfig {
     /// a service decider the reverse. Each entry's scopes are `grant:issue` or nothing — `validate()` refuses any
     /// other by name. Default: empty, so no consent principal decides. There is no environment form.
     ///
-    /// While the consent grade extension's OID is provisional (`tls::CONSENT_GRADE_OID_IS_PROVISIONAL`) a shipped
-    /// build reads no consent certificate, and `start()` refuses a non-empty table by name rather than accept a
-    /// table it would never honour.
+    /// Were the consent grade extension's OID provisional (`tls::CONSENT_GRADE_OID_IS_PROVISIONAL`; it is not since
+    /// the registered PEN 67762) a shipped build would read no consent certificate, and `start()` refuses a non-empty
+    /// table by name rather than accept a table it would never honour.
     ///
     /// Each entry also names the one grade accepted for the principal (`signed_with`, required): a decision is
     /// admitted only when the signed body, the certificate and the entry agree on it

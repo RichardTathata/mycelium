@@ -121,8 +121,8 @@ jobs:
       # docker/Dockerfile.node, or a published crate's default, that enables a provisional OID path (either provisional
       # OID feature, `--all-features`, or the cfg that opts into them) fails here on a tag push and on a dry run alike;
       # so does an ungated writer of the CA generation extension. The I7-S constant fails a tag push and warns on a dry
-      # run. The two provisional OID constants (I7, I2) are warnings: no build here can issue or read either OID (the
-      # maintainer's decision of 2026-12-04, narrowing decision (e)).
+      # run. The two OID constants (I7, I2) are `false` since the registered IANA PEN 67762 (deprecations.md §196); one
+      # set `true` again would be a warning (the maintainer's decision of 2026-12-04, narrowing decision (e)).
       - name: Release blockers
         shell: bash
         run: |

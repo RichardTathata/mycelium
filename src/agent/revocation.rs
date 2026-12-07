@@ -961,7 +961,7 @@ impl IdentityLedger {
     }
 
     /// Let no budget-triggered compaction start (a test that shows another path compacts).
-    #[cfg(all(test, feature = "provisional-ca-generation"))]
+    #[cfg(test)]
     pub(super) fn block_spawned_compaction_for_test(&self) {
         self.compaction.spawned.store(true, Ordering::Release);
     }
@@ -1072,7 +1072,7 @@ pub(super) fn clear_cert_cache_for_test(ledger: &IdentityLedger) {
 }
 
 /// How many certificates `node`'s anchor for `key` keeps, and their issuer names (I2, R4's tests).
-#[cfg(all(test, feature = "provisional-ca-generation"))]
+#[cfg(test)]
 pub(super) fn kept_for_test(ledger: &IdentityLedger, node: &NodeId, key: &[u8; 32]) -> Vec<Vec<u8>> {
     ledger.anchors_seen.pin().get(node).and_then(|m| m.get(key).map(|a| a.certs.iter().map(|c| c.issuer.clone()).collect())).unwrap_or_default()
 }
@@ -1084,7 +1084,7 @@ pub(super) fn has_anchor_entry_for_test(ledger: &IdentityLedger, node: &NodeId) 
 }
 
 /// One node's fold under the generation it reads now; whether it completed (I2, #768's M3 test).
-#[cfg(all(test, feature = "provisional-ca-generation"))]
+#[cfg(test)]
 pub(super) fn fold_node_for_test(ctx: &TaskCtx, node: &NodeId) -> bool {
     let Some(tls) = ctx.tls.get() else { return false };
     fold_node(ctx, tls, node, tls.roots_generation()).is_some()

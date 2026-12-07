@@ -30,7 +30,8 @@
 //!
 //! **The provisional gate.** A build that reads no consent certificate
 //! ([`consent_grade_oid_open`](crate::tls::consent_grade_oid_open) false — every shipped build while the grade
-//! extension's OID is provisional) creates, loads and signs with no consent key: each entry refuses
+//! extension's OID was provisional; since the registered PEN 67762 only a test's switch closes it) creates, loads and
+//! signs with no consent key: each entry refuses
 //! [`ConsentKeyRefusal::ProvisionalOid`] before it touches a file.
 //!
 //! **Not built:** a Windows ACL standing for the POSIX modes — off unix, [`SoftwareConsentKey::store`] and
@@ -98,7 +99,7 @@ impl std::fmt::Display for ConsentKeyRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ProvisionalOid => f.write_str(
-                "consent keys are not created or used by this build: the grade extension's OID is provisional until the registered IANA Private Enterprise Number arc arrives (identity-and-lifecycle I7)",
+                "consent keys are not created or used by this build: its gate for the grade extension's OID 1.3.6.1.4.1.67762.7.1 is closed, as for a provisional OID (identity-and-lifecycle I7)",
             ),
             Self::KeyExists(p) => write!(f, "a consent key is already stored at {}: replacing it voids the certificate issued over it (pass --force to replace it, then have the new key certified)", p.display()),
             Self::KeyTooOpen(p, why) => write!(f, "the consent key file {} is refused: {why}. A consent key is read only from a regular file whose mode bits close it to group and others (chmod 600); an ACL on it is not read", p.display()),

@@ -592,8 +592,9 @@ async fn an_older_certificate_written_back_does_not_change_a_consent_keys_grade(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// **A shipped build judges no consent decision** (I7; #800's review, finding 1, at the decision). With the
-/// provisional gate closed — as in a build without `cfg(test)` or `provisional-consent-grade` — a consent decider's
+/// **A build whose gate is closed judges no consent decision** (I7; #800's review, finding 1, at the decision). With
+/// the gate closed — as a shipped build had it while the OID was provisional; since the registered PEN 67762 only this
+/// test's switch closes it — a consent decider's
 /// valid decision is refused `consent_grade_oid_provisional` before its key is read, a P-256 key under a service
 /// principal likewise, the signature does not re-verify (`SignedDecision::verify_signature`), and `start()`'s
 /// preflight refuses a `gateway_consent_principals` table by name. The same decision with the gate open is admitted

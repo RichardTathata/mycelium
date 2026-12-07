@@ -279,6 +279,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The consent grade and `caGeneration` extensions move to the registered IANA Private Enterprise Number 67762, and
+  every build issues and reads them** (identity-and-lifecycle I7 and I2; `deprecations.md` §196). The OIDs keep their
+  sub-arcs (the layout the maintainer confirmed on 2026-11-24): the grade is `1.3.6.1.4.1.67762.7.1` (was
+  `1.3.6.1.4.1.32473.7.1`) and `caGeneration` `1.3.6.1.4.1.67762.2.1` (was `…32473.2.1`, under the documentation PEN
+  of RFC 5612). `CONSENT_GRADE_OID_IS_PROVISIONAL` and `CA_GENERATION_OID_IS_PROVISIONAL` are `false`, so a shipped
+  binary now issues and reads consent certificates, verifies consent decisions, starts with a
+  `gateway_consent_principals` table, runs `mycelium dev consent`, and runs `tls commit` and pins a `ca-commit.pem`.
+  **A certificate under the retired arc is refused in every build**: a consent certificate is no consent identity
+  (counted, `consent_certificates_provisional`; refused at the door, `422 consent_grade_oid_provisional`); a CA is
+  refused by name (`CaGenerationError::Retired`, a new variant), never read as generation 0; a commitment to a
+  successor under it is refused and nothing pinned. The registry of the sub-arcs under 67762:
+  `docs/reference/oid-arcs.md`. `scripts/check-release-blockers.sh --release` over the tree now reports no blocker,
+  and its self-test requires that. **Kept, as the conservative choice pending the maintainer:** the features
+  `provisional-consent-grade` and `provisional-ca-generation` stay test-only (they expose only the switches that close a
+  gate on one thread and the test signer), still need `--cfg mycelium_unstable_provisional_oids` (§185), and a release
+  build enabling either is still refused. **Upgrade order:** every node runs v2.42.0 or later before a successor CA
+  enters any node's roots and before `ca-commit.pem` is copied to any node — an older node reads the successor's
+  `caGeneration` as generation 0 and leaves its legacy class open (I2, R1); `tls commit` prints this reminder.
+  `CaGenerationError` and `CaCommitError` become `#[non_exhaustive]` (a match keeps a `_` arm). *Check:* no node
+  counts `consent_certificates_provisional` (it counts only a certificate the fleet CA issued); a consent certificate
+  or test successor minted by a test build before this change is re-issued.
+
 - **The entry figure counts live entries; tombstones are counted beside it** (engineering review 2026-11-26, §9, R27;
   `deprecations.md` §188). `gossip_store_entries`, `/stats` `store_entries`, the fleet snapshot's `store_entries` and
   the `sys/health/` report counted tombstones (`SystemStats::store_entries` did not); each now counts live entries,

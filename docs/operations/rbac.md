@@ -297,7 +297,7 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
   decision_names_another_request`) or one naming nothing (`403 decision_names_nothing`); for one release
   [`gateway_accept_unnamed_decisions`](../reference/configuration.md#gateway_accept_unnamed_decisions) admits the
   latter, counted (`grant_decisions_unnamed`). Upgrade the gateways before the deciders ([grants](../features/grants.md)).
-- **A person's consent** (identity-and-lifecycle I7, unreleased and behind the provisional grade OID). A developer's
+- **A person's consent** (identity-and-lifecycle I7; in every build since the registered IANA PEN 67762, `deprecations.md` §196). A developer's
   [consent principal](../features/consent-certificates.md), `consent:{issuer}/{name}`, signs decisions with a P-256
   key and holds `grant:issue` only through
   [`gateway_consent_principals`](../reference/configuration.md#gateway_consent_principals) — its own table, so the
@@ -309,8 +309,8 @@ call waits for a supervisor's grant and is refused on silence. Running it needs:
   (`signed_with = "tty"`, required): the door admits a decision only when the signed body, the certificate and the
   entry agree, so re-certifying a key at another grade means updating the entry. The door's refusals for the grade:
   `403 decision_grade_not_accepted` (the entry names another grade), `403 decision_grade_missing`,
-  `403 decision_grade_mismatch`, `400 decision_grade_empty`, `403 recording_grade_outside_sim`, and in a build that
-  reads no consent certificate `422 consent_grade_oid_provisional`. `GET /stats` counts `consent_grades_not_accepted`, `consent_grades_unread`
+  `403 decision_grade_mismatch`, `400 decision_grade_empty`, `403 recording_grade_outside_sim`, and for a certificate whose
+  grade sits under the retired documentation-PEN arc (or with a test's gate closed) `422 consent_grade_oid_provisional`. `GET /stats` counts `consent_grades_not_accepted`, `consent_grades_unread`
   (decisions refused because a current consent key's newest certificate was not at its path — an older one was
   written back, or the newest never arrived) and `consent_certificates_provisional`.
 - **Revoking.** `POST /gateway/grants/{agent}/{request}/revoke` (`grant:issue`), **at the node that issued it** —

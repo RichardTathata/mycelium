@@ -175,9 +175,11 @@ is the state of play).
 - **Wave 1a, released in v2.40.0:** I0, I1, I3, I5, each closed on evidence in the plan's §8.
 - **Wave 1b, in part released in v2.41.0:** I4 (cancellation under a `call:` mandate; PRs 1a–4 out, the row open on
   the defect its soak found), I2 (CA succession; PRs 1, 2a, 2b-1 of seven) and I7 (the developer's identity; PRs 1, 2,
-  3a of four); I7-S (both PRs) closed. **Before either certificate extension can ship,** the registered IANA PEN arc
-  must replace the provisional OIDs; until then a release build must not enable `provisional-consent-grade` or
-  `provisional-ca-generation`, which `scripts/check-release-blockers.sh` refuses by name. CR2's first PR, CR13's
+  3a of four); I7-S (both PRs) closed. **Both certificate extensions are under the registered IANA PEN 67762**
+  (unreleased, for v2.42.0; `deprecations.md` §196; the sub-arc registry `docs/reference/oid-arcs.md`): every build
+  issues and reads them, and the retired documentation-PEN arcs (32473) are refused by name. `provisional-consent-grade`
+  and `provisional-ca-generation` stay test-only switches behind `--cfg mycelium_unstable_provisional_oids`, and a
+  release build must not enable either, which `scripts/check-release-blockers.sh` refuses by name. CR2's first PR, CR13's
   counter and CR12 released in v2.41.0. A row is built only once its header (or, for a critique-plan row, its State
   line) says *buildable*.
 - **Wave 2 (one MINOR), the developer surface:** N1 and N3–N7 (N7 the Orca plugin). N3 (`--format json`) and N5 (the agent

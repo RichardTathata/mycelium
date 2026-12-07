@@ -248,8 +248,9 @@ pub(crate) struct ClientCertLedger {
     pub(crate) chain_checks: AtomicU64,
     /// Records ignored because their certificate carried no readable issuance.
     pub(crate) no_issuance: AtomicU64,
-    /// Consent certificates ignored because the grade extension's OID is provisional and this is no test build
-    /// (identity-and-lifecycle I7, #800's review finding 1): a shipped node fails closed on them, and counts.
+    /// Consent certificates ignored only because of their grade's OID (identity-and-lifecycle I7, #800's review finding
+    /// 1): the retired documentation-PEN arc, which no build reads, or a closed gate. A node fails closed on them, and
+    /// counts each **only once its chain verifies to a fleet CA root** (#919's review): a self-signed one is not counted.
     pub(crate) provisional_grade: AtomicU64,
     /// Decisions refused because a current consent key's certificate — the one its principal's mark names — was not
     /// at the key's path, so its grade could not be read (identity-and-lifecycle I7; `consent_key_grade`).
@@ -496,11 +497,19 @@ fn facts_with(ledger: &ClientCertLedger, tls: &mycelium_core::tls::NodeTls, der:
             (generation, verified.then_some(Facts { principal: id.principal, key: id.key, issued: id.issued }))
         }
         None => {
+            // Counted only once the fleet CA is shown to have issued it (#919's review): a record any member writes,
+            // self-signed, must not move the counter an operator reads as "a certificate of ours to re-issue".
             if mycelium_core::tls::consent_identity_closed_by_provisional_oid(der) {
-                ledger.provisional_grade.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!("consent certificate under the provisional grade OID: ignored (this build reads none until the registered arc)");
+                ledger.chain_checks.fetch_add(1, Ordering::Relaxed);
+                let (generation, verified) = tls.verify_member_cert_tagged(der);
+                if verified {
+                    ledger.provisional_grade.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!("consent certificate whose grade this build does not read (the retired documentation-PEN arc, or a closed gate): ignored");
+                }
+                (generation, None)
+            } else {
+                (tls.roots_generation(), None)
             }
-            (tls.roots_generation(), None)
         }
     };
     between();
@@ -748,8 +757,9 @@ pub enum PublishRefusal {
     NoReadableIssuance,
     /// A newer certificate for the principal has already been read: publishing this one would change nothing.
     Superseded,
-    /// A consent certificate under the grade extension's provisional OID, which this build does not read
-    /// (identity-and-lifecycle I7, #800's review finding 1): it is not published until the registered arc arrives.
+    /// A consent certificate this build does not read only because of its grade's OID (identity-and-lifecycle I7,
+    /// #800's review finding 1): its grade under the retired documentation-PEN arc `1.3.6.1.4.1.32473.7.1`, which no
+    /// build reads, or a gate closed for the registered one. It is not published.
     ProvisionalConsentGrade,
 }
 
@@ -787,6 +797,11 @@ pub fn publish(ctx: &Arc<TaskCtx>, der: &[u8]) -> Result<Published, PublishRefus
     let Some(tls) = ctx.tls.get() else { return Err(PublishRefusal::NoTls) };
     let Some(id) = named(der) else {
         if mycelium_core::tls::consent_identity_closed_by_provisional_oid(der) {
+            // Judged and counted only once the fleet CA is shown to have issued it (#919's review): anyone can mint a
+            // self-signed certificate under the retired arc, and that is `not_issued_by_the_fleet_ca`, uncounted.
+            if !tls.verify_member_cert(der) {
+                return Err(PublishRefusal::NotIssuedByTheFleetCa);
+            }
             ctx.client_certs.provisional_grade.fetch_add(1, Ordering::Relaxed);
             return Err(PublishRefusal::ProvisionalConsentGrade);
         }
@@ -813,7 +828,7 @@ pub fn publish(ctx: &Arc<TaskCtx>, der: &[u8]) -> Result<Published, PublishRefus
 }
 
 /// A pre-I2 `Raised` journal entry — a mark with no certificate — as an older binary wrote it (I2, M4's tests).
-#[cfg(all(test, feature = "provisional-ca-generation"))]
+#[cfg(test)]
 pub(crate) fn raised_entry_for_test(principal: &str, issued: u64, key: [u8; 32]) -> Vec<u8> {
     mycelium_core::serde_fixint::to_vec(&JournalEntry::Raised { principal: principal.into(), mark: Mark { issued, key } }).unwrap()
 }

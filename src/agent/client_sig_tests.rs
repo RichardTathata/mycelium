@@ -740,9 +740,9 @@ fn the_decision_vector_is_the_same_in_every_language() {
 /// - A service naming `service` (Ed25519, deterministic) signs exactly the pinned signature.
 /// - A consent principal's P-256 signature — ECDSA is randomised, so it is verified, not reproduced — verifies over
 ///   the message with its grade (`SignedDecision::verify_signature`, the production path) and not with any other
-///   grade or none: **a relay altering the grade breaks the signature**. One case per consent grade. In a build
-///   whose provisional gate is closed (this test without `provisional-consent-grade`) the same genuine signature
-///   verifies under nothing.
+///   grade or none: **a relay altering the grade breaks the signature**. One case per consent grade. Were the
+///   gate closed (a provisional OID; since the registered PEN 67762 it is open in every build) the same genuine
+///   signature would verify under nothing.
 ///
 /// Seen failing first with the message written without the grade (each graded message differed from its pin).
 #[test]
@@ -785,8 +785,8 @@ fn the_graded_decision_vector_is_the_same_in_every_language() {
         }
         assert_eq!(crate::p256_point_from_spki_pem(consent["spki_pem"].as_str().unwrap()).map(|p| hex(&p)).as_deref(), Ok(consent["point_hex"].as_str().unwrap()));
         assert_eq!(hex(&signed.message(&decision, ttl, reason.as_deref())), case["message_hex"].as_str().unwrap(), "{case}");
-        // A build that reads no consent certificate (no `provisional-consent-grade` while the OID is provisional)
-        // verifies no consent signature — the genuine one included.
+        // A build that reads no consent certificate (its gate closed, as for a provisional OID) verifies no consent
+        // signature — the genuine one included. Open in every build since the registered PEN 67762.
         if !mycelium_core::tls::consent_grade_oid_open() {
             assert!(!signed.verify_signature(&decision, ttl, reason.as_deref()), "VERIFIED: a consent signature by a build whose provisional gate is closed: {case}");
             continue;

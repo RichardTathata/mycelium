@@ -37,17 +37,18 @@ test-support = []
 # frames from a node. Enabled only by `mycelium`'s `test-frame-filter` feature for its lib tests — never
 # by `test-support`, so examples, benches and demo images do not compile it.
 test-frame-filter = []
-# Identity-and-lifecycle I7, #800's review finding 2: lets a build issue **and read** a consent certificate while the
-# grade extension's OID (`tls::CONSENT_GRADE_OID`) is provisional. Off by default; enabled only by `mycelium`'s
-# feature of the same name, for the test lines that exercise consent certificates — never by `test-support`, an
-# example, a Docker image or a shipped binary. Once the registered PEN arc replaces the OID it changes nothing.
+# Identity-and-lifecycle I7, #800's review finding 2: a test build's switch. Since the registered IANA PEN 67762 the
+# grade's OID (`tls::CONSENT_GRADE_OID`) is open to every build, so this changes what a build issues or reads not at
+# all: it exposes `with_provisional_consent_grade_closed` (close the gate on one thread) and the test signer to
+# `mycelium`'s tests. Off by default; enabled only by `mycelium`'s feature of the same name — never by `test-support`,
+# an example, a Docker image or a shipped binary.
 # **Needs `--cfg mycelium_unstable_provisional_oids`** in RUSTFLAGS and RUSTDOCFLAGS, or the crate does not compile
-# (src/lib.rs, the maintainer's decision of 2026-12-04): a downstream crate cannot turn it on by accident. The release
-# workflow refuses a tag whose builds enable it (`scripts/check-release-blockers.sh`, RELEASING.md § 2).
+# (src/lib.rs, the maintainer's decision of 2026-12-04, kept): a downstream crate cannot turn it on by accident. The
+# release workflow refuses a tag whose builds enable it (`scripts/check-release-blockers.sh`, RELEASING.md § 2).
 provisional-consent-grade = ["tls"]
-# Identity-and-lifecycle I2 (PR 2a): lets a test build mint and read a CA's `caGeneration` extension while its OID is
-# provisional. Only the CI test lines that exercise a change of roots enable it; a shipped build refuses such a root by
-# name. Needs `--cfg mycelium_unstable_provisional_oids`, as above, and no release build may enable it.
+# Identity-and-lifecycle I2 (PR 2a): a test build's switch. Since the registered PEN arc the `caGeneration` OID is open
+# to every build; this exposes `with_provisional_ca_generation_closed` to `mycelium`'s tests. Test lines only. Needs
+# `--cfg mycelium_unstable_provisional_oids`, as above, and no release build may enable it.
 provisional-ca-generation = ["tls"]
 
 [dependencies]

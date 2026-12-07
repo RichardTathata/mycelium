@@ -44,12 +44,16 @@ either mode, so a pull request that adds one is red in CI before a tag exists. m
 feature without that cfg (`scripts/check-provisional-oid-cfg.sh`), so a downstream crate cannot turn one on by accident
 either.
 
-The two OID constants stay `true` and are reported as a **warning that names them**: `CONSENT_GRADE_OID_IS_PROVISIONAL`
-(identity-and-lifecycle I7) and `CA_GENERATION_OID_IS_PROVISIONAL` (I2) in `mycelium-core/src/tls.rs`, each a
-documentation-PEN placeholder until the registered IANA Private Enterprise Number arc arrives. A release carries the
-code, and every shipped build refuses such a certificate or root by name. When the arc arrives, replace each OID, set
-its constant to `false`, and update its golden (`the_grade_extensions_oid_and_each_grades_der_are_pinned`,
-`the_provisional_ca_generation_oid_and_its_encoding_are_pinned`) in one PR.
+The two OID constants, `CONSENT_GRADE_OID_IS_PROVISIONAL` (identity-and-lifecycle I7) and
+`CA_GENERATION_OID_IS_PROVISIONAL` (I2) in `mycelium-core/src/tls.rs`, are **`false`**: the registered IANA Private
+Enterprise Number arc arrived, 67762, and both OIDs moved to it (`1.3.6.1.4.1.67762.7.1`, `1.3.6.1.4.1.67762.2.1`;
+the sub-arc registry is `docs/reference/oid-arcs.md`; `deprecations.md` §196), with their goldens
+(`the_grade_extensions_oid_and_each_grades_der_are_pinned`, `the_registered_ca_generation_oid_and_its_encoding_are_pinned`).
+Every build issues and reads both, and refuses the retired documentation-PEN arcs by name. A constant set `true` again
+— or a new OID put behind the same gate — would be reported as a **warning that names it**. The two features stay
+test-only switches and a release build enabling either is still refused (kept as the conservative choice; the
+maintainer's to revisit). `scripts/check-release-blockers.sh --self-test` reads the tree and requires `--release` to
+report no blocker.
 
 **A blocker by itself while `true`:** `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN`, in the same file, is behind
 neither feature (the maintainer's decision of 2026-11-18; identity-and-lifecycle row I7-S, covering every decider's
@@ -243,9 +247,9 @@ release below it.
 **Not while a release blocker stands.** Run `scripts/check-release-blockers.sh --release` first; while it fails (§ 2:
 a release build that enables a provisional OID path, or `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is `true`,
 I7-S — `false` since I7-S's second PR), do not publish by hand with `gh release create` — the release workflow's `version` job
-refuses such a tag, and a hand-run publish would go around that refusal. The two provisional OID constants
-(`CONSENT_GRADE_OID_IS_PROVISIONAL`, I7; `CA_GENERATION_OID_IS_PROVISIONAL`, I2) are warnings, not blockers, since
-2026-12-04.
+refuses such a tag, and a hand-run publish would go around that refusal. The two OID constants
+(`CONSENT_GRADE_OID_IS_PROVISIONAL`, I7; `CA_GENERATION_OID_IS_PROVISIONAL`, I2) would be warnings, not blockers, since
+2026-12-04, and are `false` since the registered PEN 67762 (§196).
 
 A tag is not an announcement. The Releases page is what a reader who watches releases rather than
 commits actually sees, and **it silently stopped being updated after v2.4.4** — so from 2026-09-12

@@ -173,9 +173,9 @@ pub(super) async fn gw_identity_revoke(
 /// `consent:{issuer}/{name}`: `key` is then its point's 130 hex digits and `grade` its grade, with `grade_source:
 /// "operator"` (both `null` for a client certificate). **The grade is the certificate's claim** — what the operator who
 /// ran `tls issue --grade` was told at enrolment and vouches for, signed by the fleet CA — and no node can check it.
-/// A newer consent certificate supersedes only the consent principal's earlier key. While the grade extension's OID
-/// is provisional, a build that is no test build refuses a consent certificate here (`422
-/// consent_grade_oid_provisional`).
+/// A newer consent certificate supersedes only the consent principal's earlier key. A consent certificate whose grade
+/// sits under the retired documentation-PEN arc (`1.3.6.1.4.1.32473.7.1`) is refused here by name (`422
+/// consent_grade_oid_provisional`), as one would be were the grade's gate closed.
 #[cfg(feature = "compliance")]
 pub(super) async fn gw_identity_client_cert(
     State(ctx): State<Arc<HttpCtx>>,

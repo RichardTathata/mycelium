@@ -259,11 +259,33 @@ mod tls {
         let _ = (std::fs::remove_dir_all(&ca), std::fs::remove_dir_all(&out));
     }
 
+    /// **`tls commit --format json` matches its golden** (identity-and-lifecycle I2; `docs/reference/cli-json.md`): the
+    /// commitment's path, the successor's certificate and key paths and the successor's SPKI SHA-256 (not a pin: `tls
+    /// pin` refuses a CA certificate), and no key material. Built with and without `provisional-ca-generation`: since the
+    /// registered IANA PEN 67762 the binary commits (`deprecations.md` §196); it had no golden while the binary refused.
+    /// A second commit is refused, exit 2, with no document.
+    #[test]
+    fn tls_commit_as_json_matches_its_golden_and_carries_no_secret() {
+        let (ca, out) = (scratch("commit-ca"), scratch("commit-successor"));
+        let (ca_s, out_s) = (ca.display().to_string(), out.display().to_string());
+        let vars: Vars<'_> = &[("CA", &ca_s), ("OUT", &out_s)];
+        assert!(run(&["tls", "ca", "--out", &ca_s]).status.success());
+        let o = run(&["tls", "commit", "--ca-dir", &ca_s, "--successor", &out_s, "--format", "json"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let raw = stdout(&o);
+        let doc: Value = serde_json::from_str(&raw).unwrap_or_else(|e| panic!("not one JSON document ({e}):\n{raw}"));
+        assert_golden("tls-commit.json", &doc, vars);
+        assert_no_secrets(&doc, &raw, &[ca.as_path(), out.as_path()], &["commit"]);
+        let again = run(&["tls", "commit", "--ca-dir", &ca_s, "--successor", &format!("{out_s}-2"), "--format", "json"]);
+        assert_eq!(again.status.code(), Some(2), "a CA commits once");
+        assert!(again.stdout.is_empty(), "no document for a refusal: {}", stdout(&again));
+        let _ = (std::fs::remove_dir_all(&ca), std::fs::remove_dir_all(&out), std::fs::remove_dir_all(format!("{out_s}-2")));
+    }
+
     /// **`tls issue --consent --format json` matches its golden** (identity-and-lifecycle I7, `kind: "consent"`; #800's
     /// review, finding 7): the principal, the grade beside `grade_source: "operator"` (what the operator vouches for),
     /// the certificate's path and SPKI SHA-256, and **no `key`** — none is written, and nothing secret is printed. Seen
     /// failing first with the golden expecting `grade_source` before the binary printed it.
-    #[cfg(feature = "provisional-consent-grade")]
     #[test]
     fn tls_issue_consent_as_json_matches_its_golden_and_names_no_key() {
         let (ca, out, keys) = (scratch("consent-ca"), scratch("consent-out"), scratch("consent-keys"));
