@@ -881,6 +881,10 @@ mod resource_bounds_tests;
 #[cfg(test)]
 mod consensus_drop_tests;
 
+/// #874 PR 1: what a phase-2 vote costs, measured (`docs/design/consensus-votes-individual.md` § Measured).
+#[cfg(all(test, feature = "consensus"))]
+mod consensus_vote_cost_tests;
+
 #[cfg(test)]
 mod control_lane_tests;
 

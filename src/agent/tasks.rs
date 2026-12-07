@@ -218,6 +218,57 @@ pub(super) struct GossipShardContext {
 pub(crate) static TEST_SHARD_PAUSE_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** tally of the frames a node hands to its peer writers, and of the consensus messages it
+/// decodes (#874 PR 1, `docs/design/consensus-votes-individual.md` § Measured). Keyed by node (`NodeId` as a
+/// string), so tests running in parallel never count each other's frames; a node with no entry pays one
+/// map lookup per frame and nothing else. Never in a shipped build.
+#[cfg(all(test, feature = "consensus"))]
+pub(crate) mod send_tally {
+    use std::sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock};
+
+    /// One node's counts, and how its frames are labelled. A classifier returning `None` leaves the frame
+    /// uncounted.
+    pub(crate) struct Tally {
+        /// Labels one frame the shard is about to hand to writers: the node, then the encoded frame.
+        pub(crate) classify_frame:  fn(&crate::node_id::NodeId, &[u8]) -> Option<String>,
+        /// Labels one signal the consensus engine decodes (and, under `[tls]`, verifies).
+        pub(crate) classify_decode: fn(&crate::node_id::NodeId, &crate::signal::Signal) -> Option<String>,
+        pub(crate) counts:          papaya::HashMap<String, Arc<AtomicU64>>,
+    }
+
+    impl Tally {
+        /// Release, paired with [`snapshot`](Self::snapshot)'s Acquire: a reader that sees a count also sees every
+        /// count this thread made before it (a frame's sends before its `done|`). The measurement's double collect
+        /// (`consensus_vote_cost_tests::consistent_snapshot`) relies on that order to read one instant; with Relaxed,
+        /// a weakly ordered CPU could show a new `done|` beside an old send count in both reads.
+        pub(crate) fn count(&self, label: &str) {
+            // `get_or_insert_with` is retry-safe: the closure only builds a zero counter.
+            let c = Arc::clone(self.counts.pin().get_or_insert_with(label.to_string(), || Arc::new(AtomicU64::new(0))));
+            c.fetch_add(1, Ordering::Release);
+        }
+        pub(crate) fn snapshot(&self) -> Vec<(String, u64)> {
+            self.counts.pin().iter().map(|(k, v)| (k.clone(), v.load(Ordering::Acquire))).collect()
+        }
+    }
+
+    pub(crate) static TALLIES: LazyLock<papaya::HashMap<String, Arc<Tally>>> = LazyLock::new(papaya::HashMap::new);
+
+    /// Counts `done|<label>` when dropped: held for one frame's handling in the shard, so a frame whose `frame|`
+    /// count has no matching `done|` count is still being handed to writers. Every exit from the iteration drops it.
+    pub(crate) struct Done(pub(crate) Arc<Tally>, pub(crate) String);
+
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.count(&format!("done|{}", self.1));
+        }
+    }
+
+    /// The tally registered for `node`, if any.
+    pub(crate) fn for_node(node: &crate::node_id::NodeId) -> Option<Arc<Tally>> {
+        TALLIES.pin().get(&node.to_string()).cloned()
+    }
+}
+
 pub(super) async fn run_gossip_shard(
     shard_idx:        usize,
     mut gossip_rx:    mycelium_core::outbound::CountedRx<(Bytes, u64, ForwardHint)>,
@@ -245,6 +296,9 @@ pub(super) async fn run_gossip_shard(
     // Per-group member set cache. Keyed by group name; value is (generation, member set).
     // Invalidated whenever grp_generation advances (any grp/ KV change).
     let mut group_member_cache: AHashMap<Arc<str>, (u64, AHashSet<NodeId>)> = AHashMap::new();
+    // Test-only (#874 PR 1): the label the current frame's sends are counted under, set per frame below.
+    #[cfg(all(test, feature = "consensus"))]
+    let mut tally_label: Option<(Arc<send_tally::Tally>, String)>;
 
     macro_rules! send_to_peer {
         ($peer:expr, $data:expr) => {{
@@ -260,7 +314,10 @@ pub(super) async fn run_gossip_shard(
                 e
             };
             match tx.try_send_counted(&stream, $data.clone()) {
-                mycelium_core::sim_seam::ChanVerdict::Sent => {}
+                mycelium_core::sim_seam::ChanVerdict::Sent => {
+                    #[cfg(all(test, feature = "consensus"))]
+                    if let Some((t, l)) = &tally_label { t.count(l); }
+                }
                 mycelium_core::sim_seam::ChanVerdict::Full => {
                     dropped_frames.fetch_add(1, Ordering::Relaxed);
                     warn!("Peer writer channel full, dropping forward to {}", peer);
@@ -275,7 +332,10 @@ pub(super) async fn run_gossip_shard(
                     // The retry is a second event on the *same* stream: same peer, same logical
                     // channel, and the trace orders the two.
                     match new_tx.try_send_counted(&stream, $data.clone()) {
-                        mycelium_core::sim_seam::ChanVerdict::Sent => {}
+                        mycelium_core::sim_seam::ChanVerdict::Sent => {
+                            #[cfg(all(test, feature = "consensus"))]
+                            if let Some((t, l)) = &tally_label { t.count(l); }
+                        }
                         mycelium_core::sim_seam::ChanVerdict::Full => {
                             dropped_frames.fetch_add(1, Ordering::Relaxed);
                             warn!("Respawned writer for {} is full; frame dropped", peer);
@@ -304,6 +364,16 @@ pub(super) async fn run_gossip_shard(
                     let pause = TEST_SHARD_PAUSE_MS.pin().get(&self_id.to_string()).copied();
                     if let Some(ms) = pause { std::thread::sleep(std::time::Duration::from_millis(ms)); }
                 }
+                #[cfg(all(test, feature = "consensus"))]
+                {
+                    // Each frame is counted once as `frame|<label>` as it enters this node's shard (its emission at
+                    // the origin, its relay elsewhere), then once per writer it is handed to, as `<label>`.
+                    tally_label = send_tally::for_node(&self_id)
+                        .and_then(|t| (t.classify_frame)(&self_id, &data).map(|l| (t, l)));
+                    if let Some((t, l)) = &tally_label { t.count(&format!("frame|{l}")); }
+                }
+                #[cfg(all(test, feature = "consensus"))]
+                let _done = tally_label.as_ref().map(|(t, l)| send_tally::Done(Arc::clone(t), l.clone()));
 
                 if peer_list_rx.has_changed().unwrap_or(false) {
                     cached_peer_list = peer_list_rx.borrow_and_update().clone();

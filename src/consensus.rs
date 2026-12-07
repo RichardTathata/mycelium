@@ -1785,6 +1785,12 @@ impl ConsensusEngine {
     /// Only the domain-tagged signature verifies (the 2.32.0 bare-form allowance is closed —
     /// `docs/guide/deprecations.md` §23/§35).
     fn decode_verify(&self, sig: &Signal) -> Option<ConsensusMsg> {
+        // Test-only (#874 PR 1): count each decode, which under `[tls]` is one signature verification.
+        #[cfg(test)]
+        if let Some(t) = crate::agent::tasks::send_tally::for_node(&self.task_ctx.node_id)
+            && let Some(l) = (t.classify_decode)(&self.task_ctx.node_id, sig) {
+            t.count(&l);
+        }
         let msg = self.decode_verify_uncounted(&sig.payload);
         if msg.is_none() {
             // Once per received message, not per decode: every proposal in flight here decodes the same vote.
@@ -5559,6 +5565,26 @@ pub(crate) async fn run_acceptor_collector(
     }
 }
 
+/// **Test-only** (#874 PR 1): the nodes (`NodeId` as a string) whose listener addresses its phase-2 votes
+/// `Individual` to the proposer instead of at the proposal's scope — the measurement's other arm
+/// (`consensus_vote_cost_tests`), not the switch PR 2 adds. Never in a shipped build.
+#[cfg(test)]
+pub(crate) static TEST_VOTES_TO_PROPOSER: std::sync::LazyLock<papaya::HashSet<String>> =
+    std::sync::LazyLock::new(papaya::HashSet::new);
+
+/// Whether `node`'s listener sends its phase-2 votes to the proposer: [`TEST_VOTES_TO_PROPOSER`] in a test build.
+#[cfg(test)]
+fn votes_to_proposer_for_test(node: &NodeId) -> bool {
+    TEST_VOTES_TO_PROPOSER.pin().contains(&node.to_string())
+}
+
+/// Never outside a test build: a shipped node sends its votes at the proposal's scope.
+#[cfg(not(test))]
+#[inline(always)]
+const fn votes_to_proposer_for_test(_node: &NodeId) -> bool {
+    false
+}
+
 /// Background voter task — processes incoming consensus signals and emits
 /// votes, nacks, and KV commit writes on behalf of this node.
 ///
@@ -5755,9 +5781,17 @@ pub(crate) async fn run_consensus_listener(
                         value_digest: value_digest(&value),
                         locality:     ctx.self_locality.clone(),
                     };
+                    // The proposal's scope. One line for every build, so the tests exercise the one that ships:
+                    // only the measurement's hook (#874 PR 1), constant `false` outside a test build, sends to the
+                    // proposer instead.
+                    let vote_scope = if votes_to_proposer_for_test(&ctx.task_ctx.node_id) {
+                        SignalScope::Individual(proposer.clone())
+                    } else {
+                        sig.scope
+                    };
                     ctx.emit(
                         Arc::from(consensus_kind::VOTE),
-                        sig.scope.clone(),
+                        vote_scope.clone(),
                         ctx.sign_payload(encode_consensus_msg(&bound)),
                     );
                     // And the legacy form, so a proposer predating `VoteForValue` still sees a
@@ -5772,7 +5806,7 @@ pub(crate) async fn run_consensus_listener(
                     };
                     ctx.emit(
                         Arc::from(consensus_kind::VOTE),
-                        sig.scope,
+                        vote_scope,
                         ctx.sign_payload(encode_consensus_msg(&vote)),
                     );
                 }
