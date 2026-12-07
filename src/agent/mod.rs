@@ -900,6 +900,13 @@ pub struct SystemStats {
     /// Cumulative signals this node emitted and shed by the same rule before its own subscribers saw them.
     pub signals_shed_local: u64,
 
+    /// **Whether anyone forwards to this node, by its own reading** (#917): consecutive health ticks on which no
+    /// signal frame arrived from a peer while this node knew one. A node in no peer's forwarding set — a seed every
+    /// node bootstraps to, when its rendezvous keepers have all lost it from their views — reads a rising streak
+    /// whatever the fleet sends. So does a node of a fleet that sends no signal: read it beside the fleet's traffic.
+    /// Resets to `0` on the tick after a frame arrives.
+    pub inbound_signal_silent_rounds: u64,
+
     /// Cumulative received signals whose relay onward was refused by a full gossip shard.
     pub signal_forwards_dropped: u64,
 
@@ -1512,6 +1519,9 @@ pub struct GossipAgent {
     /// Counts live listener tasks; error is logged when this reaches zero unexpectedly.
     pub(super) listener_alive: Arc<AtomicUsize>,
     pub(super) health_monitor_alive: Arc<AtomicBool>,
+    /// Health ticks on which this node's bootstrap de-pin ran (SWIM, `known > k + k/3`; #917). Node-local; a
+    /// test waits on it to know the de-pin has had its effect before it sends to a seed.
+    pub(super) depin_rounds: Arc<std::sync::atomic::AtomicU64>,
     pub(super) gc_alive: Arc<AtomicBool>,
     /// Bundled KV-path state (store + subscriptions + prefix_index + hash_acc +
     /// dropped_frames + max_store_entries). Access fields via `self.kv_state.x`.
@@ -2074,6 +2084,7 @@ impl GossipAgent {
             shard_alive,
             listener_alive: Arc::new(AtomicUsize::new(0)),
             health_monitor_alive: Arc::new(AtomicBool::new(false)),
+            depin_rounds: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             gc_alive: Arc::new(AtomicBool::new(false)),
             kv_state,
             task_ctx,

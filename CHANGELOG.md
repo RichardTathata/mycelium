@@ -46,6 +46,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A seed every node bootstraps to receives signals again after SWIM's de-pin** (#917; `deprecations.md` §199).
+  Once a node knew more than `k + k/3` peers (N ≥ 12 on defaults), it removed all its bootstrap peers from its active
+  set, which is also its forwarding set, and from the reconcile pool. When every node named one seed, the seed was in
+  no forwarding set, and a relay or the Individual flood fallback sends nowhere else: no Cluster, Group or Individual
+  frame reached it, its own ballots timed out with no votes, it was silently out of every other electorate, and RPC
+  and mailbox traffic to it was lost.
+  - Each node now keeps a bootstrap peer through the de-pin iff, by its own membership view, it is one of three
+    members nearest that peer by a SHA-256 rendezvous rank (`BOOTSTRAP_KEEPERS`, `keeps_bootstrap_route` in
+    `src/agent/tasks.rs`). A kept peer is pinned in the set, never shuffled or trimmed out, and a node keeps at most
+    `k − 1` of them, so its active set stays within `k` (a hard `max_active_connections` stays hard); at `k = 1` it
+    keeps none and the de-pin applies in full, as before.
+  - With agreeing views the seed's in-degree is exactly 3 at any N, fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds); with views holding a fraction *q* of the
+    membership it is about `3/q`. It is at least one **while one of the three nearest-ranked members still holds the
+    seed in its own view**. When all three have lost it (a false death, sparse membership) a member that holds it
+    still defers to them and the in-degree can be 0. With each view losing the seed independently, that is about 0.1%
+    when one view in ten has lost it, 12.5% when half have, and 3.6% with views of a quarter of the membership of which
+    a quarter hold the seed. No forwarder can promise more, since none knows another's view. The de-pin still sheds
+    the `O(N)` inbound load it was built to shed.
+  - **The node's own reading of it:** `inbound_signal_silent_rounds` (`SystemStats`, `/stats`, the gauge
+    `gossip_inbound_signal_silent_rounds`): consecutive health ticks on which no signal frame arrived from any peer
+    while the node knew one. A node in no forwarding set reads a rising streak. So does a node of a fleet that sends
+    no signal, so read it beside the fleet's traffic. A seed asking for a route when silent is not built (a follow-up).
+  - No randomness, clock or lock is added; the rank is deterministic, so a recording replays it.
+  - A test waits on a new node-local de-pin round count before it sends, since a signal sent right after the mesh
+    settles passed before the fix too (`src/seed_inbound_tests.rs`, seen failing first).
+
+  *Check:* `cargo test --lib seed_inbound_tests`.
+
 - **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
   `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
   ae/tally-heartbeat-grace sleep(100ms)`.

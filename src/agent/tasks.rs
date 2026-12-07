@@ -562,6 +562,89 @@ fn writer_stream(kind: &str, peer: &NodeId) -> Arc<str> {
     format!("writer/{kind}/{peer}").into()
 }
 
+/// How many members keep a route to each bootstrap peer through the SWIM de-pin (#917): the seed's
+/// in-degree when the members' views agree, and so the seed's share of inbound forwarding writers and
+/// anti-entropy pulls. Small and constant — below every `k` the fan-out resolves to (≥ 8 by default).
+pub(crate) const BOOTSTRAP_KEEPERS: usize = 3;
+
+/// A member's rendezvous rank for a bootstrap peer: SHA-256 over both canonical addresses, so every node
+/// computes the same rank for the same pair, on any platform and in any process (not `ahash`, whose output
+/// depends on the CPU's instruction set). Ties, which need a 64-bit collision, break on the address.
+fn bootstrap_keeper_rank<'a>(bootstrap: &NodeId, member: &'a NodeId) -> (u64, &'a str) {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"mycelium/bootstrap-keeper/v1\0");
+    h.update(bootstrap.as_str().as_bytes());
+    h.update(b"\0");
+    h.update(member.as_str().as_bytes());
+    let d = h.finalize();
+    let mut top = [0u8; 8];
+    top.copy_from_slice(&d[..8]);
+    (u64::from_be_bytes(top), member.as_str())
+}
+
+#[cfg(test)]
+/// Whether `me` keeps `bootstrap` in its forwarding set through the de-pin (#917): true iff fewer than
+/// `keepers` of the members `me` knows (other than `bootstrap`) rank nearer `bootstrap` than `me` does.
+///
+/// **A promise about the node's own forwarding only**, computed from its own membership view — no
+/// coordinator, no message. Collectively: with agreeing views exactly `keepers` members keep the
+/// bootstrap peer — fewer when `select_bootstrap_keeps`' cap binds (k − 1 < the node's kept bootstrap
+/// peers: several shared seeds and a small k) — and a view missing a fraction of the membership over-counts (about `keepers / fraction`).
+/// **No forwarder can promise the collective "never 0"** (#917's review): at least one member keeps the peer
+/// while one of the `keepers` nearest-ranked members still holds it in its own view; when all of them have
+/// lost it, a member that holds it still defers to them and no one keeps it. The peer's own
+/// `inbound_signal_silent_rounds` is the reading of that case.
+pub(crate) fn keeps_bootstrap_route(
+    me:        &NodeId,
+    bootstrap: &NodeId,
+    known:     &AHashSet<NodeId>,
+    keepers:   usize,
+) -> bool {
+    keeper_position(me, bootstrap, known, keepers).is_some()
+}
+
+/// How many members of `known` rank nearer `bootstrap` than `me` does, if fewer than `keepers` (else `None`).
+fn keeper_position(me: &NodeId, bootstrap: &NodeId, known: &AHashSet<NodeId>, keepers: usize) -> Option<usize> {
+    if keepers == 0 || me == bootstrap { return None; }
+    let mine = bootstrap_keeper_rank(bootstrap, me);
+    let mut nearer = 0usize;
+    for p in known {
+        if p == bootstrap || p == me { continue; }
+        if bootstrap_keeper_rank(bootstrap, p) < mine {
+            nearer += 1;
+            if nearer >= keepers { return None; }
+        }
+    }
+    Some(nearer)
+}
+
+/// The bootstrap peers `me` keeps through the de-pin (#917): each one it holds in its view (`known`) and keeps by
+/// [`keeps_bootstrap_route`], **at most `k − 1` of them** (#917's review): a kept peer is pinned in one of the `k`
+/// slots, so capping them keeps the active set within `k` — a hard `max_active_connections` stays hard — and leaves
+/// at least one slot to the shuffle. Past the cap the best-placed are kept (fewest members nearer, then the rank).
+/// **At `k = 1` nothing is kept:** the de-pin applies in full, as before #917, and a seed every node names may again
+/// sit in no forwarding set (`inbound_signal_silent_rounds` reports it).
+pub(crate) fn select_bootstrap_keeps(
+    me:        &NodeId,
+    bootstrap: &AHashSet<NodeId>,
+    known:     &AHashSet<NodeId>,
+    keepers:   usize,
+    k:         usize,
+) -> AHashSet<NodeId> {
+    let cap = k.saturating_sub(1);
+    if cap == 0 { return AHashSet::new(); }
+    let mut kept: Vec<(usize, u64, &NodeId)> = bootstrap.iter()
+        .filter(|b| known.contains(*b))
+        .filter_map(|b| keeper_position(me, b, known, keepers).map(|pos| (pos, bootstrap_keeper_rank(b, me).0, b)))
+        .collect();
+    if kept.len() > cap {
+        kept.sort_by(|x, y| (x.0, x.1, x.2.as_str()).cmp(&(y.0, y.1, y.2.as_str())));
+        kept.truncate(cap);
+    }
+    kept.into_iter().map(|(_, _, b)| b.clone()).collect()
+}
+
 fn reconcile_active_targets(
     active:           &mut AHashSet<NodeId>,
     known:            &AHashSet<NodeId>,   // current live peers (excludes self)
@@ -657,6 +740,8 @@ pub(super) struct HealthMonitorContext {
     pub(super) shutdown_tx:          Arc<watch::Sender<bool>>,
     pub(super) hot:                  Arc<mycelium_core::context::HotConfig>,
     pub(super) health_monitor_alive: Arc<AtomicBool>,
+    /// Ticks on which the bootstrap de-pin ran (#917) — see `GossipAgent::depin_rounds`.
+    pub(super) depin_rounds:         Arc<AtomicU64>,
     pub(super) tls:                  Option<Arc<NodeTls>>,
 }
 
@@ -666,7 +751,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
         dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
-        health_monitor_alive, tls,
+        health_monitor_alive, depin_rounds, tls,
     } = ctx;
     let bootstrap_set: AHashSet<NodeId> = bootstrap_peers.iter().cloned().collect();
     let mut shutdown_rx = shutdown_tx.subscribe();
@@ -744,6 +829,12 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
     let bootstrap_no_self: AHashSet<NodeId> =
         bootstrap_set.iter().filter(|p| **p != node_id).cloned().collect();
     let mut last_peer_set: AHashSet<NodeId> = AHashSet::new();
+    // #917: the bootstrap peers this node keeps in its active (= forwarding) set through the de-pin — those for
+    // which it is one of the `BOOTSTRAP_KEEPERS` nearest members by rendezvous rank (`keeps_bootstrap_route`).
+    let mut bootstrap_keeps: AHashSet<NodeId> = AHashSet::new();
+    // #917's detector: the inbound signal-frame count at the last tick, and the silent streak since.
+    let mut last_inbound_frames: u64 = signal_handlers.inbound_frames();
+    let mut inbound_silent_rounds: u64 = 0;
     // Sender plus its kernel stream, as in the forwarding task — a different stream family, because
     // this is a different task sending on the same channel.
     let mut ping_sender_cache: AHashMap<NodeId, (mycelium_core::outbound::WriterTx, Arc<str>)> = AHashMap::new();
@@ -796,7 +887,20 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     ))
                 };
 
-                if current_peer_set != last_peer_set {
+                // #917's detector, the node's reading about itself: a tick with peers known and no signal frame
+                // from any of them since the last extends the streak; a frame resets it.
+                let inbound_now = signal_handlers.inbound_frames();
+                inbound_silent_rounds = if current_peer_set.is_empty() || inbound_now != last_inbound_frames {
+                    0
+                } else {
+                    inbound_silent_rounds.saturating_add(1)
+                };
+                last_inbound_frames = inbound_now;
+                signal_handlers.set_inbound_silent_rounds(inbound_silent_rounds);
+                #[cfg(feature = "metrics")]
+                metrics::gauge!("gossip_inbound_signal_silent_rounds").set(inbound_silent_rounds as f64);
+                let view_changed = current_peer_set != last_peer_set;
+                if view_changed {
                     // Fire a StateRequest for each bootstrap peer that just appeared in the
                     // active peer set (sent us a Ping) for the first time. Handles the reconnect
                     // case where the startup StateRequest's response was dropped by writer
@@ -826,6 +930,13 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // peers get anti-entropy; dropped peers have their writers evicted so the
                 // TCP connection actually closes (the connection count is bounded by k, not N).
                 let k = resolved_fanout(gossip_fanout, max_active_connections, current_peer_set.len());
+                // #917: which of this node's bootstrap peers it keeps a route to, by its own view. A pure
+                // function of the membership (and of `k`, itself a function of its size), so recomputed only
+                // when the view changes.
+                if swim_enabled && view_changed {
+                    bootstrap_keeps = select_bootstrap_keeps(
+                        &node_id, &bootstrap_no_self, &current_peer_set, BOOTSTRAP_KEEPERS, k);
+                }
                 // Without SWIM: keep the seed pinned until we've discovered a healthy number
                 // of peers (absolute floor), then de-pin — small clusters stay full mesh.
                 // With SWIM: never pin the bootstrap in the forwarding set; discovery is
@@ -847,10 +958,24 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // a floor of `> k` (a node needs ≥1 non-bootstrap peer to swap the seed for).
                 // Below the threshold (small clusters / a node still discovering) the seed is kept
                 // — connectivity over flatness.
+                //
+                // **Except the keepers (#917).** When every node names the same seed, a de-pin applied by
+                // every node left the seed in no node's forwarding set — and that set is the only route a
+                // relay or the Individual flood fallback takes, so the seed received nothing. Each node
+                // still promises only about its own forwarding: it keeps a bootstrap peer iff, by its own
+                // view, it is one of the `BOOTSTRAP_KEEPERS` members nearest that peer by rendezvous rank.
+                // With agreeing views exactly that many nodes keep the seed (fewer when the k − 1 cap binds:
+                // several shared seeds and a small k), and at least one does while one
+                // of the nearest three still holds the seed in its view; when all three have lost it the
+                // in-degree can be 0, which the seed reads itself (`inbound_signal_silent_rounds`). A node
+                // keeps at most `k − 1` (none at `k = 1`). The seed's load is a constant (≤ an ordinary node's
+                // `k`), not `O(N)` — the de-pin's purpose stands.
                 let depin_threshold = k + k / 3;
                 let depin_active = swim_enabled && k > 0 && current_peer_set.len() > depin_threshold;
                 if depin_active {
+                    depin_rounds.fetch_add(1, Ordering::Relaxed);
                     for b in &bootstrap_no_self {
+                        if bootstrap_keeps.contains(b) { continue; }
                         if cached_ping_targets.remove(b) {
                             ping_sender_cache.remove(b);
                             last_anti_entropy.remove(b);
@@ -865,12 +990,14 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // to re-fire anti-entropy, re-warming reply writers cluster-wide. One swap/tick
                 // is enough to keep the sample fresh; the decoupled anti-entropy below makes the
                 // cost of the swap a single bounded StateRequest, not an O(N) ripple.
-                if swim_enabled && cached_ping_targets.len() >= k && k > 1
-                    && let Some(v) = cached_ping_targets
-                        .iter()
-                        .nth(mycelium_core::sim_seam::rng_usize_below(SELECT_STREAM, cached_ping_targets.len()))
-                        .cloned()
-                {
+                // A kept bootstrap peer (#917) is never the one shuffled out.
+                let shufflable: Vec<&NodeId> = if swim_enabled && cached_ping_targets.len() >= k && k > 1 {
+                    cached_ping_targets.iter().filter(|p| !bootstrap_keeps.contains(*p)).collect()
+                } else {
+                    Vec::new()
+                };
+                if !shufflable.is_empty() {
+                    let v = shufflable[mycelium_core::sim_seam::rng_usize_below(SELECT_STREAM, shufflable.len())].clone();
                     cached_ping_targets.remove(&v);
                     ping_sender_cache.remove(&v);
                     last_anti_entropy.remove(&v);
@@ -881,16 +1008,31 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // which at the sparse scale-membership SWIM reaches (known ≪ N) wildly
                 // over-represents the seed (e.g. k=12 of known=24 ⇒ a 50% re-add rate, so the seed
                 // stays pinned on ~half the cluster despite the de-pin). Excluding it from the pool
-                // keeps the seed near-zero inbound — it stays current via its own outbound
-                // anti-entropy pulls — so the seed's fan-in is flat (independent of N), not `k/known`.
-                let (added, removed) = if depin_active {
+                // keeps the seed's fan-in flat (independent of N), not `k/known` — but not zero: the
+                // keepers below forward to it, or nothing would reach it (#917).
+                //
+                // A keeper (#917) pins its kept bootstrap peers into the set first and passes them to
+                // reconcile as the retained set, so the trim never drops them; a node that keeps none
+                // reconciles exactly as before.
+                let mut pinned_now: Vec<NodeId> = Vec::new();
+                if swim_enabled {
+                    for b in &bootstrap_keeps {
+                        if cached_ping_targets.insert(b.clone()) { pinned_now.push(b.clone()); }
+                    }
+                }
+                let (mut added, removed) = if depin_active {
                     let mut pool = current_peer_set.clone();
-                    for b in &bootstrap_no_self { pool.remove(b); }
-                    reconcile_active_targets(&mut cached_ping_targets, &pool, &bootstrap_no_self, k, retain_bootstrap)
+                    for b in &bootstrap_no_self {
+                        if !bootstrap_keeps.contains(b) { pool.remove(b); }
+                    }
+                    reconcile_active_targets(&mut cached_ping_targets, &pool, &bootstrap_keeps, k, true)
+                } else if swim_enabled {
+                    reconcile_active_targets(&mut cached_ping_targets, &current_peer_set, &bootstrap_keeps, k, true)
                 } else {
                     reconcile_active_targets(
                         &mut cached_ping_targets, &current_peer_set, &bootstrap_no_self, k, retain_bootstrap)
                 };
+                added.extend(pinned_now);
                 // Publish the bounded active set to the gossip shards: it is BOTH the ping
                 // set and the forwarding fan-out, so a node opens persistent writers to only
                 // ~k peers (not N). Cluster-wide delivery still holds via multi-hop epidemic
@@ -1311,7 +1453,7 @@ async fn tls_accept(
 
 #[cfg(test)]
 mod reconcile_tests {
-    use super::reconcile_active_targets;
+    use super::{bootstrap_keeper_rank, keeps_bootstrap_route, reconcile_active_targets, select_bootstrap_keeps, BOOTSTRAP_KEEPERS};
     use crate::node_id::NodeId;
     use ahash::AHashSet;
 
@@ -1355,6 +1497,110 @@ mod reconcile_tests {
         assert_eq!(active.len(), 3);
         assert_eq!(added.len(), 1); // refilled the slot freed by 11
         assert!(active.iter().all(|p| known.contains(p)));
+    }
+
+    /// #917: with agreeing views exactly `BOOTSTRAP_KEEPERS` members keep the seed; with partial views that all hold
+    /// the seed the globally nearest member always does; with views that lost it, in-degree ≥ 1 holds exactly while
+    /// one of the three nearest-ranked members still holds it (#917's review).
+    #[test]
+    fn bootstrap_keepers_are_exact_under_agreeing_views_and_nonzero_while_a_nearest_member_holds_the_seed() {
+        let seed = id(1);
+        for n in [5u16, 14, 30, 100, 300] {
+            let members: Vec<NodeId> = (2..2 + n).map(id).collect();
+            let mut all = set(&[1]);
+            all.extend(members.iter().cloned());
+            let keepers = members.iter()
+                .filter(|m| {
+                    let mut view = all.clone();
+                    view.remove(*m);
+                    keeps_bootstrap_route(m, &seed, &view, BOOTSTRAP_KEEPERS)
+                })
+                .count();
+            assert_eq!(keepers, BOOTSTRAP_KEEPERS.min(members.len()), "n={n}");
+            // Partial views: each member sees the seed and a pseudo-random quarter of the rest.
+            for salt in 0..20u64 {
+                let keepers = members.iter().enumerate()
+                    .filter(|(i, m)| {
+                        let view: AHashSet<NodeId> = members.iter().enumerate()
+                            .filter(|(j, _)| j != i && (*i as u64 * 31 + *j as u64 * 17 + salt).is_multiple_of(4))
+                            .map(|(_, p)| p.clone())
+                            .chain(std::iter::once(seed.clone()))
+                            .collect();
+                        keeps_bootstrap_route(m, &seed, &view, BOOTSTRAP_KEEPERS)
+                    })
+                    .count();
+                assert!(keepers >= 1, "n={n} salt={salt}: no member kept the seed");
+            }
+        }
+        // Views that have lost the seed (#917's review). What the rule guarantees: if any of the
+        // `BOOTSTRAP_KEEPERS` nearest-ranked members still holds the seed in its view, at most two members rank
+        // nearer it, so it keeps the seed — in-degree ≥ 1. What it does not: when all of them have lost the seed,
+        // a member that holds it still defers to them, and the in-degree can be 0 (the residual the seed's own
+        // `inbound_signal_silent_rounds` reports).
+        for n in [14u16, 30, 100] {
+            let members: Vec<NodeId> = (2..2 + n).map(id).collect();
+            let mut by_rank = members.clone();
+            by_rank.sort_by(|x, y| bootstrap_keeper_rank(&seed, x).cmp(&bootstrap_keeper_rank(&seed, y)));
+            let nearest: Vec<NodeId> = by_rank[..BOOTSTRAP_KEEPERS].to_vec();
+            for salt in 0..40u64 {
+                // Member i holds the seed unless (i·7 + salt) is a multiple of 3; full views of the rest otherwise.
+                let holds = |i: usize| !(i as u64 * 7 + salt).is_multiple_of(3);
+                let view_of = |i: usize| -> AHashSet<NodeId> {
+                    let mut v: AHashSet<NodeId> = members.iter().enumerate()
+                        .filter(|(j, _)| *j != i).map(|(_, p)| p.clone()).collect();
+                    if holds(i) { v.insert(seed.clone()); }
+                    v
+                };
+                let keepers = members.iter().enumerate()
+                    .filter(|(i, m)| holds(*i) && keeps_bootstrap_route(m, &seed, &view_of(*i), BOOTSTRAP_KEEPERS))
+                    .count();
+                let a_nearest_holds = members.iter().enumerate()
+                    .any(|(i, m)| holds(i) && nearest.contains(m));
+                if a_nearest_holds {
+                    assert!(keepers >= 1, "n={n} salt={salt}: a nearest member holds the seed, yet no keeper");
+                } else {
+                    assert_eq!(keepers, 0, "n={n} salt={salt}: full views defer to the three nearest, which lost it");
+                }
+            }
+            // The residual, stated: the three nearest have lost the seed, every other member holds it and sees
+            // them — no member keeps it.
+            let keepers = members.iter()
+                .filter(|m| {
+                    if nearest.contains(*m) { return false; }
+                    let mut v: AHashSet<NodeId> = members.iter().filter(|p| p != m).cloned().collect();
+                    v.insert(seed.clone());
+                    keeps_bootstrap_route(m, &seed, &v, BOOTSTRAP_KEEPERS)
+                })
+                .count();
+            assert_eq!(keepers, 0, "n={n}: the residual — in-degree 0 when the three nearest have all lost the seed");
+        }
+        // The rank is the same function on every node: the seed never keeps itself, and 0 keepers keeps none.
+        assert!(!keeps_bootstrap_route(&seed, &seed, &set(&[2, 3]), BOOTSTRAP_KEEPERS));
+        assert!(!keeps_bootstrap_route(&id(2), &seed, &set(&[1]), 0));
+    }
+
+    /// #917's review: kept peers never take more than `k − 1` slots, so the active set stays within `k` (a hard
+    /// `max_active_connections`) and at least one slot keeps shuffling; at `k = 1` nothing is kept. Seen failing
+    /// first with the kept set uncapped (three kept at `k = 2`).
+    #[test]
+    fn kept_bootstrap_peers_never_take_every_slot() {
+        // A member that is nearest to each of three bootstrap peers in a view of only those peers.
+        let boots = set(&[1, 2, 3]);
+        let me = id(10);
+        let known = set(&[1, 2, 3]);
+        assert_eq!(select_bootstrap_keeps(&me, &boots, &known, BOOTSTRAP_KEEPERS, 8).len(), 3, "k=8 keeps all three");
+        for k in [1usize, 2, 3] {
+            let kept = select_bootstrap_keeps(&me, &boots, &known, BOOTSTRAP_KEEPERS, k);
+            assert!(kept.len() < k.max(1), "k={k}: {} kept peers leave no slot to shuffle", kept.len());
+            // Through reconcile, with more live peers than k: the active set never exceeds k.
+            let mut active = kept.clone();
+            let pool = set(&[1, 2, 3, 20, 21, 22, 23]);
+            let _ = reconcile_active_targets(&mut active, &pool, &kept, k, true);
+            assert!(active.len() <= k, "k={k}: active set of {} exceeds k", active.len());
+        }
+        // The best-ranked are the ones kept: with room for one, it is one this member keeps at all.
+        let one = select_bootstrap_keeps(&me, &boots, &known, BOOTSTRAP_KEEPERS, 2);
+        assert!(one.iter().all(|b| keeps_bootstrap_route(&me, b, &known, BOOTSTRAP_KEEPERS)));
     }
 
     #[test]

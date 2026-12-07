@@ -894,3 +894,7 @@ mod request_room_tests;
 
 #[cfg(test)]
 mod swim_oracle_tests;
+
+/// #917: a seed every node bootstraps to keeps an inbound path after the SWIM de-pin.
+#[cfg(all(test, feature = "consensus"))]
+mod seed_inbound_tests;

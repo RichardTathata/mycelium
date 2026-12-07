@@ -956,6 +956,8 @@ pub async fn handle_connection(
                 if task_ctx.removed.is_node_removed(&sender) {
                     continue;
                 }
+                // #917's detector: a member forwards to this node (counted before the seen-set).
+                signal_handlers.count_inbound_frame();
                 let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
                 if seen.mark_and_check(nonce, ts) {
                     continue;

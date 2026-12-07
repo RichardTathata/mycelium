@@ -276,9 +276,35 @@ fallback's own hand-off (a request with no connected writer can still be dropped
 (`emit_signal`), replies (`rpc_respond`, PR 2) and every other best-effort signal — `docs/design/gateway-own-flood.md`.
 One deadline bounds the whole wait, so a writer that closes mid-wait leaves the fallback only the time left.
 
+**Forwarding unconditionally needs an inbound edge: the de-pin keeps one to every bootstrap peer (#917, 2026-12-06).**
+The flood fallback and every relay send only to the shard's forwarding set (plus `pinned_peers`), which is the health
+monitor's active set (`src/agent/tasks.rs`, `run_health_monitor`, the publish to `peer_list_tx`; the shard's rebuild
+in `run_gossip_shard`; the receive path's relay in `mycelium-core/src/connection.rs`, `relay_signal`). So a node in
+*no* node's forwarding set receives nothing of any scope, however unconditional each hop's forwarding is. SWIM's
+continuous de-pin made exactly that node: once a node knows more than `k + k/3` peers it removed **all** its own
+bootstrap peers from its active set and the reconcile pool, and when every node names the same seed, the seed's
+in-degree went to 0 a few ticks after the mesh settled (N ≥ 12 on defaults) — no Cluster, Group or Individual frame
+reached it, its own ballots timed out with no votes, and RPC to it was lost. The fix keeps the de-pin and exempts a
+constant number of **keepers**: a node keeps a bootstrap peer in its set iff, by its own membership view, it is one
+of `BOOTSTRAP_KEEPERS` (3) members nearest that peer by a SHA-256 rendezvous rank (`keeps_bootstrap_route`). Each node
+promises only about its own forwarding; with agreeing views exactly three nodes keep the seed, fewer when the cap binds (k − 1 < the node's kept bootstrap peers: several shared seeds and a small k, where each node keeps its best positions across all its seeds). **No forwarder can
+promise the collective "never 0", since none knows another's view.** The rule gives at least one keeper while one of
+the three nearest-ranked members still holds the seed in its own view. When all three have lost it (a false death,
+sparse membership), a member that holds it still defers to them and the in-degree can be 0. With each view losing the
+seed independently, that is about 0.1% when one view in ten has lost it and 12.5% when half have. The one agent that
+can assess its own inbound path is the seed: `inbound_signal_silent_rounds` (`SystemStats`, `/stats`) is its reading
+of consecutive health ticks with no signal frame from a peer. A seed asking for a route when silent is a follow-up. A
+node keeps at most `k − 1` bootstrap peers (none at `k = 1`), so its active set stays within `k`. The seed's inbound load is three
+forwarding writers and three anti-entropy pulls per cooldown with agreeing views (about `3/q` with views holding a
+fraction *q* of the membership — near an ordinary node's `k` at the sparse Docker membership), not `O(N)`.
+**Do not cite the de-pin, or any future load-shedding rule, as licence to empty a node's in-degree:** shed load by
+bounding it, never to zero. Gate: `seed_inbound_tests::a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin`
+(`src/seed_inbound_tests.rs`, seen failing first on main — it waits on `GossipAgent::depin_rounds`, since a signal sent
+right after the mesh settles passes either way) and `bootstrap_keepers_are_exact_under_agreeing_views_and_nonzero_while_a_nearest_member_holds_the_seed`.
+
 **Flood-relay is correct but slow for RPC — pin RPC-heavy pairs.** The direct-send path only
 fires for a peer in the *forwarding-target set*, and that set **deliberately de-pins non-active
-peers** (seed-scalability, WS-B M4: avoid O(N) pinning on shared seeds — `src/agent/tasks.rs`,
+peers** (seed-scalability, WS-B M4: avoid O(N) pinning on shared seeds, a bounded number of keepers excepted since #917 — `src/agent/tasks.rs`,
 the target rebuild on peer-list change). So an Individual-scoped frame to a peer that isn't a
 current forwarding target degrades to flood-relay: fine for a one-shot signal, but a
 request-response **RPC** pays a multi-hop round-trip and can miss its deadline (this was the S13

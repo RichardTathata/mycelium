@@ -261,6 +261,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         use mycelium_core::signal::SignalDropDoor;
         let h = &ctx.agent_ctx.signal_handlers;
         body["signal_handler_drops"] = json!(h.handler_drops());
+        // #917: consecutive health ticks with no signal frame from a peer (this node in no forwarding set, or a quiet fleet).
+        body["inbound_signal_silent_rounds"] = json!(h.inbound_silent_rounds());
         body["signals_shed_inbound"] = json!(h.drops_at(SignalDropDoor::ShedInbound));
         body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
         body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
