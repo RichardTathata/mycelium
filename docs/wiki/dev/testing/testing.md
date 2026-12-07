@@ -801,6 +801,15 @@ opacity shed bug were both found that way), and "fixing" a flake by widening a t
 forbidden. Deterministic unit gates stay on bare `cargo test`. This is the class-level
 prevention Run 37 asked for: a wall-clock flake can no longer red main *or* hide silently.
 
+**A counter on the far node, read once after the near node's answer, is an unordered read** (#929). An answer
+reaching the caller orders nothing that the answering node does after sending it. In the cancel-forward tests, a
+joined exact repeat is counted by a task the lead's answer wakes (`ExactRepeats::take_repeat`,
+`src/agent/exact_repeats.rs`), and `rpc::respond` emits that answer as it wakes it. A re-send still queued when the
+lead answered is counted when the receive loop takes it. So the gateway's receipt can arrive before the provider's
+count, and a test that reads the count once reads 0 under load. Poll the count with `until`, a structural condition
+with a bound. Do not sleep, and do not read it once. A count that the answer's sender makes *before* it sends (the
+repeat answered from a stored reply: `note_answered`, then `rpc_respond_ctx`) is ordered by the reply that test awaits.
+
 Companion integration tests now reach the same allocator: `alloc_port` is exposed under the
 core's `test-util` cargo feature (Run-39 floor fix), and every companion with a real-agent
 `tests/` suite pulls `mycelium = { path = "..", features = ["test-util"] }` as a **dev-dependency**

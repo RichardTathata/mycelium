@@ -1523,8 +1523,14 @@ async fn a_resent_forward_joins_the_providers_wait_and_does_not_overtake_its_ans
     assert!(f["retries"].as_u64() >= Some(1), "a re-send went while the provider waited: {f}");
     // §9 O14: the re-send is the first attempt's signed bytes, so it joins the wait as an exact repeat, before the
     // receive boundary; a re-send signed afresh would join it in `serve` (`provider_joined`). Either is a join.
-    let joined = pf["provider_joined"].as_u64().unwrap_or(0) + pf["provider_exact_repeats"].as_u64().unwrap_or(0);
-    assert!(joined >= 1, "the provider joined it to the wait: {pf}");
+    // Waited for, not read once (#929): a joined repeat is counted by its own task once the lead's answer wakes it —
+    // the answer that settled this receipt is already on its way — and a re-send still queued at the provider when
+    // the lead answered is counted when it is taken; nothing orders either count before the gateway's receipt.
+    let joined = || {
+        let pf = forwards(&p);
+        pf["provider_joined"].as_u64().unwrap_or(0) + pf["provider_exact_repeats"].as_u64().unwrap_or(0)
+    };
+    assert!(until(|| joined() >= 1, Duration::from_secs(10)).await, "the provider joined it to the wait: {}", forwards(&p));
     let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered");
     g.a.shutdown().await;
     p.a.shutdown().await;
@@ -1877,7 +1883,8 @@ async fn a_storm_at_a_slow_provider_sends_fewer_attempts_and_drops_fewer() {
     assert!(until(|| f.answered_after_receipt.load(Ordering::Relaxed) >= TERMS, Duration::from_secs(60)).await, "every forward was answered: {}", forwards(&g));
     assert_eq!(f.unanswered.load(Ordering::Relaxed), 0, "{}", forwards(&g));
     assert_eq!(call_cancel::test_hooks::served(&to) - served, TERMS, "one frame served per forward; its re-sends answered from it: {}", forwards(&p));
-    assert!(repeats(&p).0 >= 1, "the queued re-sends were answered as repeats: {}", forwards(&p));
+    // Waited for (#929): a queued re-send taken after the last forward's answer is counted after that answer arrived.
+    assert!(until(|| repeats(&p).0 >= 1, Duration::from_secs(10)).await, "the queued re-sends were answered as repeats: {}", forwards(&p));
     call_cancel::test_hooks::HOLD_SERVE.pin().remove(&to.to_string());
     g.a.shutdown().await;
     p.a.shutdown().await;
