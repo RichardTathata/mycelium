@@ -24,7 +24,10 @@ Must be green. (`make check` is the fast pre-push gate; a *release* runs `check-
 `debian:bookworm-slim`, and the clean-container smoke's `debian:bookworm-slim` in `release.yml`; security-operations
 SO3). A pin freezes the base layer, not the packages: both stages `apt-get install` from the archive at build time.
 Refresh the digests at each MINOR, in their own commit, with
-`docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest}}'` (the index digest).
+`docker buildx imagetools inspect <image>:<tag> --format '{{json .Manifest}}'` (the index digest). Refresh `rust:` by
+its **full X.Y.Z tag**, the one `rust-toolchain.toml` names (`rust:1.97.0-slim-bookworm`), never the minor tag. `rust:1.97`
+moves to each new patch, and rustup then downloads the pinned toolchain over it, so the digest would not cover the
+compiler.
 
 ```bash
 scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path; the I7-S constant

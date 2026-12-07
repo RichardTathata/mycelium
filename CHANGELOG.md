@@ -175,8 +175,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the Grafana RPC-latency panel's `_bucket` query read nothing.
 - **The pinned toolchain is Rust 1.97.0** (rust-ecosystem-watch W4; was 1.96.0). `rust-toolchain.toml`, every
   `dtolnay/rust-toolchain` pin in `ci.yml` and `release.yml` (the release job's commit pin is the action's `1.97.0`
-  branch head), and the three Dockerfiles' `rust:1.97-slim-bookworm` builders (`Dockerfile.node`'s by digest) move
-  together. The full `-D warnings` matrix (`make check`, the companions' and the wasm host's clippy lines) is clean on
+  branch head), and the builders of the three Dockerfiles that build the shipped node, the stem and the confined fleet
+  move together: `Dockerfile.node` to `rust:1.97.0-slim-bookworm` by digest, the full tag, so the digest pins the
+  compiler itself (`rust:1.97` is already 1.97.1, and rustup would download 1.97.0 over it); `Dockerfile.stem` and
+  `Dockerfile.confined-fleet` to the `rust:1.97-slim-bookworm` tag, unpinned as before. Every Dockerfile copies the
+  repository, so rustup installs the pinned toolchain whatever its base image says. The full `-D warnings` matrix (`make check`, the companions' and the wasm host's clippy lines) is clean on
   1.97.0 with no source change: 1.97 raises no new lint on this tree. **`rust-version` does not rise:** the library crates still declare 1.89 and `mycelium-wasm-host` 1.95
   (what wasmtime 48.0.11 declares). Nothing here needs a newer compiler: no source changed to use a 1.97 API, and clippy
   reads each crate's `rust-version` before it suggests one. The floors are declared, not built: no CI job compiles on
