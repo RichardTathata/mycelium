@@ -28,7 +28,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
+use rustls::crypto::{CryptoProvider, KeyProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
+use rustls::pki_types::PrivateKeyDer;
+use rustls::sign::SigningKey;
 use rustls::{NamedGroup, SignatureScheme};
 use webpki::aws_lc_rs as algs;
 
@@ -47,8 +49,59 @@ pub fn crypto_provider() -> Arc<CryptoProvider> {
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         prefer_hybrid(&mut provider.kx_groups);
         provider.signature_verification_algorithms = CLASSICAL_SIGNATURE_ALGORITHMS;
+        provider.key_provider = &CLASSICAL_KEYS;
         Arc::new(provider)
     }))
+}
+
+/// The signing keys a Mycelium config loads: the keys `ring` loaded before PQ1, refused at load otherwise.
+///
+/// aws-lc-rs's loader (`any_supported_type`) also takes ECDSA P-521 and ML-DSA keys, and RSA keys up to 8192 bits
+/// where `ring` stopped at 4096. Taken whole, an operator's gateway would start on such a key and fail at handshake
+/// time instead of at configuration (#940's review, round 2). Every load path goes through the provider's
+/// `key_provider` — the gateway's PEM pair, the node-certificate signer, `with_single_cert`, `with_client_auth_cert` —
+/// so this one check covers them.
+#[derive(Debug)]
+struct ClassicalKeys;
+
+static CLASSICAL_KEYS: ClassicalKeys = ClassicalKeys;
+
+impl KeyProvider for ClassicalKeys {
+    fn load_private_key(&self, der: PrivateKeyDer<'static>) -> Result<Arc<dyn SigningKey>, rustls::Error> {
+        let rsa_as_ring = rsa_loads_on_ring(&der);
+        let key = aws_lc_rs_keys().load_private_key(der)?;
+        let schemes = CLASSICAL_SIGNATURE_ALGORITHMS.supported_schemes();
+        if key.choose_scheme(&schemes).is_none() {
+            return Err(rustls::Error::General(format!(
+                "a {:?} signing key cannot sign with any scheme Mycelium accepts before post-quantum plan PQ3 \
+                 (ECDSA P-256 or P-384, Ed25519, RSA 2048-4096 bits)",
+                key.algorithm(),
+            )));
+        }
+        if key.algorithm() == rustls::SignatureAlgorithm::RSA && !rsa_as_ring {
+            return Err(rustls::Error::General(
+                "an RSA signing key outside 2048-4096 bits: Mycelium loads the RSA keys it loaded before PQ1".into(),
+            ));
+        }
+        Ok(key)
+    }
+
+    fn fips(&self) -> bool {
+        aws_lc_rs_keys().fips()
+    }
+}
+
+fn aws_lc_rs_keys() -> &'static dyn KeyProvider {
+    rustls::crypto::aws_lc_rs::default_provider().key_provider
+}
+
+/// Whether `ring` would load `der` as an RSA signing key (2048 to 4096 bits) — the bound before PQ1.
+fn rsa_loads_on_ring(der: &PrivateKeyDer<'_>) -> bool {
+    match der {
+        PrivateKeyDer::Pkcs8(k) => ring::signature::RsaKeyPair::from_pkcs8(k.secret_pkcs8_der()).is_ok(),
+        PrivateKeyDer::Pkcs1(k) => ring::signature::RsaKeyPair::from_der(k.secret_pkcs1_der()).is_ok(),
+        _ => false,
+    }
 }
 
 /// The certificate and handshake signature algorithms every Mycelium verifier accepts: exactly the set rustls
@@ -89,11 +142,13 @@ pub static CLASSICAL_SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSup
 /// whether the process default now offers the hybrid group first (`false`: another provider was installed first, and
 /// is kept).
 ///
-/// Mycelium's own configs never read the process default; HTTPS clients other code builds do — reqwest's, notably, which
-/// falls back to `ring` (classical) when none is installed. The `mycelium` binary calls this first thing in `main`, so
-/// every client in its process (the CLI's calls to its fleet's gateway, the node's LLM, A2A, MCP, egress and OIDC
-/// clients) offers the hybrid group whatever runs first; an embedder's process gets it only once a Mycelium TLS config
-/// is built (`ensure_crypto_provider`), or by calling this itself.
+/// Mycelium's own configs never read the process default; a rustls client other code builds does — a
+/// `ClientConfig::builder()`, or a reqwest client on its rustls backend, which falls back to `ring` (classical) when
+/// none is installed. An embedder calls this first in its `main` to have those offer the hybrid group whatever runs
+/// first; otherwise they get it only once a Mycelium TLS config is built (`ensure_crypto_provider`). The `mycelium`
+/// binary calls it too, where it is harmless; **it does not reach the binary's reqwest clients** (the CLI's calls to its
+/// gateway, the node's LLM, A2A, MCP, egress and OIDC clients), which run on reqwest's default backend, the platform TLS
+/// library (native-tls), whose key exchange is that library's — post-quantum plan row PQ1b.
 pub fn install_process_default() -> bool {
     let _ = CryptoProvider::clone(&crypto_provider()).install_default();
     CryptoProvider::get_default()

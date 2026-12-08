@@ -166,7 +166,8 @@ future contributor needs so they don't re-litigate a settled choice — lives he
 hybrid signatures blocked** (**agreed with the maintainer 2026-12-08**, rev 0.1; decisions D1–D8). Three rows from the
 Rust ecosystem watch's W5: **PQ1**, hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and
 the federation edge, every config built on an explicit aws-lc-rs provider rather than the process default, classical
-peers still accepted (built in the plan's first PR); **PQ2**, crypto agility — algorithm-tagged signatures and keys,
+peers still accepted (built in the plan's first PR); **PQ1b**, the same for Mycelium's own reqwest clients, which run on
+native-tls today (*buildable after a decision*: which roots); **PQ2**, crypto agility — algorithm-tagged signatures and keys,
 wire v13, an ML-DSA-65 size budget, dual-accept upgrade, re-signing (*design*: ADR draft
 [`../design/crypto-agility.md`](../design/crypto-agility.md)); **PQ3**, hybrid Ed25519 + ML-DSA-65 signatures
 (*blocked* on ML-DSA certificate issuance in rcgen and the IETF LAMPS composite drafts; verification already exists

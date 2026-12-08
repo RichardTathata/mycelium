@@ -159,10 +159,10 @@ fn p521_leaf() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     (CertificateDer::from_pem_slice(P521_LEAF.as_bytes()).unwrap(), PrivateKeyDer::from_pem_slice(P521_LEAF_KEY.as_bytes()).unwrap())
 }
 
-/// The (public key, signature) algorithm ids of a verification set, and its TLS schemes with theirs, in order.
 /// An algorithm's (public key, signature) ids, concatenated.
 type AlgId = Vec<u8>;
 
+/// The algorithm ids of a verification set, and its TLS schemes with theirs, in order.
 fn algorithm_ids(set: &rustls::crypto::WebPkiSupportedAlgorithms) -> (Vec<AlgId>, Vec<(SignatureScheme, Vec<AlgId>)>) {
     let id = |a: &&dyn rustls::pki_types::SignatureVerificationAlgorithm| {
         [a.public_key_alg_id().as_ref(), a.signature_alg_id().as_ref()].concat()
@@ -172,7 +172,6 @@ fn algorithm_ids(set: &rustls::crypto::WebPkiSupportedAlgorithms) -> (Vec<AlgId>
         set.mapping.iter().map(|(scheme, algs)| (*scheme, algs.iter().map(id).collect())).collect(),
     )
 }
-
 
 /// **PQ1 changes key exchange only: every verifier accepts exactly `ring`'s former signature algorithms** — not
 /// aws-lc-rs's, which add ML-DSA-44/65/87, ECDSA P-521 and P-256/P-384 with SHA-512 (#940's review, round 1). Seen
@@ -190,24 +189,32 @@ fn every_verifier_accepts_exactly_rings_former_signature_algorithms() {
 
 /// **A P-521 chain signed with ECDSA-SHA512 is refused, as it was on `ring`** — by a server-certificate check and a
 /// client-certificate check built as the mesh, gateway clients and bulk fetch build theirs, and in a handshake either
-/// way. Seen failing first at 576b7930: both checks accepted the chain and both handshakes completed.
+/// way against a peer on stock aws-lc-rs that would sign with it. Seen failing first at 576b7930: both checks accepted
+/// the chain and both handshakes completed.
 #[test]
 fn a_p521_chain_is_refused_as_it_was_on_ring() {
     use rustls::client::danger::ServerCertVerifier;
+    use rustls::CertificateError as C;
     let (leaf, key) = p521_leaf();
     let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
     let now = rustls::pki_types::UnixTime::now();
+    let unsupported = |r: &Result<(), rustls::Error>| matches!(r, Err(rustls::Error::InvalidCertificate(
+        C::UnsupportedSignatureAlgorithmContext { .. } | C::UnsupportedSignatureAlgorithmForPublicKeyContext { .. })));
+    let stock = || Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 
     let server_check = rustls::client::WebPkiServerVerifier::builder_with_provider(p521_roots(), crypto_provider()).build().unwrap();
-    let server_verdict = server_check.verify_server_cert(&leaf, &[], &name, &[], now);
+    let server_verdict = server_check.verify_server_cert(&leaf, &[], &name, &[], now).map(|_| ());
     let client_check = rustls::server::WebPkiClientVerifier::builder_with_provider(p521_roots(), crypto_provider()).build().unwrap();
-    let client_verdict = client_check.verify_client_cert(&leaf, &[], now);
+    let client_verdict = client_check.verify_client_cert(&leaf, &[], now).map(|_| ());
 
-    // A gateway on the P-521 certificate, dialled by a client trusting its CA.
-    let gateway = crate::tls::gateway_server_config_from_pem(P521_LEAF, P521_LEAF_KEY).unwrap();
-    let dial = handshake(http_client(crypto_provider(), (*p521_roots()).clone()), Arc::new(gateway));
+    // A server on stock aws-lc-rs presenting the P-521 certificate, dialled by a client trusting its CA.
+    let p521_server = Arc::new(
+        ServerConfig::builder_with_provider(stock()).with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth().with_single_cert(vec![leaf.clone()], key.clone_key()).unwrap(),
+    );
+    let dial = handshake(http_client(crypto_provider(), (*p521_roots()).clone()), p521_server);
 
-    // A mesh-style accept that trusts the P-521 CA for client certificates, and a client presenting the P-521 leaf.
+    // A mesh-style accept that trusts the P-521 CA for client certificates, and a stock client presenting the leaf.
     let dir = fresh_dir("p521");
     let (b, b_id) = node(&dir, 9741);
     let (b_cert, b_key) = identity_of(&dir, &b_id, &b);
@@ -217,14 +224,63 @@ fn a_p521_chain_is_refused_as_it_was_on_ring() {
             .with_client_cert_verifier(client_check).with_single_cert(vec![b_cert], b_key).unwrap(),
     );
     let presenting = Arc::new(
-        ClientConfig::builder_with_provider(crypto_provider()).with_safe_default_protocol_versions().unwrap()
+        ClientConfig::builder_with_provider(stock()).with_safe_default_protocol_versions().unwrap()
             .dangerous().with_custom_certificate_verifier(b.fleet_server_verifier())
             .with_client_auth_cert(vec![leaf], key).unwrap(),
     );
     let accepted = handshake(presenting, accept);
 
-    assert!(server_verdict.is_err(), "a server-certificate check refuses the P-521 chain: {server_verdict:?}");
-    assert!(client_verdict.is_err(), "a client-certificate check refuses the P-521 chain");
-    assert!(dial.is_err(), "a client refuses a P-521 gateway certificate: {dial:?}");
-    assert!(accepted.is_err(), "an accepting node refuses a P-521 client certificate: {accepted:?}");
+    assert!(unsupported(&server_verdict), "a server-certificate check refuses the P-521 chain as unsupported: {server_verdict:?}");
+    assert!(unsupported(&client_verdict), "a client-certificate check refuses it as unsupported: {client_verdict:?}");
+    assert!(dial.as_ref().is_err_and(|e| e.contains("incompatible") || e.contains("UnsupportedSignatureAlgorithm")),
+        "a client refuses a P-521 server: {dial:?}");
+    assert!(accepted.as_ref().is_err_and(|e| e.starts_with("server refused")),
+        "an accepting node refuses a P-521 client certificate: {accepted:?}");
+}
+
+const ML_DSA_65_KEY: &str = include_str!("../../tests/fixtures/keys/ml-dsa-65.key");
+const RSA_2048_KEY: &str = include_str!("../../tests/fixtures/keys/rsa-2048.key");
+const RSA_6144_KEY: &str = include_str!("../../tests/fixtures/keys/rsa-6144.key");
+
+fn pem_key(pem: &str) -> PrivateKeyDer<'static> {
+    use rustls::pki_types::pem::PemObject;
+    PrivateKeyDer::from_pem_slice(pem.as_bytes()).unwrap()
+}
+
+fn load(key: PrivateKeyDer<'static>) -> Result<(), String> {
+    crypto_provider().key_provider.load_private_key(key).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// **A signing key `ring` did not load is refused at load** — ECDSA P-521, ML-DSA-65 and RSA-6144 (aws-lc-rs loads
+/// all three; `ring` stopped at RSA 4096 and had neither of the others) — and the gateway's PEM path refuses it at
+/// configuration, not at the first handshake (#940's review, round 2). The ML-DSA and RSA keys are OpenSSL-generated
+/// fixtures. Seen failing first at 9124d0c7: all three loaded, and the gateway built its config on the P-521 key.
+#[test]
+fn a_signing_key_ring_did_not_load_is_refused_at_load() {
+    let p521 = load(p521_leaf().1);
+    let ml_dsa = load(pem_key(ML_DSA_65_KEY));
+    let rsa_6144 = load(pem_key(RSA_6144_KEY));
+    let gateway = crate::tls::gateway_server_config_from_pem(P521_LEAF, P521_LEAF_KEY).map(|_| ()).map_err(|e| e.to_string());
+    // Each would load on stock aws-lc-rs: the refusal is ours, not a parse failure.
+    let stock = rustls::crypto::aws_lc_rs::default_provider().key_provider;
+    for (what, der) in [("P-521", p521_leaf().1), ("ML-DSA-65", pem_key(ML_DSA_65_KEY)), ("RSA-6144", pem_key(RSA_6144_KEY))] {
+        assert!(stock.load_private_key(der).is_ok(), "precondition: stock aws-lc-rs loads the {what} key");
+    }
+    assert!(p521.as_ref().is_err_and(|e| e.contains("ECDSA") && e.contains("before post-quantum plan PQ3")), "P-521: {p521:?}");
+    assert!(ml_dsa.as_ref().is_err_and(|e| e.contains("before post-quantum plan PQ3")), "ML-DSA-65: {ml_dsa:?}");
+    assert!(rsa_6144.as_ref().is_err_and(|e| e.contains("outside 2048-4096 bits")), "RSA-6144: {rsa_6144:?}");
+    assert!(gateway.as_ref().is_err_and(|e| e.contains("before post-quantum plan PQ3")), "the gateway's PEM path: {gateway:?}");
+}
+
+/// **The keys `ring` loaded still load**: Ed25519 (a node's identity key), ECDSA P-256 (rcgen's default) and RSA-2048.
+#[test]
+fn the_signing_keys_ring_loaded_still_load() {
+    let dir = fresh_dir("keys");
+    let (b, b_id) = node(&dir, 9751);
+    let (_, ed25519) = identity_of(&dir, &b_id, &b);
+    let _ = std::fs::remove_dir_all(&dir);
+    let p256 = rcgen::KeyPair::generate().unwrap();
+    assert_eq!(load(ed25519), Ok(()), "Ed25519");
+    assert_eq!(load(PrivateKeyDer::Pkcs8(p256.serialize_der().into())), Ok(()), "P-256");
+    assert_eq!(load(pem_key(RSA_2048_KEY)), Ok(()), "RSA-2048");
 }

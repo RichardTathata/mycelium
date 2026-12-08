@@ -14,3 +14,6 @@
   (`mycelium-core/tests/fixtures/p521/`). The `mycelium` binary installs the provider in `main`, so its reqwest clients
   are hybrid too. PQ3's blocker corrected: ML-DSA verification exists upstream; issuance (rcgen) and the LAMPS drafts
   remain.
+- Review round 2: Mycelium's reqwest clients are native-tls (reqwest's default features), so the rustls process default
+  never reached them — the claim corrected, row PQ1b added (a root-store decision). The key loader now refuses keys
+  `ring` did not load (P-521, ML-DSA, RSA > 4096), fixtures in `mycelium-core/tests/fixtures/keys/`.

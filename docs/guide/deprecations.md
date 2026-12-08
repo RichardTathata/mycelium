@@ -8537,18 +8537,22 @@ hybrid group; a peer that offers only classical groups (a node from before this 
 negotiates X25519, as before. The wire (v12) and the certificates are unchanged, and so are **the signatures a node
 verifies**: the provider carries exactly `ring`'s former verification set (`mycelium_core::tls::CLASSICAL_SIGNATURE_ALGORITHMS`),
 not aws-lc-rs's own, which adds ML-DSA-44/65/87, ECDSA P-521 and ECDSA P-256/P-384 with SHA-512 — a P-521 chain is
-refused as it was. One thing does widen: the gateway now *loads* an operator key on a curve aws-lc-rs signs with and
-`ring` did not (P-521), where it refused to start before; a client that does not accept P-521 refuses its handshake.
+refused as it was. **The keys a node signs with are unchanged too**: the provider's key loader refuses, at load, any key
+`ring` did not load — ECDSA P-521, ML-DSA, RSA above 4096 bits — which aws-lc-rs's own loader takes; a gateway given such
+a key fails at configuration, as before.
 
 **For an embedder.**
 - **Your process default no longer reaches Mycelium's configs.** A provider you install first is still yours, and
   Mycelium never overwrites it, but the node's key-exchange floor no longer follows it — in either direction.
 - **If you installed none**, Mycelium installs `crypto_provider()` (it installed `ring` before), the first time it
   builds a TLS config. Your own `ClientConfig::builder()` then uses aws-lc-rs and offers the hybrid group; so do the
-  HTTPS clients reqwest builds after that point (reqwest reads the process default when one is installed). **A reqwest
-  client built before that point is classical** (reqwest falls back to `ring`); call
-  `mycelium_core::tls::install_process_default()` first in your `main` to cover it. The `mycelium` binary does exactly
-  that, so its CLI calls to the gateway and the node's outbound clients offer the hybrid group.
+  rustls-backed HTTPS clients reqwest builds after that point (on its rustls backend reqwest reads the process default
+  when one is installed). **A rustls client built before that point is classical** (reqwest falls back to `ring`); call
+  `mycelium_core::tls::install_process_default()` first in your `main` to cover it. **Mycelium's own reqwest clients
+  are not covered**: the CLI's calls to its gateway and a node's LLM, A2A, MCP-bridge, egress and OIDC clients run on
+  reqwest's default native-tls backend, whose key exchange is the platform library's (OpenSSL 3.5+ offers ML-KEM hybrids
+  by default; older OpenSSL and macOS's Security.framework path do not). The `mycelium` binary calls
+  `install_process_default` in `main`, which is harmless and does not change that; post-quantum plan row PQ1b.
 - **Build dependencies.** `rustls` in `mycelium` and `mycelium-core` now enables `aws_lc_rs` and `prefer-post-quantum`
   and no longer `ring`: `ring` is no longer the provider Mycelium's configs use. aws-lc-rs was already compiled in every
   `tls` build (tokio-rustls's default features); `ring` is still compiled (rcgen, and Mycelium's own P-256 signing,
@@ -8579,7 +8583,8 @@ middlebox that inspects the `ClientHello`: the first key share is now an `X25519
   certificate paths, a classical-only peer on X25519); `cargo test -p mycelium-core --features tls --test
   tls_process_default` (a classical process default installed first does not lower the mesh, and is left as it was);
   `cargo test -p mycelium-core --features tls --lib tls::provider::tests::a_p521` (a P-521 / ECDSA-SHA512 chain refused,
-  as on `ring`); `cargo test -p mycelium-core --features tls --test tls_install_default`;
+  as on `ring`); `cargo test -p mycelium-core --features tls --lib signing_key` (a key `ring` did not load refused at
+  load, those it did still loading); `cargo test -p mycelium-core --features tls --test tls_install_default`;
   `cargo test --lib --features tls,gateway hybrid_group` (the bulk fetch and the federation edge).
 - **Code:** `mycelium-core/src/tls/provider.rs`; `build_rustls_configs`, `gateway_server_config_from_pem`,
   `live_gateway_server_config` and `ensure_crypto_provider` in `mycelium-core/src/tls.rs`; `main` in `src/main.rs`;
