@@ -236,7 +236,10 @@ impl SwimHealth {
             // skip the write (no contended cache line between read loops). A stamp is then at most
             // 1 ms older than the frame it stands for, which can only bring a promotion earlier by that
             // much, never hold one off.
-            if ns > stamp.load(Ordering::Relaxed).saturating_add(STAMP_GRAIN_NS) {
+            let cur = stamp.load(Ordering::Relaxed);
+            // `cur == 0` is "never stamped": the first frame always stamps, however soon after the
+            // base it is read (a grain test alone skipped a first frame read within 1 ms of it).
+            if cur == 0 || ns > cur.saturating_add(STAMP_GRAIN_NS) {
                 stamp.fetch_max(ns, Ordering::Relaxed);
             }
         }
@@ -359,6 +362,16 @@ mod tests {
         assert_eq!(h.last_heard(7), Some(t1));
         h.sync_watch(&[]);
         assert!(!h.is_watched(7));
+    }
+
+    /// A first frame read within the stamp grain of the base still stamps (#936, round 3: the grain
+    /// test alone skipped it, and `a_replayed_duplicate_stamps_no_one` timed out on the tls line).
+    #[test]
+    fn a_first_frame_right_after_the_base_is_stamped() {
+        let h = SwimHealth::new();
+        h.sync_watch(&[5]);
+        h.note_frame_at(5, h.base + Duration::from_micros(10));
+        assert!(h.last_heard(5).is_some());
     }
 
     #[test]
