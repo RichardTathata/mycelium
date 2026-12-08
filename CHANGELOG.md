@@ -318,6 +318,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A removal closes the live TLS session the removed member opened before it** (closure plan C5; #939's review, round
+  1; `deprecations.md` §204). The removal evicted this node's outbound writer to the member and cleared `peers`, but an
+  inbound mesh session the member had opened stayed open while it kept sending: every frame refused at its arm, the
+  socket and its read loop held, the idle timeout never reached. The read loop now re-judges the key the handshake
+  authenticated on the session's first frame after the removed set grows (`RemovedSet::generation`, beside the roots
+  re-judge) and closes a removed member's session, that frame unprocessed; counted as `sessions_closed_by_removal`
+  (`/stats`, `SystemStats`, `gossip_sessions_closed_by_removal_total`). Never by a frame's origin: a member forwarding a
+  removed member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs`; a session
+  without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
+  a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
+
 - **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
   connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
   `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared

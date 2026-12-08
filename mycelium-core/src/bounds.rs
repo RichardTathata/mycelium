@@ -120,6 +120,12 @@ pub struct TransportBounds {
     /// `GET /stats` `removed_member_frames_refused` (and `removed_member_frames_refused_by_frame`),
     /// `SystemStats::removed_member_frames_refused`.
     removed_member_frames_refused: [AtomicU64; 5],
+    /// Inbound mesh TLS sessions this node closed because the peer **its certificate names** — the key the handshake
+    /// authenticated, never a frame's origin — was removed while the session was open (C5's follow-up to #936,
+    /// review round 1). Re-judged on the session's next frame after the removed set grows, as a change of roots is;
+    /// that frame is not processed. A session without TLS has no authenticated peer and is never closed so.
+    /// `GET /stats` `sessions_closed_by_removal`, `SystemStats::sessions_closed_by_removal`.
+    pub sessions_closed_by_removal: AtomicU64,
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
@@ -358,6 +364,13 @@ impl TransportBounds {
     /// Frames refused at every arm: `GET /stats` `removed_member_frames_refused`.
     pub fn removed_member_frames_refused(&self) -> u64 {
         RemovedFrame::ALL.iter().map(|f| self.removed_member_frames_refused_at(*f)).sum()
+    }
+
+    /// Counts one inbound mesh session closed because its certificate's key was removed while it was open.
+    pub fn count_session_closed_by_removal(&self) {
+        self.sessions_closed_by_removal.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_sessions_closed_by_removal_total").increment(1);
     }
 
     /// Counts one inbound connection closed because a frame in progress stalled.

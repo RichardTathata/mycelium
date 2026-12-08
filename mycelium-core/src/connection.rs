@@ -427,6 +427,16 @@ pub async fn handle_connection(
     // refuse the peer. No verifier runs on an established session, so an old-root peer's session used to outlive a narrow.
     #[cfg(feature = "tls")]
     let mut session: Option<(u64, Vec<u8>)> = tls.as_ref().and_then(|_| socket.peer_cert_der().map(|d| (u64::MAX, d)));
+    // Closure plan C5 (#939's review, round 1): the key the handshake authenticated, and the removal generation it was
+    // last judged under (`u64::MAX`: never, so the first frame judges it — a removal can land between the handshake and
+    // here). The removal evicts this node's outbound writer to the member, but a session the member opened before its
+    // removal stayed open while it kept sending, every frame refused at its arm. Now, on the first frame after the
+    // removed set grows, a session whose **certificate's** key is removed closes, that frame unprocessed — never because
+    // a frame names a removed origin (a member forwarding a removed member's frame is not the removed member).
+    #[cfg(feature = "tls")]
+    let session_key: Option<[u8; 32]> = session.as_ref().and_then(|(_, der)| crate::tls::ed25519_key_from_cert_der(der));
+    #[cfg(feature = "tls")]
+    let mut removal_judged: u64 = u64::MAX;
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -551,6 +561,19 @@ pub async fn handle_connection(
                 t.note_session_closed(true, der);
                 warn!(from = %peer_addr, "closing an inbound session: its certificate does not verify against this node's new roots");
                 break;
+            }
+        }
+
+        #[cfg(feature = "tls")]
+        if let Some(key) = session_key.as_ref() {
+            let generation = task_ctx.removed.generation();
+            if generation != removal_judged {
+                removal_judged = generation;
+                if task_ctx.removed.is_key_removed(key) {
+                    task_ctx.transport_bounds.count_session_closed_by_removal();
+                    warn!(from = %peer_addr, "closing an inbound session: its certificate's key is a removed member's (C5)");
+                    break;
+                }
             }
         }
 

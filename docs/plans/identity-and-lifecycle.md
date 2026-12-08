@@ -4460,8 +4460,10 @@ Items found while building a row that the row does not own. Each names its home,
       log (`grep "B1 T1b"` over the six runs' logs finds none). **Shown locally instead** (2026-12-08, the follow-up
       to #936's worktree on `580dcb50` plus the C5 counter, `--features compliance,a2a,provisional-consent-grade,provisional-ca-generation
       -- --nocapture`, a developer's macOS machine): passed in 22 s behind 11 459 mints; round 0's stop seen 122 ms after
-      the cancel (F = 2 000 ms), receipt `Stopped`, and both rounds' `B1 T1b` lines read `connect_failed 0, dropped 0` —
-      the lane kept, no `Dead` of the live provider (`grep -ci dead` over the output: 0). One run, on one machine.
+      the cancel (F = 2 000 ms), receipt `Stopped`, and the test's own `B1 T1b` line reads `connect_failed 0, dropped 0`
+      in both rounds — the gateway's lane to the provider neither failed a connect nor dropped a copy, which a `Dead` of
+      the live provider (its eviction closes the lane) would have shown. (The test installs no tracing subscriber, so a
+      search of its output for a `Dead` log line shows nothing either way; it is not cited.) One run, on one machine.
     - *Beside the test half of #868* — #931 (`7362289b`), merged 2026-12-07, before #936.
     - *An independent review of this row's promises against the code* — #936's adversarial review, three rounds, each
       finding fixed fail-first (recorded above: "#936's review" and "round 3"); this closure re-checked each promise below.

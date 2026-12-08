@@ -754,8 +754,10 @@ pub struct SystemStats {
     /// `removed_member_frames_refused_by_frame` and the `frame` label of `gossip_removed_member_frames_refused_total`.
     ///
     /// **Detection, not prevention**: the refusal is C5's, unchanged. A rising figure is a removed member that does
-    /// not know it was removed and keeps sending — directly, or through a member that has not yet applied the
-    /// removal and forwards its frames. Frames, not members, and not authenticated: on an unsigned frame any member
+    /// not know it was removed and keeps sending — on a session it opened before its removal, until the removal closes
+    /// it (a short window: that session's next frame, [`sessions_closed_by_removal`](Self::sessions_closed_by_removal));
+    /// otherwise on a session without TLS; or through a member that has not yet applied the removal and forwards its
+    /// frames. Frames, not members, and not authenticated: on an unsigned frame any member
     /// can name a removed member as the origin. Not counted here: a frame dropped before the check (rate limit,
     /// the `Data` fast-path dedup, a decode error) and a removed member's SWIM datagrams (`SwimState::removed_refused`).
     /// On a TLS mesh a removed member is refused first at the handshake: [`mesh_handshakes_refused`](Self::mesh_handshakes_refused).
@@ -768,10 +770,18 @@ pub struct SystemStats {
     /// `mesh_handshakes_refused_by_reason` and the `reason` label of `gossip_mesh_handshakes_refused_total`.
     ///
     /// **Detection, not prevention**: the refusals are unchanged. On a TLS mesh this is where a removed member that
-    /// keeps redialling shows (`removed`); its frames forwarded by members that have not applied the removal show in
+    /// keeps redialling shows (`removed`); its frames — on a pre-removal session until it closes, on a session without TLS,
+    /// or forwarded by members that have not applied the removal — show in
     /// [`removed_member_frames_refused`](Self::removed_member_frames_refused). Handshakes, not peers. A chain the
     /// fleet CA did not issue is rustls's refusal and is not counted. `0` without the `tls` feature.
     pub mesh_handshakes_refused: u64,
+
+    /// Cumulative inbound mesh TLS sessions this node closed because the peer its certificate names was removed while
+    /// the session was open (closure plan C5; #939's review): judged by the key the handshake authenticated, on the
+    /// session's next frame after the removal, never by a frame's origin. A removed member that was connected when it
+    /// was removed shows here once, then in [`mesh_handshakes_refused`](Self::mesh_handshakes_refused) as it redials.
+    /// A silent session is closed by `inbound_idle_timeout_secs` instead. `0` without the `tls` feature.
+    pub sessions_closed_by_removal: u64,
 
     /// Cumulative identity-anchor conflicts (identity-auth Phase 1b): a `sys/identity/{V}` KV
     /// entry introduced a key differing from `V`'s CA-anchored (mTLS-cert) key. A poisoning

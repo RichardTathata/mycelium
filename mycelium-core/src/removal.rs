@@ -22,6 +22,10 @@ pub struct RemovedSet {
     nodes: papaya::HashSet<NodeId>,
     hashes: papaya::HashSet<u64>,
     keys: papaya::HashSet<[u8; 32]>,
+    /// Bumped (`Release`) after every [`Self::remove`] has inserted its entries, so a reader that loads it (`Acquire`)
+    /// and finds it moved sees them. What a live mesh session compares to decide whether to re-judge its peer's key
+    /// (`connection.rs`, `handle_connection`; C5's follow-up to #936). Lock-free: no lock-order row.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for RemovedSet {
@@ -39,6 +43,13 @@ impl RemovedSet {
         for key in keys {
             k.insert(key);
         }
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// How many removals this set has taken ([`Self::remove`] calls, idempotent ones included): a value that moves
+    /// whenever the set may have grown. Loaded `Acquire`, so the entries of every removal it counts are visible.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Has `node` been removed?

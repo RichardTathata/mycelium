@@ -115,6 +115,19 @@ fn spawn_handler_with(
     max_ttl: u8,
     opts: HandlerOpts,
 ) -> (Arc<watch::Sender<bool>>, tokio::task::JoinHandle<Result<(), GossipError>>) {
+    spawn_handler_on(crate::stream::GossipStream::Plain(socket), store, peers, gossip_tx, seen, max_ttl, opts)
+}
+
+/// [`spawn_handler_with`] over any stream — a TLS server session, for one.
+fn spawn_handler_on(
+    socket: crate::stream::GossipStream,
+    store: Arc<papaya::HashMap<Arc<str>, StoreEntry>>,
+    peers: Arc<papaya::HashMap<NodeId, Instant>>,
+    gossip_tx: mpsc::Sender<(Bytes, u64, crate::framing::ForwardHint)>,
+    seen: Arc<ShardedSeen>,
+    max_ttl: u8,
+    opts: HandlerOpts,
+) -> (Arc<watch::Sender<bool>>, tokio::task::JoinHandle<Result<(), GossipError>>) {
     use crate::connection::handle_connection;
     use crate::signal::{Boundary, SignalHandlers};
     use crate::agent::{TaskCtx, BulkTransport};
@@ -386,7 +399,7 @@ fn spawn_handler_with(
         peer_list_tx: tokio::sync::watch::channel(std::sync::Arc::from(Vec::<NodeId>::new())).0,
     };
     let handle = tokio::spawn(handle_connection(
-        crate::stream::GossipStream::Plain(socket),
+        socket,
         "127.0.0.1:0".parse().unwrap(),
         ctx,
     ));
@@ -1665,6 +1678,76 @@ async fn a_removed_members_state_request_gets_no_reply() {
     assert!(!answered(&gone, true, 7424).await, "a removed member is sent no reply");
 }
 
+/// **A removal closes the live TLS session its member opened before it** (closure plan C5; #939's review, round 1).
+/// The removal evicted this node's outbound writer to the member, but an inbound session the member had opened stayed:
+/// every frame refused at its arm, the socket and the read loop held for as long as it kept sending. Now, on the
+/// session's first frame after the removed set grows, A re-judges the key the handshake authenticated and closes a
+/// removed member's session, that frame unprocessed, counted in `sessions_closed_by_removal`. Judged by the
+/// certificate, never by a frame's origin: C, unremoved, forwards a frame naming B and its session stays open. Seen
+/// failing first with the check absent: B's frame after its removal was processed and its session stayed open.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_removal_closes_the_removed_members_live_tls_session_and_no_other() {
+    use tokio::io::AsyncReadExt;
+    let dir = std::env::temp_dir().join(format!("myc-c5-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = crate::config::TlsConfig::default();
+    cfg.auto_cert_dir = dir.clone();
+    let (na, nb, nc) = (NodeId::new("127.0.0.1", 7451).unwrap(), NodeId::new("127.0.0.1", 7452).unwrap(), NodeId::new("127.0.0.1", 7453).unwrap());
+    let a_removed = Arc::new(mycelium_core::removal::RemovedSet::default());
+    let a_tls = Arc::new(crate::tls::load_or_generate(&cfg, &na, Arc::clone(&a_removed), Default::default()).unwrap());
+    let b_tls = crate::tls::load_or_generate(&cfg, &nb, Arc::default(), Default::default()).unwrap();
+    let c_tls = crate::tls::load_or_generate(&cfg, &nc, Arc::default(), Default::default()).unwrap();
+    let peers: Arc<papaya::HashMap<NodeId, Instant>> = Arc::new(papaya::HashMap::new());
+    let bounds = Arc::new(mycelium_core::bounds::TransportBounds::default());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // One mesh session from `client` to A, served by A's read loop.
+    let open = |client: Arc<rustls::ClientConfig>| {
+        let (listener, a_tls, a_removed, peers, bounds) = (&listener, Arc::clone(&a_tls), Arc::clone(&a_removed), Arc::clone(&peers), Arc::clone(&bounds));
+        async move {
+            let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap().to_owned();
+            let dial = async { tokio_rustls::TlsConnector::from(client).connect(name, TcpStream::connect(addr).await.unwrap()).await.unwrap() };
+            let accept = async {
+                let (tcp, _) = listener.accept().await.unwrap();
+                tokio_rustls::TlsAcceptor::from(a_tls.server_config()).accept(tcp).await.unwrap()
+            };
+            let (client, server) = tokio::join!(dial, accept);
+            let (tx, rx) = mpsc::channel(64);
+            std::mem::forget(rx);
+            let opts = HandlerOpts { tls: Some(a_tls), removed: a_removed, bounds, ..Default::default() };
+            let _ = spawn_handler_on(crate::stream::GossipStream::TlsServer(server), Arc::new(papaya::HashMap::new()), peers, tx,
+                                     Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+            client
+        }
+    };
+    let ping = |sender: &NodeId| wire_to_bytes(&WireMessage::Ping { sender: sender.clone(), known_peers: vec![] });
+    let mut b = open(b_tls.client_config()).await;
+    let mut c = open(c_tls.client_config()).await;
+    write_frame(&mut b, &ping(&nb)).await.unwrap();
+    write_frame(&mut c, &ping(&nc)).await.unwrap();
+    let p = Arc::clone(&peers);
+    poll_until(|| p.pin().contains_key(&nb) && p.pin().contains_key(&nc), 2_000).await;
+
+    a_removed.remove(&nb, [b_tls.verifying_key_bytes()]);
+    // B's next frame names an innocent origin: the session is judged by its certificate, so it closes, the frame unread.
+    let innocent = NodeId::new("127.0.0.1", 7454).unwrap();
+    let _ = write_frame(&mut b, &ping(&innocent)).await;
+    let closed = tokio::time::timeout(Duration::from_secs(2), async { let mut buf = [0u8; 16]; matches!(b.read(&mut buf).await, Ok(0) | Err(_)) }).await;
+    // C forwards a frame naming B: refused at its arm (counted there), and C's session stays open.
+    write_frame(&mut c, &ping(&nb)).await.unwrap();
+    let later = NodeId::new("127.0.0.1", 7455).unwrap();
+    write_frame(&mut c, &ping(&later)).await.unwrap();
+    let p = Arc::clone(&peers);
+    poll_until(|| p.pin().contains_key(&later), 2_000).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(closed, Ok(true), "A closed the removed member's session");
+    assert!(!peers.pin().contains_key(&innocent), "the frame that found the session removed was not processed");
+    assert_eq!(bounds.sessions_closed_by_removal.load(std::sync::atomic::Ordering::Relaxed), 1, "counted once");
+    assert_eq!(bounds.removed_member_frames_refused_at(mycelium_core::bounds::RemovedFrame::Ping), 1,
+               "C's forwarded frame naming B is refused at its arm, and does not close C's session");
+}
+
 /// **Every C5 refusal on the read loop is counted, by frame** (closure plan C5; the follow-up to #936).
 /// The `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms each refuse a removed member's frame;
 /// none counted it, so a removed member that did not know it was removed kept sending with nothing for an
@@ -1767,6 +1850,7 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     }), "{stats}");
     // Beside it, the handshake refusals (no TLS on this node: all zero, every reason listed).
     assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
+    assert_eq!(stats["sessions_closed_by_removal"], 0, "{stats}");
     assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
         "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0,
     }), "{stats}");

@@ -32,3 +32,13 @@ frame, and nothing refused changes.
   verifier (another mesh's, out of scope).
 - Not built: a per-member breakdown (frames and handshakes only, and an unsigned frame's origin is not authenticated); a
   count of foreign-chain refusals.
+- **#939's review, round 1 (same day):** a pre-existing gap, fixed fail-first — a removal evicted the outbound writer and
+  cleared `peers` but left open an inbound TLS session the member had opened before it, held while the member kept
+  sending (every frame refused, so the idle timeout never fired). The read loop now re-judges the session's
+  certificate key when `RemovedSet::generation` moves (beside the roots re-judge) and closes a removed member's
+  session, counted in `TransportBounds::sessions_closed_by_removal` — a separate counter, not a reason on
+  `sessions_closed_by_roots`, because that one is `NodeTls`'s and its four slots split a change of *trust roots*
+  (inbound/outbound × anchored before the change); a removal is a membership fact, and its count belongs beside the C5
+  frame counter. Never judged by a frame's origin. The docs' "where a removed member's frames still arrive" now names
+  the pre-removal session's short window first. Also: the O15 closure cites the mints test's own `B1 T1b` line, not a
+  search for a log line the test never emits; `features/signal-mesh.md` points its C5 carve-out at the counters.

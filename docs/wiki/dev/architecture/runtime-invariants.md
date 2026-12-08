@@ -268,6 +268,14 @@ handshake:** both certificate verifiers refuse a removed member's key (`tls.rs`,
 verifiers already hold the node's `KeyStanding`): `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`),
 `SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. A chain the fleet CA did not
 issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
+**A removal closes the removed member's live TLS session** (#939's review, round 1): before it, an inbound session the
+member opened before its removal stayed open while it kept sending (each frame refused at its arm, so the idle timeout
+never fired). `handle_connection` keeps the key the handshake authenticated (`session_key`) and the removal generation it
+last judged under; on the first frame after `RemovedSet::generation` moves (`Release` after the inserts, `Acquire` at
+the read — no lock, no papaya closure) it closes a session whose **certificate's** key is removed, that frame
+unprocessed, counted in `TransportBounds::sessions_closed_by_removal`. Never by a frame's origin — a member forwarding a
+removed member's frame is not the removed member. A silent session is closed by the idle bound; a session without TLS
+has no authenticated peer and is left. Gate: `a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
 This is **membership admission keyed on a KV-carried fact** (`sys/membership/removed/`,
 monotonic), applied to the frame's *origin*: the node is not a member, so nothing it sends is a
 frame of the mesh. It is not scope admission and not conditional forwarding — a frame from a member
