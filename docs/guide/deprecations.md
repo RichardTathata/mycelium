@@ -152,7 +152,7 @@ the notice.
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
-| 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder, an empty exchange when the stores agree | No — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
+| 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8362,16 +8362,23 @@ The federation suite's gateway lost a provider's `sys/caller-context/{node}` mar
 it. A peer newly added to the forwarding set is still pulled from at once, as before. Under SWIM nothing changes: a
 node pulls from every forwarding member once per window, as it did.
 
-**Cost.** The requester sends one `StateRequest` per window; a responder answers about N/k of them per window (one
+**Cost.** The requester sends one `StateRequest` per window; a responder answers about N/k of them per window on
+average — each node starts its walk at a random member, so nodes started together do not all reach the lowest address
+in the same window (one
 member per window, not all of them: without SWIM every node keeps its bootstrap peers in its forwarding set, so a pull
 from every member would have made a shared seed answer about N per window). When the stores agree the responder's hash
 fast-path answers with an empty `StateResponse`. **A node at its `max_store_entries` cap** refuses new keys, so a
 bucket holding one stays divergent and is re-sent whole on every pull: such a node now takes a near-full re-send once
 per window without SWIM too. Its "KV store live-entry cap reached" warning is now rate-limited to one per ten seconds
-per process, naming the count it suppressed. No configuration, API or wire change; `mycelium_core::writer::request_state`
-now returns whether the request was queued (`bool`, was `()`), which a caller that ignored the result need not change.
+**per process** (shared by every node the process runs), naming the count it suppressed; it names the key and the cap,
+not the node, since the store does not hold its node's id. No configuration or wire change.
 
-**Will the compiler tell me?** No: a behaviour change at run time.
+**One source change.** `mycelium_core::writer::request_state` (the module is public) now returns whether the request was
+queued: `bool`, was `()`. A call used as a statement (`request_state(…);`) is unaffected. A call whose value must be
+`()` — the tail of a closure or block typed `()`, a `match` arm beside `()` arms — no longer compiles.
+
+**Will the compiler tell me?** For `request_state`, **yes**: such a call fails with a type mismatch (expected `()`,
+found `bool`); add a `;` or use the result. Everything else is a behaviour change at run time, which it does not name.
 
 **Migration.** None for correctness. The repair bound is about one window plus a tick **after a pull that is answered,
 from a forwarding member that holds the value**: a queued pull can still be dropped in the writer's backoff or on a

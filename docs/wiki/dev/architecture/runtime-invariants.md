@@ -513,7 +513,9 @@ whether a peer refused it; only the receiver can keep itself current, so each no
   `next_in_turn`), plus a newly added member at once (the v1 on-add trigger). Not every member: nothing de-pins the
   bootstrap peers without SWIM, so every node keeps its seed in its set, and a pull from every member made a shared seed
   answer about N full-digest pulls per window (about 99 every 30 s at 100 nodes). One in turn costs the requester one
-  pull per window and a responder about N/k. The window restarts only when a request was queued
+  pull per window and a responder about N/k **on average**: each node starts its walk at a random member (drawn through
+  the replay seam, `first_turn`), then goes in order, so nodes started together do not all reach the lowest address in
+  the same window (which would hand a seed that sorts first about N pulls in one window every k). The window restarts only when a request was queued
   (`request_state` returns whether it was); the turn moves on either way.
 
 **The bound is per answered pull, from a member that holds the value.** A queued pull is not an answered one: the
@@ -533,8 +535,9 @@ that gateway failed (#802's rule). **Do not "fix" a drop of this family by askin
 (re-writing a marker with a fresh stamp each period, say): the writer cannot know who missed it, and the re-write is a
 gossip round per node per period. **Cost at the store cap:** a node whose live entries reach `max_store_entries`
 refuses new keys, so a bucket holding one stays divergent and is re-sent whole on every pull; that is now once per
-window without SWIM too (the cap warning is rate-limited to one per ten seconds per process, with the count it
-swallowed). Gates: `lib_tests::swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy` (the test
+window without SWIM too (the cap warning is rate-limited to one per ten seconds **per process**, across every node
+the process runs, with the count it swallowed; it names the key and the cap, not the node — the store does not hold
+its node's id). Gates: `lib_tests::swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy` (the test
 frame filter drops one gossip frame between settled peers; seen failing first on main),
 `lib_tests::swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired` (#927's own drop, with TLS),
 `lib_tests::swim_off_the_periodic_resync_pulls_one_member_per_window_in_turn` (three raw peers count the pulls; seen

@@ -75,16 +75,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     (`health_check_interval_secs × peer_eviction_intervals`, 30 s at the defaults), taking the members in turn, and
     still pulls from a newly added member at once (`run_health_monitor`, `next_in_turn`, `src/agent/tasks.rs`). One,
     not all: without SWIM every node keeps its bootstrap peers in its forwarding set, so a pull from every member would
-    have made a shared seed answer about N full-digest pulls per window; one in turn costs a responder about N/k.
+    have made a shared seed answer about N full-digest pulls per window; one in turn costs a responder about N/k on
+    average, and each node starts its walk at a random member so nodes started together do not reach one seed in step.
     Under SWIM nothing changes.
   - The bound is about one window plus a tick after a pull that is **answered, from a forwarding member that holds the
     value**: a queued pull can be dropped in a writer's backoff or skipped by the responder's cooldown. The window
-    restarts only on a queued request (`mycelium_core::writer::request_state` now returns whether it queued one). A
+    restarts only on a queued request. **Source change:** `mycelium_core::writer::request_state` now returns whether it
+    queued one (`bool`, was `()`); a call whose value must be `()` (a closure's tail, a `match` arm) no longer compiles,
+    and the compiler names it: end it with `;`. A
     `kv_write_local` is repaired only at nodes that forward to its writer. The repair arrives by anti-entropy, unsigned;
     readers verify security-bearing records under the owner-signed rule, as the unknown-signer comment now says.
   - A node at its `max_store_entries` cap takes a near-full re-send once per window without SWIM too (a bucket holding
     a refused key stays divergent); its "live-entry cap reached" warning is now rate-limited to one per ten seconds per
-    process, with the count suppressed.
+    process (shared by every node the process runs), with the count suppressed; it names the key, not the node.
   - ***Check:*** `cargo test --lib --features test-frame-filter swim_off_` (seen failing first: the repair test on main,
     the one-pull-per-window test on this PR's first head, which pulled every member per window) and, with `tls`,
     `swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired`. Related: #563, a `cap/` advertisement missed at

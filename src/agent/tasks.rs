@@ -562,6 +562,16 @@ fn writer_stream(kind: &str, peer: &NodeId) -> Arc<str> {
     format!("writer/{kind}/{peer}").into()
 }
 
+/// The member at `offset` (mod the count) in address order: where a node's walk of its members starts (#937's review,
+/// A). The caller draws `offset` at random through the replay seam, so nodes that start together spread their first
+/// pulls instead of all starting at the lowest address. `None` when `members` is empty.
+fn first_turn<'a>(members: impl Iterator<Item = &'a NodeId>, offset: usize) -> Option<&'a NodeId> {
+    let mut sorted: Vec<&'a NodeId> = members.collect();
+    if sorted.is_empty() { return None; }
+    sorted.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Some(sorted[offset % sorted.len()])
+}
+
 /// The member after `last` in address order, wrapping round to the first: whose turn the non-SWIM periodic re-sync takes
 /// (#927, #937's review). `None` when `members` is empty. A member that left the set is simply passed over.
 fn next_in_turn<'a>(members: impl Iterator<Item = &'a NodeId>, last: Option<&NodeId>) -> Option<&'a NodeId> {
@@ -1075,7 +1085,8 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                 // review). Not every member: without SWIM nothing de-pins the bootstrap peers, so every node
                 // keeps its seed in its set, and a pull from every member per window made a shared seed answer
                 // about N full-digest pulls per window. One in turn costs the requester one pull per window and a
-                // responder about N/k.
+                // responder about N/k on average; each node's walk starts at a random member, so nodes started
+                // together do not all reach the lowest address in the same window.
                 //
                 // **The periodic pull is the repair every receive-side drop relies on (#927).** A frame is
                 // dropped on the receive path and not re-sent: a `SignedData` whose signer's identity has not
@@ -1113,10 +1124,19 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     let window_over = mycelium_core::sim_seam::mono_span(&last_periodic_pull, &now)
                         >= resync_cooldown.saturating_sub(slack);
                     let turn = if window_over {
-                        next_in_turn(
-                            cached_ping_targets.iter().filter(|p| current_peer_set.contains(*p) && !added.contains(*p)),
-                            resync_turn.as_ref(),
-                        ).cloned()
+                        let members = || cached_ping_targets.iter()
+                            .filter(|p| current_peer_set.contains(*p) && !added.contains(*p));
+                        match resync_turn.as_ref() {
+                            Some(last) => next_in_turn(members(), Some(last)).cloned(),
+                            // The first turn starts at a random member (#937's review, A): nodes started together
+                            // would otherwise all walk from the lowest address in step, and a seed that sorts first
+                            // would take about N pulls in one window every k windows. Through the replay seam.
+                            None => {
+                                let n = members().count();
+                                (n > 0).then(|| mycelium_core::sim_seam::rng_usize_below(SELECT_STREAM, n))
+                                    .and_then(|offset| first_turn(members(), offset).cloned())
+                            }
+                        }
                     } else {
                         None
                     };
@@ -1513,7 +1533,7 @@ async fn tls_accept(
 
 #[cfg(test)]
 mod reconcile_tests {
-    use super::{bootstrap_keeper_rank, keeps_bootstrap_route, next_in_turn, reconcile_active_targets, select_bootstrap_keeps, BOOTSTRAP_KEEPERS};
+    use super::{bootstrap_keeper_rank, first_turn, keeps_bootstrap_route, next_in_turn, reconcile_active_targets, select_bootstrap_keeps, BOOTSTRAP_KEEPERS};
     use crate::node_id::NodeId;
     use ahash::AHashSet;
 
@@ -1537,6 +1557,20 @@ mod reconcile_tests {
         let fewer = set(&[10, 30]);
         assert_eq!(next_in_turn(fewer.iter(), Some(&id(20))), Some(&id(30)));
         assert_eq!(next_in_turn(AHashSet::<NodeId>::new().iter(), Some(&id(20))), None);
+    }
+
+    /// #937's review, A: the walk starts where the node's random offset puts it, so two nodes drawing different offsets
+    /// start at different members (and then walk in order from there).
+    #[test]
+    fn the_resync_turn_starts_at_the_drawn_offset() {
+        let members = set(&[30, 10, 20]);
+        let a = first_turn(members.iter(), 0).cloned().unwrap();
+        let b = first_turn(members.iter(), 1).cloned().unwrap();
+        assert_ne!(a, b, "two different offsets start at different members");
+        assert_eq!((a, b), (id(10), id(20)));
+        assert_eq!(first_turn(members.iter(), 5), Some(&id(30)), "the offset wraps");
+        assert_eq!(next_in_turn(members.iter(), Some(&id(30))), Some(&id(10)), "and the walk goes on in order");
+        assert_eq!(first_turn(AHashSet::<NodeId>::new().iter(), 2), None);
     }
 
     #[test]

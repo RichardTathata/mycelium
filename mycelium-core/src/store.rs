@@ -888,7 +888,9 @@ pub fn apply_and_notify_reserved(kv: &KvState, update: &GossipUpdate, _slot: &Sl
 
 /// The cap warning's gate (#937's review, finding 4): at the cap, a bucket holding a refused key stays divergent, so every
 /// anti-entropy pull re-sends it whole and every new key in it is refused again — a warning per key per pull. One warning
-/// per [`CAP_WARN_EVERY_NS`] per process passes, naming how many it swallowed. Atomics only: no lock, no lock-order row.
+/// per [`CAP_WARN_EVERY_NS`] passes, naming how many it swallowed. **Process-wide**, shared by every node the process
+/// runs: the store holds no node id, so the warning names the key and the cap, not the node. Atomics only: no lock, no
+/// lock-order row.
 static CAP_WARN_LAST_NS: AtomicU64 = AtomicU64::new(0);
 static CAP_WARN_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
 const CAP_WARN_EVERY_NS: u64 = 10_000_000_000;
