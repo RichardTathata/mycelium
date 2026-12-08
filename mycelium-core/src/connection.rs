@@ -1325,14 +1325,16 @@ pub async fn handle_connection(
                             }
                         }
                     }
-                    // Unknown signer → fail-closed. The value arrives by anti-entropy: this node's
-                    // health monitor re-syncs each forwarding member once per resync window
-                    // (`health_check_interval_secs × peer_eviction_intervals`), with SWIM or without,
-                    // and the response carries the signer's sys/identity/ key and the dropped value
-                    // (`mycelium::agent::tasks::run_health_monitor`; #927 — no reconnect follows a
-                    // drop, so before the periodic re-sync ran without SWIM the value was lost).
-                    // Accepting unsigned frames during the bootstrap window would defeat the purpose
-                    // of signed writes.
+                    // Unknown signer → fail-closed. Accepting unverifiable frames during the bootstrap
+                    // window would defeat the purpose of signed writes. The value can come back only by
+                    // anti-entropy: this node's health monitor pulls on a resync window
+                    // (`health_check_interval_secs × peer_eviction_intervals`; under SWIM from every
+                    // forwarding member, without it from one in turn — `mycelium::agent::tasks::
+                    // run_health_monitor`, #927). It arrives about a window after a pull that is answered
+                    // by a member that holds it, not at once, and not as this frame: the `StateResponse`
+                    // arm applies entries unverified (`Origin::Unknown`), with no signature. A reader of a
+                    // security-bearing record verifies it at read under the owner-signed rule
+                    // (`docs/wiki/dev/owner-signed-records.md`); this transport check does not repeat.
                     else {
                         warn!(
                             "SignedData from unknown signer {:#x} via {}, dropping (identity not yet received)",

@@ -22184,3 +22184,142 @@ async fn swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entr
     b.shutdown().await;
     assert!(repaired, "B never received the dropped write: no anti-entropy between settled peers with SWIM off (#927)");
 }
+
+/// **#937's review, finding 1: with SWIM off, the periodic re-sync pulls from one forwarding member per window, in
+/// turn.** Without SWIM every node keeps its bootstrap peers in its forwarding set (nothing de-pins them), so a re-sync
+/// of *every* member per window made a shared seed answer about N full-digest pulls per window. Repair needs one member
+/// that holds the value, so the node pulls from one member per window, round-robin. Node A (SWIM off) bootstraps to
+/// three raw peers that ping it and record every `StateRequest` it sends them. Past A's event triggers, over four windows
+/// A must send three to five pulls, at least half a window apart, reaching each peer. Seen failing first on #937's
+/// first head `26e4c27d` (all three pulled on the same tick).
+#[tokio::test]
+async fn swim_off_the_periodic_resync_pulls_one_member_per_window_in_turn() {
+    let pa = alloc_port();
+    let fakes: Vec<u16> = (0..3).map(|_| alloc_port()).collect();
+    let id = |p: u16| NodeId::new("127.0.0.1", p).unwrap();
+    let pulls: Arc<parking_lot::Mutex<Vec<(usize, std::time::Instant)>>> = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let mut tasks = Vec::new();
+    for (i, &port) in fakes.iter().enumerate() {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        let pulls = Arc::clone(&pulls);
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return; };
+                let pulls = Arc::clone(&pulls);
+                tokio::spawn(async move {
+                    let mut buf = BytesMut::new();
+                    while read_frame(&mut sock, &mut buf).await.is_ok() {
+                        if let Ok(WireMessage::StateRequest { .. }) = decode_wire(&buf) {
+                            pulls.lock().push((i, std::time::Instant::now()));
+                        }
+                    }
+                });
+            }
+        }));
+    }
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = pa;
+    cfg.bootstrap_peers = fakes.iter().map(|&p| id(p)).collect();
+    cfg.swim_failure_detector = false;
+    cfg.health_check_interval_secs = 3;
+    cfg.peer_eviction_intervals = 2;
+    cfg.health_check_max_jitter_ms = 50;
+    cfg.reconnect_backoff_secs = 1;
+    let window = Duration::from_secs(6);
+    let a = GossipAgent::new(id(pa), cfg);
+    a.start().await.unwrap();
+    // Each raw peer dials A and pings it, so A holds it as a live peer.
+    for &port in &fakes {
+        let me = id(port);
+        tasks.push(tokio::spawn(async move {
+            let Ok(mut sock) = TcpStream::connect(("127.0.0.1", pa)).await else { return; };
+            loop {
+                let ping = WireMessage::Ping { sender: me.clone(), known_peers: vec![] };
+                if write_frame(&mut sock, &wire_to_bytes(&ping)).await.is_err() { return; }
+                time::sleep(Duration::from_millis(500)).await;
+            }
+        }));
+    }
+    poll_until(|| { let p = a.peers(); fakes.iter().all(|&f| p.contains(&id(f))) }, 10_000).await;
+    // Past the event triggers (startup, first ping, a bootstrap peer appearing): two health ticks with the peers known.
+    poll_until(|| a.system_stats().inbound_signal_silent_rounds >= 2, 30_000).await;
+    let t0 = std::time::Instant::now();
+    tokio::time::sleep(window * 4).await; // the observation span is the subject, not a wait for a condition
+    let mut seen: Vec<(usize, std::time::Instant)> = pulls.lock().iter().filter(|(_, t)| *t >= t0).cloned().collect();
+    seen.sort_by_key(|(_, t)| *t);
+    a.shutdown().await;
+    for t in tasks { t.abort(); }
+    let peers_reached: std::collections::BTreeSet<usize> = seen.iter().map(|(i, _)| *i).collect();
+    let min_gap = seen.windows(2).map(|w| w[1].1.duration_since(w[0].1)).min().unwrap_or(window);
+    assert!((3..=5).contains(&seen.len()), "one pull per window: {} pulls in 4 windows ({seen:?})", seen.len());
+    assert!(min_gap >= window / 2, "two pulls {min_gap:?} apart: more than one member pulled per window");
+    assert_eq!(peers_reached.len(), 3, "the pulls take the members in turn: reached {peers_reached:?}");
+}
+
+/// **#927's own drop, end to end: a signed write that beats its signer's identity is repaired with SWIM off.** Two TLS
+/// nodes, SWIM off. B withholds every `sys/identity*` record of A's (gossip and anti-entropy alike) until A's signed
+/// write has reached it, and forgets the key its TLS handshake taught it, so the write is dropped fail-closed as
+/// "SignedData from unknown signer" — B holds no key for A when the frame arrives. Then the identity is let through, A never writes the key again, and B must hold it within
+/// three resync windows: the periodic pull brings A's identity and the write together. The repaired entry arrives by
+/// anti-entropy, unsigned; a reader of a security-bearing record verifies it under the owner-signed rule.
+#[cfg(all(feature = "tls", feature = "test-frame-filter"))]
+#[tokio::test]
+async fn swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired() {
+    use crate::config::TlsConfig;
+    use crate::store::FrameView;
+    use std::sync::atomic::AtomicBool;
+    let (pa, pb) = (alloc_port(), alloc_port());
+    let (na, nb) = (NodeId::new("127.0.0.1", pa).unwrap(), NodeId::new("127.0.0.1", pb).unwrap());
+    let cert_dir = std::env::temp_dir().join(format!("myc-927-signed-{pa}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let mk = |node: &NodeId, boots: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = node.to_socket_addr().port();
+        cfg.bootstrap_peers = boots;
+        cfg.swim_failure_detector = false;
+        cfg.health_check_interval_secs = 4;
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.reconnect_backoff_secs = 1;
+        cfg.tls = Some({ let mut tls = TlsConfig::default(); tls.auto_cert_dir = cert_dir.clone(); tls });
+        GossipAgent::new(node.clone(), cfg)
+    };
+    let a = mk(&na, vec![]);
+    let b = mk(&nb, vec![na.clone()]);
+    let key = "test/927/signed";
+    let withhold = Arc::new(AtomicBool::new(true));
+    let reached = Arc::new(AtomicBool::new(false));
+    {
+        let (withhold, reached, a_str) = (Arc::clone(&withhold), Arc::clone(&reached), na.to_string());
+        b.task_ctx.kv_state.frame_filter.pin().insert(9271, Arc::new(move |v: &FrameView<'_>| match v {
+            FrameView::Kv { key: k, .. } if *k == key => { reached.store(true, Ordering::SeqCst); false }
+            FrameView::Kv { key: k, .. } => withhold.load(Ordering::SeqCst) && k.starts_with("sys/identity") && k.contains(a_str.as_str()),
+            _ => false,
+        }));
+    }
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    poll_until(|| a.peers().contains(&nb) && b.peers().contains(&na), 15_000).await;
+    poll_until(|| b.system_stats().inbound_signal_silent_rounds >= 2, 30_000).await;
+    // B also learns A's key from the TLS handshake (`record_peer_anchor`), which the filter cannot withhold, so the test
+    // forgets it, standing for the federation run's gateway, whose dial to the provider had not completed. A's
+    // identity records stay withheld, so nothing teaches it back before the write arrives.
+    b.task_ctx.peer_anchor_keys.pin().remove(&na);
+    b.task_ctx.peer_keys.pin().remove(&na);
+    let knows_a = || b.task_ctx.peer_keys.pin().get(&na).is_some_and(|k| !k.is_empty());
+    assert!(!knows_a(), "B must not know A's key yet, or the write is not dropped for an unknown signer");
+    let _ = a.kv().set(key.to_string(), Bytes::from_static(b"signed-once"));
+    poll_until(|| reached.load(Ordering::SeqCst), 10_000).await;
+    let unknown_when_it_arrived = !knows_a();
+    withhold.store(false, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    let mut repaired = false;
+    while tokio::time::Instant::now() < deadline {
+        if b.kv().get(key).is_some() { repaired = true; break; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    assert!(unknown_when_it_arrived, "A's signed write reached B before B knew A's key");
+    assert!(repaired, "the write dropped for an unknown signer was never repaired (#927)");
+}
