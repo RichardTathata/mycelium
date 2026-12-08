@@ -155,6 +155,7 @@ the notice.
 | 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
 | 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | unreleased (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)) |
 | 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | unreleased (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-unreleased-c5-the-follow-up-to-936)) |
+| 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | unreleased (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-unreleased-post-quantum-pq1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8522,3 +8523,49 @@ behaviour change at run time, on a TLS node, for a peer already removed.
   (`handle_connection`, the frame arms and the session's removal re-judge); `mycelium-core/src/tls.rs` (`mesh_checks`, `refuse_if_removed`, `refuse_if_client`,
   `refuse_if_revoked`); `mycelium-core/src/removal.rs` (`KeyStanding::count_handshake_refusal`, `RemovedSet::generation`);
   `src/agent/http/node.rs`, `src/agent/introspect.rs`.
+
+## 205. Every TLS config is built on an explicit aws-lc-rs provider that offers X25519MLKEM768 first, and Mycelium installs it as the process default instead of ring (unreleased, post-quantum PQ1)
+
+**What changes.** Every rustls configuration Mycelium builds — the mesh's server and client configs and their
+certificate verifiers, the gateway's (node-certificate and operator-certificate paths, and the gateway signing key),
+the bulk fetch client and the federation edge's pinned client — is built with `builder_with_provider` on
+`mycelium_core::tls::crypto_provider()`: rustls's **aws-lc-rs** provider with the hybrid group **`X25519MLKEM768`**
+(X25519 + ML-KEM-768) moved to the front, then X25519, P-256 and P-384. Before, the mesh and gateway read the
+**process-default** provider (`ring`, which Mycelium installed if nothing else had), and the bulk fetch and federation
+clients named `ring` directly. Two PQ1 nodes, or a PQ1 gateway and a client that offers the group, now negotiate the
+hybrid group; a peer that offers only classical groups (a node from before this release, most HTTP clients today)
+negotiates X25519, as before. The wire (v12), the certificates and every signature are unchanged.
+
+**For an embedder.**
+- **Your process default no longer reaches Mycelium's configs.** A provider you install first is still yours, and
+  Mycelium never overwrites it, but the node's key-exchange floor no longer follows it — in either direction.
+- **If you installed none**, Mycelium installs `crypto_provider()` (it installed `ring` before), the first time it
+  builds a TLS config. Your own `ClientConfig::builder()` then uses aws-lc-rs and offers the hybrid group; so do the
+  HTTPS clients reqwest builds after that point (reqwest reads the process default when one is installed).
+- **Build dependencies.** `rustls` in `mycelium` and `mycelium-core` now enables `aws_lc_rs` and `prefer-post-quantum`
+  and no longer `ring`. aws-lc-rs was already compiled in every `tls` build (tokio-rustls's default features); `ring` is
+  still compiled (rcgen, and Mycelium's own P-256 signing, AES-GCM and one SHA-256 call). There is no feature to go back
+  to `ring`: a feature any crate in your tree could enable would lower every node's floor without your knowing.
+- **FIPS.** Enable rustls's `fips` feature in your build; aws-lc-rs then offers only approved groups, and
+  `X25519MLKEM768` is one of them (its ML-KEM share comes first), so it stays first. A provider of your own (an HSM,
+  another library) cannot be given to the node yet.
+
+**What it claims, exactly.** Post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group.
+Identity, authority and signatures stay classical (Ed25519; P-256 for consent keys) until PQ3. Not "post-quantum
+secure".
+
+**Will the compiler tell me?** **No.** No public signature changes; it is a behaviour change at the handshake. New public
+items: `mycelium_core::tls::{crypto_provider, is_hybrid, HYBRID_KEY_EXCHANGE}`; under `test-support`,
+`mycelium_core::tls::{handshake_in_memory, Negotiated}`.
+
+**Migration.** None for a fleet; mixed fleets connect on X25519 until both ends are upgraded. A packet-capture rule or a
+middlebox that inspects the `ClientHello`: the first key share is now an `X25519MLKEM768` share (1216 bytes: the
+1184-byte ML-KEM-768 key and X25519's 32), so the `ClientHello` grows by about 1.2 KB and may span two TCP segments.
+
+- ***Check:*** `cargo test -p mycelium-core --features tls --lib tls::provider` (the mesh both ways, the gateway on both
+  certificate paths, a classical-only peer on X25519); `cargo test -p mycelium-core --features tls --test
+  tls_process_default` (a classical process default installed first does not lower the mesh, and is left as it was);
+  `cargo test --lib --features tls,gateway hybrid_group` (the bulk fetch and the federation edge).
+- **Code:** `mycelium-core/src/tls/provider.rs`; `build_rustls_configs`, `gateway_server_config_from_pem`,
+  `live_gateway_server_config` and `ensure_crypto_provider` in `mycelium-core/src/tls.rs`; `src/agent/bulk.rs`;
+  `src/federation/pinning.rs`.

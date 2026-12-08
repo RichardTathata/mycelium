@@ -284,7 +284,7 @@ ids = ["cargo:mycelium/a2a", "guarantee:a2a.admission", "rule:a2a.admission", "c
 name = "Mesh mTLS and signed writes"
 page = "mesh-mtls.md"
 example = "none"
-example_watch = ["mtls", "signed_writes"]
+example_watch = ["mtls", "signed_writes", "post_quantum"]  # "post_quantum": the hybrid key exchange (PQ1)
 ids = ["cargo:mycelium/tls", "cargo:mycelium-core/tls", "guarantee:mesh.tls", "guarantee:mesh.signed_writes"]
 
 [[feature]]

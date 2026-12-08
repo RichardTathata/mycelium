@@ -146,28 +146,30 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 
 ### W5. Hybrid post-quantum key exchange in TLS
 
-- **State:** `watch`.
+- **State:** `plan` — now row [PQ1](post-quantum.md#pq1) of [`post-quantum.md`](post-quantum.md) (2026-12-08), built
+  in that plan's first PR; `adopted` at the first release that carries it. The plan also holds the design row for
+  crypto agility (PQ2) and the blocked row for hybrid signatures (PQ3).
 - **Upstream:** rustls offers `X25519MLKEM768` through its `aws-lc-rs` provider (in core rustls since 0.23.22; the
   `prefer-post-quantum` feature makes it the preferred group rather than enabling it) —
-  [provider source](https://docs.rs/crate/rustls/latest/source/src/crypto/aws_lc_rs/mod.rs). No evidence the `ring`
-  provider has it.
-- **Where Mycelium is:**
-  - `ring` is the provider Mycelium installs: `mycelium-core/Cargo.toml:65`, and `ensure_crypto_provider` at
-    `mycelium-core/src/tls.rs:1122`.
-  - But `aws-lc-rs` is already compiled into every TLS build: the node binary through reqwest's rustls and
-    `metrics-exporter-prometheus`, the stem also through `object_store` (`aws-lc-rs 1.18.1` in `Cargo.lock`).
-  - The mesh and gateway configs use the process-default provider, which a host that installs one first decides
-    (`tls.rs:1120`). So an embedder that installs `aws-lc-rs` first may already negotiate the hybrid group on the
-    mesh. That is an inference, not tested.
-  - `src/agent/bulk.rs` (628, 643, 707, 733) and `src/federation/pinning.rs:238` name `ring` directly.
+  [provider source](https://docs.rs/crate/rustls/latest/source/src/crypto/aws_lc_rs/mod.rs). The `ring` provider does
+  not have it (rustls 0.23.46's `ring` module offers X25519, P-256 and P-384 only).
+- **Where Mycelium was** (before PQ1, `main` at `580dcb50`):
+  - `ring` was the provider Mycelium installed: `mycelium-core/Cargo.toml` (rustls `features = ["ring"]`) and
+    `ensure_crypto_provider` in `mycelium-core/src/tls.rs`.
+  - But `aws-lc-rs` was already compiled into every TLS build — the minimal `mycelium-core --features tls` build too,
+    through tokio-rustls's default features; the node binary also through reqwest and `metrics-exporter-prometheus`,
+    the stem also through `object_store` (`aws-lc-rs 1.18.1` in `Cargo.lock`).
+  - The mesh and gateway configs used the process-default provider, which a host that installs one first decides.
+  - `src/agent/bulk.rs` and `src/federation/pinning.rs` named `ring` directly.
+- **Where Mycelium is** (PQ1): every config is built on `mycelium_core::tls::crypto_provider()` (aws-lc-rs, the hybrid
+  group first), never the process default; the hybrid group is negotiated on the mesh, the gateway, the bulk fetch and
+  the federation edge, tested by in-memory handshakes; classical peers still connect on X25519.
 - **What it buys:** protection against recording traffic now and decrypting it later, for customers whose data must
   stay confidential for a long time; on the mesh, at the gateway and on the federation edge.
-- **Cost and risk:** no new C build (it is there already). The work is one provider choice in place of the direct
-  `ring` calls, and identity and revocation tests run under both providers. **The claim stays exact:** post-quantum key
-  exchange protects session establishment; it does not make the Ed25519 identity signatures, or the system,
-  quantum-resistant.
-- **Next:** `spike` when a customer asks: test whether an embedder-installed `aws-lc-rs` provider negotiates the
-  hybrid group on the mesh, and list every direct `ring` call that would need to follow it.
+- **Cost and risk:** no new C build (it was there already). **The claim stays exact:** post-quantum key exchange
+  protects session establishment; it does not make the Ed25519 identity signatures, or the system, quantum-resistant
+  ([PQ3](post-quantum.md#pq3)).
+- **Next:** review and release PQ1; then `adopted`.
 
 ### W6. Async memory and dynamically dispatched async traits
 
@@ -325,3 +327,4 @@ security PATCH, not a watch.
 | 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |
 | 2026-12-06 | Claude | **W4, W6:** the pinned toolchain moves 1.96.0 → 1.97.0 (`rust-toolchain.toml`, every CI and release pin, three Dockerfiles' builders, `Dockerfile.node`'s by the full `1.97.0` tag and digest), the first of the two PRs agreed on 2026-12-05 (#923); `rust-version` unchanged (1.89; 1.95 for the wasm host). The move to wasmtime 51 is the second. No state change. |
 | 2026-12-06 | Claude | **W4:** wasmtime 48.0.11 → 51.0.1, the second of the two PRs agreed on 2026-12-05, on the 1.97.0 toolchain. `cargo audit` clean before and after; every wasmtime (91) and wasmtime-wasi (11) advisory in RustSec lists 51.0.1 as patched; none is open against 51. Release notes for 49–51 read against the host: wide arithmetic compiles again (Tier 1 on 51 on x86_64; §200 lifts §187), `memory.grow` costs fuel per page (after a successful grow for a run-time count; a constant count of 128 or fewer is charged before). The review of the bump closed three older sandbox gaps: threads (Tier 2) off, the memory cap made the instance's total, tables bounded, `wasmtime-wasi` built without 51's new default `p3`. State stays `watch`: the row's subject, the host's use of WASI 0.3 and async components, has not moved. |
+| 2026-12-08 | maintainer + Claude | **W5 `plan`:** the maintainer agreed a post-quantum plan, [`post-quantum.md`](post-quantum.md): PQ1 (the hybrid key exchange on every TLS path, built in its first PR), PQ2 (crypto agility, a design ADR), PQ3 (hybrid signatures, blocked upstream). W5's spike question answered while building PQ1: an embedder-installed aws-lc-rs default would have reached the mesh and gateway (they read the process default), but not the bulk fetch or federation edge (they named `ring`); and the minimal core TLS build already compiled aws-lc-rs. |

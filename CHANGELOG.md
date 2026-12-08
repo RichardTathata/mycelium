@@ -329,6 +329,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
   a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
 
+- **Hybrid post-quantum key exchange, `X25519MLKEM768`, on every TLS path Mycelium builds** (post-quantum plan PQ1,
+  [`docs/plans/post-quantum.md`](docs/plans/post-quantum.md); `deprecations.md` §205). The mesh (both sides), the
+  gateway (node-certificate and operator-certificate paths), the bulk fetch client and the federation edge's pinned
+  client are now built on one explicit provider, `mycelium_core::tls::crypto_provider()` — rustls's aws-lc-rs provider
+  with `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — instead of `ring`, and **never the process default**, so an
+  embedder that installs a classical provider first does not lower the node's key exchange. X25519, P-256 and P-384
+  follow it: a pre-PQ1 node or a classical HTTP client still connects, on X25519; the wire is unchanged (v12).
+  **The claim, exactly:** post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group;
+  identity, authority and signatures (Ed25519, P-256 consent keys) stay classical until PQ3. aws-lc-rs was already
+  compiled into every `tls` build (tokio-rustls's default features), so no new C build; `ring` stays a crate (rcgen,
+  the consent key's signing, the erasure helper) but is no longer a rustls provider in Mycelium's feature lines. Mycelium
+  still installs a process default if none is installed — now this provider. New public items:
+  `mycelium_core::tls::{crypto_provider, is_hybrid, HYBRID_KEY_EXCHANGE}`, and under `test-support`
+  `handshake_in_memory`. Tests, each an in-memory handshake asserting the negotiated group, seen failing first on the
+  `ring` configs: `tls::provider::tests::*` (mesh both ways, gateway both paths, classical fallback),
+  `agent::bulk::tests::the_bulk_fetch_client_negotiates_the_hybrid_group`,
+  `federation::pinning::tests::the_pinned_client_negotiates_the_hybrid_group`, and
+  `mycelium-core/tests/tls_process_default.rs` (a classical process default installed first). Not built: a
+  negotiated-group counter, a mode that requires the hybrid group, an embedder-supplied provider.
+
 - **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
   connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
   `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared

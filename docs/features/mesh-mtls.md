@@ -8,6 +8,12 @@ handshake. A reconnect is a full handshake, never a resumed session. On top of t
 signed by its writer, and a TLS node refuses an unsigned or bare-signed frame, so a member cannot write as another by
 not signing. Peer admission is the CA, never `cluster_name` ([things called admission](../guide/00-concepts.md#admission)).
 
+**Key exchange.** Every mesh handshake offers the hybrid group `X25519MLKEM768` (X25519 + ML-KEM-768) first, on an
+explicit aws-lc-rs provider (`mycelium_core::tls::crypto_provider()`), never the process default; two nodes of this
+release negotiate it, and a classical-only peer still connects on X25519 ([post-quantum plan PQ1](../plans/post-quantum.md#pq1)).
+That is post-quantum *confidentiality in transit* for those sessions; the certificates, the identity and every
+signature stay classical (Ed25519) until [PQ3](../plans/post-quantum.md#pq3).
+
 ## When to use it, and when not
 
 - **Use it when** a fleet runs anywhere but one trusted host: it is the base every identity, revocation, audit and
@@ -31,6 +37,10 @@ sets `[tls]` with a certificate issued off-node.
   ([the CLI's JSON documents](../reference/cli-json.md#mycelium-tls----format-json--myceliumtls1);
   `each_tls_subcommand_as_json_matches_its_golden_and_carries_no_secret` in [`tests/cli_json.rs`](../../tests/cli_json.rs)).
 - `an_unsigned_data_frame_is_refused_whatever_the_setting_says`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
+- `the_mesh_negotiates_the_hybrid_group_both_ways` and `a_classical_only_peer_still_connects_on_x25519`, in
+  [`mycelium-core/src/tls/provider_tests.rs`](../../mycelium-core/src/tls/provider_tests.rs), and
+  [`mycelium-core/tests/tls_process_default.rs`](../../mycelium-core/tests/tls_process_default.rs) (a classical process
+  default an embedder installed first does not lower the mesh's group).
 
 ## See it work
 
@@ -43,7 +53,9 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
 - **Guarantees:** [`mesh.tls`](../reference/guarantee-catalogue.md#mesh.tls) — every peer presents a certificate the
   fleet CA signed; [`mesh.signed_writes`](../reference/guarantee-catalogue.md#mesh.signed_writes) — an unsigned or
   bare-signed KV write frame is refused.
-- **Not built:** anti-entropy entries are not authenticated (a wire change, v13); another member's identity stays
+- **Not built:** post-quantum signatures — the identity, the fleet CA and signed writes are Ed25519, and algorithm-tagged
+  signatures are a design ([PQ2](../plans/post-quantum.md#pq2), [crypto agility](../design/crypto-agility.md)); a mode
+  that refuses a classical-only peer, and a count of hybrid and classical sessions; anti-entropy entries are not authenticated (a wire change, v13); another member's identity stays
   writable under the writer's own signature unless identity proofs are required; a holder of the fleet CA key can
   mint any identity ([what-is-proven § the compromised CA key](../operations/what-is-proven.md#recovery-from-compromised-fleet-ca-key)).
 - **Evidence:** the ledger rows
@@ -57,6 +69,7 @@ its own, and many of its examples run on a TLS mesh. The end-to-end run is a tes
   [§ Wire-level KV signing](../guide/09-security.md#wire-level-kv-signing-v10).
 - **Runbook:** [cert rotation](../operations/cert-rotation.md) (rotate, revoke, remove a member, issue off-node).
 - **Design:** [`identity-authentication.md`](../design/identity-authentication.md).
-- **Code:** [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs) (certificates, the handshake's verifiers) and
+- **Code:** [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs) (certificates, the handshake's verifiers),
+  [`mycelium-core/src/tls/provider.rs`](../../mycelium-core/src/tls/provider.rs) (the provider and its key exchange) and
   the `Data` and `SignedData` arms of `handle_connection` in
   [`mycelium-core/src/connection.rs`](../../mycelium-core/src/connection.rs).

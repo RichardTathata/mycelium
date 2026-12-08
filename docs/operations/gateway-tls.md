@@ -122,8 +122,11 @@ separate from the node's own gateway is **not built**.
 - A responder older than R7 drops an `https` ticket, so a call to it times out until it is upgraded — as every bulk call
   to or from a TLS gateway did before R7.
 
-**Behaviour.** The listener terminates rustls (ring provider) per connection and serves the axum app
-over the TLS stream. On shutdown it stops accepting; in-flight connections drain. A handshake from a
+**Behaviour.** The listener terminates rustls per connection on Mycelium's explicit provider
+(`mycelium_core::tls::crypto_provider()`: aws-lc-rs, the hybrid key exchange `X25519MLKEM768` offered first, X25519,
+P-256 and P-384 after it; [post-quantum plan PQ1](../plans/post-quantum.md#pq1)) and serves the axum app over the TLS
+stream. A client that offers the hybrid group negotiates it; any other connects on a classical group. The certificate
+and its signature stay classical. On shutdown it stops accepting; in-flight connections drain. A handshake from a
 client that does not trust the cert simply fails — the gateway never falls back to plaintext.
 
 ## Verifying

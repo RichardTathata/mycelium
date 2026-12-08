@@ -162,6 +162,17 @@ future contributor needs so they don't re-litigate a settled choice — lives he
 
 ## Proposed — not yet started
 
+[`post-quantum.md`](post-quantum.md) — **post-quantum cryptography: hybrid key exchange now, crypto agility designed,
+hybrid signatures blocked** (**agreed with the maintainer 2026-12-08**, rev 0.1; decisions D1–D8). Three rows from the
+Rust ecosystem watch's W5: **PQ1**, hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and
+the federation edge, every config built on an explicit aws-lc-rs provider rather than the process default, classical
+peers still accepted (built in the plan's first PR); **PQ2**, crypto agility — algorithm-tagged signatures and keys,
+wire v13, an ML-DSA-65 size budget, dual-accept upgrade, re-signing (*design*: ADR draft
+[`../design/crypto-agility.md`](../design/crypto-agility.md)); **PQ3**, hybrid Ed25519 + ML-DSA-65 signatures
+(*blocked* on rcgen / rustls-webpki ML-DSA support and the IETF LAMPS composite drafts). **The claim:** after PQ1,
+post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group; identity, authority and
+signatures stay classical until PQ3.
+
 [`security-operations.md`](security-operations.md) — **security operations: SIEM export, SDK dependency audits, signed
 release assets** (**agreed with the maintainer 2026-11-22**, rev 0.1; decisions D1–D12 taken as recommended). Three
 rows answering a CISO-style security assessment: **SO1**, the audit chain exported to a SIEM — a JSON-lines file sink

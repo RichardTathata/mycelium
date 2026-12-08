@@ -8,6 +8,12 @@ connect normally. The certificate is either the node's own mesh identity or one 
 hostname for browser trust. The other way to get the same property is a TLS-terminating proxy in front, which the
 node cannot see.
 
+On both certificate paths the gateway offers the hybrid key exchange `X25519MLKEM768` first and accepts classical
+groups, so a client that offers the hybrid group (recent browsers, curl on a recent TLS library, a rustls client on
+aws-lc-rs) negotiates it and any other client connects on X25519 ([post-quantum plan PQ1](../plans/post-quantum.md#pq1)).
+That protects the session's traffic against later decryption; the gateway's certificate and its signature are
+classical. A proxy in front decides its own key exchange.
+
 ## When to use it, and when not
 
 - **Use it when** a gateway is reached off the host, and there is no proxy in front to terminate TLS.
@@ -31,6 +37,9 @@ empty `[gateway_tls]`, which reuses the node identity's certificate.
   [`agent.ts`](../../mycelium-ts/src/agent.ts); verification stays on.
 - `test_gateway_serves_native_tls`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs): a rustls
   client trusting the generated CA gets `/health` 200, and a plaintext client fails.
+- `the_gateway_negotiates_the_hybrid_group_on_both_certificate_paths`, in
+  [`mycelium-core/src/tls/provider_tests.rs`](../../mycelium-core/src/tls/provider_tests.rs); the bulk fetch client's
+  `the_bulk_fetch_client_negotiates_the_hybrid_group`, in [`src/agent/bulk.rs`](../../src/agent/bulk.rs).
 
 ## See it work
 
@@ -43,7 +52,7 @@ gateways is `a_bulk_call_completes_between_two_gateway_tls_nodes`, in
 
 - **Guarantee:** [`gw.tls`](../reference/guarantee-catalogue.md#gw.tls) — the gateway serves HTTPS. A proxy in front
   also provides it, but the node cannot see that, so its report does not count it.
-- **Not built:** no client-certificate demand at the gateway; a connection that keeps talking holds its slot, so an
+- **Not built:** post-quantum certificate signatures ([PQ3](../plans/post-quantum.md#pq3)); no client-certificate demand at the gateway; a connection that keeps talking holds its slot, so an
   exposed gateway still wants a per-source limit in front of it; the not-built items of the bulk path under
   `gateway_tls` are in [gateway TLS](../operations/gateway-tls.md) and row R7 of the
   [external review plan](../plans/external-review-2026-10-31.md).
