@@ -6,9 +6,11 @@ Each node finds out which members are up by probing one of them every protocol p
 an indirect one through other members, then a suspicion that gossips out and becomes `Dead` if the suspect does not
 refute it in time. A member declared `Dead` is removed from the node's peers and loses its data connection and its
 control lane together. The detector is Lifeguard-style: a node that measures its own timers running late stretches
-its probe and suspicion timeouts, up to 4×, and a suspect whose frames are still being read is not declared `Dead`.
+its probe and suspicion timeouts, up to 4×, and a suspect whose frames this node still accepts is not declared `Dead`.
 "X is dead" is the observer's assessment, so an observer discounts evidence its own starved scheduler gathered rather
-than closing the links that carry its own promises.
+than closing the links that carry its own promises — and it does not act on another member's assessment either while
+it holds first-hand evidence the member is alive: a gossiped `Dead` for a member it heard within its own window becomes
+its own suspicion, decided on its own evidence.
 
 ## When to use it, and when not
 
@@ -48,10 +50,15 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
   18.9 s at the defaults — however late this node's own timers run, provided they run at all. A node whose periods run
   on time detects as SWIM always did (about 5 s).
 - **Eviction is whole.** A member declared `Dead` loses its data writer and its control lane together (the control
-  lane's rule, [design](../design/control-lane.md)); a removed member is refused at the connection and by SWIM; a `Dead`
-  gossiped by another member is applied whatever this node has read. Traffic holds a suspicion back from `Dead`; only
-  the suspect clears it, by refuting it.
-- **Counted:** `swim_local_health_multiplier` and `swim_suspicions_held_by_traffic` on
+  lane's rule, [design](../design/control-lane.md)); a removed member is refused at the connection and by SWIM. Traffic
+  holds a suspicion back from `Dead`; only the suspect clears it, by refuting it at a higher incarnation, which wins on
+  every node.
+- **Only accepted frames count.** A frame the node refuses (a bad signer or signature, a removed member's), a
+  duplicate, and an anti-entropy reply are no evidence of life.
+- **Another member's `Dead`** about a member this node accepted a frame from within its own stretched suspicion
+  timeout is held as this node's own suspicion — its links kept, no `Dead` re-gossiped on its account — and decided
+  under the same bound; without such a frame it is applied, and a removed member's is never held.
+- **Counted:** `swim_local_health_multiplier`, `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` on
   [`/stats`](../operations/observability.md#reading-stats), and their metrics in
   [metrics.md](../operations/metrics.md).
 - **Not built:** Lifeguard's local health aware suspicion (a timeout that shrinks as other members confirm the
@@ -62,7 +69,7 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
 ## Go deeper
 
 - The plan row and its reasoning: [identity-and-lifecycle §9 O15](../plans/identity-and-lifecycle.md#9--open-items-tracked);
-  the upgrade note, [`deprecations.md` §202](../guide/deprecations.md#202-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868).
+  the upgrade note, [`deprecations.md` §203](../guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868).
 - The original staging: [`v2-wsb-scale-transport.md`](../plans/v2-wsb-scale-transport.md) (M4/M5).
 - The invariants it keeps: the wiki's [runtime-invariants](../wiki/dev/architecture/runtime-invariants.md) page.
 - Code: [`swim.rs`](../../mycelium-core/src/swim.rs), [`swim_health.rs`](../../mycelium-core/src/swim_health.rs),

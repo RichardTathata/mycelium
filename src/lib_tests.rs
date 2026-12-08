@@ -1538,6 +1538,109 @@ async fn a_suspects_frames_are_stamped_as_evidence_of_life() {
     poll_until(|| h.last_heard(suspect.id_hash()).is_some(), 500).await;
 }
 
+/// A handler whose node watches `members` (§9 O15), with `peers` and `removed` shared for the test.
+fn o15_handler(reader: TcpStream, members: &[&NodeId], peers: Arc<papaya::HashMap<NodeId, Instant>>,
+               removed: Arc<mycelium_core::removal::RemovedSet>)
+    -> (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<mycelium_core::swim_health::SwimHealth>) {
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(64);
+    std::mem::forget(rx);
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    health.sync_watch(&members.iter().map(|m| m.id_hash()).collect::<Vec<_>>());
+    let opts = HandlerOpts { swim_health: Arc::clone(&health), removed, ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), peers, tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+    (store, health)
+}
+
+/// A frame from an origin nobody watches, applied once everything sent before it was read.
+async fn o15_fence(writer: &mut TcpStream, store: &Arc<papaya::HashMap<Arc<str>, StoreEntry>>, key: &'static str) {
+    let mut fence = data_update(key, b"f", 7399, false);
+    fence.sender = NodeId::new("127.0.0.1", 7399).unwrap().id_hash();
+    send_wire(writer, &WireMessage::Data(fence)).await;
+    let s = Arc::clone(store);
+    poll_until(|| s.pin().contains_key(key), 500).await;
+}
+
+/// **A frame this node refuses stamps no one** (§9 O15; #936's review, finding 2): a `SignedData`
+/// naming a watched member as its sender but signed by another is dropped (signer ≠ sender), and was
+/// stamped before the fix — the reviewer's probe. Seen failing first with the stamp back after decode.
+#[tokio::test]
+async fn a_refused_frame_naming_a_member_stamps_it_not() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7411).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    let mut u = data_update("o15/forged", b"v", 7411, false);
+    u.sender = member.id_hash();
+    send_wire(&mut writer, &WireMessage::SignedData { update: u, signer: 0xBAD, signature: ([0; 32], [0; 32]) }).await;
+    o15_fence(&mut writer, &store, "o15/fence-forged").await;
+    assert!(!store.pin().contains_key("o15/forged"), "refused");
+    assert_eq!(health.last_heard(member.id_hash()), None, "a refused frame is no evidence of life");
+}
+
+/// **A replayed duplicate stamps no one** (§9 O15; #936's review, finding 2): the seen-set drops the
+/// second copy of a frame, and it is not taken as fresh evidence. **Not a fail-first test:** a current
+/// `Data` duplicate is dropped by the read loop's fast path before it is decoded, so even the stamp
+/// placed right after decode (the bug of finding 2) never saw it; this pins that no later change
+/// stamps before dedup.
+#[tokio::test]
+async fn a_replayed_duplicate_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7412).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    let mut u = data_update("o15/once", b"v", 7412, false);
+    u.sender = member.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(u.clone())).await;
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(member.id_hash()).is_some(), 500).await;
+    // Forget the stamp (the member leaves the watch and comes back), then replay the same frame.
+    health.sync_watch(&[]);
+    health.sync_watch(&[member.id_hash()]);
+    send_wire(&mut writer, &WireMessage::Data(u)).await;
+    o15_fence(&mut writer, &store, "o15/fence-dup").await;
+    assert_eq!(health.last_heard(member.id_hash()), None, "a duplicate is no evidence of life");
+}
+
+/// **A removed member's frame stamps no one** (§9 O15; #936's review, finding 4): a `StateRequest`
+/// (an arm with no removal check of its own) from a removed member still in `peers` is not stamped,
+/// while the same frame from a member is. Seen failing first with `stamp_alive`'s removal guard
+/// removed.
+#[tokio::test]
+async fn a_removed_members_frame_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let gone = NodeId::new("127.0.0.1", 7413).unwrap();
+    let member = NodeId::new("127.0.0.1", 7414).unwrap();
+    let peers = Arc::new(papaya::HashMap::new());
+    peers.pin().insert(gone.clone(), Instant::now());
+    peers.pin().insert(member.clone(), Instant::now());
+    let removed = Arc::new(mycelium_core::removal::RemovedSet::default());
+    removed.remove(&gone, []);
+    let (_store, health) = o15_handler(reader, &[&gone, &member], peers, removed);
+    for sender in [&gone, &member] {
+        send_wire(&mut writer, &WireMessage::StateRequest { sender: sender.clone(), store_hash: 0, bucket_hashes: vec![] }).await;
+    }
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(member.id_hash()).is_some(), 500).await;
+    assert_eq!(health.last_heard(gone.id_hash()), None, "a removed member is never stamped");
+}
+
+/// **An anti-entropy reply stamps no one** (§9 O15; #936's review, finding 4): a `StateResponse`
+/// carries others' old writes and names no origin. Its entries are applied; nobody is stamped. There
+/// is no guard to remove — the frame has no origin field — so this pins that no later change
+/// attributes it (to its connection, or to an entry's writer).
+#[tokio::test]
+async fn an_anti_entropy_reply_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7415).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    send_wire(&mut writer, &WireMessage::StateResponse { entries: vec![crate::framing::SyncEntry {
+        key: Arc::from("o15/ae"), value: Bytes::from_static(b"v"), timestamp: 5, is_tombstone: false,
+    }] }).await;
+    o15_fence(&mut writer, &store, "o15/fence-ae").await;
+    assert!(store.pin().contains_key("o15/ae"), "the reply was applied");
+    assert_eq!(health.last_heard(member.id_hash()), None);
+}
+
 /// **A signature over the tagged message is accepted at the connection** (post-360 plan row F).
 /// Seen failing first: the 2.32 verifier checked the bare canonical bytes only, so the tagged
 /// frame was dropped as a bad signature and the key never applied.

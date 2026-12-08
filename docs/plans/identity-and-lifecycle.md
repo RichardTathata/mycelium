@@ -4294,25 +4294,49 @@ Items found while building a row that the row does not own. Each names its home,
     assessment is made.
   - **What was built** (`mycelium-core/src/swim_health.rs`, `swim.rs`, `swim_membership.rs`, `connection.rs`):
     - **(a) Local health** — Lifeguard's local health multiplier. A score from 0 to 3 (`LOCAL_HEALTH_MAX_SCORE`),
-      settled once a protocol period by the prober (`SwimHealth::settle_round`): up one when the round saw this node run
-      late — its tick fired more than half a probe timeout after it was due, a probe's timeout fired that late, an ack
-      arrived for a probe that had already timed out, or it refuted a rumour about itself — and down one otherwise. The
-      probe timeout and the suspicion timeout are multiplied by `1 + score`, so at most 4×. Every clock read is through
-      `mycelium_core::sim_seam` (`mono_instant`, `mono_elapsed`, `mono_before`, `mono_span`); `scripts/check-sim-seams.sh`
-      counts three fewer sites in `swim.rs` and none in the new file.
-    - **(b) Liveness from traffic.** While a member is `Suspect` here its node-id hash is watched
-      (`SwimHealth::sync_watch`, under the membership mutex, from both ways a member becomes `Suspect`: the prober's own
-      suspicion and a gossiped one). The one TCP read loop (`handle_connection`, which serves data connections and lanes
-      alike; `grep -rn "read_frame(" mycelium-core/src src`) stamps the read time of each decoded frame whose origin is
-      watched — `Ping`, `StateRequest` and `Signal` by their sender, `Data` and `SignedData` by their update's sender,
-      never a `StateResponse` (others' old writes) or a removed member. A suspect is not promoted to `Dead` while a frame
+      settled once a protocol period by the prober (`SwimHealth::settle_round`): up one when the round saw this node, or
+      its path to a peer, run slow — its tick fired more than half a probe timeout after it was due, a probe's timeout
+      fired that late, an answer arrived for a probe that had already timed out (once per probe: a duplicate or a `seq`
+      never sent does not count), or it refuted a rumour about itself — and down one otherwise. The probe timeout and the
+      suspicion timeout are multiplied by `1 + score`, so at most 4×. The prober measures its own tick **first**, before
+      any promotion; a round whose tick was late promotes only a suspicion older than the cap's window (`4·T_s`), after
+      yielding once to the read loops (#936's review, finding 1). Every clock read in the SWIM production code this row
+      touches goes through `mycelium_core::sim_seam` (`mono_instant`, `mono_elapsed`, `mono_before`, `mono_span`) —
+      `merge_gossip`, `observe_alive` and `refresh` included; what stays in `scripts/sim-seams-baseline.txt` for
+      `swim.rs` (4 sites, was 10) is the `std::time::Instant` import, the probe's `tokio::time::timeout` and the two
+      `fastrand` draws, all older than this row. The promotion visits suspects in node-id order, so a replay meets its
+      seam reads in the recorded order.
+    - **(b) Liveness from traffic.** Every member held `Alive` or `Suspect` here is watched (`SwimHealth::sync_watch`,
+      under the membership mutex, whenever the table changes — the prober's suspicion, gossip, a member learned alive).
+      The one TCP read loop (`handle_connection`, which serves data connections and lanes alike;
+      `grep -rn "read_frame(" mycelium-core/src src`) stamps the read time of each frame it **accepts** from a watched
+      origin, on each arm's accept path (`stamp_alive`): `Ping` after its removal checks, `StateRequest` after its
+      known-peer check, `Signal` after the seen-set, `Data` and `SignedData` just before they are applied — after the
+      frame filter, removal, dedup and the signer and signature checks. A frame it drops stamps no one (#936's review,
+      finding 2: a `SignedData` naming a member but signed by another used to stamp it), nor does a `StateResponse`
+      (others' old writes, no origin) or a removed member's frame. The stamps are `AtomicU64`s raised with `fetch_max`,
+      so no closure retries a seam read. A suspect is not promoted to `Dead` while a frame
       from it was read after the suspicion began and within the (stretched) suspicion timeout
       (`SwimMembership::promote_expired_suspects_unless`). Traffic holds the promotion back; it does not clear the
       suspicion, which only the suspect can refute, as SWIM says.
-    - **Counters:** `SystemStats::swim_local_health_multiplier` (gauge `gossip_swim_local_health_multiplier`) and
-      `swim_suspicions_held_by_traffic` (counter `gossip_swim_suspicions_held_by_traffic_total`), once per suspicion.
-      No lock is added (the score is an atomic, the watch a `papaya` map updated by retry-safe `compute` closures that
-      only ever update a present key), so the lock-order table gains no row.
+    - **(c) Another member's `Dead` is its assessment** (#936's review, the coordinator's decision, finding 3). Before
+      it, a gossiped `Dead` was applied whatever this node was reading from the member, so a starved node C could make a
+      healthy gateway G evict P while G was reading P's frames — #868 at G on C's evidence. In promise terms: "P is dead"
+      is C's assessment of P; G's data writer and lane are G's own promises to P; and G holds first-hand evidence that P
+      keeps its promises. G may not act on C's assessment against its own evidence, so: when a `Dead` for X is gossiped
+      to a node that has accepted a frame from X within its own stretched suspicion timeout, the node takes it as
+      `Suspect` at the gossiped incarnation (starting, or keeping, its own suspicion clock), keeps the watch, applies no
+      `BecameDead`, gossips no `Dead` for X on its own account, and promotes on its own evidence under the same bound.
+      With no recent first-hand frame the `Dead` is applied as before. **Incarnation and refutation:** X refuting at a
+      higher incarnation overrides the held `Suspect` as it overrides any fact, everywhere; a node that holds `Suspect`
+      at incarnation *i* while others hold `Dead` at *i* converges on `Dead` when its own suspicion expires (its
+      `Suspect` at *i* never overrides their `Dead` at *i*). Removal (C5) is a separate path: a removed member's `Dead` is
+      never held. Counted: `SystemStats::swim_gossiped_dead_held`, `gossip_swim_gossiped_dead_held_total`.
+    - **Counters:** `SystemStats::swim_local_health_multiplier` (gauge `gossip_swim_local_health_multiplier`),
+      `swim_suspicions_held_by_traffic` (counter `gossip_swim_suspicions_held_by_traffic_total`, once per suspicion) and
+      `swim_gossiped_dead_held`. The only lock touched is `SwimState::pending`'s, which now also holds the last 64
+      timed-out `seq`s (one mutex for both, flat), so the lock-order table gains no row; the score is an atomic, the watch
+      a `papaya` map of atomics.
   - **The bound.** A suspect is promoted at the first prober round at which both the suspicion and the last frame read
     from it are at least `T_s × multiplier` old. With the multiplier capped at 4, a peer that is really gone is declared
     `Dead` within **`4·T_s + P + 8·T_p`** of the later of the suspicion's start and its last frame
@@ -4341,8 +4365,7 @@ Items found while building a row that the row does not own. Each names its home,
       act, and the read loop knows no peer identity on an inbound connection under SWIM (no TCP pings). An admitted
       member could forge an origin to hold a dead peer at `Suspect` here — no more than it can already do by gossiping a
       higher incarnation of that peer over unauthenticated SWIM datagrams (crash-fault model, `config.rs`'s SWIM note).
-    - A `Dead` fact gossiped by another member is applied unchanged: it is that member's assessment, made under its own
-      local health. Only this node's own evidence is discounted.
+    - *(Superseded by (c), #936's review.)* At first a `Dead` gossiped by another member was applied unchanged.
     - The probe interval is not stretched (Lifeguard stretches it): the period is the replay seam's timer stream, its
       lateness is one of the sensors, and stretching it would add periods to the bound.
     - A relay's probe on another member's behalf keeps the configured probe timeout; the prober's direct, indirect and
@@ -4355,24 +4378,50 @@ Items found while building a row that the row does not own. Each names its home,
        `a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`, `the_stated_bound_at_the_defaults`.
     3. A peer whose acks are lost but whose frames arrive is not promoted while frames arrive within the window, counted
        once, and is `Dead` one window after they stop — `traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`.
-    4. Both ways a member becomes `Suspect` are watched; a frame from before the suspicion is no evidence; another
-       member's `Dead` is applied — `a_gossiped_suspicion_is_watched_and_a_gossiped_death_is_applied`.
-    5. The lateness sensors: an ack after its probe timed out counts, an unmatched `PingReqAck` does not —
+    4. Both ways a member becomes `Suspect` are watched; a frame from before the suspicion is no evidence —
+       `a_gossiped_suspicion_is_watched_and_a_frame_before_it_is_no_evidence`.
+    5. The lateness sensors: an answer after its probe timed out counts once; an unmatched `PingReqAck`, a duplicate and
+       a `seq` never sent do not —
        `an_ack_after_its_probe_timed_out_counts_toward_local_health`; the score steps once a round within its cap, a
        timer is late only past its slack — `the_score_steps_once_a_round_within_its_cap`,
        `a_lateness_noted_between_rounds_counts_once_in_the_next`, `a_timer_is_late_only_past_its_slack`.
     6. The read loop stamps a suspect's frames and only a suspect's — `a_suspects_frames_are_stamped_as_evidence_of_life`
        (`src/lib_tests.rs`); the watch is bounded by the suspects and never moves backwards —
        `only_a_watched_origin_is_stamped_and_never_backwards`, `heard_within_needs_a_frame_after_the_suspicion_and_inside_the_window`.
-    The tests are deterministic: no listener or prober loop runs, rounds are settled by hand as the prober settles them,
-    and each suspicion tick is given its instant. **Not tested end to end:** a real starved runtime driving the tick and
+    7. A round that wakes from a long stall promotes nothing on that round's evidence, and a late round that empties the
+       table still reports its lateness — `a_long_stall_does_not_promote_in_the_round_that_wakes_from_it` (the reviewer's
+       probe), `a_late_round_that_empties_the_table_still_reports_its_lateness`. The bound by real prober rounds against
+       a member that never answers — `real_rounds_declare_a_gone_peer_dead_within_the_stated_bound`.
+    8. Only accepted frames stamp: a refused `SignedData`, a replayed duplicate, a removed member's frame and an
+       anti-entropy reply stamp no one — `a_refused_frame_naming_a_member_stamps_it_not`,
+       `a_replayed_duplicate_stamps_no_one`, `a_removed_members_frame_stamps_no_one`, `an_anti_entropy_reply_stamps_no_one`
+       (`src/lib_tests.rs`).
+    9. A gossiped `Dead` of a member this node hears is its own suspicion (links kept, refutation wins); one it has not
+       heard is applied; a member really gone is still declared here within the bound; a removed member's is never held —
+       `a_gossiped_death_of_a_peer_this_node_hears_is_its_own_suspicion`,
+       `a_gossiped_death_of_a_peer_this_node_has_not_heard_is_applied`,
+       `a_held_gossiped_death_of_a_peer_really_gone_is_declared_within_the_bound`,
+       `a_removed_members_gossiped_death_is_never_held`.
+    The tests are deterministic except promise 7's real-round test, which runs the prober against a socket that never
+    answers and polls for the `Dead` (no fixed sleep): elsewhere no listener or prober loop runs, rounds are settled by
+    hand as the prober settles them, and each suspicion tick is given its instant. **Not tested end to end:** a real starved runtime driving the tick and
     timeout sensors (that needs a starved scheduler, i.e. a sleep or a busy loop); the sensors are tested as functions.
   - **Out of scope, by decision.** A dedicated SWIM runtime or thread: Mycelium is an embedded library and runs on its
     embedder's runtime, and isolating the detector would hide the starvation that the data path, on the same runtime,
     still suffers. A control-lane carve-out: B1's M3 ("every site that stops writing to a peer closes both connections")
     and C5's eviction stay whole; nothing here keeps a lane open past a `Dead`.
-  - **Upgrade:** `deprecations.md` §202 — the behaviour (detection up to 4× slower on a node that measures itself late;
-    a suspect with traffic held), `SystemStats` and `CoreCtx` gain fields (a struct literal breaks), two metrics.
+  - **Upgrade:** `deprecations.md` §203 — the behaviour (detection up to 4× slower on a node that measures itself late;
+    a suspect with traffic held; another member's `Dead` held as a suspicion while this node hears the member),
+    `SystemStats` and `CoreCtx` gain fields (a struct literal breaks), three metrics, `SwimState::with_health`.
+  - **#936's review (2026-12-08), each fixed fail-first:** (1) a long stall promoted on the pre-stall multiplier before
+    the round measured itself — lateness now measured first, a late round promotes only past the cap's window, and the
+    early return keeps it; (2) refused frames stamped liveness — stamps moved to each arm's accept path; (3) the design
+    decision above; (4) the bound test's `window <= bound` was a tautology — replaced by real rounds, and the removal and
+    anti-entropy cases tested; (5) the late-answer sensor no longer counts a duplicate or an unknown `seq`, and the
+    operator docs say "this node, or its path to a peer, is slow"; (6) no seam read inside a `papaya` closure, suspects
+    promoted in node-id order, the remaining `Instant::now` reads in `swim.rs` routed through the seam; (7) the local
+    health is a constructor argument (`SwimState::with_health`), so a SWIM task cannot run on another (`set_health`,
+    never released, is gone).
   - **To close it:** the mints test (`under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`)
     on main's CI as often as it is run, with no `Dead` of a live peer in its logs (`control_lane_dropped` with
     `connect_failed 0`), beside the test half of #868; an independent review of this row's promises against the code.

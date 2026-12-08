@@ -122,7 +122,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *Check:* `cargo test --lib seed_inbound_tests`.
 
 - **A starved node no longer declares a live peer `Dead` and closes the links that carry its own promises**
-  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §202](docs/guide/deprecations.md#202-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)).
+  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §203](docs/guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)).
   Under CPU starvation SWIM read a live peer's ack late, suspected it (in a two-node cluster there is no relay), and
   `swim_suspicion_timeout_ms` later declared it `Dead`; `BecameDead` closed its data writer and control lane, so a
   cancel's copies were dropped or its reply had no route. The SWIM failure detector is now Lifeguard-style:
@@ -130,14 +130,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     (its tick or a probe's timeout fired more than half a probe timeout after it was due, an ack arrived after its
     probe timed out, it refuted a rumour about itself), down otherwise. The probe and suspicion timeouts are multiplied
     by `1 + score`, at most 4×. A node whose periods run on time detects exactly as before.
-  - **Liveness from traffic.** A suspect from which a frame was read after the suspicion began and within the stretched
-    window is not promoted to `Dead` (never an anti-entropy reply, never a removed member's frame).
+  - **Liveness from traffic.** A suspect from which an accepted frame was read after the suspicion began and within the
+    stretched window is not promoted to `Dead` (never a refused frame, a duplicate, an anti-entropy reply or a removed
+    member's frame). A round whose own tick was late promotes only past `4 × swim_suspicion_timeout_ms`.
+  - **Another member's `Dead` is its assessment:** gossiped about a member this node accepted a frame from within its
+    own window, it is held as this node's own suspicion (links kept, decided on its own evidence under the same bound);
+    otherwise applied as before.
   - **The bound:** a peer really gone is `Dead` within `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms +
     8 × swim_probe_timeout_ms` of the later of its suspicion and its last frame (18.9 s at the defaults).
-  - Eviction is unchanged: a `Dead` member still loses its writer and its lane together (B1's M3), a removed member is
-    still dropped (C5), another member's gossiped `Dead` is applied. New: `SystemStats::swim_local_health_multiplier`
-    and `swim_suspicions_held_by_traffic` (`gossip_swim_local_health_multiplier`,
-    `gossip_swim_suspicions_held_by_traffic_total`), `CoreCtx::swim_health`, the module `mycelium_core::swim_health`.
+  - Eviction is unchanged: a member declared `Dead` here still loses its writer and its lane together (B1's M3), a
+    removed member is still dropped (C5). New: `SystemStats::swim_local_health_multiplier`,
+    `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` (`gossip_swim_local_health_multiplier`,
+    `gossip_swim_suspicions_held_by_traffic_total`, `gossip_swim_gossiped_dead_held_total`), `CoreCtx::swim_health`,
+    `SwimState::with_health`, the module `mycelium_core::swim_health`.
 - **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
   `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
   ae/tally-heartbeat-grace sleep(100ms)`.

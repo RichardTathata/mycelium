@@ -885,6 +885,10 @@ pub struct SystemStats {
     /// because frames from the suspect had been read within the window (§9 O15) — liveness from
     /// traffic outweighing a probe that went unanswered. Once per suspicion.
     pub swim_suspicions_held_by_traffic: u64,
+    /// Cumulative `Dead` facts gossiped by another member that this node took as a suspicion of its
+    /// own, because it had accepted a frame from the member within its own window (§9 O15): another
+    /// member's assessment does not close this node's links to a member it still hears.
+    pub swim_gossiped_dead_held: u64,
 
     /// Cumulative `StateRequest`s this node did not answer because its anti-entropy reply to the
     /// same peer was still in flight — queued for, or being written to, that peer (row B). At most

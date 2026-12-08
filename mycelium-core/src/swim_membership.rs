@@ -180,8 +180,16 @@ impl SwimMembership {
     ) -> (Vec<MemberUpdate>, u64) {
         let mut dead = Vec::new();
         let mut held = 0;
-        for (node, e) in self.members.iter_mut() {
-            if e.status == MemberStatus::Suspect && crate::sim_seam::mono_span(&e.changed, &now) >= timeout {
+        // In a fixed order (by node id), not the map's: every suspect costs clock-seam reads, and a
+        // replay must meet them in the order they were recorded (#936's review, finding 6).
+        let mut suspects: Vec<NodeId> = self.members.iter()
+            .filter(|(_, e)| e.status == MemberStatus::Suspect)
+            .map(|(n, _)| n.clone())
+            .collect();
+        suspects.sort_unstable_by_key(|a| a.to_string());
+        for node in &suspects {
+            let Some(e) = self.members.get_mut(node) else { continue };
+            if crate::sim_seam::mono_span(&e.changed, &now) >= timeout {
                 if alive(node, &e.changed) {
                     if !e.held {
                         e.held = true;
@@ -198,9 +206,10 @@ impl SwimMembership {
         (dead, held)
     }
 
-    /// The node-id hashes of the members held `Suspect` here.
-    pub fn suspect_hashes(&self) -> Vec<u64> {
-        self.members.iter().filter(|(_, e)| e.status == MemberStatus::Suspect).map(|(n, _)| n.id_hash()).collect()
+    /// The node-id hashes of the members held `Alive` or `Suspect` here (not `Dead`): the members whose
+    /// accepted frames the read loop stamps (§9 O15).
+    pub fn member_hashes(&self) -> Vec<u64> {
+        self.members.iter().filter(|(_, e)| e.status != MemberStatus::Dead).map(|(n, _)| n.id_hash()).collect()
     }
 
     /// Members currently believed `Alive` (probe/forwarding candidates).

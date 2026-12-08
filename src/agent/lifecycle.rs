@@ -1171,7 +1171,7 @@ impl GossipAgent {
         let socket = Arc::new(
             tokio::net::UdpSocket::bind(udp_addr).await.map_err(GossipError::Io)?,
         );
-        let state = mycelium_core::swim::SwimState::new(
+        let state = mycelium_core::swim::SwimState::with_health(
             socket,
             self.node_id.clone(),
             Arc::clone(&self.peers),
@@ -1180,14 +1180,14 @@ impl GossipAgent {
             self.peer_list_tx.clone(),
             self.config.gossip_fanout,
             self.config.max_active_connections,
+            // §9 O15 (#868): the local health the read loop stamps accepted frames into.
+            Arc::clone(&self.task_ctx.swim_health),
         );
         // Closure plan C5 on the UDP path: SWIM never probes, relays for or re-admits a removed
         // member (#801's review, F2).
         state.set_removed(Arc::clone(&self.task_ctx.removed));
         // B1, M3: a member SWIM confirms dead loses its control lane with its data writer.
         state.set_control_lane(Arc::clone(&self.task_ctx.control_lane));
-        // §9 O15 (#868): the local health the read loop stamps suspects' frames into.
-        state.set_health(Arc::clone(&self.task_ctx.swim_health));
         let probe_timeout = Duration::from_millis(self.config.swim_probe_timeout_ms);
 
         self.spawn_task(mycelium_core::swim::run_swim_listener(

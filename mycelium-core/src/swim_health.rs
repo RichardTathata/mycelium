@@ -15,42 +15,56 @@
 //!
 //! - **The local health score** ([`SwimHealth::score`], 0 to [`LOCAL_HEALTH_MAX_SCORE`]). The
 //!   prober settles it once per protocol period ([`SwimHealth::settle_round`]): up one when the round
-//!   saw this node run late — its tick fired more than half a probe timeout after it was due, a probe's
-//!   timeout fired that late, an ack arrived for a probe that had already timed out, or the node had to
-//!   refute a rumour about itself — and down one otherwise. The probe timeout and the suspicion timeout
-//!   are both multiplied by `1 + score` ([`SwimHealth::multiplier`]), so at most by
+//!   saw this node, or its path to a peer, run slow — its tick fired more than half a probe timeout
+//!   after it was due, a probe's timeout fired that late, an answer arrived for a probe that had
+//!   already timed out (once per probe: a duplicate, or a `seq` never sent, is not counted), or the
+//!   node had to refute a rumour about itself — and down one otherwise. The probe timeout and the
+//!   suspicion timeout are both multiplied by `1 + score` ([`SwimHealth::multiplier`]), so at most by
 //!   [`LOCAL_HEALTH_MAX_MULTIPLIER`].
-//! - **Liveness from traffic.** While a member is `Suspect` here, its node-id hash is *watched*: each
-//!   frame the connection read loop decodes from that origin stamps the time it was read
-//!   ([`SwimHealth::note_frame`]). A suspect is not promoted to `Dead` while such a frame was read
-//!   after the suspicion began and within the last (stretched) suspicion timeout.
+//! - **A round that wakes late judges least.** The prober measures its own tick first, before it
+//!   promotes anyone. In a round whose tick was late the score has not yet seen that lateness, and the
+//!   read loops may not have drained what the suspects sent meanwhile, so that round promotes only a
+//!   suspicion older than the cap's window (`T_s × 4`) — which keeps the bound below.
+//! - **Liveness from traffic.** Every member held `Alive` or `Suspect` is *watched*: each frame a
+//!   connection's read loop **accepts** from that origin — after the frame filter, the removal checks,
+//!   dedup and the signer and signature checks, never a frame it drops — stamps the time it was read
+//!   ([`SwimHealth::note_frame`]). A suspect is not promoted to `Dead` while such a frame was read after
+//!   the suspicion began and within the last (stretched) suspicion timeout.
+//! - **Another member's `Dead` is its assessment.** When a `Dead` about a member is gossiped to a node
+//!   that has accepted a frame from that member within its own stretched suspicion timeout, the node
+//!   takes it as a suspicion of its own: no `BecameDead`, its links kept, no `Dead` gossiped on its own
+//!   account, the promotion left to its own evidence under the same bound. Its writer and lane are its
+//!   own promises to the member, and it has first-hand evidence the member keeps its promises. Without
+//!   a recent frame the `Dead` is applied, as before; a removed member's is never held.
 //!
 //! # What it does not change
 //!
-//! Nothing is carved out of eviction. A member declared `Dead` still loses its data writer and its
-//! control lane together (B1's M3), a removed member is still dropped at the connection (C5), and a
-//! `Dead` fact gossiped by another member is still applied: this node discounts only its *own*
-//! evidence. A suspicion is refuted only by the suspect (a higher incarnation), as SWIM says; traffic
-//! holds the promotion back, it does not clear the suspicion.
+//! Nothing is carved out of eviction. A member declared `Dead` here still loses its data writer and
+//! its control lane together (B1's M3), and a removed member is still dropped at the connection (C5).
+//! A suspicion is refuted only by the suspect (a higher incarnation), as SWIM says, and a refutation
+//! wins everywhere; traffic holds the promotion back, it does not clear the suspicion.
 //!
 //! # The bound
 //!
 //! A suspect is promoted at the first prober round at which both the suspicion and the last frame
-//! read from it are at least `swim_suspicion_timeout_ms × multiplier` old. With the multiplier capped
-//! at [`LOCAL_HEALTH_MAX_MULTIPLIER`], a peer that is really gone is declared `Dead` no later than
-//! `T_s × 4 + P + 2 × T_p × 4` after the later of the suspicion's start and the last frame read from
-//! it (`T_s` the suspicion timeout, `T_p` the probe timeout, `P` the protocol period; the last two
-//! terms are one round: its tick, a direct probe and an indirect one, all stretched) — 18.9 s at the
-//! defaults (4 000, 300 and 500 ms), against 5.1 s at a multiplier of 1. A node whose rounds run on
-//! time has a score of 0 and detects exactly as before. **Assumed:** the observer's runtime runs its
-//! timers at all; a round that is itself starved is late by however long the starvation lasts.
+//! read from it are at least `swim_suspicion_timeout_ms × multiplier` old (in a late round, `× 4`).
+//! With the multiplier capped at [`LOCAL_HEALTH_MAX_MULTIPLIER`], a peer that is really gone is
+//! declared `Dead` no later than `T_s × 4 + P + 2 × T_p × 4` after the later of the suspicion's start
+//! and the last frame read from it (`T_s` the suspicion timeout, `T_p` the probe timeout, `P` the
+//! protocol period; the last two terms are one round: its tick, a direct probe and an indirect one,
+//! all stretched) — 18.9 s at the defaults (4 000, 300 and 500 ms), against 5.1 s at a multiplier of 1.
+//! A suspicion held from a gossiped `Dead` starts when the gossip arrives, so the same bound holds on
+//! every node. A node whose rounds run on time has a score of 0 and detects exactly as before.
+//! **Assumed:** the observer's runtime runs its timers at all; a round that is itself starved is late
+//! by however long the starvation lasts.
 //!
 //! # Concurrency
 //!
-//! No lock: the score and counters are atomics, the watch a `papaya` map updated by retry-safe
-//! `compute` closures (see the wiki's lock-free page). [`SwimHealth::sync_watch`] is called with the
-//! SWIM membership mutex held, so the watched set is never written from two stale snapshots at once;
-//! [`SwimHealth::note_frame`] only ever updates a key that is present, never inserts one.
+//! No lock: the score and counters are atomics, the watch a `papaya` map of `AtomicU64` stamps raised
+//! with `fetch_max` — no closure, so nothing reads the clock seam inside a retried operation.
+//! [`SwimHealth::sync_watch`] is called with the SWIM membership mutex held, so the watched set is
+//! never written from two stale snapshots at once; [`SwimHealth::note_frame`] only ever updates a key
+//! that is present, never inserts one, so the map is bounded by the membership.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -65,26 +79,74 @@ pub const LOCAL_HEALTH_MAX_MULTIPLIER: u32 = 1 + LOCAL_HEALTH_MAX_SCORE;
 /// A node's view of its own health as a SWIM observer, and the evidence of life it holds for the
 /// members it suspects. One per node, shared by the SWIM tasks and the connection read loop
 /// ([`crate::context::CoreCtx::swim_health`]).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SwimHealth {
     score: AtomicU32,
     /// Set when this node saw itself late outside the prober's own round — an ack for a probe that
     /// had already timed out, a refutation of a rumour about itself — and taken by the next
     /// [`Self::settle_round`].
     late_since_round: AtomicBool,
-    /// Suspects' node-id hashes → when a frame from that origin was last read since the watch began
-    /// (`None`: none yet).
-    watched: papaya::HashMap<u64, Option<std::time::Instant>>,
+    /// The members' node-id hashes (every member this node holds `Alive` or `Suspect`) → when an
+    /// accepted frame from that origin was last read, as nanoseconds after [`Self::base`] (`0`: none
+    /// yet). Raised with `fetch_max`, so no closure runs and no stamp moves backwards.
+    watched: papaya::HashMap<u64, AtomicU64>,
+    /// The instant the stamps count from (taken once, at construction).
+    base: std::time::Instant,
     /// How many origins are watched, written by [`Self::sync_watch`] alone, so the read loop's check
-    /// for "nothing suspected" is one relaxed load. A frame read in the instant a first suspect is
+    /// for "no member at all" is one relaxed load. A frame read in the instant a first member is
     /// added may miss its stamp; the next frame takes it.
     watching: AtomicUsize,
+    /// The configured suspicion timeout, in ms (`0` until the prober starts): the window a gossiped
+    /// `Dead` is judged against (see [`Self::heard_recently`]).
+    suspicion_ms: AtomicU64,
     held_by_traffic: AtomicU64,
+    gossiped_dead_held: AtomicU64,
+}
+
+impl Default for SwimHealth {
+    fn default() -> Self {
+        Self {
+            score: AtomicU32::new(0),
+            late_since_round: AtomicBool::new(false),
+            watched: papaya::HashMap::new(),
+            base: crate::sim_seam::mono_instant(),
+            watching: AtomicUsize::new(0),
+            suspicion_ms: AtomicU64::new(0),
+            held_by_traffic: AtomicU64::new(0),
+            gossiped_dead_held: AtomicU64::new(0),
+        }
+    }
 }
 
 impl SwimHealth {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Record the configured suspicion timeout (the prober does, at start).
+    pub fn set_suspicion_timeout(&self, t: Duration) {
+        self.suspicion_ms.store(t.as_millis().min(u128::from(u64::MAX)) as u64, Ordering::Relaxed);
+    }
+
+    /// The configured suspicion timeout, if the prober has recorded it.
+    pub fn suspicion_timeout(&self) -> Option<Duration> {
+        match self.suspicion_ms.load(Ordering::Relaxed) {
+            0 => None,
+            ms => Some(Duration::from_millis(ms)),
+        }
+    }
+
+    /// How many `Dead` facts gossiped by other members this node took as a suspicion of its own,
+    /// because it had read an accepted frame from the member within its own window (§9 O15, the
+    /// review's design decision).
+    pub fn gossiped_dead_held(&self) -> u64 {
+        self.gossiped_dead_held.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn count_gossiped_dead_held(&self) {
+        self.gossiped_dead_held.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_swim_gossiped_dead_held_total").increment(1);
     }
 
     /// The local health score, 0 (healthy) to [`LOCAL_HEALTH_MAX_SCORE`].
@@ -151,8 +213,10 @@ impl SwimHealth {
         actual > due.saturating_add(slack)
     }
 
-    /// A frame from the node whose id hash is `origin` was just read. Cheap when nothing is
-    /// suspected (one relaxed load); otherwise one `papaya` update of a key that is present.
+    /// An **accepted** frame from the member whose id hash is `origin` was just read — call it only
+    /// on a read path's accept branch, after every refusal (signature, signer, removal, dedup), never
+    /// on a frame this node drops. Cheap when no member is watched (one relaxed load); otherwise one
+    /// `papaya` read and one `fetch_max` on a key that is present (never an insert).
     pub fn note_frame(&self, origin: u64) {
         if self.watching.load(Ordering::Relaxed) == 0 {
             return;
@@ -162,40 +226,41 @@ impl SwimHealth {
 
     /// [`Self::note_frame`] at a given instant.
     pub fn note_frame_at(&self, origin: u64, at: std::time::Instant) {
-        // Retry-safe: `at` is captured by value. Only a watched key is updated (never inserted, so a
-        // frame from a member that is not suspected costs nothing and the map stays bounded by the
-        // suspects), and never moved backwards by a racing older stamp.
-        let _ = self.watched.pin().compute(origin, |e| match e {
-            Some((_, Some(cur))) if !crate::sim_seam::mono_before(cur, &at) => papaya::Operation::Abort(()),
-            Some(_) => papaya::Operation::Insert(Some(at)),
-            None => papaya::Operation::Abort(()),
-        });
+        // Instant arithmetic, not a clock read: `at` was read through the seam by the caller.
+        let ns = at.saturating_duration_since(self.base).as_nanos().clamp(1, u128::from(u64::MAX)) as u64;
+        if let Some(stamp) = self.watched.pin().get(&origin) {
+            stamp.fetch_max(ns, Ordering::Relaxed);
+        }
     }
 
-    /// Whether any member is suspected here, so a frame may be worth stamping (one relaxed load).
+    /// Whether any member is watched, so a frame may be worth stamping (one relaxed load).
     pub fn is_watching(&self) -> bool {
         self.watching.load(Ordering::Relaxed) != 0
     }
 
-    /// Whether `origin` is watched (a suspect here).
+    /// Whether `origin` is watched (a member here, `Alive` or `Suspect`).
     pub fn is_watched(&self, origin: u64) -> bool {
         self.watched.pin().contains_key(&origin)
     }
 
-    /// When a frame from `origin` was last read since its watch began.
+    /// When an accepted frame from `origin` was last read while it was watched.
     pub fn last_heard(&self, origin: u64) -> Option<std::time::Instant> {
-        self.watched.pin().get(&origin).copied().flatten()
+        match self.watched.pin().get(&origin).map(|a| a.load(Ordering::Relaxed)) {
+            None | Some(0) => None,
+            Some(ns) => Some(self.base + Duration::from_nanos(ns)),
+        }
     }
 
-    /// Make the watched set the given suspects' hashes: a new suspect is watched with no frame yet,
-    /// a member no longer suspected stops being watched. **Call with the membership mutex held**, so
-    /// two callers never apply two stale snapshots in turn.
-    pub fn sync_watch(&self, suspects: &[u64]) {
+    /// Make the watched set the given members' hashes: a new member is watched with no frame yet, a
+    /// member no longer held (`Dead`, or gone from the table) stops being watched. **Call with the
+    /// membership mutex held**, so two callers never apply two stale snapshots in turn.
+    pub fn sync_watch(&self, members: &[u64]) {
+        let keep: ahash::AHashSet<u64> = members.iter().copied().collect();
         let map = self.watched.pin();
-        for h in suspects {
-            map.get_or_insert(*h, None);
+        for h in members {
+            map.get_or_insert_with(*h, || AtomicU64::new(0));
         }
-        let gone: Vec<u64> = map.iter().map(|(k, _)| *k).filter(|k| !suspects.contains(k)).collect();
+        let gone: Vec<u64> = map.iter().map(|(k, _)| *k).filter(|k| !keep.contains(k)).collect();
         for k in gone {
             map.remove(&k);
         }
@@ -208,6 +273,11 @@ impl SwimHealth {
         self.last_heard(origin).is_some_and(|h| {
             crate::sim_seam::mono_before(since, &h) && crate::sim_seam::mono_span(&h, now) < window
         })
+    }
+
+    /// Whether an accepted frame from `origin` was read less than `window` before `now`.
+    pub(crate) fn heard_recently(&self, origin: u64, now: &std::time::Instant, window: Duration) -> bool {
+        self.last_heard(origin).is_some_and(|h| crate::sim_seam::mono_span(&h, now) < window)
     }
 
     pub(crate) fn count_held(&self, n: u64) {
