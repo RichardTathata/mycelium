@@ -168,6 +168,10 @@ first PR must measure, not a result.
   and retries at a higher ballot instead. That is liveness only. The acceptor's `promised_to` (`may_accept`) already
   says the vote at that ballot belongs to one proposer.
 - **An embedder's in-process subscriber.** It sees votes only at the proposer. Unknown population (§5, Q4).
+- **Redundant copies at the proposer (a liveness trade; added in PR 2's review).** At `Group` scope the proposer
+  receives each vote from up to `g − 1` forwarders, so a lost copy costs nothing. With a direct route, an
+  `Individual` vote is one `try_send` to one writer: a full writer queue loses it, and the ballot retries after its
+  phase timeout. A flooded vote still travels several paths. To weigh before PR 4 flips the default.
 
 ### 2.5 The forwarding invariant, admission and opacity (*code*)
 
@@ -530,6 +534,13 @@ at one ballot (one promise per ballot, intersecting quorums). The same rule make
 proposer" unreachable at these bounds, and in the engine wherever the two promise quorums intersect (an electorate, or
 roster views that agree). CI keeps the over-approximation (also the mixed fleet); the three runs are
 `#[ignore]`d tests in `mycelium-model/tests/model.rs`, and the acceptor-model page and the ledger row record them.
+
+**Found in review (#938).** (1) Only the cross-group case gains a proposer outside its groups: a group proposal from
+outside the roster is refused `NotAMember` before it is sent (`propose_inner`, since 2.32.0). (2) With a decision sink,
+each vote a node addresses to another records a `signal.admission` refusal (`scope_not_admitted`) at the voter's own
+local delivery (`mycelium-core/src/ops.rs`, `deliver_locally`), as its promises already do. (3) The liveness trade in
+§2.4: one copy per vote over a direct route, against up to `g − 1` at `Group` scope; it should be weighed before PR 4.
+§197 states all three.
 
 **Not built here:** route pinning among electorate members (PR 3, option E); the default flip (PR 4); dropping the
 legacy vote (option D).

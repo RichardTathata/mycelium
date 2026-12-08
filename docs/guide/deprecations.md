@@ -8097,16 +8097,28 @@ ledger.
 - **What a node with it on stops doing to others.** The other members no longer admit, decode or verify its votes.
   In a group of `g` that takes a ballot's admissions from `2g(g − 1)` to `2(g − 1)`, and other proposals in flight
   stop decoding votes that were not cast for them (`vote_rx` cross-talk).
-- **What becomes possible.** A proposer outside the group (or outside every group of a cross-group proposal) hears
-  the votes: a vote at a group's scope is admitted only by a node whose own boundary holds the group, so such a
-  proposer used to time out with no votes.
+- **What becomes possible.** A cross-group proposer in none of its groups hears the votes: a vote at `Groups(…)` is
+  admitted only by a node whose own boundary holds one of the groups, so such a proposer used to time out with no
+  votes. (A group proposal from a node outside the group's roster is refused `NotAMember` before anything is sent,
+  since 2.32.0 — §24 — so it gains nothing here.)
 
 **What you may notice with it on:**
 - **`individual_flood_fallbacks`** (`/stats`, `SystemStats`) counts a vote whose voter
   has no direct route to its proposer. In a partial mesh it rises, and an alert tuned on it for RPC pairs
   (`tuning.md`) will fire more.
 - **`gossip_signals_delivered_total{kind="consensus.vote"}`** falls on every node but the proposer.
-- **`consensus_signal_drops`** for `consensus.vote` reads sharper: a loss is now always at the vote's proposer.
+- **`consensus_signal_drops`** for `consensus.vote` reads sharper: a `handler_full` there is now always at the vote's
+  proposer, not at a member whose other proposals' `vote_rx` filled.
+- **One copy of each vote, not several (a liveness trade).** At a group's scope the proposer receives a vote from
+  every member that forwards it, up to `g − 1` copies; one lost copy costs nothing. Addressed to the proposer over a
+  direct route, the vote is one hand-off to one writer (`try_send`): if that writer's queue is full the vote is lost
+  (counted at the sender in `dropped_frames`, which is not by kind, and not in `consensus_signal_drops`), and the ballot
+  has to retry after its phase timeout. A vote that floods still travels several paths. Weigh this before the default
+  flips (the note's PR 4); promises and refusals already travel this way.
+- **Decision traces.** With a decision sink attached, a node's own delivery of each vote it addresses to another
+  node fails its local admission (`Individual(proposer)` admits only the proposer) and records a `signal.admission`
+  refusal, `scope_not_admitted` — about two records per voter per ballot that were not there before. Its promises
+  and refusals already record the same.
 - **An embedder's in-process subscriber to `consensus.vote`** sees votes only for its own node's proposals. No
   route of the gateway, no WASM component and no SDK can subscribe to the kind (it is refused as a substrate kind),
   and no part of Mycelium reads another proposer's votes: learners learn from `COMMIT` and the decision record.
@@ -8116,9 +8128,10 @@ ledger.
   forward to paid 0.25–0.5× (the design note's § Measured). Pinning routes among electorate members
   (`connect_peer`) gives the one-send vote in any mesh. Turn it on where the mesh is full or the routes are pinned
   until the note's PR 3 decides route pinning.
-- **Replay.** A `Group` vote's forward draws from the `select` stream for its non-member extras; an `Individual`
-  forward draws nothing. A recording made with the switch in one position and replayed with it in the other
-  diverges at the first vote forward, and the divergence is reported.
+- **Replay.** A `Group` vote whose forward has non-member targets draws from the `select` stream for its extras; a
+  `Cluster` or an `Individual` forward draws nothing. A recording of group proposals made with the switch in one
+  position and replayed with it in the other diverges at the first such vote forward, and the divergence is
+  reported.
 
 **Will the compiler tell me?** No. A new public field of `GossipConfig`, which is `#[non_exhaustive]` (§109), so no
 literal breaks. With the switch off nothing changes.
