@@ -886,6 +886,28 @@ pub fn apply_and_notify_reserved(kv: &KvState, update: &GossipUpdate, _slot: &Sl
     apply_and_notify_inner(kv, update, true)
 }
 
+/// The cap warning's gate (#937's review, finding 4): at the cap, a bucket holding a refused key stays divergent, so every
+/// anti-entropy pull re-sends it whole and every new key in it is refused again — a warning per key per pull. One warning
+/// per [`CAP_WARN_EVERY_NS`] passes, naming how many it swallowed. **Process-wide**, shared by every node the process
+/// runs: the store holds no node id, so the warning names the key and the cap, not the node. Atomics only: no lock, no
+/// lock-order row.
+static CAP_WARN_LAST_NS: AtomicU64 = AtomicU64::new(0);
+static CAP_WARN_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+const CAP_WARN_EVERY_NS: u64 = 10_000_000_000;
+
+/// `Some(suppressed)` when a cap warning may be logged now, `None` when it is suppressed (and counted).
+fn cap_warn_admit() -> Option<u64> {
+    let now = crate::sim_seam::mono_now_ns().max(1);
+    let last = CAP_WARN_LAST_NS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < CAP_WARN_EVERY_NS
+        || CAP_WARN_LAST_NS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err()
+    {
+        CAP_WARN_SUPPRESSED.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    Some(CAP_WARN_SUPPRESSED.swap(0, Ordering::Relaxed))
+}
+
 /// The apply itself, reporting which of the four outcomes occurred. "Nothing changed" is three
 /// different truths — already current, superseded by something newer, or refused by the cap — and
 /// the receipt must not flatten them (review, 2026-09-15).
@@ -901,11 +923,14 @@ fn apply_and_notify_inner(kv: &KvState, update: &GossipUpdate, slot_held: bool) 
         let reservation = SlotReservation { held: Arc::clone(&kv.reserved_slots) };
         if kv.live_count.load(Ordering::SeqCst) + ahead >= kv.max_store_entries {
             drop(reservation);
-            warn!(
-                key = %update.key,
-                cap = kv.max_store_entries,
-                "KV store live-entry cap reached; new live write dropped",
-            );
+            if let Some(suppressed) = cap_warn_admit() {
+                warn!(
+                    key = %update.key,
+                    cap = kv.max_store_entries,
+                    suppressed,
+                    "KV store live-entry cap reached; new live write dropped ({suppressed} more suppressed since the last warning)",
+                );
+            }
             // Dropped by the cap: nothing newer won, and the key may be absent entirely.
             return LocalApplication::Refused;
         }

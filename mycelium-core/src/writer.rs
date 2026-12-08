@@ -952,6 +952,9 @@ pub fn publish_connected_gauge(writers: &papaya::HashMap<NodeId, WriterEntry>) {
 /// (`store::store_bucket_hashes`), used by the receiver to send only divergent-bucket
 /// entries (v12 Merkle anti-entropy). Pass `vec![]` for a full-dump request (the
 /// "no digest" sentinel — e.g. when the local store is empty).
+///
+/// Returns whether the request was queued on the peer's writer. `true` is not an answer: the writer can still drop
+/// the frame (reconnect backoff, a closed socket), and the responder can skip it (its cooldown, a reply in flight).
 #[allow(clippy::too_many_arguments)]
 pub fn request_state(
     peer: &NodeId,
@@ -966,15 +969,17 @@ pub fn request_state(
     bucket_hashes: Vec<u64>,
     tls: Option<Arc<NodeTls>>,
     unsent: &crate::outbound::Unsent,
-) {
+) -> bool {
     let hash = store_hash_acc(hash_acc);
     let data: Bytes = crate::codec::wire_to_bytes(
         &WireMessage::StateRequest { sender: sender.clone(), store_hash: hash, bucket_hashes },
     );
-    let Some(tx) = get_or_spawn_writer(peer, peer_writers, writer_depth, backoff, timing, shutdown_tx, dropped_frames, tls, unsent) else { return; };
+    let Some(tx) = get_or_spawn_writer(peer, peer_writers, writer_depth, backoff, timing, shutdown_tx, dropped_frames, tls, unsent) else { return false; };
     if tx.try_send_counted(STATE_REQ_CHAN, data) != crate::sim_seam::ChanVerdict::Sent {
         warn!("StateRequest writer for {}: channel full or closed; state sync skipped", peer);
+        return false;
     }
+    true
 }
 
 /// Upgrades a plain `TcpStream` to a `GossipStream`, performing a TLS client

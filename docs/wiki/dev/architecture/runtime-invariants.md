@@ -496,6 +496,54 @@ per-peer writer drops a `FrameTooLarge` frame *without* tearing down the connect
 `test_oversized_value_is_rejected_outright_and_cluster_stays_healthy`. History: analysis
 Run 28 Finding 1 (`docs/analysis/ratings.md`).
 
+## Every receive-side drop is repaired by the periodic re-sync, with SWIM or without (2026-12-07, #927)
+
+A frame the receive path drops is not re-sent by anyone: a `SignedData` whose signer's `sys/identity` has not yet
+arrived (fail-closed, `mycelium-core/src/connection.rs`), a frame a writer takes during its reconnect backoff
+(`mycelium-core/src/writer.rs`), a frame dropped on a full queue, a `StateRequest` ignored from a peer not yet known,
+and a `kv_write_local` (`mycelium-core/src/ops.rs`), which is never gossiped at all. Each relies on a later
+anti-entropy pull. **That pull is the receiver's own promise:** a writer promises its write once and cannot see
+whether a peer refused it; only the receiver can keep itself current, so each node pulls on a resync window
+(`health_check_interval_secs × peer_eviction_intervals`, 30 s at the defaults; `run_health_monitor`,
+`src/agent/tasks.rs`):
+
+- **Under SWIM**, from every member of its forwarding set once per window. The de-pin keeps a seed in only a few
+  forwarding sets (#917), so a responder answers about `k` pulls per window.
+- **Without SWIM** (#927; #937's review), from **one** live forwarding member per window, taken in turn (address order,
+  `next_in_turn`), plus a newly added member at once (the v1 on-add trigger). Not every member: nothing de-pins the
+  bootstrap peers without SWIM, so every node keeps its seed in its set, and a pull from every member made a shared seed
+  answer about N full-digest pulls per window (about 99 every 30 s at 100 nodes). One in turn costs the requester one
+  pull per window and a responder about N/k **on average**: each node starts its walk at a random member (drawn through
+  the replay seam, `first_turn`), then goes in order, so nodes started together do not all reach the lowest address in
+  the same window (which would hand a seed that sorts first about N pulls in one window every k). The window restarts only when a request was queued
+  (`request_state` returns whether it was); the turn moves on either way.
+
+**The bound is per answered pull, from a member that holds the value.** A queued pull is not an answered one: the
+writer can drop it in its backoff or on a closed socket, and the responder skips it inside its per-connection cooldown
+or with a reply to the same peer in flight. So a write dropped at a node arrives within about one window plus a tick
+**after a pull that is answered, by a forwarding member that holds it**; without SWIM that member comes round once in
+`k` windows if only one member holds it. A `kv_write_local` (held only by its writer) reaches only the nodes that
+forward to its writer, and through them the rest. What the repair carries arrives by anti-entropy, unsigned
+(`Origin::Unknown`): a reader of a security-bearing record verifies it under the
+[owner-signed rule](../owner-signed-records.md), not the transport.
+
+**Until #927 the non-SWIM pull ran only on events:** startup, a first ping, a bootstrap peer appearing, a
+forwarding-set add. Without SWIM — which `domain_profile = "enforced"` requires, so every federation domain — a frame
+dropped after them was lost for good: the federation suite's gateway dropped a provider's `sys/caller-context/{node}`
+marker as "unknown signer", the provider re-asserts the marker only when its own store lacks it, and calls through
+that gateway failed (#802's rule). **Do not "fix" a drop of this family by asking the writer to re-send**
+(re-writing a marker with a fresh stamp each period, say): the writer cannot know who missed it, and the re-write is a
+gossip round per node per period. **Cost at the store cap:** a node whose live entries reach `max_store_entries`
+refuses new keys, so a bucket holding one stays divergent and is re-sent whole on every pull; that is now once per
+window without SWIM too (the cap warning is rate-limited to one per ten seconds **per process**, across every node
+the process runs, with the count it swallowed; it names the key and the cap, not the node — the store does not hold
+its node's id). Gates: `lib_tests::swim_off_a_frame_dropped_between_settled_peers_is_repaired_by_anti_entropy` (the test
+frame filter drops one gossip frame between settled peers; seen failing first on main),
+`lib_tests::swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired` (#927's own drop, with TLS),
+`lib_tests::swim_off_the_periodic_resync_pulls_one_member_per_window_in_turn` (three raw peers count the pulls; seen
+failing first with every member pulled per window) and `agent::tasks::reconcile_tests::the_resync_turn_cycles_through_every_member_and_wraps`.
+Not built: a sooner trigger, such as a pull when a peer's identity is first accepted.
+
 ## Transport bounds: one socket, peer or kind holds a bounded share (2026-10-10, row B)
 
 What a single participant can hold of a node's transport is bounded, and each bound is a named

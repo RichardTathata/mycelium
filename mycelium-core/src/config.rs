@@ -1310,6 +1310,11 @@ pub struct GossipConfig {
     /// Raise this if your network can be partitioned for longer than the default.
     pub propagation_window_secs: u64,
     /// How often (seconds) the health monitor sends pings and evicts silent peers.
+    ///
+    /// × [`peer_eviction_intervals`](Self::peer_eviction_intervals) is also the **anti-entropy resync window** (#927):
+    /// a node pulls state once per window (under SWIM from every forwarding member, without it from one in turn), and a
+    /// write a peer dropped on the way in is repaired about one window after a pull that is answered. A larger product
+    /// delays that repair. The window is taken from this static value at start, not from a live retune.
     pub health_check_interval_secs: u64,
     /// Membership-governor **cooldown** (seconds): after this node joins or leaves a governed
     /// group, how long it holds before rolling again for that group (v3 contracts axis item 4's
@@ -1401,6 +1406,9 @@ pub struct GossipConfig {
     pub max_seen_entries: usize,
     /// Number of consecutive health-check intervals a peer can be silent before eviction.
     /// Default: 3 (evict after 3 missed pings).
+    ///
+    /// × [`health_check_interval_secs`](Self::health_check_interval_secs) is also the anti-entropy resync window
+    /// (#927), so a larger value delays the repair of a write a peer dropped on the way in.
     pub peer_eviction_intervals: u64,
     /// Number of independent gossip worker shards (each is one tokio task + one channel).
     /// Defaults to logical CPU count, capped at 16. Raise for very high write rates on
