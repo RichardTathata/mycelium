@@ -55,6 +55,7 @@ fn an_embedders_classical_process_default_does_not_lower_the_nodes_key_exchange(
         let id = NodeId::new("127.0.0.1", port).unwrap();
         mycelium_core::tls::load_or_generate(&cfg, &id, Arc::new(RemovedSet::default()), Default::default()).unwrap()
     };
+    // Ports are names only: nothing binds them (in-memory handshakes), and `alloc_port` is not in this crate.
     let (b, c) = (node(9731), node(9732));
 
     let mesh = handshake(c.client_config(), b.server_config());
@@ -78,6 +79,7 @@ fn an_embedders_classical_process_default_does_not_lower_the_nodes_key_exchange(
     assert_eq!(gateway, hybrid, "so does the gateway, with a client that offers it");
     assert_eq!(embedder_at_gateway, Ok((Some(NamedGroup::X25519), Some(NamedGroup::X25519))),
         "the embedder's classical client still connects to the gateway");
+    assert!(!mycelium_core::tls::install_process_default(), "the install helper reports the embedder's default kept");
     let default: Vec<NamedGroup> = CryptoProvider::get_default().unwrap().kx_groups.iter().map(|g| g.name()).collect();
     assert_eq!(default, [NamedGroup::X25519], "the node left the embedder's process default as it was");
 }

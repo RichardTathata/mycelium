@@ -61,6 +61,11 @@ fn print_json(v: &serde_json::Value) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // Before anything builds a TLS client: this process's rustls default is Mycelium's provider (hybrid X25519MLKEM768
+    // first, post-quantum PQ1), so reqwest's clients here — the CLI's calls to its fleet's gateway, the node's LLM, A2A,
+    // MCP, egress and OIDC clients — offer it too, rather than falling back to `ring` (#940's review).
+    #[cfg(feature = "tls")]
+    let _ = mycelium_core::tls::install_process_default();
     // `mycelium doctor` prints its report on stdout — JSON when asked — so its log lines go to stderr;
     // the node keeps its logs on stdout as before (#665's review, D1). `mycelium test` likewise, and at
     // WARN: its fleet's nodes would otherwise print every start-up block over the report.

@@ -169,7 +169,8 @@ the federation edge, every config built on an explicit aws-lc-rs provider rather
 peers still accepted (built in the plan's first PR); **PQ2**, crypto agility — algorithm-tagged signatures and keys,
 wire v13, an ML-DSA-65 size budget, dual-accept upgrade, re-signing (*design*: ADR draft
 [`../design/crypto-agility.md`](../design/crypto-agility.md)); **PQ3**, hybrid Ed25519 + ML-DSA-65 signatures
-(*blocked* on rcgen / rustls-webpki ML-DSA support and the IETF LAMPS composite drafts). **The claim:** after PQ1,
+(*blocked* on ML-DSA certificate issuance in rcgen and the IETF LAMPS composite drafts; verification already exists
+upstream and PQ1 keeps it out of the accepted set). **The claim:** after PQ1,
 post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group; identity, authority and
 signatures stay classical until PQ3.
 

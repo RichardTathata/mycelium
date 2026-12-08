@@ -9,3 +9,8 @@
   default features), so both providers were compiled before PQ1; the change adds no crate.
 - The claim kept exact: confidentiality in transit only; identity and signatures classical until PQ3.
 - Pages: `security.md` (new section, the rule and its grep), `dev.md` (folder note).
+- Review round 1 (#940): the provider swap had widened every verifier (aws-lc-rs adds ML-DSA, P-521, ECDSA-SHA512);
+  the provider now carries `ring`'s former set, pinned by a test and a P-521 fixture
+  (`mycelium-core/tests/fixtures/p521/`). The `mycelium` binary installs the provider in `main`, so its reqwest clients
+  are hybrid too. PQ3's blocker corrected: ML-DSA verification exists upstream; issuance (rcgen) and the LAMPS drafts
+  remain.

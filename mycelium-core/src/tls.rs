@@ -3089,7 +3089,7 @@ mod imp {
     fn ensure_crypto_provider() {
         static INSTALL_CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
         INSTALL_CRYPTO_PROVIDER.call_once(|| {
-            let _ = rustls::crypto::CryptoProvider::clone(&super::crypto_provider()).install_default();
+            let _ = super::install_process_default();
         });
     }
 
@@ -3540,7 +3540,7 @@ pub(crate) use imp::create_private_dir;
 #[cfg(feature = "tls")]
 mod provider;
 #[cfg(feature = "tls")]
-pub use provider::{crypto_provider, is_hybrid, HYBRID_KEY_EXCHANGE};
+pub use provider::{crypto_provider, install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS, HYBRID_KEY_EXCHANGE};
 #[cfg(all(feature = "tls", any(test, feature = "test-support")))]
 pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]

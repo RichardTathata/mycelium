@@ -28,21 +28,77 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rustls::crypto::{CryptoProvider, SupportedKxGroup};
-use rustls::NamedGroup;
+use rustls::crypto::{CryptoProvider, SupportedKxGroup, WebPkiSupportedAlgorithms};
+use rustls::{NamedGroup, SignatureScheme};
+use webpki::aws_lc_rs as algs;
 
 /// The hybrid group a node offers first: X25519 combined with ML-KEM-768.
 pub const HYBRID_KEY_EXCHANGE: NamedGroup = NamedGroup::X25519MLKEM768;
 
 /// The provider every Mycelium TLS configuration is built with: rustls's aws-lc-rs provider, with
 /// [`HYBRID_KEY_EXCHANGE`] moved to the front of its key-exchange groups. Built once per process.
+///
+/// **Its signature algorithms are `ring`'s former set, not aws-lc-rs's** ([`CLASSICAL_SIGNATURE_ALGORITHMS`]): PQ1
+/// changes key exchange only. aws-lc-rs's own list adds ML-DSA-44/65/87, ECDSA P-521 and the P-256/P-384-with-SHA-512
+/// variants; widening what a node verifies is PQ3's decision, taken deliberately, not a side effect of a provider swap.
 pub fn crypto_provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     Arc::clone(PROVIDER.get_or_init(|| {
         let mut provider = rustls::crypto::aws_lc_rs::default_provider();
         prefer_hybrid(&mut provider.kx_groups);
+        provider.signature_verification_algorithms = CLASSICAL_SIGNATURE_ALGORITHMS;
         Arc::new(provider)
     }))
+}
+
+/// The certificate and handshake signature algorithms every Mycelium verifier accepts: exactly the set rustls
+/// 0.23.46's `ring` provider accepted before PQ1 (ECDSA P-256 and P-384 with SHA-256 and SHA-384, Ed25519, RSA PSS and
+/// PKCS#1 at 2048–8192 bits), computed by aws-lc-rs. No ML-DSA, no P-521, no ECDSA with SHA-512 (post-quantum plan PQ1;
+/// PQ3 widens it). A test holds it equal to `ring`'s list, entry for entry.
+pub static CLASSICAL_SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        algs::ECDSA_P256_SHA256,
+        algs::ECDSA_P256_SHA384,
+        algs::ECDSA_P384_SHA256,
+        algs::ECDSA_P384_SHA384,
+        algs::ED25519,
+        algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY,
+        algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY,
+        algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY,
+        algs::RSA_PKCS1_2048_8192_SHA256,
+        algs::RSA_PKCS1_2048_8192_SHA384,
+        algs::RSA_PKCS1_2048_8192_SHA512,
+        algs::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+        algs::RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
+        algs::RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+    ],
+    mapping: &[
+        (SignatureScheme::ECDSA_NISTP384_SHA384, &[algs::ECDSA_P384_SHA384, algs::ECDSA_P256_SHA384]),
+        (SignatureScheme::ECDSA_NISTP256_SHA256, &[algs::ECDSA_P256_SHA256, algs::ECDSA_P384_SHA256]),
+        (SignatureScheme::ED25519, &[algs::ED25519]),
+        (SignatureScheme::RSA_PSS_SHA512, &[algs::RSA_PSS_2048_8192_SHA512_LEGACY_KEY]),
+        (SignatureScheme::RSA_PSS_SHA384, &[algs::RSA_PSS_2048_8192_SHA384_LEGACY_KEY]),
+        (SignatureScheme::RSA_PSS_SHA256, &[algs::RSA_PSS_2048_8192_SHA256_LEGACY_KEY]),
+        (SignatureScheme::RSA_PKCS1_SHA512, &[algs::RSA_PKCS1_2048_8192_SHA512]),
+        (SignatureScheme::RSA_PKCS1_SHA384, &[algs::RSA_PKCS1_2048_8192_SHA384]),
+        (SignatureScheme::RSA_PKCS1_SHA256, &[algs::RSA_PKCS1_2048_8192_SHA256]),
+    ],
+};
+
+/// Install [`crypto_provider`] as the rustls process default **if none is installed**; never overwrite one. Returns
+/// whether the process default now offers the hybrid group first (`false`: another provider was installed first, and
+/// is kept).
+///
+/// Mycelium's own configs never read the process default; HTTPS clients other code builds do — reqwest's, notably, which
+/// falls back to `ring` (classical) when none is installed. The `mycelium` binary calls this first thing in `main`, so
+/// every client in its process (the CLI's calls to its fleet's gateway, the node's LLM, A2A, MCP, egress and OIDC
+/// clients) offers the hybrid group whatever runs first; an embedder's process gets it only once a Mycelium TLS config
+/// is built (`ensure_crypto_provider`), or by calling this itself.
+pub fn install_process_default() -> bool {
+    let _ = CryptoProvider::clone(&crypto_provider()).install_default();
+    CryptoProvider::get_default()
+        .and_then(|p| p.kx_groups.first())
+        .is_some_and(|g| g.name() == HYBRID_KEY_EXCHANGE)
 }
 
 /// Whether a session's negotiated group (`CommonState::negotiated_key_exchange_group`) is the hybrid one.

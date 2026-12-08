@@ -1221,6 +1221,11 @@ PQ1 the mesh and gateway did exactly that; the bulk fetch and federation edge na
 `ensure_crypto_provider` still installs the provider as the process default **if none is**, for an embedder's
 `ClientConfig::builder()`; it never overwrites one.
 
+**The provider changes key exchange, not verification.** `crypto_provider()` carries `CLASSICAL_SIGNATURE_ALGORITHMS`,
+exactly `ring`'s former verification set. aws-lc-rs's own list adds ML-DSA-44/65/87, ECDSA P-521 and ECDSA with SHA-512;
+taking the provider whole would have widened every verifier silently (#940's review, round 1, caught it). A test holds
+the set equal to `ring`'s entry for entry, and a P-521 chain is refused. Widening it is PQ3's decision.
+
 **The claim, exactly.** Post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group (two
 PQ1 nodes; a PQ1 gateway and a client that offers it). Identity, authority and signatures stay classical — Ed25519 for
 nodes, the CA and records; P-256 for consent keys — until [PQ3](../../plans/post-quantum.md#pq3). Classical peers still
@@ -1229,10 +1234,13 @@ connect on X25519 (no wire change). Never write "post-quantum secure".
 **How to check a new TLS site.** `grep -rnE "ClientConfig::builder\(|ServerConfig::builder\(|Verifier::builder\(|crypto::ring::"
 src mycelium-core/src mycelium-*/src` — every production hit is a defect except test code that builds a pre-PQ1 peer on
 purpose. reqwest's own clients (LLM, A2A, MCP bridge, OIDC, egress, the wasm host's fetches) read the process default
-and fall back to `ring`; they reach endpoints outside the fleet and are outside PQ1's promise
+and fall back to `ring`. The `mycelium` binary calls `install_process_default()` first in `main`, so its CLI calls to
+the fleet's own gateway (`declare`, `dev consent`, which carry write bearers) and the node's outbound clients offer the
+hybrid group; in an embedder's process a reqwest client built before Mycelium's first TLS config is classical
 ([plan D7](../../plans/post-quantum.md)).
 
 **Keep in mind:** `ring` is still compiled (rcgen, the consent key's P-256 signing, the erasure helper's AES-GCM, one
-SHA-256) — it is no longer a rustls *provider* in our feature lines, and no opt-out feature brings it back: features
+SHA-256), and reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring` provider for reqwest's own fallback —
+`ring` is no longer the provider *Mycelium's configs* use, and no opt-out feature brings it back: features
 unify across an embedder's graph, so one crate could lower every node's floor. Tests assert the negotiated group with
 `mycelium_core::tls::handshake_in_memory` (`test-support`).

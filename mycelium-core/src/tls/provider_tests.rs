@@ -10,7 +10,7 @@ use crate::node_id::NodeId;
 use crate::removal::RemovedSet;
 use crate::tls::NodeTls;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::{ClientConfig, RootCertStore, ServerConfig};
+use rustls::{ClientConfig, RootCertStore, ServerConfig, SignatureScheme};
 
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("myc-pq1-{tag}-{}", std::process::id()));
@@ -19,6 +19,8 @@ fn fresh_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+/// A node's TLS identity. The port is a **name only** — nothing binds it (an in-memory handshake), so it needs no
+/// `alloc_port`, which lives in `mycelium`'s `test_util`, not this crate (as the other `tls.rs` suites do).
 fn node(dir: &std::path::Path, port: u16) -> (NodeTls, NodeId) {
     let mut cfg = TlsConfig::default();
     cfg.auto_cert_dir = dir.to_path_buf();
@@ -138,4 +140,91 @@ fn a_classical_only_peer_still_connects_on_x25519() {
     assert_eq!(old_to_b, Ok(CLASSICAL), "a pre-PQ1 node dials a PQ1 node");
     assert_eq!(b_to_old, Ok(CLASSICAL), "a PQ1 node dials a pre-PQ1 node");
     assert_eq!(http, Ok(CLASSICAL), "a classical HTTP client at the gateway");
+}
+
+/// A P-521 CA and a leaf it signed with ECDSA-SHA512, for IP 127.0.0.1 (generated once with OpenSSL; test-only key).
+const P521_CA: &str = include_str!("../../tests/fixtures/p521/ca.pem");
+const P521_LEAF: &str = include_str!("../../tests/fixtures/p521/leaf.pem");
+const P521_LEAF_KEY: &str = include_str!("../../tests/fixtures/p521/leaf.key");
+
+fn p521_roots() -> Arc<RootCertStore> {
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_slice(P521_CA.as_bytes()).unwrap()).unwrap();
+    Arc::new(roots)
+}
+
+fn p521_leaf() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    use rustls::pki_types::pem::PemObject;
+    (CertificateDer::from_pem_slice(P521_LEAF.as_bytes()).unwrap(), PrivateKeyDer::from_pem_slice(P521_LEAF_KEY.as_bytes()).unwrap())
+}
+
+/// The (public key, signature) algorithm ids of a verification set, and its TLS schemes with theirs, in order.
+/// An algorithm's (public key, signature) ids, concatenated.
+type AlgId = Vec<u8>;
+
+fn algorithm_ids(set: &rustls::crypto::WebPkiSupportedAlgorithms) -> (Vec<AlgId>, Vec<(SignatureScheme, Vec<AlgId>)>) {
+    let id = |a: &&dyn rustls::pki_types::SignatureVerificationAlgorithm| {
+        [a.public_key_alg_id().as_ref(), a.signature_alg_id().as_ref()].concat()
+    };
+    (
+        set.all.iter().map(id).collect(),
+        set.mapping.iter().map(|(scheme, algs)| (*scheme, algs.iter().map(id).collect())).collect(),
+    )
+}
+
+
+/// **PQ1 changes key exchange only: every verifier accepts exactly `ring`'s former signature algorithms** — not
+/// aws-lc-rs's, which add ML-DSA-44/65/87, ECDSA P-521 and P-256/P-384 with SHA-512 (#940's review, round 1). Seen
+/// failing first at 576b7930, where the provider carried aws-lc-rs's list.
+#[test]
+fn every_verifier_accepts_exactly_rings_former_signature_algorithms() {
+    let ours = algorithm_ids(&crypto_provider().signature_verification_algorithms);
+    let ring_before = algorithm_ids(&ring().signature_verification_algorithms);
+    assert_eq!(ours, ring_before, "the verification set is ring's, entry for entry");
+    let schemes: Vec<SignatureScheme> = crypto_provider().signature_verification_algorithms.supported_schemes();
+    for widened in [SignatureScheme::ML_DSA_44, SignatureScheme::ML_DSA_65, SignatureScheme::ML_DSA_87, SignatureScheme::ECDSA_NISTP521_SHA512] {
+        assert!(!schemes.contains(&widened), "{widened:?} is not accepted before PQ3");
+    }
+}
+
+/// **A P-521 chain signed with ECDSA-SHA512 is refused, as it was on `ring`** — by a server-certificate check and a
+/// client-certificate check built as the mesh, gateway clients and bulk fetch build theirs, and in a handshake either
+/// way. Seen failing first at 576b7930: both checks accepted the chain and both handshakes completed.
+#[test]
+fn a_p521_chain_is_refused_as_it_was_on_ring() {
+    use rustls::client::danger::ServerCertVerifier;
+    let (leaf, key) = p521_leaf();
+    let name = rustls::pki_types::ServerName::try_from("127.0.0.1").unwrap();
+    let now = rustls::pki_types::UnixTime::now();
+
+    let server_check = rustls::client::WebPkiServerVerifier::builder_with_provider(p521_roots(), crypto_provider()).build().unwrap();
+    let server_verdict = server_check.verify_server_cert(&leaf, &[], &name, &[], now);
+    let client_check = rustls::server::WebPkiClientVerifier::builder_with_provider(p521_roots(), crypto_provider()).build().unwrap();
+    let client_verdict = client_check.verify_client_cert(&leaf, &[], now);
+
+    // A gateway on the P-521 certificate, dialled by a client trusting its CA.
+    let gateway = crate::tls::gateway_server_config_from_pem(P521_LEAF, P521_LEAF_KEY).unwrap();
+    let dial = handshake(http_client(crypto_provider(), (*p521_roots()).clone()), Arc::new(gateway));
+
+    // A mesh-style accept that trusts the P-521 CA for client certificates, and a client presenting the P-521 leaf.
+    let dir = fresh_dir("p521");
+    let (b, b_id) = node(&dir, 9741);
+    let (b_cert, b_key) = identity_of(&dir, &b_id, &b);
+    let _ = std::fs::remove_dir_all(&dir);
+    let accept = Arc::new(
+        ServerConfig::builder_with_provider(crypto_provider()).with_safe_default_protocol_versions().unwrap()
+            .with_client_cert_verifier(client_check).with_single_cert(vec![b_cert], b_key).unwrap(),
+    );
+    let presenting = Arc::new(
+        ClientConfig::builder_with_provider(crypto_provider()).with_safe_default_protocol_versions().unwrap()
+            .dangerous().with_custom_certificate_verifier(b.fleet_server_verifier())
+            .with_client_auth_cert(vec![leaf], key).unwrap(),
+    );
+    let accepted = handshake(presenting, accept);
+
+    assert!(server_verdict.is_err(), "a server-certificate check refuses the P-521 chain: {server_verdict:?}");
+    assert!(client_verdict.is_err(), "a client-certificate check refuses the P-521 chain");
+    assert!(dial.is_err(), "a client refuses a P-521 gateway certificate: {dial:?}");
+    assert!(accepted.is_err(), "an accepting node refuses a P-521 client certificate: {accepted:?}");
 }

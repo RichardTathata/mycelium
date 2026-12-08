@@ -8534,28 +8534,41 @@ the bulk fetch client and the federation edge's pinned client — is built with 
 **process-default** provider (`ring`, which Mycelium installed if nothing else had), and the bulk fetch and federation
 clients named `ring` directly. Two PQ1 nodes, or a PQ1 gateway and a client that offers the group, now negotiate the
 hybrid group; a peer that offers only classical groups (a node from before this release, most HTTP clients today)
-negotiates X25519, as before. The wire (v12), the certificates and every signature are unchanged.
+negotiates X25519, as before. The wire (v12) and the certificates are unchanged, and so are **the signatures a node
+verifies**: the provider carries exactly `ring`'s former verification set (`mycelium_core::tls::CLASSICAL_SIGNATURE_ALGORITHMS`),
+not aws-lc-rs's own, which adds ML-DSA-44/65/87, ECDSA P-521 and ECDSA P-256/P-384 with SHA-512 — a P-521 chain is
+refused as it was. One thing does widen: the gateway now *loads* an operator key on a curve aws-lc-rs signs with and
+`ring` did not (P-521), where it refused to start before; a client that does not accept P-521 refuses its handshake.
 
 **For an embedder.**
 - **Your process default no longer reaches Mycelium's configs.** A provider you install first is still yours, and
   Mycelium never overwrites it, but the node's key-exchange floor no longer follows it — in either direction.
 - **If you installed none**, Mycelium installs `crypto_provider()` (it installed `ring` before), the first time it
   builds a TLS config. Your own `ClientConfig::builder()` then uses aws-lc-rs and offers the hybrid group; so do the
-  HTTPS clients reqwest builds after that point (reqwest reads the process default when one is installed).
+  HTTPS clients reqwest builds after that point (reqwest reads the process default when one is installed). **A reqwest
+  client built before that point is classical** (reqwest falls back to `ring`); call
+  `mycelium_core::tls::install_process_default()` first in your `main` to cover it. The `mycelium` binary does exactly
+  that, so its CLI calls to the gateway and the node's outbound clients offer the hybrid group.
 - **Build dependencies.** `rustls` in `mycelium` and `mycelium-core` now enables `aws_lc_rs` and `prefer-post-quantum`
-  and no longer `ring`. aws-lc-rs was already compiled in every `tls` build (tokio-rustls's default features); `ring` is
-  still compiled (rcgen, and Mycelium's own P-256 signing, AES-GCM and one SHA-256 call). There is no feature to go back
+  and no longer `ring`: `ring` is no longer the provider Mycelium's configs use. aws-lc-rs was already compiled in every
+  `tls` build (tokio-rustls's default features); `ring` is still compiled (rcgen, and Mycelium's own P-256 signing,
+  AES-GCM and one SHA-256 call), and so is rustls's `ring` provider in a build with reqwest (its
+  `rustls-tls-manual-roots`, for reqwest's own fallback). There is no feature to go back
   to `ring`: a feature any crate in your tree could enable would lower every node's floor without your knowing.
 - **FIPS.** Enable rustls's `fips` feature in your build; aws-lc-rs then offers only approved groups, and
-  `X25519MLKEM768` is one of them (its ML-KEM share comes first), so it stays first. A provider of your own (an HSM,
-  another library) cannot be given to the node yet.
+  `X25519MLKEM768` is one of them (its ML-KEM share comes first), so it stays first. X25519 is not: a pre-PQ1 peer,
+  which sends an X25519 key share first, reaches P-256 through a HelloRetryRequest (one more round trip). A `fips` build
+  does not make Mycelium FIPS-validated: its direct `ring` uses (the consent key's P-256 signing, the erasure helper's
+  AES-GCM, one SHA-256 digest) are not FIPS-module code. A provider of your own (an HSM, another library) cannot be
+  given to the node yet.
 
 **What it claims, exactly.** Post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group.
 Identity, authority and signatures stay classical (Ed25519; P-256 for consent keys) until PQ3. Not "post-quantum
 secure".
 
 **Will the compiler tell me?** **No.** No public signature changes; it is a behaviour change at the handshake. New public
-items: `mycelium_core::tls::{crypto_provider, is_hybrid, HYBRID_KEY_EXCHANGE}`; under `test-support`,
+items: `mycelium_core::tls::{crypto_provider, install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS,
+HYBRID_KEY_EXCHANGE}`; under `test-support`,
 `mycelium_core::tls::{handshake_in_memory, Negotiated}`.
 
 **Migration.** None for a fleet; mixed fleets connect on X25519 until both ends are upgraded. A packet-capture rule or a
@@ -8565,7 +8578,10 @@ middlebox that inspects the `ClientHello`: the first key share is now an `X25519
 - ***Check:*** `cargo test -p mycelium-core --features tls --lib tls::provider` (the mesh both ways, the gateway on both
   certificate paths, a classical-only peer on X25519); `cargo test -p mycelium-core --features tls --test
   tls_process_default` (a classical process default installed first does not lower the mesh, and is left as it was);
+  `cargo test -p mycelium-core --features tls --lib tls::provider::tests::a_p521` (a P-521 / ECDSA-SHA512 chain refused,
+  as on `ring`); `cargo test -p mycelium-core --features tls --test tls_install_default`;
   `cargo test --lib --features tls,gateway hybrid_group` (the bulk fetch and the federation edge).
 - **Code:** `mycelium-core/src/tls/provider.rs`; `build_rustls_configs`, `gateway_server_config_from_pem`,
-  `live_gateway_server_config` and `ensure_crypto_provider` in `mycelium-core/src/tls.rs`; `src/agent/bulk.rs`;
+  `live_gateway_server_config` and `ensure_crypto_provider` in `mycelium-core/src/tls.rs`; `main` in `src/main.rs`;
+  `src/agent/bulk.rs`;
   `src/federation/pinning.rs`.
