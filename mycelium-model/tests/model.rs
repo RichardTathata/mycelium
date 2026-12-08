@@ -92,6 +92,40 @@ fn a_slot_is_reused_after_a_release_and_each_life_has_one_value() {
         &[slot::DECIDED, slot::REUSED_AFTER_RELEASE, slot::SECOND_HOLDER]);
 }
 
+// ── Votes addressed to the proposer (#874 PR 2), run by hand ─────────────────────────────────────────
+//
+// The three message-grain configurations with every vote delivered to the proposer it answers alone
+// (`SlotModel::votes_to_proposer`, the engine's `consensus_votes_to_proposer`). Safety needs no run: every trace here
+// is a trace of the runs above, which may lose any message. What can change is reachability — fewer traces — so each
+// run names the same reachability properties as its twin. **Run 2026-12-07: each explores exactly its twin's count,
+// and every reachability property is reached.** Not by chance: a vote can only be counted by a proposer in phase 2 at
+// its ballot for its value, and two proposers never reach phase 2 at one ballot — an acceptor promises one proposer
+// per ballot (`prepare_slot`) and two promise quorums over one roster intersect — so a vote delivered to the other proposer was
+// always refused, and addressing it removes only steps that changed nothing. `#[ignore]`d: CI keeps the
+// over-approximation, which is also the mixed fleet every rolling upgrade passes through
+// (`docs/operations/what-is-proven.md`, the model row). `cargo test -p mycelium-model --release -- --ignored votes_to_proposer`
+
+#[test]
+#[ignore = "run by hand: #874 PR 2, the switch's model; CI pins the over-approximation"]
+fn with_votes_to_proposer_the_acceptor_decides_one_value_inside_a_life() {
+    explore("acceptor, votes to the proposer", SlotModel::acceptor().with_votes_to_proposer(), 7_842_599,
+        &[slot::DECIDED, slot::REDECIDED]);
+}
+
+#[test]
+#[ignore = "run by hand: #874 PR 2, the switch's model; CI pins the over-approximation"]
+fn with_votes_to_proposer_a_slot_is_reused_after_a_lapsed_lease() {
+    explore("reuse after a lapse, votes to the proposer", SlotModel::reuse_after_lapse().with_votes_to_proposer(), 3_311_813,
+        &[slot::DECIDED, slot::REUSED_AFTER_LAPSE, slot::SECOND_HOLDER]);
+}
+
+#[test]
+#[ignore = "run by hand: #874 PR 2, the switch's model; CI pins the over-approximation"]
+fn with_votes_to_proposer_a_slot_is_reused_after_a_release() {
+    explore("reuse after a release, votes to the proposer", SlotModel::reuse_after_release().with_votes_to_proposer(), 4_148_304,
+        &[slot::DECIDED, slot::REUSED_AFTER_RELEASE, slot::SECOND_HOLDER]);
+}
+
 /// Slot reuse across three lives — releases and lapses together — each ballot one step.
 #[test]
 fn a_slot_is_reused_across_three_lives() {

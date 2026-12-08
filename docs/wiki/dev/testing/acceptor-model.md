@@ -98,6 +98,35 @@ acceptance at a higher ballot than the successor's own decision would overwrite 
 model cannot reach (it has no restarted carry after the successor has decided). The switch is not in the tree.
 A pass at a bound says the bound holds, not that the change is right.
 
+## Votes addressed to the proposer (#874 PR 2, 2026-12-07)
+
+The engine's `GossipConfig::consensus_votes_to_proposer` sends a phase-2 vote `Individual` to the proposer whose
+proposal it answers instead of at the proposal's scope. The slot model has its twin, `SlotModel::votes_to_proposer`
+(`with_votes_to_proposer()`): a vote names its proposer (`Msg::Vote { to: Some(p) }`) and is delivered to it alone;
+without the flag `to` is `None` and the vote is delivered to every proposer — the over-approximation CI pins. It is
+also the **mixed fleet**: a node with the switch off still broadcasts, so a run of the switch is one of its runs, and
+safety (`ONE_VALUE_PER_LIFE` and the rest) carries over without a run, since the network may lose any message.
+
+What could change is reachability, so the three message-grain configurations were run by hand with the flag
+(`with_votes_to_proposer_…` in `tests/model.rs`, `#[ignore]`d, listed in `scripts/test-coverage-exceptions.txt`):
+
+| Configuration | Without the flag (CI) | With it | Reachability |
+|---|---|---|---|
+| `acceptor` | 7,842,599 | **7,842,599** | `DECIDED`, `REDECIDED` reached |
+| `reuse_after_lapse` | 3,311,813 | **3,311,813** | `DECIDED`, `REUSED_AFTER_LAPSE`, `SECOND_HOLDER` reached |
+| `reuse_after_release` | 4,148,304 | **4,148,304** | `DECIDED`, `REUSED_AFTER_RELEASE`, `SECOND_HOLDER` reached |
+
+**The counts do not move, and that is a finding, not a no-op.** A delivered vote changes a proposer only when it is
+in phase 2 at the vote's ballot for the vote's value. Two proposers never reach phase 2 at one ballot: an acceptor
+promises one proposer per ballot (`prepare_slot`, called through the bridge) and two promise quorums intersect. So
+at these bounds a vote delivered to the other proposer was always refused by the guard, and addressing it removes
+only steps that changed nothing. §1.3's "same-envelope concurrent proposer" (design note) needs two proposers in
+phase 2 at one ballot; the model cannot reach it. In the engine the same promise rule refuses it wherever the two
+promise quorums intersect — an electorate, or a group whose roster both proposers see alike; two proposers counting
+quorums over different views of a plain group's roster are outside what the model checks. The whole-ballot configurations (`reuse`, `lease`, `lease_edge`)
+deliver a ballot's votes to its own proposer already and do not read the flag. CI keeps the over-approximation; the
+ledger row says why.
+
 ## How the model stays tied to the code
 
 - **It calls the engine.** `mycelium`'s cargo feature `model-internals` (off by default; only this crate
@@ -117,7 +146,8 @@ A pass at a bound says the bound holds, not that the change is right.
   a promise or an acceptance, and what a promise reports — so a fault in any of those reaches the model.
   `model_internals::phase1` composes three engine functions in the order `prepare_phase` does; only text ties
   the two (`tests/bridge.rs`, `the_phase_one_wrapper_composes_what_the_engines_prepare_phase_composes`).
-- **What the model writes again does not notice.** The order of a proposer's steps (`propose_inner`,
+- **What the model writes again does not notice.** Where a vote is addressed (the listener's scope choice under
+  `consensus_votes_to_proposer`) is written again as `Msg::Vote { to }`. The order of a proposer's steps (`propose_inner`,
   `prepare_phase`), the acceptor's answers around the shared calls, the gate (`claim_gated`) and the migration's
   readiness checks (`successor_ready`, `migration_complete`, `carry_admissible`) are engine methods over a
   `TaskCtx`; the model has its own copy. A change there must be made in the model by hand — the reviewer's

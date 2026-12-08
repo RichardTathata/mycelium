@@ -2169,6 +2169,22 @@ pub struct GossipConfig {
     #[serde(default)]
     pub consensus_record_acceptance_group: bool,
 
+    /// **Address this node's phase-2 votes to the proposer** (#874, `docs/design/consensus-votes-individual.md`,
+    /// option C). When `true`, this node's consensus listener sends both vote forms it casts — the bound
+    /// `VoteForValue` and the legacy `VoteWithLocality` — `SignalScope::Individual(proposer)`, the scope its phase-1
+    /// promises and its refusals already use, instead of the scope the proposal arrived with (`Group`, `Groups` or
+    /// `Cluster`). Only the vote's address changes: forwarding stays unconditional (a voter with no direct route to the
+    /// proposer floods, and relays carry it without admitting it), no signed byte changes, and the proposer counts a
+    /// vote however it is addressed, so a fleet may mix nodes with it on and off. With it on, the other members stop
+    /// admitting this node's votes (none reads them), `individual_flood_fallbacks` counts the votes that had no direct
+    /// route, and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. In a
+    /// full mesh it sends `(g − 1)²` times fewer frames per vote; in a partial mesh an electorate whose members few
+    /// nodes hold as forwarding targets can pay more (the note's § Measured). `false` (default in this release; the
+    /// default becomes `true` one MINOR later) sends votes at the proposal's scope, as before (`deprecations.md` §197).
+    /// Env `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`.
+    #[serde(default)]
+    pub consensus_votes_to_proposer: bool,
+
     /// **The electorate group the cluster-scoped exclusive verbs decide in** — `distributed_lock`,
     /// `LockService`, `consistent_set`, `/gateway/overlay/lock/acquire`, `/gateway/overlay/consistent/set`
     /// and the `/gateway/overlay/log/group/subscribe` claim. `None` (default) proposes to the whole
@@ -2587,6 +2603,7 @@ impl Default for GossipConfig {
             profile:                       None,
             consensus_require_electorate:  false,
             consensus_record_acceptance_group: false,
+            consensus_votes_to_proposer:   false,
             consensus_electorate:          None,
             egress:                        EgressPolicy::default(),
             egress_credentials:            Vec::new(),
@@ -3343,6 +3360,7 @@ impl GossipConfig {
     ("GOSSIP_PROFILE", "profile"),
     ("GOSSIP_CONSENSUS_REQUIRE_ELECTORATE", "consensus_require_electorate"),
     ("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP", "consensus_record_acceptance_group"),
+    ("GOSSIP_CONSENSUS_VOTES_TO_PROPOSER", "consensus_votes_to_proposer"),
     ("GOSSIP_CONSENSUS_ELECTORATE", "consensus_electorate"),
     ("GOSSIP_DOMAIN_PROFILE", "domain_profile"),
     ("GOSSIP_LOCALITY_PATH", "locality_path"),
@@ -3631,6 +3649,9 @@ impl GossipConfig {
         }
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP") {
             self.consensus_record_acceptance_group = matches!(v.trim(), "1" | "true" | "yes" | "on");
+        }
+        if let Ok(v) = env::var("GOSSIP_CONSENSUS_VOTES_TO_PROPOSER") {
+            self.consensus_votes_to_proposer = matches!(v.trim(), "1" | "true" | "yes" | "on");
         }
         if let Ok(v) = env::var("GOSSIP_CONSENSUS_ELECTORATE") {
             let v = v.trim();
@@ -4527,6 +4548,29 @@ mod tests {
         cfg.control_max_staleness_ms = 30_000;
         cfg.control_min_peers_heard = 0;
         assert!(format!("{}", cfg.validate().unwrap_err()).contains("control_min_peers_heard"));
+    }
+
+    /// **`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER` sets `consensus_votes_to_proposer`** (#874 PR 2), read as its sibling
+    /// `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP` is: `1`, `true`, `yes`, `on` turn it on; any other value turns it
+    /// off; unset leaves the file's value. Off by default. Seen failing first with the variable not read.
+    #[test]
+    fn the_votes_to_proposer_switch_comes_from_the_environment() {
+        let _lock = env_test_lock();
+        let var = "GOSSIP_CONSENSUS_VOTES_TO_PROPOSER";
+        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+        set_test_env(&_lock, var, None);
+        assert!(!GossipConfig::default().consensus_votes_to_proposer, "off by default");
+        let mut cfg = GossipConfig::default();
+        cfg.consensus_votes_to_proposer = true;
+        cfg.apply_env_overrides().unwrap();
+        assert!(cfg.consensus_votes_to_proposer, "unset leaves the file's value");
+        for (v, want) in [("1", true), ("true", true), ("yes", true), ("on", true), ("0", false), ("false", false), ("off", false)] {
+            set_test_env(&_lock, var, Some(v));
+            let mut cfg = GossipConfig::default();
+            cfg.consensus_votes_to_proposer = !want;
+            cfg.apply_env_overrides().expect("a boolean applies");
+            assert_eq!(cfg.consensus_votes_to_proposer, want, "{v}");
+        }
     }
 
     /// The three new variables are applied, and a malformed named-token entry refuses the

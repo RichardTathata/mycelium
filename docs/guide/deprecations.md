@@ -147,6 +147,7 @@ the notice.
 | 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
 | 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | unreleased (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)) |
 | 196 | a fleet holding a consent certificate whose grade sits under `1.3.6.1.4.1.32473.7.1`, or a CA certificate carrying `caGeneration` under `1.3.6.1.4.1.32473.2.1` (minted by a test build with `provisional-consent-grade` or `provisional-ca-generation`, or written by hand); an operator who relied on a shipped binary refusing `tls issue --consent`, a `gateway_consent_principals` table, a consent decision, `mycelium dev consent` or `tls commit` | unreleased (identity-and-lifecycle I7 and I2; the registered IANA PEN 67762) | re-issue such a certificate under the registered arc (`tls issue --consent`; a successor from a fresh CA with `tls commit`); leave `gateway_consent_principals` empty where no consent principal should decide; upgrade every node before any succession | **Yes**, for an exhaustive `match` on `CaGenerationError` or `CaCommitError` (now `#[non_exhaustive]`; `CaGenerationError` gains `Retired`); otherwise **no** — a behaviour change: a certificate under the retired arc is refused by name in every build, and every build now issues and reads the registered one ([§196](#196-the-consent-grade-and-cageneration-extensions-are-issued-and-read-under-the-registered-iana-pen-67762-a-certificate-under-the-documentation-pen-arc-32473-is-refused-unreleased-identity-and-lifecycle-i7-and-i2)) |
+| 197 | an embedder whose in-process Rust code subscribes to `consensus.vote` and reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks` (`/stats`) or on `gossip_signals_delivered_total{kind="consensus.vote"}`; a recording replayed across the switch; code that builds `GossipConfig` with an exhaustive struct literal (it is `#[non_exhaustive]`, §109) | unreleased (#874, PR 2; the default flips one MINOR later) | nothing while the switch is off. Turning it on: read votes only at their proposer; re-baseline the two counters; in a partial mesh, check the electorate's sends first (the design note's § Measured) | No — off by default; with it on, a behaviour change at run time ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-unreleased-874)) |
 | 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
 | 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
@@ -8070,6 +8071,85 @@ successor again with `tls commit` from a fresh CA (a CA commits once).
   `tls_commit_as_json_matches_its_golden_and_carries_no_secret` (`tests/cli_json.rs`, the golden
   `tests/fixtures/cli/tls-commit.json`); `scripts/check-release-blockers.sh --self-test` (the tree reports no blocker); the shipped binary,
   `scripts/check-shipped-consent-refusal.sh` and `scripts/check-shipped-ca-generation-refusal.sh` (CI's Eve fleet job).
+
+## 197. Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default (unreleased, #874)
+
+*Numbered 197: §196 was taken by the PEN 67762 change; the design note (`docs/design/consensus-votes-individual.md`)
+was written when §196 was the next free number.*
+
+**What changes.** A consensus acceptor answers a proposal it accepts with two phase-2 votes, the bound `VoteForValue`
+and the legacy `VoteWithLocality`. Until now both went at the scope the proposal arrived with: `Group(g)` for a group
+proposal, `Groups(…)` for a cross-group one, `Cluster` for a cluster one. So every member admitted every other
+member's votes, although only the proposer counts them; its phase-1 promises and its refusals already went
+`Individual` to the proposer. A new switch, **`GossipConfig::consensus_votes_to_proposer`** (env
+`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`), sends both vote forms `Individual(proposer)` instead. **Off by default in this
+release; the default becomes `true` one MINOR later**, when this entry is amended. The switch stays until 3.0.0's
+ledger.
+
+- **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
+  promises, its refusals and how it counts the votes it receives are as before.
+- **What stays the same.** No signed byte (the scope is a frame field), no wire version, no `ConsensusMsg` variant.
+  Forwarding is unchanged: a vote to a proposer the voter holds as a forwarding target (or pinned) is one send;
+  without such a route it floods, and each relay forwards it without admitting it — the unconditional fallback every
+  `Individual` signal has. A proposer counts a vote whatever its scope, so **a fleet may mix nodes with the switch on
+  and off, in any order, and any release on either side**: a new acceptor's vote reaches an old proposer and is
+  counted; an old acceptor's reaches every member, as before.
+- **What a node with it on stops doing to others.** The other members no longer admit, decode or verify its votes.
+  In a group of `g` that takes a ballot's admissions from `2g(g − 1)` to `2(g − 1)`, and other proposals in flight
+  stop decoding votes that were not cast for them (`vote_rx` cross-talk).
+- **What becomes possible.** A cross-group proposer in none of its groups hears the votes: a vote at `Groups(…)` is
+  admitted only by a node whose own boundary holds one of the groups, so such a proposer used to time out with no
+  votes. (A group proposal from a node outside the group's roster is refused `NotAMember` before anything is sent,
+  since 2.32.0 — §24 — so it gains nothing here.)
+
+**What you may notice with it on:**
+- **`individual_flood_fallbacks`** (`/stats`, `SystemStats`) counts a vote whose voter
+  has no direct route to its proposer. In a partial mesh it rises, and an alert tuned on it for RPC pairs
+  (`tuning.md`) will fire more.
+- **`gossip_signals_delivered_total{kind="consensus.vote"}`** falls on every node but the proposer.
+- **`consensus_signal_drops`** for `consensus.vote` reads sharper once every voter has the switch on: a `handler_full`
+  there is then always at the vote's proposer, not at a member whose other proposals' `vote_rx` filled. In a mixed
+  fleet a voter with the switch off still votes at the group's scope, so its votes can still fill another member's
+  `vote_rx`.
+- **One copy of each vote, not several (a liveness trade).** At a group's scope the proposer receives a vote from
+  every member that forwards it, up to `g − 1` copies; one lost copy costs nothing. Addressed to the proposer over a
+  direct route, the vote is one hand-off to one writer (`try_send`): if that writer's queue is full the vote is lost
+  (counted at the sender in `dropped_frames`, which is not by kind, and not in `consensus_signal_drops`), and the ballot
+  has to retry after its phase timeout. A vote that floods still travels several paths. Weigh this before the default
+  flips (the note's PR 4); promises and refusals already travel this way.
+- **Decision traces.** With a decision sink attached, a node's own delivery of each vote it addresses to another
+  node fails its local admission (`Individual(proposer)` admits only the proposer) and records a `signal.admission`
+  refusal, `scope_not_admitted` — about two records per voter per ballot that were not there before. Its promises
+  and refusals already record the same.
+- **An embedder's in-process subscriber to `consensus.vote`** sees votes only for its own node's proposals. No
+  route of the gateway, no WASM component and no SDK can subscribe to the kind (it is refused as a substrate kind),
+  and no part of Mycelium reads another proposer's votes: learners learn from `COMMIT` and the decision record.
+- **Bandwidth.** In a full mesh (up to nine nodes on defaults) a vote costs one send instead of `(g − 1)²`. In a
+  partial mesh it depends on how many nodes hold the proposer as a forwarding target: measured, an electorate that
+  few nodes forward to paid 1.2–1.5× today's sends per ballot at 30 nodes and 2.9–3.2× at 64, and one that many
+  forward to paid 0.25–0.5× (the design note's § Measured). Pinning routes among electorate members
+  (`connect_peer`) gives the one-send vote in any mesh. Turn it on where the mesh is full or the routes are pinned
+  until the note's PR 3 decides route pinning.
+- **Replay.** A `Group` vote whose forward has non-member targets draws from the `select` stream for its extras; a
+  `Cluster` or an `Individual` forward draws nothing. A recording of group proposals made with the switch in one
+  position and replayed with it in the other diverges at the first such vote forward, and the divergence is
+  reported.
+
+**Will the compiler tell me?** No. A new public field of `GossipConfig`, which is `#[non_exhaustive]` (§109), so no
+literal breaks. With the switch off nothing changes.
+
+**Migration.** None while it is off. To turn it on: set it on any subset of nodes, in any order. Before the default
+flips, re-baseline the two counters above, and move any in-process reader of other proposers' votes to the
+decision (`COMMIT`, `consensus/life/…`).
+
+- ***Check:*** `cargo test --lib consensus_votes_to_proposer_tests` — with the switch on, a third member admits no
+  phase-2 vote and with it off it does; a pair with one node on and one off commits both ways, each vote at its
+  voter's scope; a cross-group proposal commits from a member and from a node in neither group, and no node but the
+  proposer admits a vote; in a line and in random partial meshes a vote reaches an unpeered proposer through relays
+  that do not admit it. `mycelium-core`'s `the_votes_to_proposer_switch_comes_from_the_environment`.
+- **Code:** `src/consensus.rs` (`run_consensus_listener`, where the vote's scope is chosen);
+  `mycelium-core/src/config.rs` (`consensus_votes_to_proposer`); the model's flag, `SlotModel::votes_to_proposer`
+  (`mycelium-model/src/slot.rs`).
 
 ## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (unreleased)
 

@@ -1,0 +1,356 @@
+//! **Phase-2 votes addressed to the proposer** (#874 PR 2, `GossipConfig::consensus_votes_to_proposer`;
+//! `docs/design/consensus-votes-individual.md`, option C). With the switch on, a node's listener sends both vote forms
+//! `Individual(proposer)`; with it off, at the scope the proposal arrived with. The proposer is unchanged.
+//!
+//! What each test holds. Every one was seen failing first (2026-12-07) with the listener's scope choice planted back to
+//! the proposal's scope (`if false && …consensus_votes_to_proposer`), each for the reason its own comment names:
+//! - [`a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_with_it_off`]: the switch's effect, both
+//!   ways, on a group proposal in a full mesh;
+//! - [`a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope`]: one node on and one off, each
+//!   proposing to the other;
+//! - [`a_cross_group_proposal_commits_with_votes_to_the_proposer`]: the `cross_group_propose` path, from a member of
+//!   one group and from a node in neither (which hears no vote at the groups' scope);
+//! - [`a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it`] and
+//!   [`ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer`]: a partial mesh, where a vote with no
+//!   direct route floods and relays carry it without admitting it — beside
+//!   `lib_tests::test_individual_consumers_over_random_partial_meshes`, which runs the same meshes with the switch off.
+//!
+//! Listeners run on every node before any proposal, readiness is a structural poll, and no test sleeps a fixed time
+//! (`docs/wiki/dev/testing/testing.md`). In a partial mesh the poll is a marker every node re-emits each second until
+//! every other node has admitted it ([`Nodes::markers`]): the first version polled only "every node has a peer", and
+//! one run in about three lost three nodes' votes to writers still dialling (the ballot committed without them). A
+//! negative ("this node admitted no vote") is read once a later signal from the same voters has reached the observer,
+//! so a vote that was coming would have had its chance.
+
+use crate::consensus::{consensus_kind, decode_consensus_msg, ConsensusConfig, ConsensusListenerHandle, ConsensusMsg, ConsensusResult};
+use crate::test_util::alloc_port;
+use crate::{GossipAgent, GossipConfig, GroupQuorum, NodeId, SignalScope};
+use bytes::Bytes;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+const GROUP: &str = "votes2p";
+const MARKER: &str = "test.votes2p.marker";
+
+/// Polls `f` until it holds or `within` passes; the caller asserts on what it returns.
+async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    while tokio::time::Instant::now() < deadline {
+        if f() { return true; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    f()
+}
+
+fn scope_label(scope: &SignalScope) -> &'static str {
+    match scope {
+        SignalScope::Cluster => "cluster",
+        SignalScope::Group(_) => "group",
+        SignalScope::Groups(_) => "groups",
+        SignalScope::Individual(_) => "individual",
+    }
+}
+
+/// The phase-2 votes each node admitted from another node, counted by `(receiver, sender, form, scope, slot)`.
+#[derive(Default)]
+struct Tap {
+    counts: papaya::HashMap<(usize, usize, &'static str, &'static str, String), u64>,
+}
+
+impl Tap {
+    fn snapshot(&self) -> BTreeMap<(usize, usize, &'static str, &'static str, String), u64> {
+        self.counts.pin().iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+
+    /// The forms (`bound`, `legacy`) `receiver` admitted from `sender` for `slot`, with the scope each came at.
+    fn seen(&self, receiver: usize, sender: usize, slot: &str) -> Vec<(&'static str, &'static str)> {
+        self.snapshot().into_keys()
+            .filter(|(r, s, _, _, sl)| *r == receiver && *s == sender && sl == slot)
+            .map(|(_, _, form, scope, _)| (form, scope))
+            .collect()
+    }
+
+    /// Every phase-2 vote admitted by a node other than `proposer`.
+    fn at_others(&self, proposer: usize) -> Vec<(usize, usize, &'static str, &'static str, String)> {
+        self.snapshot().into_keys().filter(|(r, ..)| *r != proposer).collect()
+    }
+}
+
+/// `n` nodes. `cfg_of(i, cfg)` adjusts node `i`'s configuration (after its port is set). Listeners and a vote tap on
+/// every node; the nodes in `group` join [`GROUP`]. No readiness wait: the caller polls for the shape it needs.
+struct Nodes {
+    agents:     Vec<Arc<GossipAgent>>,
+    tap:        Arc<Tap>,
+    _listeners: Vec<ConsensusListenerHandle>,
+    tasks:      Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Nodes {
+    async fn start(n: usize, group: &[usize], mut cfg_of: impl FnMut(usize, &mut GossipConfig, &[NodeId])) -> Nodes {
+        let ports: Vec<u16> = (0..n).map(|_| alloc_port()).collect();
+        let ids: Vec<NodeId> = ports.iter().map(|p| NodeId::new("127.0.0.1", *p).unwrap()).collect();
+        let mut agents = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut cfg = GossipConfig::default();
+            cfg.bind_port = ports[i];
+            cfg.health_check_max_jitter_ms = 50;
+            cfg_of(i, &mut cfg, &ids);
+            agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
+        }
+        for a in &agents { a.start().await.unwrap(); }
+        // Listeners on every node before any proposal (testing.md § Multi-node consensus tests).
+        let listeners = agents.iter().map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
+        let tap = Arc::new(Tap::default());
+        let index: Arc<std::collections::HashMap<NodeId, usize>> = Arc::new(ids.iter().cloned().enumerate().map(|(i, id)| (id, i)).collect());
+        let tasks = agents.iter().enumerate().map(|(me, a)| {
+            // A tap never counts toward the kind's fill, and sees every admitted delivery.
+            let mut rx = a.task_ctx.signal_handlers.register_tap(Arc::from(consensus_kind::VOTE), 65_536);
+            let (tap, index) = (Arc::clone(&tap), Arc::clone(&index));
+            tokio::spawn(async move {
+                while let Some(sig) = rx.recv().await {
+                    let Some(&from) = index.get(&sig.sender) else { continue };
+                    if from == me { continue; }
+                    let (form, slot) = match decode_consensus_msg(&sig.payload) {
+                        Some(ConsensusMsg::VoteForValue { slot, .. }) => ("bound", slot),
+                        Some(ConsensusMsg::VoteWithLocality { slot, .. }) => ("legacy", slot),
+                        _ => continue,
+                    };
+                    tap.counts.pin().update_or_insert((me, from, form, scope_label(&sig.scope), slot.to_string()), |c| c + 1, 1);
+                }
+            })
+        }).collect();
+        for &m in group { agents[m].mesh().join_group(GROUP); }
+        Nodes { agents, tap, _listeners: listeners, tasks }
+    }
+
+    /// A full mesh: every node knows every other, and every member's roster is the whole group.
+    async fn full_mesh_ready(&self, group: &[usize]) {
+        let n = self.agents.len();
+        let ok = until(Duration::from_secs(20), || self.agents.iter().all(|a| {
+            a.peers().len() == n - 1 && a.peer_list_tx.borrow().len() == n - 1
+        }) && group.iter().all(|&m| self.agents[m].mesh().group_members(GROUP).len() == group.len())).await;
+        assert!(ok, "the mesh never settled: peers {:?}, rosters {:?}",
+            self.agents.iter().map(|a| a.peers().len()).collect::<Vec<_>>(),
+            group.iter().map(|&m| self.agents[m].mesh().group_members(GROUP).len()).collect::<Vec<_>>());
+    }
+
+    /// Waits until `proposer` has admitted both vote forms from every node in `voters` for `slot`.
+    async fn proposer_heard(&self, proposer: usize, voters: &[usize], slot: &str) {
+        let ok = until(Duration::from_secs(10), || voters.iter().all(|&v| self.tap.seen(proposer, v, slot).len() >= 2)).await;
+        assert!(ok, "{slot}: node {proposer} did not admit both vote forms from each of {voters:?}: {:?}", self.tap.snapshot());
+    }
+
+    /// Each node in `from` emits a marker at `scope`, again each second until every node in `to` (other than the
+    /// emitter) has admitted every marker — so a frame those nodes emitted before it has had its chance to arrive. A
+    /// signal is best effort: one sent while a writer is still dialling is lost, and the re-emission is what turns
+    /// "racing the mesh's formation" into "never" (the sibling `test_individual_consumers_over_random_partial_meshes`
+    /// re-emits for the same reason). Before a ballot it is also the readiness poll of a partial mesh: every node
+    /// reaches every other.
+    async fn markers(&self, from: &[usize], to: &[usize], scope: SignalScope) {
+        let mut rxs: Vec<_> = to.iter().map(|&t| {
+            let want: Vec<String> = from.iter().filter(|&&f| f != t).map(usize::to_string).collect();
+            (t, self.agents[t].mesh().signal_rx(MARKER), want)
+        }).collect();
+        for _round in 0..20 {
+            for &f in from {
+                assert!(self.agents[f].mesh().emit(MARKER, scope.clone(), Bytes::from(f.to_string())));
+            }
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+            for (_, rx, want) in &mut rxs {
+                while !want.is_empty() {
+                    let Ok(Some(sig)) = tokio::time::timeout_at(deadline, rx.recv()).await else { break };
+                    want.retain(|w| w.as_bytes() != &sig.payload[..]);
+                }
+            }
+            if rxs.iter().all(|(_, _, want)| want.is_empty()) { return; }
+        }
+        let missing: Vec<_> = rxs.iter().filter(|(_, _, w)| !w.is_empty()).map(|(t, _, w)| (*t, w.clone())).collect();
+        panic!("markers never admitted after 20 rounds (node, from whom): {missing:?}");
+    }
+
+    async fn stop(self) {
+        for t in &self.tasks { t.abort(); }
+        for a in self.agents { a.shutdown().await; }
+    }
+}
+
+/// Every node bootstraps to node 0. Up to nine nodes on defaults that settles into a full mesh (`resolved_fanout` is
+/// every known peer, and no node knows enough peers for SWIM's de-pin).
+fn star(i: usize, cfg: &mut GossipConfig, ids: &[NodeId]) {
+    cfg.bootstrap_peers = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+}
+
+fn committed(res: &ConsensusResult) -> bool { matches!(res, ConsensusResult::Committed { .. }) }
+
+/// **The switch's effect, both ways.** Three members in a full mesh; node 0 proposes to the group. With the switch on
+/// at every node, node 0 admits each member's two vote forms addressed `Individual` to it, and neither other member
+/// admits a phase-2 vote of the other; with it off, the votes come at the group's scope and each member admits the
+/// other's. Seen failing first on the on case with the scope choice reverted: node 0 admitted node 1's votes at
+/// `group`, and nodes 1 and 2 had admitted each other's.
+#[tokio::test]
+async fn a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_with_it_off() {
+    for on in [true, false] {
+        let group = [0, 1, 2];
+        let nodes = Nodes::start(3, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = on; }).await;
+        nodes.full_mesh_ready(&group).await;
+        let slot = format!("votes2p/third/{on}");
+        let res = nodes.agents[0].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+        assert!(committed(&res), "switch {on}: {res:?}");
+        nodes.proposer_heard(0, &[1, 2], &slot).await;
+        let want = if on { "individual" } else { "group" };
+        for v in [1, 2] {
+            assert!(nodes.tap.seen(0, v, &slot).iter().all(|(_, s)| *s == want), "switch {on}: node {v}'s votes at node 0: {:?}", nodes.tap.snapshot());
+        }
+        if on {
+            nodes.markers(&[1, 2], &[1, 2], SignalScope::Group(Arc::from(GROUP))).await;
+            assert_eq!(nodes.tap.at_others(0), vec![],
+                "with the switch on, a member other than the proposer admitted a phase-2 vote");
+        } else {
+            let ok = until(Duration::from_secs(10), || {
+                nodes.tap.seen(1, 2, &slot).len() >= 2 && nodes.tap.seen(2, 1, &slot).len() >= 2
+            }).await;
+            assert!(ok, "with the switch off, each member admits the other's votes: {:?}", nodes.tap.snapshot());
+        }
+        nodes.stop().await;
+    }
+}
+
+/// **A mixed pair commits both ways.** Node 0 has the switch on, node 1 off; both are the group, so each proposal
+/// needs the other's vote. Node 0's votes reach node 1 `Individual`; node 1's reach node 0 at the group's scope; both
+/// proposals commit — the proposer counts a vote whatever its scope (design §2.6). Seen failing first with the scope
+/// choice reverted: node 0's votes reached node 1 at `group`.
+#[tokio::test]
+async fn a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope() {
+    let group = [0, 1];
+    let nodes = Nodes::start(2, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = i == 0; }).await;
+    nodes.full_mesh_ready(&group).await;
+    for (proposer, voter, want) in [(0, 1, "group"), (1, 0, "individual")] {
+        let slot = format!("votes2p/mixed/{proposer}");
+        let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+        assert!(committed(&res), "node {proposer} proposing, node {voter} voting: {res:?}");
+        nodes.proposer_heard(proposer, &[voter], &slot).await;
+        let seen = nodes.tap.seen(proposer, voter, &slot);
+        assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");
+    }
+    nodes.stop().await;
+}
+
+/// **The cross-group path.** Groups `alpha` = {0, 1} and `beta` = {2, 3}, every node with the switch on, a quorum of
+/// both members in each. A proposal from node 0 (in `alpha`) commits, and from node 4 (in neither) too. No node but
+/// the proposer admits a phase-2 vote. Node 4's case is new with the switch: a vote at `Groups([alpha, beta])` is not
+/// admitted at a node outside both groups, so before it node 4 heard no vote and timed out (design §2.5, admission).
+/// Seen failing first with the scope choice reverted: node 4's proposal ended `Timeout { votes_last_ballot: 0, .. }`
+/// while node 0 had admitted the other members' votes at `groups` (with node 0 proposing first, its own case failed on
+/// the `groups` scope of node 1's votes).
+#[tokio::test]
+async fn a_cross_group_proposal_commits_with_votes_to_the_proposer() {
+    let nodes = Nodes::start(5, &[], |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = true; }).await;
+    for (m, g) in [(0, "alpha"), (1, "alpha"), (2, "beta"), (3, "beta")] { nodes.agents[m].mesh().join_group(g); }
+    let ok = until(Duration::from_secs(20), || nodes.agents.iter().all(|a| {
+        a.peers().len() == 4 && a.peer_list_tx.borrow().len() == 4
+            && a.mesh().group_members("alpha").len() == 2 && a.mesh().group_members("beta").len() == 2
+    })).await;
+    assert!(ok, "the mesh never settled");
+    let groups = || vec![
+        GroupQuorum { group: "alpha".into(), quorum: 0.5, veto: false },
+        GroupQuorum { group: "beta".into(),  quorum: 0.5, veto: false },
+    ];
+    let mut cfg = ConsensusConfig::default();
+    cfg.max_ballots = 1;
+    for proposer in [4, 0] {
+        let slot = format!("votes2p/cross/{proposer}");
+        let res = nodes.agents[proposer].consensus().cross_group_propose(&slot, Bytes::from_static(b"v"), groups(), cfg.clone()).await;
+        assert!(committed(&res), "node {proposer}'s cross-group proposal: {res:?}; votes admitted {:?}", nodes.tap.snapshot());
+        let voters: Vec<usize> = (0..4).filter(|&v| v != proposer).collect();
+        nodes.proposer_heard(proposer, &voters, &slot).await;
+        for v in voters {
+            let seen = nodes.tap.seen(proposer, v, &slot);
+            assert!(seen.iter().all(|(_, s)| *s == "individual"), "node {v}'s votes at node {proposer}: {seen:?}");
+        }
+    }
+    nodes.markers(&[0, 1, 2, 3], &[0, 1, 2, 3], SignalScope::Cluster).await;
+    // Each slot names its proposer last.
+    let stray: Vec<_> = nodes.tap.snapshot().into_keys()
+        .filter(|(r, _, _, _, sl)| !sl.ends_with(&format!("/{r}")))
+        .collect();
+    assert_eq!(stray, vec![], "a node other than the proposer admitted a phase-2 vote");
+    nodes.stop().await;
+}
+
+/// **A relay carries the vote without admitting it.** The line A → B → C of
+/// `lib_tests::test_individual_signal_reaches_unpeered_target_via_relay`: A holds one connection, to B, so it has no
+/// route to C. A cluster proposal from C commits; A's votes reach C `Individual` through B's relay, which floods them
+/// from A (the fallback A counts) and forwards them at B without B admitting one. Seen failing first with the scope
+/// choice reverted: C admitted A's votes at `cluster` (and B admitted them too).
+#[tokio::test]
+async fn a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it() {
+    // Node 0 = A, 1 = B, 2 = C. SWIM off and A capped at one connection, so the line holds (see the sibling).
+    let nodes = Nodes::start(3, &[], |i, c, ids| {
+        c.consensus_votes_to_proposer = true;
+        c.swim_failure_detector = false;
+        c.reconnect_backoff_secs = 1;
+        match i {
+            0 => { c.bootstrap_peers = vec![ids[1].clone()]; c.max_active_connections = 1; }
+            1 => c.bootstrap_peers = vec![ids[2].clone()],
+            _ => {}
+        }
+    }).await;
+    let c_id = nodes.agents[2].node_id().clone();
+    let ok = until(Duration::from_secs(20), || nodes.agents.iter().all(|a| !a.peers().is_empty())).await;
+    assert!(ok, "the line never formed");
+    nodes.markers(&[0, 1, 2], &[0, 1, 2], SignalScope::Cluster).await;
+    assert!(!nodes.agents[0].peer_list_tx.borrow().contains(&c_id), "A must have no direct route to C");
+    let fallbacks_before = nodes.agents[0].system_stats().individual_flood_fallbacks;
+    let slot = "votes2p/relay";
+    let res = nodes.agents[2].consensus().cluster_propose(slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    assert!(committed(&res), "{res:?}");
+    nodes.proposer_heard(2, &[0, 1], slot).await;
+    assert!(nodes.tap.seen(2, 0, slot).iter().all(|(_, s)| *s == "individual"), "{:?}", nodes.tap.snapshot());
+    assert!(!nodes.agents[0].peer_list_tx.borrow().contains(&c_id), "A gained a route to C during the ballot");
+    assert!(nodes.agents[0].system_stats().individual_flood_fallbacks > fallbacks_before, "A has no route to C: its promise and votes flood, counted");
+    // A's marker reaches B over the same link A's votes took.
+    nodes.markers(&[0], &[1], SignalScope::Cluster).await;
+    assert_eq!(nodes.tap.at_others(2), vec![], "the relay admitted a vote it only carried");
+    nodes.stop().await;
+}
+
+/// **Random partial meshes**, the graphs of `lib_tests::test_individual_consumers_over_random_partial_meshes` (a random
+/// spanning tree of 7 nodes plus one edge, SWIM off), with the switch on at every node. A cluster proposal from a node
+/// with a non-adjacent peer commits; the proposer admits both vote forms from every other node, each `Individual`; no
+/// other node admits one. Seen failing first with the scope choice reverted (graph seed 11): the proposer admitted the
+/// votes at `cluster`, as did every other node.
+#[tokio::test]
+async fn ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer() {
+    for graph_seed in [11u64, 23, 47] {
+        let mut rng = fastrand::Rng::with_seed(graph_seed);
+        let n = 7;
+        let mut dials: Vec<Vec<usize>> = vec![vec![]; n];
+        for (i, d) in dials.iter_mut().enumerate().skip(1) { d.push(rng.usize(0..i)); }
+        let (a, b) = (rng.usize(0..n), rng.usize(0..n));
+        if a != b && !dials[a].contains(&b) && !dials[b].contains(&a) { dials[a].push(b); }
+        let adjacent = |x: usize, y: usize| dials[x].contains(&y) || dials[y].contains(&x);
+        let src = (0..n).find(|&x| (0..n).any(|y| x != y && !adjacent(x, y))).expect("a non-adjacent pair");
+        let nodes = Nodes::start(n, &[], |i, c, ids| {
+            c.consensus_votes_to_proposer = true;
+            c.bootstrap_peers = dials[i].iter().map(|&j| ids[j].clone()).collect();
+            c.reconnect_backoff_secs = 1;
+            c.default_ttl = 10;
+            c.swim_failure_detector = false;
+        }).await;
+        let ok = until(Duration::from_secs(20), || nodes.agents.iter().all(|a| !a.peers().is_empty())).await;
+        assert!(ok, "graph_seed={graph_seed}: the dial graph never linked up");
+        // Every node reaches every other before the ballot, so no vote is lost to a writer still dialling.
+        let all: Vec<usize> = (0..n).collect();
+        nodes.markers(&all, &all, SignalScope::Cluster).await;
+        let slot = format!("votes2p/random/{graph_seed}");
+        let res = nodes.agents[src].consensus().cluster_propose(&slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+        assert!(committed(&res), "graph_seed={graph_seed}: {res:?}");
+        let voters: Vec<usize> = (0..n).filter(|&v| v != src).collect();
+        nodes.proposer_heard(src, &voters, &slot).await;
+        for v in &voters {
+            assert!(nodes.tap.seen(src, *v, &slot).iter().all(|(_, s)| *s == "individual"), "graph_seed={graph_seed}: {:?}", nodes.tap.snapshot());
+        }
+        nodes.markers(&voters, &voters, SignalScope::Cluster).await;
+        assert_eq!(nodes.tap.at_others(src), vec![], "graph_seed={graph_seed}: a node other than the proposer admitted a vote");
+        nodes.stop().await;
+    }
+}

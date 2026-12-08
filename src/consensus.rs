@@ -4184,10 +4184,15 @@ impl ConsensusEngine {
                     // name a (slot, ballot) and a voter and nothing else, so counting one risks
                     // counting a vote cast for a *different* value at the same ballot — which two
                     // concurrent proposers reach by construction, because ballots are drawn from a
-                    // shared KV key and votes are broadcast to the group rather than sent to the
-                    // proposer. The acceptor's `may_cast_vote` stops a voter accepting twice; it
-                    // cannot stop the counting, because an unbound vote does not say what was
-                    // accepted. See `ConsensusMsg::VoteForValue`.
+                    // shared KV key and a vote can reach a proposer it was not cast for. Sent at the
+                    // proposal's scope (the default), it reaches every member with a proposal in
+                    // flight. Sent to the proposer (`consensus_votes_to_proposer`, #874) it still
+                    // reaches every other proposal in flight on that node — they share the kind's
+                    // stream — and a voter with the switch off, or a relay rewriting the scope (a
+                    // frame field, not signed), still broadcasts one. Addressing narrows who receives
+                    // a vote; only the digest makes counting it safe. The acceptor's `may_cast_vote` stops a
+                    // voter accepting twice; it cannot stop the counting, because an unbound vote does
+                    // not say what was accepted. See `ConsensusMsg::VoteForValue`.
                     let want = value_digest(value);
                     let (s, b, voter, locality) = match self.decode_verify(&sig) {
                         Some(ConsensusMsg::VoteForValue {
@@ -5565,26 +5570,6 @@ pub(crate) async fn run_acceptor_collector(
     }
 }
 
-/// **Test-only** (#874 PR 1): the nodes (`NodeId` as a string) whose listener addresses its phase-2 votes
-/// `Individual` to the proposer instead of at the proposal's scope — the measurement's other arm
-/// (`consensus_vote_cost_tests`), not the switch PR 2 adds. Never in a shipped build.
-#[cfg(test)]
-pub(crate) static TEST_VOTES_TO_PROPOSER: std::sync::LazyLock<papaya::HashSet<String>> =
-    std::sync::LazyLock::new(papaya::HashSet::new);
-
-/// Whether `node`'s listener sends its phase-2 votes to the proposer: [`TEST_VOTES_TO_PROPOSER`] in a test build.
-#[cfg(test)]
-fn votes_to_proposer_for_test(node: &NodeId) -> bool {
-    TEST_VOTES_TO_PROPOSER.pin().contains(&node.to_string())
-}
-
-/// Never outside a test build: a shipped node sends its votes at the proposal's scope.
-#[cfg(not(test))]
-#[inline(always)]
-const fn votes_to_proposer_for_test(_node: &NodeId) -> bool {
-    false
-}
-
 /// Background voter task — processes incoming consensus signals and emits
 /// votes, nacks, and KV commit writes on behalf of this node.
 ///
@@ -5781,10 +5766,15 @@ pub(crate) async fn run_consensus_listener(
                         value_digest: value_digest(&value),
                         locality:     ctx.self_locality.clone(),
                     };
-                    // The proposal's scope. One line for every build, so the tests exercise the one that ships:
-                    // only the measurement's hook (#874 PR 1), constant `false` outside a test build, sends to the
-                    // proposer instead.
-                    let vote_scope = if votes_to_proposer_for_test(&ctx.task_ctx.node_id) {
+                    // **Where the vote goes** (#874, `docs/design/consensus-votes-individual.md`): to the proposer
+                    // alone with `GossipConfig::consensus_votes_to_proposer` — the scope this node's promises and
+                    // refusals already use — and otherwise at the scope the proposal arrived with (`Group`, `Groups`
+                    // or `Cluster`). Only the address changes. Layer II forwards an `Individual` frame by its usual
+                    // rule (direct when the proposer is a forwarding target or pinned, the unconditional flood
+                    // otherwise); the scope is a frame field outside the signed payload; and a proposer counts a vote
+                    // whatever its scope (`collect_one_ballot`, `cross_propose_inner`), so nodes with the switch on
+                    // and off mix. Both forms below take it.
+                    let vote_scope = if ctx.task_ctx.config.consensus_votes_to_proposer {
                         SignalScope::Individual(proposer.clone())
                     } else {
                         sig.scope

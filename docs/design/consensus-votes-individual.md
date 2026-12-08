@@ -1,8 +1,9 @@
 # Phase-2 votes addressed to the proposer: design note
 
-**Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement is §6.** Issue #874. The decision of
-2026-12-02 stands until this note is answered: votes stay at the proposal's scope. Line numbers are from `origin/main`
-at `92bc6898`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
+**Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement is §6. PR 2, the
+switch off by default, is §7 (2026-12-07).** Issue #874. By default votes stay at the proposal's scope; with
+`consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
+§7 gives PR 2's own. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
 
 **The question.** An acceptor's phase-1 promise and every refusal already go `Individual` to the proposer. Its phase-2
 vote goes at the scope of the proposal it answers: `Group(g)` for a group proposal, `Cluster` for a cluster proposal.
@@ -167,6 +168,10 @@ first PR must measure, not a result.
   and retries at a higher ballot instead. That is liveness only. The acceptor's `promised_to` (`may_accept`) already
   says the vote at that ballot belongs to one proposer.
 - **An embedder's in-process subscriber.** It sees votes only at the proposer. Unknown population (§5, Q4).
+- **Redundant copies at the proposer (a liveness trade; added in PR 2's review).** At `Group` scope the proposer
+  receives each vote from up to `g − 1` forwarders, so a lost copy costs nothing. With a direct route, an
+  `Individual` vote is one `try_send` to one writer: a full writer queue loses it, and the ballot retries after its
+  phase timeout. A flooded vote still travels several paths. To weigh before PR 4 flips the default.
 
 ### 2.5 The forwarding invariant, admission and opacity (*code*)
 
@@ -295,11 +300,12 @@ KV replication machinery." This change passes it: only the scope Layer III choos
 | PR | Content | Order | Deprecation |
 |---|---|---|---|
 | **1. Measure** (test-only) | An in-process cluster test that counts frames written per ballot at the voter scope (the shard's `send_to_peer!` verdicts, or the writer's sent count) in two topologies: `N = g = 5` full mesh, and `N = 30`, `g = 5` with `gossip_fanout = 4`. Emit with today's scope and with `Individual(proposer)` through a test-only hook, not the switch. Read sends and `individual_flood_fallbacks`. It confirms or corrects §2.3 | first | none |
-| **2. The switch, off** | The voter emits both vote forms `Individual(proposer)` when `consensus_votes_to_proposer` is on, in the listener (`:5758`–`:5777`). The proposer is unchanged. Tests, each failing first: a third member's tap sees no phase-2 vote with the switch on and sees it with the switch off; a mixed pair (one node on, one off) commits both ways; the cross-group path commits; a partial mesh commits through relays (beside `test_individual_consumers_over_random_partial_meshes`). The `:4177` comment is restated. `mycelium-model` gains a `votes_to_proposer` flag on `SlotModel` (`Msg::Vote { to }`). The three message-grain configurations are run with it by hand, and their reachability is checked; CI keeps the over-approximation and the ledger row says why. The acceptor-model page, `consensus-electorates.md`, `signal-mesh.md`, `runtime-invariants.md` (§ Individual-scope routing) and the registry entry for the field are updated | after 1 | **§196**: the switch; with it on, non-proposers stop receiving phase-2 votes, `individual_flood_fallbacks` counts votes, and the delivered metric for `consensus.vote` falls on non-proposers; the default flips in the next MINOR |
+| **2. The switch, off** | The voter emits both vote forms `Individual(proposer)` when `consensus_votes_to_proposer` is on, in the listener (`:5758`–`:5777` at `92bc6898`; `run_consensus_listener`, the `vote_scope` choice, in PR 2's tree — §7). The proposer is unchanged. Tests, each failing first: a third member's tap sees no phase-2 vote with the switch on and sees it with the switch off; a mixed pair (one node on, one off) commits both ways; the cross-group path commits; a partial mesh commits through relays (beside `test_individual_consumers_over_random_partial_meshes`). The `:4177` comment (`collect_one_ballot`, the "only a vote bound to this value counts" comment) is restated. `mycelium-model` gains a `votes_to_proposer` flag on `SlotModel` (`Msg::Vote { to }`). The three message-grain configurations are run with it by hand, and their reachability is checked; CI keeps the over-approximation and the ledger row says why. The acceptor-model page, `consensus-electorates.md`, `signal-mesh.md`, `runtime-invariants.md` (§ Individual-scope routing) and the registry entry for the field are updated | after 1 | **§197** (written §196 here before §196 was taken by PEN 67762): the switch; with it on, non-proposers stop receiving phase-2 votes, `individual_flood_fallbacks` counts votes, and the delivered metric for `consensus.vote` falls on non-proposers; the default flips in the next MINOR |
 | **3. Routes (E)** | Only if PR 1 shows partial-mesh cost above `Group`: electorate route pinning, its own design paragraph and decision | after 1, beside or after 2 | its own number if it changes behaviour |
-| **4. Default on** | Next MINOR: the default flips. §196 is amended to say so (or a new number, at the release's choice). The switch stays until 3.0.0's ledger | one MINOR after 2 | §196 updated |
+| **4. Default on** | Next MINOR: the default flips. §197 is amended to say so (or a new number, at the release's choice). The switch stays until 3.0.0's ledger | one MINOR after 2 | §197 updated |
 
-§193–§195 are reserved; §196 is the next free number.
+§193–§195 were reserved and §196 the next free number when this was written; §196 went to PEN 67762, so the switch
+is **§197**.
 
 ---
 
@@ -333,6 +339,7 @@ KV replication machinery." This change passes it: only the scope Layer III choos
 - `TEST_VOTES_TO_PROPOSER`, which sends both vote forms `Individual(proposer)`. This is the measurement's other arm. It
   is not PR 2's switch. The listener reads it through `votes_to_proposer_for_test`. Outside a test build that is a
   `const fn` returning `false`, so the vote's scope is one line in every build, and the tests run the line that ships.
+  *PR 2 removed this hook: the measurement's `Individual` arm now sets `consensus_votes_to_proposer` on each node (§7).*
 
 A tap on `consensus.vote` at every node counts admissions. Listeners run on every node. Readiness is a structural poll:
 every node knows `N − 1` peers, holds its full forwarding set and sees the whole roster. The end of a case is also
@@ -478,3 +485,62 @@ anti-entropy pulls. Signals have no such path.
 
 The measurement bootstraps each node to a random earlier one instead. The defect bears on option E, and on any
 `Individual` traffic to a shared seed (RPC, mailbox). This PR does not change it.
+
+---
+
+## 7. Built (PR 2, 2026-12-07): the switch, off
+
+**The switch.** `GossipConfig::consensus_votes_to_proposer` (`mycelium-core/src/config.rs`; env
+`GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, read as its sibling `GOSSIP_CONSENSUS_RECORD_ACCEPTANCE_GROUP` is), `false` by
+default. In `run_consensus_listener` (`src/consensus.rs`, the `vote_scope` choice above the `VoteForValue` emit) the
+listener addresses both vote forms `Individual(proposer)` when it is on, and at `sig.scope` otherwise. Nothing else
+in the engine changes: the proposer, the forwarding, admission, the signed bytes. Deprecations **§197**. PR 1's
+test-only hook (`TEST_VOTES_TO_PROPOSER`, `votes_to_proposer_for_test`) is gone; the measurement's `Individual` arm
+sets the switch.
+
+**Every path that sends or receives a phase-2 vote**, found with
+`git grep -n "consensus_kind::VOTE\|VoteForValue\|VoteWithLocality" -- '*.rs'`,
+`git grep -n "register_with_capacity(Arc::from(consensus_kind::VOTE)\|register_tap" -- src mycelium-core/src` and
+`grep -n "Msg::Vote" mycelium-model/src/*.rs`:
+
+| Path | Sends or receives | With the switch |
+|---|---|---|
+| `run_consensus_listener`, both vote forms | sends | `Individual(proposer)` — the one emit site of a phase-2 vote in the engine |
+| `propose` / `collect_one_ballot` (`vote_rx`, group and cluster proposals) | receives | unchanged; counts a vote whatever its scope. Test: the third-member and mixed-pair tests |
+| `cross_propose_inner` (`vote_rx`, `Groups` scope) | receives | unchanged; a proposer outside every group now hears votes. Test: `a_cross_group_proposal_commits_with_votes_to_the_proposer` |
+| the proposer's own vote (`voters.insert(self…)`) | not sent | unchanged; its listener's own two frames are addressed to itself and end in its shard |
+| a carry's manifest pull (`page_rx`), `CarryManifestPage` | receives `consensus.vote` | not a phase-2 vote; already `Individual` |
+| phase-1 promises (`answer_prepare`) | send `consensus.vote` | already `Individual`; unchanged |
+| relays (`relay_signal`, the gossip shard's forward) | carry | unchanged rule; an `Individual` vote with no route floods and is not admitted. Tests: the relay-line and random-partial-mesh tests |
+| `certificate_holds` / the certificate's votes | read the proposer's collected bytes | unchanged (the bytes are the same) |
+| the test forger at `src/lib_tests.rs` (`VoteForValue` sent `Individual`) | sends | unchanged |
+| `mycelium-model` slot area, `Msg::Vote` | both | `SlotModel::votes_to_proposer`: `Msg::Vote { to }` delivered to `to` alone |
+| `mycelium-model` migration area | both | already one proposer per vote; unchanged |
+
+**Tests** (`src/consensus_votes_to_proposer_tests.rs`), each seen failing first with the scope choice planted back to
+`sig.scope`: a third member admits no phase-2 vote with the switch on and does with it off; a mixed pair (one on, one
+off) commits both ways, each vote at its voter's scope; the cross-group path commits from a member of one group and
+from a node in neither (planted: `Timeout { votes_last_ballot: 0 }`); in the relay line of
+`test_individual_signal_reaches_unpeered_target_via_relay` a vote reaches its unpeered proposer through a relay that
+does not admit it; in the random partial meshes of `test_individual_consumers_over_random_partial_meshes` every
+ballot commits and only the proposer admits a vote. `mycelium-core`'s
+`the_votes_to_proposer_switch_comes_from_the_environment` (planted: the variable not read).
+
+**The model.** `SlotModel::votes_to_proposer` (`with_votes_to_proposer()`), run by hand on the three message-grain
+configurations: `acceptor` 7,842,599 states, `reuse_after_lapse` 3,311,813, `reuse_after_release` 4,148,304 —
+**exactly the CI pins**, every reachability property reached. §2.7 expected the counts to fall. They do not, because
+a vote delivered to a proposer it was not cast for was already a no-op in the model: two proposers never reach phase 2
+at one ballot (one promise per ballot, intersecting quorums). The same rule makes §1.3's "same-envelope concurrent
+proposer" unreachable at these bounds, and in the engine wherever the two promise quorums intersect (an electorate, or
+roster views that agree). CI keeps the over-approximation (also the mixed fleet); the three runs are
+`#[ignore]`d tests in `mycelium-model/tests/model.rs`, and the acceptor-model page and the ledger row record them.
+
+**Found in review (#938).** (1) Only the cross-group case gains a proposer outside its groups: a group proposal from
+outside the roster is refused `NotAMember` before it is sent (`propose_inner`, since 2.32.0). (2) With a decision sink,
+each vote a node addresses to another records a `signal.admission` refusal (`scope_not_admitted`) at the voter's own
+local delivery (`mycelium-core/src/ops.rs`, `deliver_locally`), as its promises already do. (3) The liveness trade in
+§2.4: one copy per vote over a direct route, against up to `g − 1` at `Group` scope; it should be weighed before PR 4.
+§197 states all three.
+
+**Not built here:** route pinning among electorate members (PR 3, option E); the default flip (PR 4); dropping the
+legacy vote (option D).

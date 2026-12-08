@@ -55,6 +55,12 @@ pub struct SlotModel {
     /// answered with what the refuser holds — `PromiseTerm` — for the next ballot to carry). Without it a call
     /// is one ballot.
     pub retries:    bool,
+    /// Whether an acceptor addresses its vote to the proposer whose proposal it answers
+    /// (`GossipConfig::consensus_votes_to_proposer`, #874): the vote names that proposer (`Msg::Vote { to }`) and is
+    /// delivered to it alone. Without it a vote is delivered to every proposer — a vote at the proposal's scope, which
+    /// every member with a proposal in flight receives. That is the over-approximation CI pins: it is also a fleet that
+    /// mixes the two, since a node with the switch off still broadcasts, so every run of the switch is one of its runs.
+    pub votes_to_proposer: bool,
 }
 
 impl SlotModel {
@@ -65,6 +71,7 @@ impl SlotModel {
         Self {
             members: 3, outsider: true, proposers: 2, calls: 1, max_ballot: 2, lease: 1, skew: 0, margin: 0,
             horizon: 0, release: false, retries: true, whole_ballots: false, count_outside_votes: false,
+            votes_to_proposer: false,
         }
     }
 
@@ -105,12 +112,20 @@ impl SlotModel {
         Self {
             members: 3, outsider: false, proposers: 2, calls: 1, max_ballot: 3, lease: 4, skew: 2, margin: 2,
             horizon: 6, release: true, retries: false, whole_ballots: true, count_outside_votes: false,
+            votes_to_proposer: false,
         }
     }
 
     /// The planted fault of the slot-reuse area: a vote counted from outside the electorate.
     pub fn with_outside_votes_counted(mut self) -> Self {
         self.count_outside_votes = true;
+        self
+    }
+
+    /// Every acceptor addresses its vote to the proposer it answers (`votes_to_proposer`): run by hand on the three
+    /// message-grain configurations, not pinned in CI (`docs/wiki/dev/testing/acceptor-model.md`).
+    pub fn with_votes_to_proposer(mut self) -> Self {
+        self.votes_to_proposer = true;
         self
     }
 
@@ -142,8 +157,9 @@ pub enum Msg {
     Ack { ballot: u64, to: Node, voter: Node, accepted: Option<(u64, Val)>, live: Option<(Node, u8)> },
     /// `ProposeTerm` / `ProposeIn`.
     Propose { ballot: u64, from: Node, value: Val },
-    /// `VoteForValue`: bound to the value.
-    Vote { ballot: u64, voter: Node, value: Val },
+    /// `VoteForValue`: bound to the value. `to`: the proposer it is addressed to, with
+    /// [`SlotModel::votes_to_proposer`]; `None` — every proposer — without it.
+    Vote { ballot: u64, voter: Node, value: Val, to: Option<Node> },
     /// `PromiseTerm`: a refused proposal, reporting what the refuser holds. `moves`: it names a ballot at or
     /// above the proposal's, which is when the proposer acts on it.
     Refuse { ballot: u64, to: Node, from: Node, accepted: Option<(u64, Val)>, moves: bool },
@@ -376,7 +392,8 @@ impl Model for SlotModel {
                 Msg::Prepare { from, .. } | Msg::Propose { from, .. } =>
                     out.extend((0..self.nodes()).filter(|n| *n != from).map(|n| Action::Deliver(*msg, n))),
                 Msg::Ack { to, .. } | Msg::Refuse { to, .. } => out.push(Action::Deliver(*msg, to)),
-                Msg::Vote { .. } => out.extend((0..self.proposers).map(|p| Action::Deliver(*msg, p))),
+                Msg::Vote { to: Some(to), .. } => out.push(Action::Deliver(*msg, to)),
+                Msg::Vote { to: None, .. } => out.extend((0..self.proposers).map(|p| Action::Deliver(*msg, p))),
                 Msg::Commit { .. } | Msg::Marker { .. } =>
                     out.extend((0..self.nodes()).map(|n| Action::Deliver(*msg, n))),
             }
@@ -468,7 +485,8 @@ impl Model for SlotModel {
                 match claimed {
                     Some(acc) => {
                         node.acc = acc;
-                        s.net.insert(Msg::Vote { ballot, voter: n, value });
+                        let to = self.votes_to_proposer.then_some(from);
+                        s.net.insert(Msg::Vote { ballot, voter: n, value, to });
                     }
                     None if !self.retries => return None,
                     None => {
@@ -489,7 +507,8 @@ impl Model for SlotModel {
                 };
                 node.phase = Phase::Between { own, current, adopted_from, last: ballot };
             }
-            Action::Deliver(Msg::Vote { ballot, voter, value }, p) => {
+            Action::Deliver(Msg::Vote { ballot, voter, value, to }, p) => {
+                if to.is_some_and(|to| to != p) { return None; }
                 let node = &mut s.nodes[usize::from(p)];
                 let Phase::Proposing { value: mine, ballot: at, ref mut voters, .. } = node.phase else { return None };
                 if at != ballot || mine != value || voters.has(voter) || !shared::counted(filter.as_deref(), voter) {
@@ -513,7 +532,9 @@ impl Model for SlotModel {
                     }
                 }
                 for m in s.net.clone() {
-                    if matches!(m, Msg::Vote { ballot: b, .. } if b == ballot) { s = step(s, Action::Deliver(m, p)); }
+                    if matches!(m, Msg::Vote { ballot: b, to, .. } if b == ballot && to.is_none_or(|to| to == p)) {
+                        s = step(s, Action::Deliver(m, p));
+                    }
                 }
                 // The ballot is over, whatever it came to: nothing of it is left in flight but its decision.
                 s.nodes[usize::from(p)].phase = Phase::Idle;
