@@ -1665,6 +1665,120 @@ async fn a_removed_members_state_request_gets_no_reply() {
     assert!(!answered(&gone, true, 7424).await, "a removed member is sent no reply");
 }
 
+/// **Every C5 refusal on the read loop is counted, by frame** (closure plan C5; the follow-up to #936).
+/// The `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms each refuse a removed member's frame;
+/// none counted it, so a removed member that did not know it was removed kept sending with nothing for an
+/// operator to see. Each kind is sent once from a removed origin (and `SignedData` once more, signed by a
+/// removed member under a member's `sender`), then the same kinds from a member: the removed member's are
+/// counted at their own frame, the member's at none. Seen failing first with the increments absent from
+/// `connection.rs` (every frame read 0), after the store assertions had passed. The `Ping` arm's second
+/// count, at its re-check after the `peers` insert, is asserted in
+/// `test_a_removal_between_the_ping_arms_check_and_insert_still_wins`.
+#[tokio::test]
+async fn a_removed_members_refused_frames_are_counted_by_frame() {
+    use mycelium_core::bounds::RemovedFrame;
+    let (mut writer, reader) = loopback_pair().await;
+    let gone = NodeId::new("127.0.0.1", 7431).unwrap();
+    let member = NodeId::new("127.0.0.1", 7432).unwrap();
+    let peers = Arc::new(papaya::HashMap::new());
+    peers.pin().insert(gone.clone(), Instant::now());
+    peers.pin().insert(member.clone(), Instant::now());
+    let opts = HandlerOpts { ..Default::default() };
+    opts.removed.remove(&gone, []);
+    let bounds = Arc::clone(&opts.bounds);
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(64);
+    std::mem::forget(rx);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), peers, tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+
+    let mut nonce = 74_300u64;
+    let mut frames = |from: &NodeId, tag: &str| {
+        let mut next = || { nonce += 1; nonce };
+        let mut data = data_update(&format!("c5count/{tag}/data"), b"v", next(), false);
+        data.sender = from.id_hash();
+        let mut signed = data_update(&format!("c5count/{tag}/signed"), b"v", next(), false);
+        signed.sender = from.id_hash();
+        vec![
+            WireMessage::Ping { sender: from.clone(), known_peers: vec![] },
+            WireMessage::StateRequest { sender: from.clone(), store_hash: 0, bucket_hashes: vec![] },
+            WireMessage::Signal {
+                ttl: 1, nonce: next(), sender: from.clone(), scope: SignalScope::Cluster,
+                kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+            },
+            WireMessage::Data(data),
+            WireMessage::SignedData { update: signed, signer: from.id_hash(), signature: ([0; 32], [0; 32]) },
+        ]
+    };
+    for frame in frames(&gone, "gone") {
+        send_wire(&mut writer, &frame).await;
+    }
+    // A member's write signed by a removed member: refused for its signer, at `SignedData`.
+    let mut under_member = data_update("c5count/signer", b"v", 74_399, false);
+    under_member.sender = member.id_hash();
+    send_wire(&mut writer, &WireMessage::SignedData {
+        update: under_member, signer: gone.id_hash(), signature: ([0; 32], [0; 32]),
+    }).await;
+    for frame in frames(&member, "member") {
+        send_wire(&mut writer, &frame).await;
+    }
+    let mut fence = data_update("c5count/fence", b"f", 74_398, false);
+    fence.sender = NodeId::new("127.0.0.1", 7433).unwrap().id_hash();
+    send_wire(&mut writer, &WireMessage::Data(fence)).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("c5count/fence"), 500).await;
+
+    assert!(store.pin().contains_key("c5count/member/data"), "a member's frames are taken (the observable works)");
+    assert!(!store.pin().contains_key("c5count/gone/data"), "a removed member's write is refused");
+    let counted: Vec<(&str, u64)> = RemovedFrame::ALL.iter().map(|f| (f.name(), bounds.removed_member_frames_refused_at(*f))).collect();
+    assert_eq!(counted, vec![("ping", 1), ("state_request", 1), ("signal", 1), ("data", 1), ("signed_data", 2)],
+               "each refusal counted at its own frame, a member's at none");
+    assert_eq!(bounds.removed_member_frames_refused(), 6, "the total is the five frames'");
+}
+
+/// **The C5 refusal counter is on `SystemStats`, `GET /stats` and the metrics export**, from a frame on a running
+/// node's gossip port: a removed member's `Signal` is refused, `removed_member_frames_refused` and its `signal`
+/// frame read 1, the other frames 0, and (under `metrics`) `gossip_removed_member_frames_refused_total{frame="signal"}`
+/// is exported. Seen failing first with the `/stats` fields absent.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export() {
+    let (port, http_port) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.http_port = Some(http_port);
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+    let gone = NodeId::new("127.0.0.1", 7441).unwrap();
+    a.task_ctx_for_tests().removed.remove(&gone, []);
+
+    let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    send_wire(&mut writer, &WireMessage::Signal {
+        ttl: 1, nonce: 74_441, sender: gone.clone(), scope: SignalScope::Cluster,
+        kind: Arc::from("c5.count"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }).await;
+    poll_until(|| a.system_stats().removed_member_frames_refused == 1, 10_000).await;
+
+    let client = reqwest::Client::new();
+    let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stats["removed_member_frames_refused"], 1, "{stats}");
+    assert_eq!(stats["removed_member_frames_refused_by_frame"], serde_json::json!({
+        "ping": 0, "state_request": 0, "signal": 1, "data": 0, "signed_data": 0,
+    }), "{stats}");
+
+    // The recorder is process-wide, so another test's count may be in the series: at least this one.
+    #[cfg(feature = "metrics")]
+    {
+        let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
+        let exported = text.lines()
+            .find(|l| l.starts_with("gossip_removed_member_frames_refused_total{") && l.contains("frame=\"signal\""))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok());
+        assert!(exported.is_some_and(|v| v >= 1.0), "gossip_removed_member_frames_refused_total{{frame=\"signal\"}} on /metrics; saw {exported:?}");
+    }
+    a.shutdown().await;
+}
+
 /// **An anti-entropy reply stamps no one** (§9 O15; #936's review, finding 4): a `StateResponse`
 /// carries others' old writes and names no origin. Its entries are applied; nobody is stamped. There
 /// is no guard to remove — the frame has no origin field — so this pins that no later change
@@ -5426,6 +5540,7 @@ async fn test_a_removal_between_the_ping_arms_check_and_insert_still_wins() {
     let (tx, _rx) = mpsc::channel(10);
     let opts = HandlerOpts::default();
     let removed = Arc::clone(&opts.removed);
+    let bounds = Arc::clone(&opts.bounds);
     let _ = spawn_handler_with(reader, Arc::new(papaya::HashMap::new()), Arc::clone(&peers), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
     let sender = NodeId::new("127.0.0.1", 9110).unwrap();
@@ -5442,6 +5557,8 @@ async fn test_a_removal_between_the_ping_arms_check_and_insert_still_wins() {
     TEST_BEFORE_PEER_INSERT.pin().remove(&sender.to_string());
     assert!(removed.is_node_removed(&sender), "the hook ran");
     assert!(!peers.pin().contains_key(&sender), "the removal landed in the window and the sender stayed");
+    // The re-check's refusal is a C5 refusal too, counted at `ping` (the follow-up to #936).
+    assert_eq!(bounds.removed_member_frames_refused_at(mycelium_core::bounds::RemovedFrame::Ping), 1);
 }
 
 #[tokio::test]

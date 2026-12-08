@@ -253,8 +253,16 @@ admission or forwarding (`mycelium-core/src/connection.rs`, the `task_ctx.remove
 `is_hash_removed` checks in the `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms;
 `docs/design/member-removal.md`). **The `StateRequest` arm had none until #936's review (2026-12-08):** it checked only
 that the sender was in `peers`, so a removed member still listed there was sent an anti-entropy reply — the store —
-for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`). Like
-the other arms' C5 drops it is not counted.
+for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`).
+**Each of the five arms' refusals is counted at its frame** (2026-12-08, the follow-up to #936; detection, not
+prevention — before it none was, while the UDP side counted in `SwimState::removed_refused`):
+`TransportBounds::count_removed_member_frame(RemovedFrame::…)` (`mycelium-core/src/bounds.rs`), the `Ping` arm at its
+check and at its re-check after the `peers` insert. `GET /stats` `removed_member_frames_refused` (+
+`removed_member_frames_refused_by_frame`), `SystemStats::removed_member_frames_refused`,
+`gossip_removed_member_frames_refused_total{frame}`. A new arm that refuses a removed member counts there too — add a
+`RemovedFrame` (the `const` assert holds the counters to `RemovedFrame::ALL`). Not counted: a TLS handshake refused
+for a removed member's certificate (`tls.rs`, `refuse_if_removed`). Gate:
+`a_removed_members_refused_frames_are_counted_by_frame` (`src/lib_tests.rs`).
 This is **membership admission keyed on a KV-carried fact** (`sys/membership/removed/`,
 monotonic), applied to the frame's *origin*: the node is not a member, so nothing it sends is a
 frame of the mesh. It is not scope admission and not conditional forwarding — a frame from a member

@@ -212,6 +212,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         "kv_future_stamps_by_door": mycelium_core::bounds::StampDoor::ALL.iter()
             .map(|d| (d.name().to_string(), json!(ctx.agent_ctx.transport_bounds.kv_future_stamps_at(*d))))
             .collect::<serde_json::Map<String, serde_json::Value>>(),
+        // Closure plan C5: frames the gossip read loop refused because their origin is a removed member —
+        // the total, and the frame each was (`ping`, `state_request`, `signal`, `data`, `signed_data`).
+        "removed_member_frames_refused": ctx.agent_ctx.transport_bounds.removed_member_frames_refused(),
+        "removed_member_frames_refused_by_frame": mycelium_core::bounds::RemovedFrame::ALL.iter()
+            .map(|f| (f.name().to_string(), json!(ctx.agent_ctx.transport_bounds.removed_member_frames_refused_at(*f))))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
         "identity_anchor_conflicts": ctx.agent_ctx.identity_anchor_conflicts
             .load(std::sync::atomic::Ordering::Relaxed),
         "cap_authz_violations": ctx.agent_ctx.cap_authz_violations

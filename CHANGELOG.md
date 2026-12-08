@@ -61,6 +61,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates
   to the list.
 
+- **A removed member's refused frames are counted, by frame** (closure plan C5, the follow-up to #936;
+  `deprecations.md` §204). The gossip read loop's `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms each
+  refuse a frame whose origin is a removed member (for `SignedData`, the signer too) and none counted it, so a removed
+  member that did not know it was removed kept sending with nothing for an operator to see; the UDP side already
+  counted (`SwimState::removed_refused`). Now each refusal is counted at its frame: `GET /stats`
+  `removed_member_frames_refused` and `removed_member_frames_refused_by_frame` (`ping`, `state_request`, `signal`,
+  `data`, `signed_data`), **`SystemStats::removed_member_frames_refused`**, and with `metrics`
+  `gossip_removed_member_frames_refused_total{frame}`. Detection only: what is refused is unchanged. Frames, not
+  members, and not authenticated on an unsigned frame. Not counted: a TLS handshake refused for a removed member's
+  certificate. New public items: `mycelium_core::bounds::RemovedFrame` (`#[non_exhaustive]`),
+  `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at`, `removed_member_frames_refused`.
+  *Check:* `cargo test --lib -- a_removed_members_refused_frames_are_counted_by_frame
+  the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`.
+
 ### Fixed
 
 - **With SWIM off, a write a peer dropped on the way in is repaired** (#927; `deprecations.md` §202). A node without
@@ -299,8 +313,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
   `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
   it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
-  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`), and like them not counted;
-  no writer to it is opened. *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
+  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`); no writer to it is
+  opened. Every arm's refusal is now counted (see Added, `removed_member_frames_refused`). *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
 
 - **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
   `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was

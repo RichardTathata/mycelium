@@ -748,6 +748,19 @@ pub struct SystemStats {
     /// snapshot at start are not counted.
     pub kv_future_stamps: u64,
 
+    /// Cumulative frames this node's gossip read loop refused because their origin is a **removed member**
+    /// (closure plan C5): a `Ping`, `StateRequest`, `Signal`, `Data` or `SignedData` (for `SignedData`, the signer
+    /// too) whose sender is on the removal ledger. The per-frame figures are on `GET /stats`
+    /// `removed_member_frames_refused_by_frame` and the `frame` label of `gossip_removed_member_frames_refused_total`.
+    ///
+    /// **Detection, not prevention**: the refusal is C5's, unchanged. A rising figure is a removed member that does
+    /// not know it was removed and keeps sending — directly, or through a member that has not yet applied the
+    /// removal and forwards its frames. Frames, not members, and not authenticated: on an unsigned frame any member
+    /// can name a removed member as the origin. Not counted here: a frame dropped before the check (rate limit,
+    /// the `Data` fast-path dedup, a decode error), a removed member's SWIM datagrams (`SwimState::removed_refused`),
+    /// and a TLS handshake refused for a removed member's certificate.
+    pub removed_member_frames_refused: u64,
+
     /// Cumulative identity-anchor conflicts (identity-auth Phase 1b): a `sys/identity/{V}` KV
     /// entry introduced a key differing from `V`'s CA-anchored (mTLS-cert) key. A poisoning
     /// signal; may briefly rise on a legitimate rotation until the new key is re-anchored.

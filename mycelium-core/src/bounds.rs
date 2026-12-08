@@ -108,10 +108,63 @@ pub struct TransportBounds {
     /// Entries, not keys or peers: an entry that loses last-writer-wins is counted too.
     /// `GET /stats` `kv_future_stamps` (and `kv_future_stamps_by_door`), `SystemStats::kv_future_stamps`.
     kv_future_stamps: [AtomicU64; 3],
+    /// Frames the gossip read loop (`connection.rs`, `handle_connection`) refused because their origin is a
+    /// **removed member** (closure plan C5), one counter per frame ([`RemovedFrame`]). **Detection, not
+    /// prevention**: the refusal is C5's and is unchanged; this makes a removed member that does not know it was
+    /// removed, and keeps sending, visible. Frames, not members: a removed member's every frame counts, and a
+    /// member can raise the figure at will by naming a removed member as a frame's origin (it is not
+    /// authenticated on an unsigned frame). A frame dropped earlier — rate limit, `Data` fast-path dedup,
+    /// decode — is not counted. The UDP side counts apart (`SwimState::removed_refused`), and the TLS handshake's
+    /// refusal of a removed member's certificate is not counted.
+    /// `GET /stats` `removed_member_frames_refused` (and `removed_member_frames_refused_by_frame`),
+    /// `SystemStats::removed_member_frames_refused`.
+    removed_member_frames_refused: [AtomicU64; 5],
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
 const _: () = assert!(StampDoor::ALL.len() == 3);
+// One counter per frame: a frame added to `RemovedFrame::ALL` without one fails the build here.
+const _: () = assert!(RemovedFrame::ALL.len() == 5);
+
+/// The five frames of the gossip read loop that refuse a removed member's (closure plan C5) — the
+/// `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms of `connection.rs`'s `handle_connection` —
+/// the breakdown of [`TransportBounds::removed_member_frames_refused`]. A `StateResponse` names no origin and is
+/// not among them.
+///
+/// `#[non_exhaustive]`, as [`StampDoor`] is: a `match` outside this crate takes a wildcard arm, and
+/// [`RemovedFrame::ALL`] is to be iterated, not indexed by length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RemovedFrame {
+    /// A `Ping` whose `sender` is removed — at the arm's check, or at its re-check after the `peers` insert.
+    Ping,
+    /// A `StateRequest` whose `sender` is removed: no anti-entropy reply (#936's review, round 3).
+    StateRequest,
+    /// A `Signal` whose `sender` is removed: not delivered or forwarded.
+    Signal,
+    /// A `Data` write whose `sender` is removed: not applied or forwarded.
+    Data,
+    /// A `SignedData` write whose `sender` or `signer` is removed: not applied or forwarded.
+    SignedData,
+}
+
+impl RemovedFrame {
+    /// Every frame, in the order the counters are held.
+    pub const ALL: &'static [RemovedFrame] = &[
+        RemovedFrame::Ping, RemovedFrame::StateRequest, RemovedFrame::Signal, RemovedFrame::Data, RemovedFrame::SignedData,
+    ];
+
+    /// The frame's name on `/stats` (`removed_member_frames_refused_by_frame`) and as the metric's `frame` label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RemovedFrame::Ping => "ping",
+            RemovedFrame::StateRequest => "state_request",
+            RemovedFrame::Signal => "signal",
+            RemovedFrame::Data => "data",
+            RemovedFrame::SignedData => "signed_data",
+        }
+    }
+}
 
 /// The three doors a remote KV entry's stamp comes through (`connection.rs`'s `StateResponse`, `Data`
 /// and `SignedData` arms) — the breakdown of [`TransportBounds::kv_future_stamps`].
@@ -240,6 +293,24 @@ impl TransportBounds {
     /// Entries counted at every door: `GET /stats` `kv_future_stamps`.
     pub fn kv_future_stamps(&self) -> u64 {
         StampDoor::ALL.iter().map(|d| self.kv_future_stamps_at(*d)).sum()
+    }
+
+    /// Counts one frame the read loop refused because its origin is a removed member, at `frame` (closure
+    /// plan C5). A relaxed increment, on the refusal path only.
+    pub fn count_removed_member_frame(&self, frame: RemovedFrame) {
+        self.removed_member_frames_refused[frame as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_removed_member_frames_refused_total", "frame" => frame.name()).increment(1);
+    }
+
+    /// Frames refused at `frame` ([`Self::count_removed_member_frame`]).
+    pub fn removed_member_frames_refused_at(&self, frame: RemovedFrame) -> u64 {
+        self.removed_member_frames_refused[frame as usize].load(Ordering::Relaxed)
+    }
+
+    /// Frames refused at every arm: `GET /stats` `removed_member_frames_refused`.
+    pub fn removed_member_frames_refused(&self) -> u64 {
+        RemovedFrame::ALL.iter().map(|f| self.removed_member_frames_refused_at(*f)).sum()
     }
 
     /// Counts one inbound connection closed because a frame in progress stalled.

@@ -126,8 +126,11 @@ key is in its own certificate directory), reported `Present` or `Absent`. `Prese
 - **Knowledge verifies the removed node's signatures as `Revoked`**, not a new `Removed` variant: its keys join
   the revoked set, which is what makes A1 refuse its mandates too (§6.3). Attributable history, never current, as
   §2.2 asks.
-- **Membership is covered on both transports.** On TCP, the connection loop drops a removed node's pings, signals
-  and gossip writes (by node, and for writes by origin and signer), and the node leaves the peer table and the
+- **Membership is covered on both transports.** On TCP, the connection loop drops a removed node's pings, state
+  requests (since #936), signals and gossip writes (by node, and for writes by origin and signer) — each refusal counted
+  at its frame (`TransportBounds::count_removed_member_frame`; `/stats` `removed_member_frames_refused` and
+  `_by_frame`; `deprecations.md` §204; gate: `lib_tests::a_removed_members_refused_frames_are_counted_by_frame`; before
+  2026-12-08 none was) — and the node leaves the peer table and the
   outbound writers: its data writer is evicted, the task signalled to exit, as its control lane is (before
   `c5-evict-data-writer`, a blind `remove` left the task running on its established mTLS session, fed by the shards'
   cached sender; gate: `lib_tests::member_removal::a_removed_members_data_writer_is_shut_down_and_nothing_more_reaches_it`).
