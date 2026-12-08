@@ -58,6 +58,13 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
 - **Another member's `Dead`** about a member this node accepted a frame from within its own stretched suspicion
   timeout is held as this node's own suspicion — its links kept, no `Dead` re-gossiped on its account — and decided
   under the same bound; without such a frame it is applied, and a removed member's is never held.
+- **Views can disagree while frames flow.** A member that answers no probe but keeps sending accepted frames — its
+  UDP blocked one way, its TCP up — stays `Suspect` at a node that hears it, while members that do not hear it hold it
+  `Dead`. That lasts as long as its frames reach the node; the node declares it `Dead` one window after they stop.
+- **A forged origin can hold off a `Dead` at this node.** Without TLS any frame can name any origin; on TLS an admitted
+  member can still name another member as the sender of an unsigned `Signal` (signals are not signed), keeping that
+  member `Suspect` here against another member's `Dead`. That is no more than forging `Alive` at a higher incarnation
+  over the unauthenticated SWIM datagrams already allows (crash-fault model).
 - **Counted:** `swim_local_health_multiplier`, `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` on
   [`/stats`](../operations/observability.md#reading-stats), and their metrics in
   [metrics.md](../operations/metrics.md).

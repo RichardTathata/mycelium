@@ -295,6 +295,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
+  connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
+  `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
+  it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
+  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`), and like them not counted;
+  no writer to it is opened. *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
+
 - **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
   `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
   reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source

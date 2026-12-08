@@ -73,6 +73,9 @@ use std::time::Duration;
 /// detection time of a peer that is really gone stays within the stated bound (module doc).
 pub const LOCAL_HEALTH_MAX_SCORE: u32 = 3;
 
+/// A frame stamp is not rewritten for a frame read less than this after the last one stamped.
+const STAMP_GRAIN_NS: u64 = 1_000_000;
+
 /// The most the probe and suspicion timeouts are stretched: `1 + LOCAL_HEALTH_MAX_SCORE`.
 pub const LOCAL_HEALTH_MAX_MULTIPLIER: u32 = 1 + LOCAL_HEALTH_MAX_SCORE;
 
@@ -229,7 +232,13 @@ impl SwimHealth {
         // Instant arithmetic, not a clock read: `at` was read through the seam by the caller.
         let ns = at.saturating_duration_since(self.base).as_nanos().clamp(1, u128::from(u64::MAX)) as u64;
         if let Some(stamp) = self.watched.pin().get(&origin) {
-            stamp.fetch_max(ns, Ordering::Relaxed);
+            // A load first: on a busy connection most frames find a stamp under a millisecond old, and
+            // skip the write (no contended cache line between read loops). A stamp is then at most
+            // 1 ms older than the frame it stands for, which can only bring a promotion earlier by that
+            // much, never hold one off.
+            if ns > stamp.load(Ordering::Relaxed).saturating_add(STAMP_GRAIN_NS) {
+                stamp.fetch_max(ns, Ordering::Relaxed);
+            }
         }
     }
 

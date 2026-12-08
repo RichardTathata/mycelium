@@ -4365,6 +4365,14 @@ Items found while building a row that the row does not own. Each names its home,
       act, and the read loop knows no peer identity on an inbound connection under SWIM (no TCP pings). An admitted
       member could forge an origin to hold a dead peer at `Suspect` here — no more than it can already do by gossiping a
       higher incarnation of that peer over unauthenticated SWIM datagrams (crash-fault model, `config.rs`'s SWIM note).
+      The same holds for (c): on TLS an admitted member can name X as the sender of an unsigned `Signal` (signals are not
+      signed) and so hold off another member's `Dead` for X at this node — again no more than forging `Alive@inc+1`
+      over UDP (#936's review, round 3).
+    - **Consequence of (b) and (c), accepted:** membership views can disagree for as long as frames flow. A member whose
+      UDP is blocked one way but whose TCP is up stays `Suspect` at a node that keeps accepting its frames while the
+      others hold it `Dead`; the node declares it `Dead` one window after its frames stop. Each node's view is its own
+      promise about what it saw; SWIM never promised a single view, only that a member really gone is declared everywhere
+      within a bound, which still holds.
     - *(Superseded by (c), #936's review.)* At first a `Dead` gossiped by another member was applied unchanged.
     - The probe interval is not stretched (Lifeguard stretches it): the period is the replay seam's timer stream, its
       lateness is one of the sensors, and stretching it would add periods to the bound.
@@ -4422,6 +4430,17 @@ Items found while building a row that the row does not own. Each names its home,
     promoted in node-id order, the remaining `Instant::now` reads in `swim.rs` routed through the seam; (7) the local
     health is a constructor argument (`SwimState::with_health`), so a SWIM task cannot run on another (`set_health`,
     never released, is gone).
+  - **#936's review, round 3 (2026-12-08):** the lock-order row for `SwimState::pending` names the expired ring; §203
+    cites `tick_suspicion_in` and `prober_round`; the disagreeing views and the forged-origin note for (c) are stated
+    above; the bound test runs in round time (`prober_round` takes a clock; production passes `sim_seam::mono_instant`),
+    failing first at 3× past the cap ("round 4, 2.64 s of round time, past the bound 2.12 s"); `merge_gossip` re-syncs
+    the watch only when an update moves a node into or out of the membership (an "effects only" trigger misses a member
+    first heard of as `Suspect`, which gives no effect — `the_watch_follows_membership_changes_from_gossip` failed
+    first under it); a frame stamp is rewritten only when it is over 1 ms old (a relaxed load first). The per-frame
+    `mono_instant` read stays: the stamp needs the time, and a coarse cached clock would need its own ticking task.
+    **Fixed beside it, older than this row (C5):** the `StateRequest` arm had no removal check, so a removed member still
+    in `peers` was sent the store; it is now refused by origin, as the other arms' frames are
+    (`a_removed_members_state_request_gets_no_reply`, failing first on 75ceec8b).
   - **To close it:** the mints test (`under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`)
     on main's CI as often as it is run, with no `Dead` of a live peer in its logs (`control_lane_dropped` with
     `connect_failed 0`), beside the test half of #868; an independent review of this row's promises against the code.

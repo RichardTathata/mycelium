@@ -8420,6 +8420,12 @@ lane — the links carrying its own promises to it (#868). Two changes, both in 
   frame the `Dead` is applied as before; a refutation at a higher incarnation wins as before; a removed member's `Dead`
   is never held (C5 is its own path).
 
+**Views can disagree while frames flow.** A member whose UDP is blocked one way but whose TCP is up stays `Suspect` at a
+node that keeps accepting its frames while others hold it `Dead`, for as long as its frames arrive. And an origin can be
+forged: without TLS any frame can name any sender, and on TLS an admitted member can name another as the sender of an
+unsigned `Signal`, holding off a `Dead` for that member at this node — no more than forging `Alive` at a higher
+incarnation over the unauthenticated SWIM datagrams already allows.
+
 **The bound.** A peer that is really gone is declared `Dead` within `4 × swim_suspicion_timeout_ms +
 swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its suspicion and the last frame read from it —
 **18.9 s at the defaults**, against 5.1 s before, on a node at the cap of its local health.
@@ -8444,5 +8450,6 @@ on a node that measures itself late or still hears from the suspect, including o
   (`swim::tests::a_starved_observer_does_not_declare_a_live_peer_dead_on_its_own_late_evidence`); a peer really gone is
   `Dead` within the bound (`swim::tests::a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`); a peer whose
   acks are lost but whose frames arrive is held (`swim::tests::traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`).
-- **Code:** `mycelium-core/src/swim_health.rs`; `mycelium-core/src/swim.rs` (`run_swim_prober`, `tick_suspicion_at`);
+- **Code:** `mycelium-core/src/swim_health.rs`; `mycelium-core/src/swim.rs` (`run_swim_prober`, `prober_round`,
+  `tick_suspicion_in`, `merge_gossip`);
   the stamp in `mycelium-core/src/connection.rs` (`handle_connection`).

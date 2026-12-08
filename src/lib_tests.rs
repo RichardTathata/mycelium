@@ -102,6 +102,8 @@ struct HandlerOpts {
     removed:   Arc<mycelium_core::removal::RemovedSet>,
     /// The node's SWIM local health (§9 O15), shared so a test can watch a suspect's traffic.
     swim_health: Arc<mycelium_core::swim_health::SwimHealth>,
+    /// The handler's peer writers, shared so a test can see whom the node opened a writer to.
+    peer_writers: Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
 }
 
 fn spawn_handler_with(
@@ -374,7 +376,7 @@ fn spawn_handler_with(
         task_ctx: Arc::clone(&task_ctx.core),
         peers,
         shutdown: Arc::clone(&shutdown_tx),
-        peer_writers: Arc::new(papaya::HashMap::new()),
+        peer_writers: Arc::clone(&opts.peer_writers),
         backoff: Duration::ZERO,
         n_shards: N_GOSSIP_SHARDS,
         intern_keys: true,
@@ -1602,9 +1604,11 @@ async fn a_replayed_duplicate_stamps_no_one() {
 }
 
 /// **A removed member's frame stamps no one** (§9 O15; #936's review, finding 4): a `StateRequest`
-/// (an arm with no removal check of its own) from a removed member still in `peers` is not stamped,
-/// while the same frame from a member is. Seen failing first with `stamp_alive`'s removal guard
-/// removed.
+/// from a removed member still in `peers` is not stamped, while the same frame from a member is. When
+/// written this arm had no removal check, and the test failed first with `stamp_alive`'s own removal
+/// guard removed; since round 3 the arm refuses a removed member itself
+/// (`a_removed_members_state_request_gets_no_reply`), so the guard in `stamp_alive` is a second check
+/// and this test pins the outcome through either.
 #[tokio::test]
 async fn a_removed_members_frame_stamps_no_one() {
     let (mut writer, reader) = loopback_pair().await;
@@ -1622,6 +1626,43 @@ async fn a_removed_members_frame_stamps_no_one() {
     let h = Arc::clone(&health);
     poll_until(|| h.last_heard(member.id_hash()).is_some(), 500).await;
     assert_eq!(health.last_heard(gone.id_hash()), None, "a removed member is never stamped");
+}
+
+/// **A removed member gets no anti-entropy reply** (closure plan C5; #936's review, round 3,
+/// finding 6). The `StateRequest` arm checked only that the sender was in `peers`, so a removed
+/// member still listed there was sent the store. Now it is refused by origin, as the other arms
+/// refuse a removed member's frames, and no writer to it is opened; a member's request is answered.
+/// Seen failing first on 75ceec8b: a writer to the removed member was opened for the reply.
+#[tokio::test]
+async fn a_removed_members_state_request_gets_no_reply() {
+    // `who` sends a StateRequest on a fresh connection, then a fence frame; returns whether a writer
+    // to `who` was opened for a reply by the time the fence was applied (frames on one connection are
+    // handled in order, and the reply's writer is claimed in the arm).
+    async fn answered(who: &NodeId, removed: bool, port: u16) -> bool {
+        let (mut writer, reader) = loopback_pair().await;
+        let peers = Arc::new(papaya::HashMap::new());
+        peers.pin().insert(who.clone(), Instant::now());
+        let opts = HandlerOpts { ..Default::default() };
+        if removed {
+            opts.removed.remove(who, []);
+        }
+        let writers = Arc::clone(&opts.peer_writers);
+        let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+        let (tx, _rx) = mpsc::channel(64);
+        let _ = spawn_handler_with(reader, Arc::clone(&store), peers, tx,
+                                   Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+        send_wire(&mut writer, &WireMessage::StateRequest { sender: who.clone(), store_hash: 0, bucket_hashes: vec![] }).await;
+        let mut fence = data_update("c5/fence", b"f", u64::from(port), false);
+        fence.sender = NodeId::new("127.0.0.1", port).unwrap().id_hash();
+        send_wire(&mut writer, &WireMessage::Data(fence)).await;
+        let s = Arc::clone(&store);
+        poll_until(|| s.pin().contains_key("c5/fence"), 500).await;
+        writers.pin().contains_key(who)
+    }
+    let member = NodeId::new("127.0.0.1", 7422).unwrap();
+    assert!(answered(&member, false, 7423).await, "a member's request is answered (the observable works)");
+    let gone = NodeId::new("127.0.0.1", 7421).unwrap();
+    assert!(!answered(&gone, true, 7424).await, "a removed member is sent no reply");
 }
 
 /// **An anti-entropy reply stamps no one** (§9 O15; #936's review, finding 4): a `StateResponse`

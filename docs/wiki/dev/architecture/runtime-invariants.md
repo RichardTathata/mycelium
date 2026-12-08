@@ -249,8 +249,12 @@ Gate: `self_targeted_signal_does_not_flood` (`src/lib_tests.rs`, verified failin
 **The second carve-out is keyed on origin, not on route: a removed member (closure plan C5,
 2.15.0).** A frame whose sender is on the removal ledger — a `Ping`, a `Signal`, a `Data` or
 `SignedData` write (for `SignedData`, the signer too) — is dropped at the connection before
-admission or forwarding (`mycelium-core/src/connection.rs`, the four
-`task_ctx.removed.is_node_removed` / `is_hash_removed` checks; `docs/design/member-removal.md`).
+admission or forwarding (`mycelium-core/src/connection.rs`, the `task_ctx.removed.is_node_removed` /
+`is_hash_removed` checks in the `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms;
+`docs/design/member-removal.md`). **The `StateRequest` arm had none until #936's review (2026-12-08):** it checked only
+that the sender was in `peers`, so a removed member still listed there was sent an anti-entropy reply — the store —
+for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`). Like
+the other arms' C5 drops it is not counted.
 This is **membership admission keyed on a KV-carried fact** (`sys/membership/removed/`,
 monotonic), applied to the frame's *origin*: the node is not a member, so nothing it sends is a
 frame of the mesh. It is not scope admission and not conditional forwarding — a frame from a member

@@ -389,9 +389,9 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bo
 }
 
 /// Stamp an accepted frame's origin as alive for the SWIM failure detector (§9 O15): only a member
-/// this node watches, never a removed member (whose frames the arms drop — the check here is the
-/// stamp's own, so an arm that admits a removed member's frame, such as `StateRequest`, still
-/// stamps nothing).
+/// this node watches, never a removed member. Every arm drops a removed member's frames before its
+/// stamp; the check here is the stamp's own second line, so a future arm that forgets C5 still
+/// stamps nothing.
 fn stamp_alive(ctx: &CoreCtx, origin: u64) {
     if ctx.swim_health.is_watching() && !ctx.removed.is_hash_removed(origin) {
         ctx.swim_health.note_frame(origin);
@@ -790,6 +790,13 @@ pub async fn handle_connection(
             WireMessage::StateRequest { sender, store_hash: their_hash, bucket_hashes: their_buckets } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 { conn_peer = sender.id_hash(); }
+                // Closure plan C5: a removed member is not a peer and is sent nothing — no anti-entropy
+                // reply, so not the store — whether or not it is still listed in `peers` (#936's review,
+                // round 3: this arm had no removal check of its own). Not counted, as the other arms'
+                // C5 drops are not.
+                if task_ctx.removed.is_node_removed(&sender) {
+                    continue;
+                }
                 // Trusted-domain check: sender must be a known peer. We do not verify that
                 // peer_addr matches sender.to_socket_addr() — that would reject NAT'd topologies.
                 // In the trusted domain a connected node could spoof the sender field; the

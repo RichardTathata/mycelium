@@ -258,6 +258,7 @@ impl SwimState {
             let mut m = self.lock_membership();
             let mut changed = false;
             for u in updates {
+                let was_member = m.is_probed(&u.node);
                 let held = u.status == MemberStatus::Dead
                     && u.node != self.self_id
                     && !self.is_removed(&u.node)
@@ -273,7 +274,11 @@ impl SwimState {
                 } else {
                     m.apply(u, now)
                 };
-                changed |= held || u.status != MemberStatus::Alive || !matches!(eff, ApplyEffect::None);
+                // The watched set is the members held `Alive` or `Suspect`: re-synced only when this
+                // update moved a node into or out of it (#936's review, round 3: a datagram that only
+                // repeats a fact costs no O(members) re-sync under this mutex). A held `Dead` keeps the
+                // member in it.
+                changed |= was_member != m.is_probed(&u.node);
                 effects.push(eff);
             }
             // The watch follows the table: a member learned here is stamped from now, a member that
@@ -375,39 +380,29 @@ impl SwimState {
         refresh(&self.peers, node);
     }
 
-    /// Locally suspect `node` (direct + indirect probes both failed). The suspicion is
-    /// recorded in the table and rides out on subsequent gossip samples; it is promoted
-    /// to `Dead` by [`SwimState::tick_suspicion`] if no one refutes it in time.
-    fn suspect(&self, node: &NodeId) {
-        self.suspect_at(node, crate::sim_seam::mono_instant());
-    }
-
-    /// [`Self::suspect`] at a given instant; the suspect's traffic is watched from here (§9 O15).
+    /// Locally suspect `node` at `now` (direct + indirect probes both failed). The suspicion is
+    /// recorded in the table and rides out on subsequent gossip samples; it is promoted to `Dead` by
+    /// [`SwimState::tick_suspicion_in`] if no one refutes it in time. The member stays watched (§9 O15).
     pub(crate) fn suspect_at(&self, node: &NodeId, now: Instant) {
         let mut m = self.lock_membership();
         let _ = m.suspect(node, now);
         self.health().sync_watch(&m.member_hashes());
     }
 
-    /// Promote to `Dead` the suspects that have outlived `timeout` stretched by this node's local
-    /// health, unless a frame from the suspect was read within that window (§9 O15, #868), removing
-    /// the promoted from `peers` and closing their links.
-    ///
-    /// In a round whose own tick ran late (`late_round`) the window is the cap's, `timeout × 4`: the
-    /// score has not yet seen this lateness (it settles after the round) and the read loops may not
-    /// yet have drained what the suspects sent during the stall, so this round's evidence is the
-    /// least trusted there is. The cap's window keeps the stated bound (#936's review, finding 1).
-    fn tick_suspicion(&self, timeout: Duration, late_round: bool) {
-        self.tick_suspicion_in(crate::sim_seam::mono_instant(), timeout, late_round);
-    }
-
-    /// [`Self::tick_suspicion`] at a given instant, in a round on time.
+    /// [`Self::tick_suspicion_in`] in a round on time.
     #[cfg(test)]
     pub(crate) fn tick_suspicion_at(&self, now: Instant, timeout: Duration) {
         self.tick_suspicion_in(now, timeout, false);
     }
 
-    /// [`Self::tick_suspicion`] at a given instant.
+    /// Promote to `Dead`, at `now`, the suspects that have outlived `timeout` stretched by this node's
+    /// local health, unless a frame from the suspect was read within that window (§9 O15, #868),
+    /// removing the promoted from `peers` and closing their links.
+    ///
+    /// In a round whose own tick ran late (`late_round`) the window is the cap's, `timeout × 4`: the
+    /// score has not yet seen this lateness (it settles after the round) and the read loops may not
+    /// yet have drained what the suspects sent during the stall, so this round's evidence is the
+    /// least trusted there is. The cap's window keeps the stated bound (#936's review, finding 1).
     pub(crate) fn tick_suspicion_in(&self, now: Instant, timeout: Duration, late_round: bool) {
         let health = self.health();
         let window = if late_round {
@@ -765,6 +760,7 @@ pub async fn run_swim_prober(
                 let round = ProberRound {
                     bootstrap: &bootstrap, period, probe_timeout, indirect_k, suspicion_timeout, slack, rejoin_every, ticks,
                     previous_end: round_ended.as_ref(),
+                    clock: &crate::sim_seam::mono_instant,
                 };
                 let late = prober_round(&state, round).await;
                 state.health().settle_round(late);
@@ -788,6 +784,10 @@ struct ProberRound<'a> {
     ticks:             u64,
     /// When the previous round ended (`None` before the first).
     previous_end:      Option<&'a Instant>,
+    /// Where the round reads the time its decisions are made at — lateness, promotion, suspicion:
+    /// `sim_seam::mono_instant` in production; a test hands a counted clock, so the bound is checked
+    /// in round time, not against a starved runner's wall clock (#936's review, round 3).
+    clock:             &'a (dyn Fn() -> Instant + Sync),
 }
 
 /// One protocol period of [`run_swim_prober`]: promote expired suspects, then probe one member
@@ -799,14 +799,15 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
     // tick to the next one due, never further). Read only when this node knows anyone: a node alone
     // has no evidence to discount, and its recorded runs take no extra clock read.
     let anyone = !state.probe_candidates().is_empty() || r.bootstrap.iter().any(|b| !state.is_removed(b));
+    let now = (r.clock)();
     let tick_late = anyone
-        && r.previous_end.is_some_and(|e| SwimHealth::ran_late(crate::sim_seam::mono_elapsed(e), r.period, r.slack));
+        && r.previous_end.is_some_and(|e| SwimHealth::ran_late(crate::sim_seam::mono_span(e, &now), r.period, r.slack));
     if tick_late {
         // Woken after a stall: let the read loops run first, so what the suspects sent meanwhile is
         // stamped before anyone is judged.
         tokio::task::yield_now().await;
     }
-    state.tick_suspicion(r.suspicion_timeout, tick_late);
+    state.tick_suspicion_in(now, r.suspicion_timeout, tick_late);
     let probe_timeout = state.health().stretch(r.probe_timeout);
 
     // Probe candidates: alive and suspected members (#798), falling back to
@@ -857,7 +858,7 @@ async fn prober_round(state: &Arc<SwimState>, r: ProberRound<'_>) -> bool {
     if indirect.acked {
         state.observe_alive(&target);
     } else {
-        state.suspect(&target);
+        state.suspect_at(&target, (r.clock)());
     }
     tick_late || direct.late || indirect.late
 }
@@ -1504,6 +1505,7 @@ mod tests {
         ProberRound {
             bootstrap: &[], period: PT, probe_timeout: FAST_PROBE, indirect_k: 3, suspicion_timeout: SUSPICION,
             slack: FAST_PROBE / 2, rejoin_every: 8, ticks: 1, previous_end,
+            clock: &crate::sim_seam::mono_instant,
         }
     }
 
@@ -1539,9 +1541,11 @@ mod tests {
         assert!(late, "the emptied table does not lose the round's lateness");
     }
 
-    /// The bound, by real rounds (finding 4): the prober runs against a member that never answers,
-    /// with local health starting at its cap; it is declared `Dead` within the stated bound, counted
-    /// from when it was last known alive plus the one round it takes to suspect it.
+    /// The bound, by real prober rounds (finding 4; made deterministic in round 3). `prober_round`
+    /// runs against a member that never answers — real probes, real timeouts — with local health held
+    /// at its cap, and its clock is a counter: round *k* starts at `k × (P + 2·T_p·4)`, the longest a
+    /// round can take at the cap. The member must be declared `Dead` within the stated bound plus the
+    /// first round that suspects it, counted in round time, so a starved runner cannot flake it.
     #[tokio::test]
     async fn real_rounds_declare_a_gone_peer_dead_within_the_stated_bound() {
         let (_hold, gone) = dead_node().await;
@@ -1549,20 +1553,49 @@ mod tests {
         for _ in 0..crate::swim_health::LOCAL_HEALTH_MAX_SCORE {
             state.health().settle_round(true);
         }
-        let (sh, _) = watch::channel(false);
-        let sh = Arc::new(sh);
-        // start_prober's timing: period 50 ms, probe timeout 100 ms.
-        let (period, probe, suspicion) = (Duration::from_millis(50), Duration::from_millis(100), Duration::from_millis(200));
+        let (period, probe, suspicion) = (PT, FAST_PROBE, Duration::from_millis(200));
         let m = crate::swim_health::LOCAL_HEALTH_MAX_MULTIPLIER;
-        let to_suspect = period + probe * (2 * m);
-        let bound = crate::swim_health::SwimHealth::worst_case_detection(suspicion, probe, period) + to_suspect;
-        let started = crate::sim_seam::mono_instant();
-        start_prober(&state, vec![], &sh, suspicion);
-        let dead = eventually(bound + Duration::from_secs(5), || !peers.pin().contains_key(&gone)).await;
-        let took = crate::sim_seam::mono_elapsed(&started);
-        let _ = sh.send(true);
-        assert!(dead, "declared dead at all");
-        assert!(took <= bound, "declared after {took:?}, past the bound {bound:?}");
+        let round_len = period + probe * (2 * m);
+        let bound = crate::swim_health::SwimHealth::worst_case_detection(suspicion, probe, period) + round_len;
+        let base = crate::sim_seam::mono_instant();
+        let at = Arc::new(AtomicU64::new(0));
+        let clock_at = Arc::clone(&at);
+        let clock = move || base + Duration::from_nanos(clock_at.load(Ordering::Relaxed));
+        let mut k: u32 = 0;
+        loop {
+            at.store((round_len * k).as_nanos() as u64, Ordering::Relaxed);
+            let r = ProberRound {
+                bootstrap: &[], period, probe_timeout: probe, indirect_k: 3, suspicion_timeout: suspicion,
+                slack: probe / 2, rejoin_every: u64::MAX, ticks: u64::from(k) + 1, previous_end: None, clock: &clock,
+            };
+            let _ = prober_round(&state, r).await;
+            state.health().settle_round(true); // held at the cap: the worst case
+            if !peers.pin().contains_key(&gone) {
+                break;
+            }
+            k += 1;
+            assert!(k < 200, "never declared dead");
+        }
+        let took = round_len * k;
+        assert!(took <= bound, "declared at round {k}, {took:?} of round time, past the bound {bound:?}");
+    }
+
+    /// Round 3, finding 5: `merge_gossip` re-syncs the watch only when an update moves a node into or
+    /// out of the membership, and the watch still follows the table: a member first heard of through
+    /// gossip (as `Suspect`, so no `BecameAlive`) is watched at once, a repeated fact changes nothing, and
+    /// a member gossiped `Dead` (not heard) stops being watched.
+    #[tokio::test]
+    async fn the_watch_follows_membership_changes_from_gossip() {
+        let p = id(9320);
+        let (g, _) = observer_of(&p).await;
+        let q = id(9321);
+        g.merge_gossip(&[MemberUpdate { node: q.clone(), incarnation: 0, status: MemberStatus::Suspect }]);
+        assert!(g.health().is_watched(q.id_hash()), "a member first heard of as a suspect is watched");
+        g.merge_gossip(&[MemberUpdate { node: q.clone(), incarnation: 0, status: MemberStatus::Suspect }]);
+        assert!(g.health().is_watched(q.id_hash()));
+        g.merge_gossip(&[MemberUpdate { node: q.clone(), incarnation: 0, status: MemberStatus::Dead }]);
+        assert!(!g.health().is_watched(q.id_hash()), "a member that became Dead is not watched");
+        assert!(g.health().is_watched(p.id_hash()), "the others still are");
     }
 
     /// Finding 3: a `Dead` gossiped by another member, about a member this node has read an accepted
