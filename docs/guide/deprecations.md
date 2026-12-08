@@ -8107,8 +8107,10 @@ ledger.
   has no direct route to its proposer. In a partial mesh it rises, and an alert tuned on it for RPC pairs
   (`tuning.md`) will fire more.
 - **`gossip_signals_delivered_total{kind="consensus.vote"}`** falls on every node but the proposer.
-- **`consensus_signal_drops`** for `consensus.vote` reads sharper: a `handler_full` there is now always at the vote's
-  proposer, not at a member whose other proposals' `vote_rx` filled.
+- **`consensus_signal_drops`** for `consensus.vote` reads sharper once every voter has the switch on: a `handler_full`
+  there is then always at the vote's proposer, not at a member whose other proposals' `vote_rx` filled. In a mixed
+  fleet a voter with the switch off still votes at the group's scope, so its votes can still fill another member's
+  `vote_rx`.
 - **One copy of each vote, not several (a liveness trade).** At a group's scope the proposer receives a vote from
   every member that forwards it, up to `g − 1` copies; one lost copy costs nothing. Addressed to the proposer over a
   direct route, the vote is one hand-off to one writer (`try_send`): if that writer's queue is full the vote is lost
