@@ -125,7 +125,13 @@ async fn the_providers_answer_rides_the_lane_while_its_data_writer_to_the_gatewa
     let receipt = tokio::time::timeout(Duration::from_secs(10), cancel).await.expect("the cancel is answered").unwrap().expect("recorded");
     assert!(TEST_WRITE_HOLD.pin().contains_key(&g.a.node_id().to_string()), "…while the provider's data writer was still held");
     assert_eq!(receipt.class, CancelClass::Stopped, "SHARED: the answer waited behind the provider's held data writer: {receipt:?}");
-    assert!(p.a.system_stats().control_lane_sent > before, "SHARED: the provider sent no lane copy of its answer");
+    // `p` counts a lane copy `sent` once the lane's channel has taken it, so the copy can reach `g` and settle the
+    // receipt before `p`'s count is seen here (PR #940's CI): the count is awaited, not read once. A provider that sent
+    // no lane copy never counts one, and this still fails.
+    assert!(
+        until(|| p.a.system_stats().control_lane_sent > before, Duration::from_secs(10)).await,
+        "SHARED: the provider sent no lane copy of its answer",
+    );
     assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
     drop(hold);
     let _ = tokio::time::timeout(Duration::from_secs(10), answered).await;
