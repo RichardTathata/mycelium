@@ -218,15 +218,21 @@ next proposal, not prevented. Live reconfiguration (versioned electorates with j
 
 ## Individual-scope routing: forwarding stays unconditional
 
-`SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals (a phase-2 vote goes
-at the proposal's own scope, `src/consensus.rs` `run_consensus_listener`; sending it to the proposer is #874's
-question, `docs/design/consensus-votes-individual.md`). The gossip loop sends directly to
+`SignalScope::Individual` carries RPC and a consensus acceptor's phase-1 promises and refusals, and — on a node with
+`consensus_votes_to_proposer` (#874 PR 2, off by default; `deprecations.md` §197) — its phase-2 votes; without the
+switch a vote goes at the proposal's own scope (`src/consensus.rs` `run_consensus_listener`;
+`docs/design/consensus-votes-individual.md`). **The switch changes a vote's address, not its forwarding**: Layer III
+picks the scope at emit, and a vote to a proposer with no direct route floods and is relayed without being admitted,
+like any `Individual` frame; a proposer counts a vote whatever its scope. Do not read it as licence to route votes
+any other way. The gossip loop sends directly to
 a directly-peered target (latency optimization) and otherwise **falls back to flooding** —
 the seen-set dedups, hop-TTL bounds it. Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:
 `test_individual_signal_reaches_unpeered_target_via_relay`,
-`test_individual_consumers_over_random_partial_meshes` (both in `src/lib_tests.rs`).
+`test_individual_consumers_over_random_partial_meshes` (both in `src/lib_tests.rs`); for votes with the switch on,
+`a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it` and
+`ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer` (`src/consensus_votes_to_proposer_tests.rs`).
 
 **The first of two carve-outs, routing at the terminal: the frame's own target (2026-07-10, #162).** An Individual
 frame addressed to *this* node has nowhere further to route — admission already delivered it

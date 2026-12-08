@@ -39,6 +39,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `mycelium_core::kv_persist::Registrations::register_vacant`, `held_by_other`, `is_live`, `HeldKey::register_written_vacant` and
   `HeldKey::registration_id`.
 
+- **`GossipConfig::consensus_votes_to_proposer`, off by default** (#874 PR 2;
+  [`consensus_votes_to_proposer`](docs/reference/configuration.md#consensus_votes_to_proposer); env
+  `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`; `deprecations.md` §197; `docs/design/consensus-votes-individual.md`, option C).
+  With it on, a node's consensus listener sends both phase-2 vote forms (`VoteForValue`, `VoteWithLocality`)
+  `Individual` to the proposer — as its promises and refusals already go — instead of at the proposal's scope. Only
+  the address changes: no signed byte, no wire version, no forwarding rule (a vote with no direct route floods and is
+  relayed without being admitted); the proposer is unchanged and counts a vote whatever its scope, so nodes with it on
+  and off mix in any order. Other members stop admitting and verifying the node's votes; a proposer outside the
+  group, or outside every group of a cross-group proposal, now hears them. `individual_flood_fallbacks` counts the
+  votes with no route, and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on non-proposers. The default
+  becomes on one MINOR later. Tests: `src/consensus_votes_to_proposer_tests.rs` (a third member, a mixed pair, the
+  cross-group path, a relay line and random partial meshes), each seen failing first. PR 1's measurement
+  (`src/consensus_vote_cost_tests.rs`) now runs its `Individual` arm through the switch; its test-only hook is gone.
+  `mycelium-model` gains `SlotModel::votes_to_proposer` (`Msg::Vote { to }`), run by hand on the three message-grain
+  configurations; CI keeps the over-approximation, which is also the mixed fleet (the model's ledger row).
+
 - **`mycelium::metrics_buckets::{LATENCY_BUCKETS_MS, HISTOGRAM_METRICS}`** — the histogram buckets the node's Prometheus
   recorder applies, public so an application that installs its own `PrometheusBuilder` can apply them too (otherwise
   it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates

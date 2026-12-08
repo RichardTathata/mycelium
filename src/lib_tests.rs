@@ -5642,7 +5642,9 @@ async fn test_individual_signal_reaches_unpeered_target_via_relay() {
 /// RANDOM connected partial meshes, all three Individual-scope consumers —
 /// targeted signal delivery, RPC round-trip, and consensus ballots (phase-1
 /// promises and refusals go Individual to the proposer; the phase-2 vote goes
-/// at the proposal's scope, here Cluster — #874) — must work between deliberately NON-adjacent
+/// at the proposal's scope, here Cluster, with `consensus_votes_to_proposer` off as here — its twin with the switch
+/// on is `consensus_votes_to_proposer_tests::ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer`,
+/// #874) — must work between deliberately NON-adjacent
 /// node pairs via the flood fallback. Topology was the dimension no prior
 /// test varied (M2 post-mortem, 2026-06-12): every existing topology
 /// accidentally peered all RPC pairs directly.
@@ -5769,7 +5771,8 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             .unwrap_or_else(|e| panic!("graph_seed={graph_seed}: rpc {src}->{dst} failed: {e:?}"));
         assert_eq!(&reply[..], b"ping");
 
-        // (c) Ballot from src: its promises return Individual over the same relays; its votes go Cluster.
+        // (c) Ballot from src: its promises return Individual over the same relays; its votes go Cluster (the switch
+        // is off here).
         match agents[src]
             .consensus()
             .cluster_propose("prop/slot", Bytes::from_static(b"v"), ConsensusConfig::default())

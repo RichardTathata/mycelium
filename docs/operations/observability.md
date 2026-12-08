@@ -45,7 +45,8 @@ curl -s http://node:8080/stats | jq
   failed connect, with the reconnect backoff.
 - `task_count` — Tokio tasks in the JoinSet (~17–20 on a 3-node cluster).
   Unbounded growth = a task leak (usually a per-peer writer not exiting).
-- `individual_flood_fallbacks` — Individual-scoped frames (RPC, votes) that had **no direct
+- `individual_flood_fallbacks` — Individual-scoped frames (RPC, consensus promises and refusals, and phase-2 votes
+  under `consensus_votes_to_proposer`) that had **no direct
   route** and fell back to flooding. Persistent growth on a stable topology means an
   RPC-heavy pair isn't directly peered — the node also logs
   `Individual-scoped frame has no direct route; flooding via relay (topology pressure …)`.

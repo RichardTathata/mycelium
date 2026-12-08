@@ -2,8 +2,8 @@
 //! Changes no behaviour: two test-only hooks count, per node, the frames its gossip shard hands to peer writers
 //! (`agent::tasks::send_tally`) and the consensus messages its engine decodes, each one a signature verification
 //! under `[tls]` (`ConsensusEngine::decode_verify`). A tap on `consensus.vote` at every node counts admissions. The
-//! measurement's other arm addresses the votes `Individual` to the proposer through a third test-only hook
-//! (`consensus::TEST_VOTES_TO_PROPOSER`), not the switch PR 2 adds.
+//! measurement's other arm addresses the votes `Individual` to the proposer through the switch PR 2 added,
+//! `GossipConfig::consensus_votes_to_proposer` (PR 1 used a test-only hook in its place, removed with PR 2).
 //!
 //! Two topologies, each with electorates of `g` = 3, 5 and 7:
 //! - a **full mesh**, `N = g` (every node a forwarding target of every other: `resolved_fanout` is all known peers up
@@ -22,7 +22,7 @@
 //! `MYCELIUM_VOTE_COST_N=64 MYCELIUM_VOTE_COST_SKIP_FULL=1 cargo test --lib consensus_vote_cost_tests::measure -- --include-ignored --nocapture`
 
 use crate::agent::tasks::send_tally::{Tally, TALLIES};
-use crate::consensus::{consensus_kind, decode_consensus_msg, ConsensusConfig, ConsensusListenerHandle, ConsensusMsg, ConsensusResult, TEST_VOTES_TO_PROPOSER};
+use crate::consensus::{consensus_kind, decode_consensus_msg, ConsensusConfig, ConsensusListenerHandle, ConsensusMsg, ConsensusResult};
 use crate::test_util::alloc_port;
 use crate::{GossipAgent, GossipConfig, NodeId, SignalScope};
 use bytes::Bytes;
@@ -116,7 +116,7 @@ impl Mesh {
             cfg.health_check_max_jitter_ms = 50;
             let t = Arc::new(Tally { classify_frame, classify_decode, counts: papaya::HashMap::new() });
             TALLIES.pin().insert(ids[i].to_string(), Arc::clone(&t));
-            if to_proposer { TEST_VOTES_TO_PROPOSER.pin().insert(ids[i].to_string()); }
+            cfg.consensus_votes_to_proposer = to_proposer;
             tallies.push(t);
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
         }
@@ -164,7 +164,6 @@ impl Mesh {
         for t in &self.taps { t.abort(); }
         for a in &self.agents {
             TALLIES.pin().remove(&a.node_id().to_string());
-            TEST_VOTES_TO_PROPOSER.pin().remove(&a.node_id().to_string());
         }
         for a in self.agents { a.shutdown().await; }
     }
