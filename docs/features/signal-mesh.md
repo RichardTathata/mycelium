@@ -5,7 +5,8 @@
 Layer II: a [signal](../guide/00-concepts.md#signal) is an ephemeral event of a kind, addressed to a scope — the whole
 cluster, a group, or one node — that spreads epidemically through the mesh. Forwarding is unconditional: every node
 relays a signal with hops left whether or not it acts on it; the two carve-outs are a frame addressed to this node,
-which terminates here, and a removed member's frames, dropped at the connection.
+which terminates here, and a removed member's frames, dropped at the connection (each counted: `removed_member_frames_refused`
+by frame, `mesh_handshakes_refused` and `sessions_closed_by_removal` on TLS — [observability](../operations/observability.md#reading-stats)).
 What a node acts on is decided by its [boundary](../guide/00-concepts.md#boundary), the groups it has joined:
 admission is scoped, and under load a node sheds group and cluster signals before they reach its handlers, never an
 individual one and never one of the four consensus kinds (below). A node can suppress a kind for a while: until then its signals are dropped at delivery, not held.

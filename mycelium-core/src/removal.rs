@@ -22,6 +22,10 @@ pub struct RemovedSet {
     nodes: papaya::HashSet<NodeId>,
     hashes: papaya::HashSet<u64>,
     keys: papaya::HashSet<[u8; 32]>,
+    /// Bumped (`Release`) after every [`Self::remove`] has inserted its entries, so a reader that loads it (`Acquire`)
+    /// and finds it moved sees them. What a live mesh session compares to decide whether to re-judge its peer's key
+    /// (`connection.rs`, `handle_connection`; C5's follow-up to #936). Lock-free: no lock-order row.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for RemovedSet {
@@ -39,6 +43,13 @@ impl RemovedSet {
         for key in keys {
             k.insert(key);
         }
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    /// How many removals this set has taken ([`Self::remove`] calls, idempotent ones included): a value that moves
+    /// whenever the set may have grown. Loaded `Acquire`, so the entries of every removal it counts are visible.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Has `node` been removed?
@@ -106,7 +117,17 @@ pub struct KeyStanding {
     /// The roots generation the last **complete** fold judged under, plus one (`0`: none yet) — so a reader can tell a
     /// standing judged under the current roots from one the fold has not yet re-judged (#805's review F10).
     judged_under_plus1: std::sync::atomic::AtomicU64,
+    /// Mesh TLS handshakes refused by the fleet's own certificate checks, one counter per
+    /// [`HandshakeRefusal`](crate::bounds::HandshakeRefusal) — closure plan C5's follow-up to #936. Held here because
+    /// both certificate verifiers already hold this node's `KeyStanding` (and the agent's is `CoreCtx::key_standing`), so
+    /// no verifier is given a new handle. **Detection, not prevention**: the refusal is unchanged. Handshakes, not
+    /// peers: a removed member that keeps redialling counts once a dial. Both sides: a peer dialling in and a peer this
+    /// node (or its bulk fetch) dials. `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`).
+    handshake_refusals: [std::sync::atomic::AtomicU64; 6],
 }
+
+// One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build here.
+const _: () = assert!(crate::bounds::HandshakeRefusal::ALL.len() == 6);
 
 impl std::fmt::Debug for KeyStanding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -115,6 +136,24 @@ impl std::fmt::Debug for KeyStanding {
 }
 
 impl KeyStanding {
+    /// Counts one mesh TLS handshake refused for `reason` (C5's follow-up to #936). A relaxed increment, on the
+    /// refusal path only.
+    pub fn count_handshake_refusal(&self, reason: crate::bounds::HandshakeRefusal) {
+        self.handshake_refusals[reason as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_mesh_handshakes_refused_total", "reason" => reason.name()).increment(1);
+    }
+
+    /// Handshakes refused for `reason` ([`Self::count_handshake_refusal`]).
+    pub fn handshakes_refused_at(&self, reason: crate::bounds::HandshakeRefusal) -> u64 {
+        self.handshake_refusals[reason as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Handshakes refused for every reason: `GET /stats` `mesh_handshakes_refused`.
+    pub fn handshakes_refused(&self) -> u64 {
+        crate::bounds::HandshakeRefusal::ALL.iter().map(|r| self.handshakes_refused_at(*r)).sum()
+    }
+
     /// Replace `node`'s standing.
     pub fn set(&self, node: &NodeId, standing: NodeStanding) {
         self.by_node.pin().insert(node.clone(), std::sync::Arc::new(standing));

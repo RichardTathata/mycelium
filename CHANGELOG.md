@@ -61,6 +61,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates
   to the list.
 
+- **A removed member's refused frames, and every refused mesh handshake, are counted** (closure plan C5, the follow-up
+  to #936; `deprecations.md` §204). Two places refused a removed member and counted nothing: the gossip read loop's
+  `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms (a frame whose origin, or for `SignedData` whose signer,
+  is a removed member), and both mesh TLS certificate verifiers — on a TLS mesh, the door a removed member meets first.
+  So a removed member that did not know it was removed kept sending, or redialling, with nothing for an operator to see;
+  the UDP side already counted (`SwimState::removed_refused`). Now:
+  - each frame refusal is counted at its frame: `GET /stats` `removed_member_frames_refused` and
+    `removed_member_frames_refused_by_frame` (`ping`, `state_request`, `signal`, `data`, `signed_data`),
+    **`SystemStats::removed_member_frames_refused`**, with `metrics` `gossip_removed_member_frames_refused_total{frame}`;
+  - each handshake the verifiers' own checks refuse (after the CA chain verified), either side, is counted by reason:
+    `GET /stats` `mesh_handshakes_refused` and `mesh_handshakes_refused_by_reason` (`removed`, `no_identity_key`,
+    `unreadable_names`, `client`, `consent`, `revoked`), **`SystemStats::mesh_handshakes_refused`**, with `metrics`
+    `gossip_mesh_handshakes_refused_total{reason}`. The `client`, `consent` and `revoked` refusals were the same
+    uncounted gap, older than C5's.
+
+  Detection only: what is refused is unchanged. Frames and handshakes, not members; an unsigned frame's origin is not
+  authenticated. A chain the fleet CA did not issue is rustls's refusal and is not counted. New public items:
+  `mycelium_core::bounds::RemovedFrame` and `HandshakeRefusal` (both `#[non_exhaustive]`),
+  `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at`, `removed_member_frames_refused`,
+  `KeyStanding::count_handshake_refusal`, `handshakes_refused_at`, `handshakes_refused`. *Check:* `cargo test --lib --
+  a_removed_members_refused_frames_are_counted_by_frame the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`;
+  `cargo test -p mycelium-core --features tls --lib every_mesh_handshake_refusal_is_counted_by_reason`.
+
 ### Fixed
 
 - **With SWIM off, a write a peer dropped on the way in is repaired** (#927; `deprecations.md` §202). A node without
@@ -295,12 +318,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
+- **A removal closes the live TLS session the removed member opened before it** (closure plan C5; #939's review, round
+  1; `deprecations.md` §204). The removal evicted this node's outbound writer to the member and cleared `peers`, but an
+  inbound mesh session the member had opened stayed open while it kept sending: every frame refused at its arm, the
+  socket and its read loop held, the idle timeout never reached. The read loop now re-judges the key the handshake
+  authenticated on the session's first frame after the removed set grows (`RemovedSet::generation`, beside the roots
+  re-judge) and closes a removed member's session, that frame unprocessed; counted as `sessions_closed_by_removal`
+  (`/stats`, `SystemStats`, `gossip_sessions_closed_by_removal_total`). Never by a frame's origin: a member forwarding a
+  removed member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs`; a session
+  without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
+  a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
+
 - **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
   connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
   `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
   it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
-  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`), and like them not counted;
-  no writer to it is opened. *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
+  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`); no writer to it is
+  opened. Every arm's refusal is now counted (see Added, `removed_member_frames_refused`). *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
 
 - **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
   `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was

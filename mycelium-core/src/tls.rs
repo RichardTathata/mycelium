@@ -3221,20 +3221,23 @@ mod imp {
         }
     }
 
+    /// A mesh check's refusal: why (the reason it is counted under), and the error the handshake fails with.
+    pub(super) type Refused = (crate::bounds::HandshakeRefusal, rustls::Error);
+
     /// Refuse a certificate whose identity key belongs to a removed member (closure plan C5).
-    pub(super) fn refuse_if_removed(
-        removed: &crate::removal::RemovedSet,
-        end_entity: &CertificateDer<'_>,
-    ) -> Result<(), rustls::Error> {
+    pub(super) fn refuse_if_removed(removed: &crate::removal::RemovedSet, end_entity: &CertificateDer<'_>) -> Result<(), Refused> {
+        use crate::bounds::HandshakeRefusal;
         // Fail closed (#611's review, finding 6): every certificate this codebase issues or loads
         // carries the node's Ed25519 identity key (`generate_node_cert`, `issue_node_cert`; `key_pem`
         // is read as an Ed25519 PKCS8 key), so one without it is not a member's — a CA-key holder
         // could otherwise mint a certificate for another algorithm and pass whatever the ledger says.
         let Some(key) = ed25519_key_from_cert_der(end_entity.as_ref()) else {
-            return Err(rustls::Error::General("mycelium: a mesh certificate must carry an Ed25519 identity key".into()));
+            return Err((HandshakeRefusal::NoIdentityKey,
+                rustls::Error::General("mycelium: a mesh certificate must carry an Ed25519 identity key".into())));
         };
         if removed.is_key_removed(&key) {
-            return Err(rustls::Error::General("mycelium: this identity has been removed from the mesh".into()));
+            return Err((HandshakeRefusal::Removed,
+                rustls::Error::General("mycelium: this identity has been removed from the mesh".into())));
         }
         Ok(())
     }
@@ -3245,18 +3248,22 @@ mod imp {
     /// certificate whose names this node cannot read is refused (every certificate this tree issues is readable,
     /// node or client, before row Q or after). Run after the CA chain check, in both verifiers, never in
     /// `verify_member_cert`, which the client-cert fold uses to judge a client certificate's issuance.
-    pub(super) fn refuse_if_client(end_entity: &CertificateDer<'_>) -> Result<(), rustls::Error> {
+    pub(super) fn refuse_if_client(end_entity: &CertificateDer<'_>) -> Result<(), Refused> {
+        use crate::bounds::HandshakeRefusal;
         let Some(id) = super::cert_identity(end_entity.as_ref()) else {
-            return Err(rustls::Error::General("mycelium: a mesh certificate whose names this node cannot read".into()));
+            return Err((HandshakeRefusal::UnreadableNames,
+                rustls::Error::General("mycelium: a mesh certificate whose names this node cannot read".into())));
         };
         if id.node_uris.iter().any(|u| u.starts_with(super::CLIENT_URI_SCHEME)) {
-            return Err(rustls::Error::General("mycelium: a client certificate cannot join the mesh".into()));
+            return Err((HandshakeRefusal::Client,
+                rustls::Error::General("mycelium: a client certificate cannot join the mesh".into())));
         }
         // Identity-and-lifecycle I7: a consent certificate is P-256 and `refuse_if_removed` refuses it for its key
         // first; this refuses the scheme too, so the refusal does not rest on the key alone (an Ed25519 certificate a
         // CA-key holder minted with the consent scheme).
         if id.node_uris.iter().any(|u| u.starts_with(super::CONSENT_URI_SCHEME)) {
-            return Err(rustls::Error::General("mycelium: a consent certificate cannot join the mesh".into()));
+            return Err((HandshakeRefusal::Consent,
+                rustls::Error::General("mycelium: a consent certificate cannot join the mesh".into())));
         }
         Ok(())
     }
@@ -3280,15 +3287,14 @@ mod imp {
     /// checks revocation, not the narrower *distrusted* (`KeyStanding::is_distrusted`): a rotated node
     /// activates its new key before every peer holds its certificate record, and must still connect.
     /// Run after the CA chain check, so the names read are ones the fleet CA issued.
-    pub(super) fn refuse_if_revoked(
-        standing: &crate::removal::KeyStanding,
-        end_entity: &CertificateDer<'_>,
-    ) -> Result<(), rustls::Error> {
+    pub(super) fn refuse_if_revoked(standing: &crate::removal::KeyStanding, end_entity: &CertificateDer<'_>) -> Result<(), Refused> {
+        use crate::bounds::HandshakeRefusal;
         if standing.is_empty() {
             return Ok(());
         }
         let Some(id) = super::cert_identity(end_entity.as_ref()) else {
-            return Err(rustls::Error::General("mycelium: a mesh certificate whose names this node cannot read".into()));
+            return Err((HandshakeRefusal::UnreadableNames,
+                rustls::Error::General("mycelium: a mesh certificate whose names this node cannot read".into())));
         };
         let named: Vec<NodeId> = id.node_uris.iter()
             .filter_map(|uri| uri.strip_prefix("mycelium://").and_then(|n| n.parse::<NodeId>().ok()))
@@ -3299,9 +3305,27 @@ mod imp {
             named.into_iter().find(|node| standing.is_counted_revoked(node, &id.key))
         };
         if let Some(node) = revoker {
-            return Err(rustls::Error::General(format!("mycelium: {node} has revoked this certificate's key")));
+            return Err((HandshakeRefusal::Revoked,
+                rustls::Error::General(format!("mycelium: {node} has revoked this certificate's key"))));
         }
         Ok(())
+    }
+
+    /// The fleet's own checks on a certificate the CA chain check accepted — removal, then client and consent, then
+    /// revocation — in the order both verifiers run them. A refusal is counted under its reason on `standing`
+    /// (`KeyStanding::count_handshake_refusal`, C5's follow-up to #936) before the handshake fails with it.
+    fn mesh_checks(
+        removed: &crate::removal::RemovedSet,
+        standing: &crate::removal::KeyStanding,
+        end_entity: &CertificateDer<'_>,
+    ) -> Result<(), rustls::Error> {
+        refuse_if_removed(removed, end_entity)
+            .and_then(|()| refuse_if_client(end_entity))
+            .and_then(|()| refuse_if_revoked(standing, end_entity))
+            .map_err(|(reason, e)| {
+                standing.count_handshake_refusal(reason);
+                e
+            })
     }
 
     /// The CA check, then the removal and revocation checks, for certificates peers present to this
@@ -3330,9 +3354,7 @@ mod imp {
             now: rustls::pki_types::UnixTime,
         ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
             let verified = self.inner.verify_client_cert(end_entity, intermediates, now)?;
-            refuse_if_removed(&self.removed, end_entity)?;
-            refuse_if_client(end_entity)?;
-            refuse_if_revoked(&self.standing, end_entity)?;
+            mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
         }
         fn verify_tls12_signature(
@@ -3375,9 +3397,7 @@ mod imp {
             now: rustls::pki_types::UnixTime,
         ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
             let verified = self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
-            refuse_if_removed(&self.removed, end_entity)?;
-            refuse_if_client(end_entity)?;
-            refuse_if_revoked(&self.standing, end_entity)?;
+            mesh_checks(&self.removed, &self.standing, end_entity)?;
             Ok(verified)
         }
         fn verify_tls12_signature(
@@ -4753,7 +4773,7 @@ mod ca_race_tests {
         let (_, point, _) = p256_key();
         let p256_cert = super::imp::generate_consent_cert("fleet", "richard", &point, super::ConsentGrade::Tty, &ca_key, 1_700_000_000_000).unwrap();
         let by_key = super::imp::refuse_if_removed(&RemovedSet::default(), &p256_cert);
-        assert!(by_key.as_ref().is_err_and(|e| e.to_string().contains("a mesh certificate must carry an Ed25519 identity key")), "{by_key:?}");
+        assert!(by_key.as_ref().is_err_and(|(_, e)| e.to_string().contains("a mesh certificate must carry an Ed25519 identity key")), "{by_key:?}");
 
         let k = ed25519_dalek::SigningKey::from_bytes(&[62u8; 32]);
         let kp = rcgen::KeyPair::try_from(ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_der(&k).unwrap().as_bytes()).unwrap();
@@ -4782,6 +4802,97 @@ mod ca_race_tests {
         assert_eq!(planted, Ok(()), "plant: the same mint without the consent scheme dials B");
         assert!(dialled.as_ref().is_err_and(|e| e.starts_with("server refused") && e.contains("consent certificate")),
             "ADMITTED: an Ed25519 certificate naming the consent scheme dialled the mesh: {dialled:?}");
+    }
+
+    /// **Every refusal of the fleet's own handshake checks is counted, by reason** (closure plan C5, the follow-up to
+    /// #936). The checks both verifiers run after the CA chain — removal, no Ed25519 key, unreadable names, the client
+    /// and consent schemes, a counted revocation — refused and counted nothing, so on a TLS mesh a removed member
+    /// redialling was invisible. Each reason is driven by a real in-memory handshake to B and counted once on B's
+    /// `KeyStanding` under its own reason, and nowhere else; a node certificate dialling B counts nothing; B dialling
+    /// a removed member counts on B's side too. Every handshake is asserted refused first, so the counts are read once,
+    /// at the end. Seen failing first with the count removed from `mesh_checks` (every reason read 0, each handshake
+    /// still refused).
+    #[test]
+    fn every_mesh_handshake_refusal_is_counted_by_reason() {
+        use crate::bounds::HandshakeRefusal;
+        use crate::node_id::NodeId;
+        use crate::removal::{KeyStanding, NodeStanding, RemovedSet};
+        let dir = fresh_dir("handshake-refusals");
+        let cfg = TlsConfig { auto_cert_dir: dir.clone(), ..TlsConfig::default() };
+        let (nb, nc, nd) = (
+            NodeId::new("127.0.0.1", 9571).unwrap(),
+            NodeId::new("127.0.0.1", 9572).unwrap(),
+            NodeId::new("127.0.0.1", 9573).unwrap(),
+        );
+        let (b_removed, b_standing) = (Arc::new(RemovedSet::default()), Arc::new(KeyStanding::default()));
+        let b = super::imp::load_or_generate(&cfg, &nb, Arc::clone(&b_removed), Arc::clone(&b_standing)).unwrap();
+        let c = super::imp::load_or_generate(&cfg, &nc, Arc::new(RemovedSet::default()), Default::default()).unwrap();
+        let d = super::imp::load_or_generate(&cfg, &nd, Arc::new(RemovedSet::default()), Default::default()).unwrap();
+        let (ca_der, ca_key) = load_or_create_ca(&cfg).unwrap();
+        let counts = || -> Vec<(&str, u64)> {
+            HandshakeRefusal::ALL.iter().map(|r| (r.name(), b_standing.handshakes_refused_at(*r))).collect()
+        };
+        // An Ed25519 certificate a CA-key holder mints with an IP (so the name check passes), `uris` and `exts`.
+        let k = ed25519_dalek::SigningKey::from_bytes(&[71u8; 32]);
+        let kp = rcgen::KeyPair::try_from(ed25519_dalek::pkcs8::EncodePrivateKey::to_pkcs8_der(&k).unwrap().as_bytes()).unwrap();
+        let mint = |public: &rcgen::KeyPair, uris: Vec<String>, exts: Vec<rcgen::CustomExtension>| {
+            let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+            p.subject_alt_names = std::iter::once(rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap()))
+                .chain(uris.into_iter().map(|u| rcgen::SanType::URI(rcgen::Ia5String::try_from(u).unwrap()))).collect();
+            p.not_before = rcgen::date_time_ymd(2024, 1, 1);
+            p.not_after = rcgen::date_time_ymd(2099, 1, 1);
+            p.custom_extensions = exts;
+            let mut ca_params = rcgen::CertificateParams::new(vec![]).unwrap();
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            ca_params.not_before = rcgen::date_time_ymd(2024, 1, 1);
+            ca_params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+            let ca = ca_params.self_signed(&ca_key).unwrap();
+            rustls::pki_types::CertificateDer::from(p.signed_by(public, &ca, &ca_key).unwrap().der().to_vec())
+        };
+        let dial_ed25519 = |cert| {
+            let (_, client, _, _, _) = super::imp::build_rustls_configs(cert, &k, std::slice::from_ref(&ca_der), Arc::new(RemovedSet::default()), Default::default()).unwrap();
+            handshake(Arc::new(client), b.server_config())
+        };
+        let refused = |r: &Result<(), String>| r.as_ref().is_err_and(|e| e.starts_with("server refused"));
+
+        assert_eq!(handshake(c.client_config(), b.server_config()), Ok(()), "plant: a node certificate dials B");
+        assert_eq!(dial_ed25519(mint(&kp, vec![], vec![])), Ok(()), "plant: the bare mint dials B");
+        assert_eq!(b_standing.handshakes_refused(), 0, "an admitted handshake counts nothing: {:?}", counts());
+
+        // Removed: C's key on B's ledger. C dialling B, then B dialling C — both B's refusals.
+        b_removed.remove(&nc, [c.verifying_key_bytes()]);
+        assert!(refused(&handshake(c.client_config(), b.server_config())), "a removed member dialling B is refused");
+        assert!(handshake(b.client_config(), c.server_config()).is_err_and(|e| e.starts_with("client refused")), "B does not dial a removed member");
+
+        // No Ed25519 key: a P-256 certificate under the fleet CA, with its own key.
+        let p256 = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let p256_client = {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(ca_der.clone()).unwrap();
+            rustls::ClientConfig::builder().with_root_certificates(roots)
+                .with_client_auth_cert(vec![mint(&p256, vec![], vec![])], rustls::pki_types::PrivateKeyDer::Pkcs8(p256.serialize_der().into()))
+                .unwrap()
+        };
+        assert!(refused(&handshake(Arc::new(p256_client), b.server_config())), "a certificate with no Ed25519 key is refused");
+
+        // Unreadable names: the grade extension twice (RFC 5280 §4.2) — the names walk refuses to read it.
+        let twice = vec![grade_ext(super::ConsentGrade::Tty.extension_der()), grade_ext(super::ConsentGrade::Tty.extension_der())];
+        assert!(refused(&dial_ed25519(mint(&kp, vec![], twice))), "a certificate whose names cannot be read is refused");
+
+        // Client and consent schemes, under an Ed25519 key.
+        assert!(refused(&dial_ed25519(mint(&kp, vec![super::client_uri("fleet", "forecaster")], vec![]))), "a client certificate is refused");
+        assert!(refused(&dial_ed25519(mint(&kp, vec![super::consent_uri("fleet", "richard")], vec![]))), "a consent scheme is refused");
+
+        // Revoked: D's key revoked by D, counted here.
+        let d_key = d.verifying_key_bytes();
+        b_standing.set(&nd, NodeStanding {
+            anchored: Some([[4u8; 32]].into_iter().collect()), revoked: [d_key].into_iter().collect(), counted: [d_key].into_iter().collect(),
+        });
+        assert!(refused(&handshake(d.client_config(), b.server_config())), "a revoked key's certificate is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(counts(), vec![("removed", 2), ("no_identity_key", 1), ("unreadable_names", 1), ("client", 1), ("consent", 1), ("revoked", 1)],
+            "each refusal counted once under its own reason");
+        assert_eq!(b_standing.handshakes_refused(), 7);
     }
 }
 

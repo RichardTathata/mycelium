@@ -108,10 +108,70 @@ pub struct TransportBounds {
     /// Entries, not keys or peers: an entry that loses last-writer-wins is counted too.
     /// `GET /stats` `kv_future_stamps` (and `kv_future_stamps_by_door`), `SystemStats::kv_future_stamps`.
     kv_future_stamps: [AtomicU64; 3],
+    /// Frames the gossip read loop (`connection.rs`, `handle_connection`) refused because their origin is a
+    /// **removed member** (closure plan C5), one counter per frame ([`RemovedFrame`]). **Detection, not
+    /// prevention**: the refusal is C5's and is unchanged; this makes a removed member that does not know it was
+    /// removed, and keeps sending, visible. Frames, not members: a removed member's every frame counts, and a
+    /// member can raise the figure at will by naming a removed member as a frame's origin (it is not
+    /// authenticated on an unsigned frame). A frame dropped earlier — rate limit, `Data` fast-path dedup,
+    /// decode — is not counted. The UDP side counts apart (`SwimState::removed_refused`), and a TLS handshake refused
+    /// for a removed member's certificate is counted at the connection (`KeyStanding::handshakes_refused_at`,
+    /// [`HandshakeRefusal::Removed`]).
+    /// `GET /stats` `removed_member_frames_refused` (and `removed_member_frames_refused_by_frame`),
+    /// `SystemStats::removed_member_frames_refused`.
+    removed_member_frames_refused: [AtomicU64; 5],
+    /// Inbound mesh TLS sessions this node closed because the peer **its certificate names** — the key the handshake
+    /// authenticated, never a frame's origin — was removed while the session was open (C5's follow-up to #936,
+    /// review round 1). Re-judged on the session's next frame after the removed set grows, as a change of roots is;
+    /// that frame is not processed. A session without TLS has no authenticated peer and is never closed so.
+    /// `GET /stats` `sessions_closed_by_removal`, `SystemStats::sessions_closed_by_removal`.
+    sessions_closed_by_removal: AtomicU64,
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
 const _: () = assert!(StampDoor::ALL.len() == 3);
+// One counter per frame: a frame added to `RemovedFrame::ALL` without one fails the build here.
+const _: () = assert!(RemovedFrame::ALL.len() == 5);
+
+/// The five frames of the gossip read loop that refuse a removed member's (closure plan C5) — the
+/// `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms of `connection.rs`'s `handle_connection` —
+/// the breakdown of [`TransportBounds::removed_member_frames_refused`]. A `StateResponse` names no origin and is
+/// not among them.
+///
+/// `#[non_exhaustive]`, as [`StampDoor`] is: a `match` outside this crate takes a wildcard arm, and
+/// [`RemovedFrame::ALL`] is to be iterated, not indexed by length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RemovedFrame {
+    /// A `Ping` whose `sender` is removed — at the arm's check, or at its re-check after the `peers` insert.
+    Ping,
+    /// A `StateRequest` whose `sender` is removed: no anti-entropy reply (#936's review, round 3).
+    StateRequest,
+    /// A `Signal` whose `sender` is removed: not delivered or forwarded.
+    Signal,
+    /// A `Data` write whose `sender` is removed: not applied or forwarded.
+    Data,
+    /// A `SignedData` write whose `sender` or `signer` is removed: not applied or forwarded.
+    SignedData,
+}
+
+impl RemovedFrame {
+    /// Every frame, in the order the counters are held.
+    pub const ALL: &'static [RemovedFrame] = &[
+        RemovedFrame::Ping, RemovedFrame::StateRequest, RemovedFrame::Signal, RemovedFrame::Data, RemovedFrame::SignedData,
+    ];
+
+    /// The frame's name on `/stats` (`removed_member_frames_refused_by_frame`) and as the metric's `frame` label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            RemovedFrame::Ping => "ping",
+            RemovedFrame::StateRequest => "state_request",
+            RemovedFrame::Signal => "signal",
+            RemovedFrame::Data => "data",
+            RemovedFrame::SignedData => "signed_data",
+        }
+    }
+}
 
 /// The three doors a remote KV entry's stamp comes through (`connection.rs`'s `StateResponse`, `Data`
 /// and `SignedData` arms) — the breakdown of [`TransportBounds::kv_future_stamps`].
@@ -139,6 +199,52 @@ impl StampDoor {
             StampDoor::AntiEntropy => "anti_entropy",
             StampDoor::Data => "data",
             StampDoor::SignedData => "signed_data",
+        }
+    }
+}
+
+/// Why a mesh TLS handshake was refused by the fleet's own checks — the checks both certificate verifiers
+/// (`tls.rs`, `RemovalAwareClientVerifier` for a peer dialling in, `RemovalAwareServerVerifier` for a peer this node
+/// dials) run **after** the CA chain verified: the breakdown of `KeyStanding::handshakes_refused`. A chain the fleet CA
+/// did not issue is rustls's own refusal and is not among them.
+///
+/// `#[non_exhaustive]`, as [`StampDoor`] is: a `match` outside this crate takes a wildcard arm, and
+/// [`HandshakeRefusal::ALL`] is to be iterated, not indexed by length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandshakeRefusal {
+    /// The certificate's Ed25519 identity key is a removed member's (closure plan C5).
+    Removed,
+    /// The certificate carries no Ed25519 identity key, so it is no member's (#611's review, finding 6) — a
+    /// consent certificate (P-256) is refused here first.
+    NoIdentityKey,
+    /// The certificate's names cannot be read, so whether it is a client's cannot be told (fails closed).
+    UnreadableNames,
+    /// A client certificate (`mycelium-client://`, identity-and-lifecycle I1).
+    Client,
+    /// A consent certificate's scheme (`mycelium-consent://`, I7) under an Ed25519 key.
+    Consent,
+    /// The certificate's key was revoked by its node, by a revocation this node counted (post-360 row Q).
+    Revoked,
+}
+
+// One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build at the holder.
+impl HandshakeRefusal {
+    /// Every reason, in the order the counters are held.
+    pub const ALL: &'static [HandshakeRefusal] = &[
+        HandshakeRefusal::Removed, HandshakeRefusal::NoIdentityKey, HandshakeRefusal::UnreadableNames,
+        HandshakeRefusal::Client, HandshakeRefusal::Consent, HandshakeRefusal::Revoked,
+    ];
+
+    /// The reason's name on `/stats` (`mesh_handshakes_refused_by_reason`) and as the metric's `reason` label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            HandshakeRefusal::Removed => "removed",
+            HandshakeRefusal::NoIdentityKey => "no_identity_key",
+            HandshakeRefusal::UnreadableNames => "unreadable_names",
+            HandshakeRefusal::Client => "client",
+            HandshakeRefusal::Consent => "consent",
+            HandshakeRefusal::Revoked => "revoked",
         }
     }
 }
@@ -240,6 +346,37 @@ impl TransportBounds {
     /// Entries counted at every door: `GET /stats` `kv_future_stamps`.
     pub fn kv_future_stamps(&self) -> u64 {
         StampDoor::ALL.iter().map(|d| self.kv_future_stamps_at(*d)).sum()
+    }
+
+    /// Counts one frame the read loop refused because its origin is a removed member, at `frame` (closure
+    /// plan C5). A relaxed increment, on the refusal path only.
+    pub fn count_removed_member_frame(&self, frame: RemovedFrame) {
+        self.removed_member_frames_refused[frame as usize].fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_removed_member_frames_refused_total", "frame" => frame.name()).increment(1);
+    }
+
+    /// Frames refused at `frame` ([`Self::count_removed_member_frame`]).
+    pub fn removed_member_frames_refused_at(&self, frame: RemovedFrame) -> u64 {
+        self.removed_member_frames_refused[frame as usize].load(Ordering::Relaxed)
+    }
+
+    /// Frames refused at every arm: `GET /stats` `removed_member_frames_refused`.
+    pub fn removed_member_frames_refused(&self) -> u64 {
+        RemovedFrame::ALL.iter().map(|f| self.removed_member_frames_refused_at(*f)).sum()
+    }
+
+    /// Inbound mesh sessions closed because their certificate's key was removed while they were open
+    /// ([`Self::count_session_closed_by_removal`]): `GET /stats` `sessions_closed_by_removal`.
+    pub fn sessions_closed_by_removal(&self) -> u64 {
+        self.sessions_closed_by_removal.load(Ordering::Relaxed)
+    }
+
+    /// Counts one inbound mesh session closed because its certificate's key was removed while it was open.
+    pub fn count_session_closed_by_removal(&self) {
+        self.sessions_closed_by_removal.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_sessions_closed_by_removal_total").increment(1);
     }
 
     /// Counts one inbound connection closed because a frame in progress stalled.

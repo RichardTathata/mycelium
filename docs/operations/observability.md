@@ -16,7 +16,7 @@ uncredentialed:
 |---|---|
 | `GET /health` | `200` = process alive (liveness probe). With `[persistence]` the body carries a `persistence` block: `wal_refusing_appends` (`true` while the WAL writer refuses every append after a failed write, until a snapshot truncates the torn tail — since 2026-10-09), its `reason`, and `dropped_appends` (appends with no WAL record: queue-full drops, the failed write, the refusals) |
 | `GET /ready` | `200` = startup complete → serving KV/signals/membership (readiness probe). Capability discovery gossips independently and does **not** gate readiness — a node advertising no soft state is still ready (changed 2026-07-15) |
-| `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer, #917; any signal frame resets it, so a pinned RPC pair (`connect_peer`) or a brief BecameAlive re-add can hide the #917 condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`) |
+| `GET /stats` | `node_id`, `cluster_name`, `store_entries`, `store_tombstones`, `dropped_frames`, `task_count`, and the tripwire counters (`commit_conflicts`, `consensus_decided_floor_anomalies`, `consensus_ballot_space_exhausted`, `sys_namespace_violations`, `cap_authz_violations`, `schema_mismatch`, `governance_changes` / `governance_unaudited` (accepted governance writes at this gateway — `/gateway/govern/*`, `identity/revoke` — and those that left no audit record; 2.27.0. A plain group's `mesh:write` join is audited, not counted), `rate_limited_senders`, `individual_flood_fallbacks`, `inbound_signal_silent_rounds` (consecutive health ticks with no signal frame from a peer, #917; any signal frame resets it, so a pinned RPC pair (`connect_peer`) or a brief BecameAlive re-add can hide the #917 condition while Cluster and Group frames still miss the node), `kv_future_stamps` with `kv_future_stamps_by_door`, `removed_member_frames_refused` with `removed_member_frames_refused_by_frame`, `mesh_handshakes_refused` with `mesh_handshakes_refused_by_reason`, `sessions_closed_by_removal`), plus liveness (`dead_shards`, `gc_alive`, `health_monitor_alive`) |
 | `GET /metrics` | Prometheus scrape (requires the `metrics` feature). Carries a `cluster` label on every series when `cluster_name` is set |
 | `GET /.well-known/agent-facts.json` | this node's self-certified AgentFacts (when the [facts lens](#viewing-agentfacts) is mounted) |
 | `GET /consensus/{slot}` | a consensus slot's committed value + ballot + lease state — an application's slot, a lock's (`lock/{name}`) or a leader's (`leader/{group}`); a component's slot (`cn/`, `clog/`, `electorate/`, `ae-seat/`, `capauthz/`, and `consistent/{owned key}`) is **403** `protected_slot` whatever the scopes ([deprecations.md §102](../guide/deprecations.md)). **Bearer required** when a token model is set (scope `consensus:read`, since 2026-09-05); the four rows above stay public |
@@ -43,6 +43,29 @@ curl -s http://node:8080/stats | jq
   simultaneous open with the ephemeral source port) and were reset before a byte was written, so they do not hold the
   peer's port (#895; a port taken by another connection is #904's to fix). Any value means a local peer was down while this node dialled it; each refusal is also a
   failed connect, with the reconnect backoff.
+- `removed_member_frames_refused` — frames the gossip read loop refused because their origin is a **removed member**
+  (closure plan C5; `deprecations.md` §204), and `removed_member_frames_refused_by_frame` the same by frame: `ping`,
+  `state_request`, `signal`, `data`, `signed_data` (for `signed_data`, a removed signer too). The refusal is unchanged;
+  this makes it visible. Rising = a removed member that does not know it was removed is still sending — on a session it
+  opened before its removal, until the removal closes it (a short window: that session's next frame, counted in
+  `sessions_closed_by_removal`); otherwise on a session without TLS; or through a member that has not yet applied the
+  removal and forwards its frames. Frames, not
+  members, and not authenticated: on an unsigned frame any member can name a removed member as the origin. A removed
+  member's SWIM datagrams are counted apart (`SwimState::removed_refused`, not on `/stats`).
+- `sessions_closed_by_removal` — inbound mesh TLS sessions this node closed because the peer **its certificate names**
+  was removed while the session was open (C5; `deprecations.md` §204): judged by the key the handshake authenticated,
+  on the session's next frame after the removal — never by a frame's origin, so a member forwarding a removed member's
+  frame keeps its session. One per session (a member usually holds two: its data writer and its control lane); after it, the member's redials show in
+  `mesh_handshakes_refused` (`removed`). A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) (0 = never: such a session stays until the peer closes it),
+  not counted here. A session without TLS has no authenticated peer and is never closed so.
+- `mesh_handshakes_refused` — mesh TLS handshakes refused by the fleet's own certificate checks, run after the CA chain
+  verified, on either side (a peer dialling in, a peer this node dials); `mesh_handshakes_refused_by_reason` splits it:
+  `removed` (a removed member's key — **on a TLS mesh, where a removed member that keeps redialling shows**),
+  `no_identity_key` (no Ed25519 key: no member's certificate), `unreadable_names`, `client` / `consent` (a client or
+  consent certificate offered to the mesh), `revoked` (a key its node revoked, by a revocation this node counted).
+  Handshakes, not peers; a redialling peer counts once a dial. A chain the fleet CA did not issue is not counted
+  (rustls's own refusal). Steady `removed` = a removed member still running; `client`/`consent` = a service or person
+  key pointed at the gossip port; `revoked` = a revoked key still in use.
 - `swim_local_health_multiplier` — 1 to 4: what this node's SWIM probe and suspicion timeouts are multiplied by,
   because its own timers have been firing late or answers reached it after their probes timed out
   (identity-and-lifecycle §9 O15, #868). Above 1 = this node, or its path to a peer, is slow (CPU starvation, a

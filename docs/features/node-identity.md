@@ -34,7 +34,15 @@ certificate where the CA key is. The two-domain scaffold's
   ([cert rotation § Compromise remediation](../operations/cert-rotation.md#compromise-remediation--rotate-and-revoke-soc-2-ws-b)).
 - [`with_membership_authorities`](../../src/agent/membership_ops.rs) and
   [`offer_member_removal`](../../src/agent/membership_ops.rs): an operator's signed
-  [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen.
+  [`MemberRemoval`](../../src/membership.rs), refused at the handshake once seen. Each refused handshake is counted by
+  reason — `removed`, and beside it the other mesh refusals `no_identity_key`, `unreadable_names`, `client`, `consent`
+  and `revoked` — as `mesh_handshakes_refused` / `mesh_handshakes_refused_by_reason` on
+  [`/stats`](../operations/observability.md#reading-stats) and `gossip_mesh_handshakes_refused_total{reason}`. A removed
+  member's frames that still reach a node — on a session it opened before its removal, until the removal closes it (a
+  short window: that session's next frame, counted in `sessions_closed_by_removal`); otherwise on a session without TLS;
+  or forwarded by a member that has not applied the removal — are dropped at the connection and counted by frame
+  (`removed_member_frames_refused`, `gossip_removed_member_frames_refused_total{frame}`). `deprecations.md` §204: a
+  removed member that keeps redialling or sending shows there.
 - `a_pre_issued_node_cert_starts_without_the_ca_key_and_mints_nothing`, in
   [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs).
 - `ca_cert_pem` names **one** certificate, the fleet CA's: a file of two is refused at start by name (unreleased,

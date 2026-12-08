@@ -427,6 +427,16 @@ pub async fn handle_connection(
     // refuse the peer. No verifier runs on an established session, so an old-root peer's session used to outlive a narrow.
     #[cfg(feature = "tls")]
     let mut session: Option<(u64, Vec<u8>)> = tls.as_ref().and_then(|_| socket.peer_cert_der().map(|d| (u64::MAX, d)));
+    // Closure plan C5 (#939's review, round 1): the key the handshake authenticated, and the removal generation it was
+    // last judged under (`u64::MAX`: never, so the first frame judges it — a removal can land between the handshake and
+    // here). The removal evicts this node's outbound writer to the member, but a session the member opened before its
+    // removal stayed open while it kept sending, every frame refused at its arm. Now, on the first frame after the
+    // removed set grows, a session whose **certificate's** key is removed closes, that frame unprocessed — never because
+    // a frame names a removed origin (a member forwarding a removed member's frame is not the removed member).
+    #[cfg(feature = "tls")]
+    let session_key: Option<[u8; 32]> = session.as_ref().and_then(|(_, der)| crate::tls::ed25519_key_from_cert_der(der));
+    #[cfg(feature = "tls")]
+    let mut removal_judged: u64 = u64::MAX;
     let mut socket = BufReader::with_capacity(8_192, crate::stall::StallGuard::new(socket));
     let frame_progress = crate::stall::StallBound::read_from_config(&task_ctx.config);
     let mut shutdown_rx = shutdown.subscribe();
@@ -554,6 +564,19 @@ pub async fn handle_connection(
             }
         }
 
+        #[cfg(feature = "tls")]
+        if let Some(key) = session_key.as_ref() {
+            let generation = task_ctx.removed.generation();
+            if generation != removal_judged {
+                removal_judged = generation;
+                if task_ctx.removed.is_key_removed(key) {
+                    task_ctx.transport_bounds.count_session_closed_by_removal();
+                    warn!(from = %peer_addr, "closing an inbound session: its certificate's key is a removed member's (C5)");
+                    break;
+                }
+            }
+        }
+
         spoke = true;
 
         // Inbound rate limiting: drop frames from a flooding peer. The effective limit is the
@@ -652,8 +675,10 @@ pub async fn handle_connection(
             WireMessage::Ping { sender, known_peers } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 { conn_peer = sender.id_hash(); }
-                // Closure plan C5: a removed member is not a peer, however it announces itself.
+                // Closure plan C5: a removed member is not a peer, however it announces itself. Each C5
+                // refusal on this loop is counted at its frame (`TransportBounds::count_removed_member_frame`).
                 if task_ctx.removed.is_node_removed(&sender) {
+                    task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Ping);
                     continue;
                 }
                 let now = std::time::Instant::now();
@@ -683,6 +708,7 @@ pub async fn handle_connection(
                         std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                         if task_ctx.removed.is_node_removed(&sender) {
                             guard.remove(&sender);
+                            task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Ping);
                             continue;
                         }
                         is_new
@@ -792,9 +818,9 @@ pub async fn handle_connection(
                 { conn_peer = sender.id_hash(); }
                 // Closure plan C5: a removed member is not a peer and is sent nothing — no anti-entropy
                 // reply, so not the store — whether or not it is still listed in `peers` (#936's review,
-                // round 3: this arm had no removal check of its own). Not counted, as the other arms'
-                // C5 drops are not.
+                // round 3: this arm had no removal check of its own). Counted, as every arm's C5 refusal is.
                 if task_ctx.removed.is_node_removed(&sender) {
+                    task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::StateRequest);
                     continue;
                 }
                 // Trusted-domain check: sender must be a known peer. We do not verify that
@@ -977,6 +1003,7 @@ pub async fn handle_connection(
                 }
                 // Closure plan C5: a removed member's signals are dropped, not delivered or forwarded.
                 if task_ctx.removed.is_node_removed(&sender) {
+                    task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Signal);
                     continue;
                 }
                 // #917's detector: a member forwards to this node (counted before the seen-set).
@@ -1109,6 +1136,7 @@ pub async fn handle_connection(
                 }
                 // Closure plan C5: a write originated by a removed member is not applied or forwarded.
                 if task_ctx.removed.is_hash_removed(update.sender) {
+                    task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::Data);
                     continue;
                 }
                 // Post-360 plan row F: a TLS node signs every KV write it originates, so an unsigned
@@ -1258,6 +1286,7 @@ pub async fn handle_connection(
                 }
                 // Closure plan C5: a write originated or signed by a removed member is not applied.
                 if task_ctx.removed.is_hash_removed(update.sender) || task_ctx.removed.is_hash_removed(signer) {
+                    task_ctx.transport_bounds.count_removed_member_frame(crate::bounds::RemovedFrame::SignedData);
                     continue;
                 }
                 // #611's review, finding 1: the signature is checked against `signer`'s key, and the

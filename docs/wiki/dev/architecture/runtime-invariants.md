@@ -253,8 +253,29 @@ admission or forwarding (`mycelium-core/src/connection.rs`, the `task_ctx.remove
 `is_hash_removed` checks in the `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms;
 `docs/design/member-removal.md`). **The `StateRequest` arm had none until #936's review (2026-12-08):** it checked only
 that the sender was in `peers`, so a removed member still listed there was sent an anti-entropy reply — the store —
-for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`). Like
-the other arms' C5 drops it is not counted.
+for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`).
+**Each of the five arms' refusals is counted at its frame** (2026-12-08, the follow-up to #936; detection, not
+prevention — before it none was, while the UDP side counted in `SwimState::removed_refused`):
+`TransportBounds::count_removed_member_frame(RemovedFrame::…)` (`mycelium-core/src/bounds.rs`), the `Ping` arm at its
+check and at its re-check after the `peers` insert. `GET /stats` `removed_member_frames_refused` (+
+`removed_member_frames_refused_by_frame`), `SystemStats::removed_member_frames_refused`,
+`gossip_removed_member_frames_refused_total{frame}`. A new arm that refuses a removed member counts there too — add a
+`RemovedFrame` (the `const` assert holds the counters to `RemovedFrame::ALL`). Gate:
+`a_removed_members_refused_frames_are_counted_by_frame` (`src/lib_tests.rs`). **On a TLS mesh the first door is the
+handshake:** both certificate verifiers refuse a removed member's key (`tls.rs`, `refuse_if_removed`, inside
+`mesh_checks`), and every refusal of `mesh_checks` — `removed`, `no_identity_key`, `unreadable_names`, `client`,
+`consent`, `revoked` — is counted by reason on `KeyStanding::count_handshake_refusal` (`HandshakeRefusal`; the
+verifiers already hold the node's `KeyStanding`): `GET /stats` `mesh_handshakes_refused` (+ `_by_reason`),
+`SystemStats::mesh_handshakes_refused`, `gossip_mesh_handshakes_refused_total{reason}`. A chain the fleet CA did not
+issue is rustls's refusal, not counted. Gate: `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`.
+**A removal closes the removed member's live TLS session** (#939's review, round 1): before it, an inbound session the
+member opened before its removal stayed open while it kept sending (each frame refused at its arm, so the idle timeout
+never fired). `handle_connection` keeps the key the handshake authenticated (`session_key`) and the removal generation it
+last judged under; on the first frame after `RemovedSet::generation` moves (`Release` after the inserts, `Acquire` at
+the read — no lock, no papaya closure) it closes a session whose **certificate's** key is removed, that frame
+unprocessed, counted in `TransportBounds::sessions_closed_by_removal`. Never by a frame's origin — a member forwarding a
+removed member's frame is not the removed member. A silent session is closed by the idle bound; a session without TLS
+has no authenticated peer and is left. Gate: `a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
 This is **membership admission keyed on a KV-carried fact** (`sys/membership/removed/`,
 monotonic), applied to the frame's *origin*: the node is not a member, so nothing it sends is a
 frame of the mesh. It is not scope admission and not conditional forwarding — a frame from a member

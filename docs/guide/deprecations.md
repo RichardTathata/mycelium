@@ -154,6 +154,7 @@ the notice.
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
 | 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
 | 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | unreleased (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)) |
+| 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | unreleased (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-unreleased-c5-the-follow-up-to-936)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8455,3 +8456,69 @@ on a node that measures itself late or still hears from the suspect, including o
 - **Code:** `mycelium-core/src/swim_health.rs`; `mycelium-core/src/swim.rs` (`run_swim_prober`, `prober_round`,
   `tick_suspicion_in`, `merge_gossip`);
   the stamp in `mycelium-core/src/connection.rs` (`handle_connection`).
+
+## 204. A removed member's refused frames, and every refused mesh handshake, are counted, and a removal closes the member's live TLS session (unreleased, C5, the follow-up to #936)
+
+**What changes.** Two places refuse a removed member (closure plan C5) and counted nothing, while the UDP side counted
+(`SwimState::removed_refused`), so a removed member that did not know it was removed kept sending or redialling with
+nothing an operator could see:
+
+- **The gossip read loop** (`handle_connection`) refuses a frame whose origin is a removed member in five arms — `Ping`,
+  `StateRequest` (since #936), `Signal`, `Data` and `SignedData` (for `SignedData`, the signer too). Each refusal is now
+  counted at its frame: **`GET /stats` `removed_member_frames_refused`** with **`removed_member_frames_refused_by_frame`**
+  (`ping`, `state_request`, `signal`, `data`, `signed_data`), new field **`SystemStats::removed_member_frames_refused`**,
+  and with `metrics` **`gossip_removed_member_frames_refused_total{frame}`**.
+- **Both mesh TLS certificate verifiers** (`tls.rs`, for a peer dialling in and for a peer this node or its bulk fetch
+  dials) run the fleet's own checks after the CA chain verified, and every refusal of theirs is now counted by reason:
+  `removed` (a removed member's key), `no_identity_key` (no Ed25519 key, so no member's), `unreadable_names`,
+  `client` and `consent` (a client or consent certificate), `revoked` (a key its node revoked, by a revocation this
+  node counted) — **`GET /stats` `mesh_handshakes_refused`** with **`mesh_handshakes_refused_by_reason`**, new field
+  **`SystemStats::mesh_handshakes_refused`**, and with `metrics` **`gossip_mesh_handshakes_refused_total{reason}`**. On
+  a TLS mesh the handshake is the door a removed member meets first, so `removed` is where one that keeps redialling
+  shows.
+- **A behaviour change: a removal closes the live TLS session the member opened before it** (#939's review, round 1).
+  The removal evicted this node's outbound writer to the member and cleared `peers`, but an inbound session the member
+  had opened stayed open for as long as it kept sending — every frame refused at its arm, so nothing was admitted, but
+  the socket and its read loop were held and the idle timeout never fired. Now the read loop re-judges the key **the
+  handshake authenticated** on the session's first frame after the removed set grows (as it re-judges a session after a
+  change of roots) and closes a removed member's session, that frame unprocessed: **`GET /stats`
+  `sessions_closed_by_removal`**, new field **`SystemStats::sessions_closed_by_removal`**, and with `metrics`
+  **`gossip_sessions_closed_by_removal_total`**. It is never judged by a frame's origin: a member forwarding a removed
+  member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) (0 = never: such a session stays until the peer closes it),
+  not by the removal. A session without TLS has no authenticated peer and is left as it was.
+
+  So a removed member's frames reach a node only on a session it opened before its removal, until the removal closes it
+  (a short window: that session's next frame, counted); otherwise on a session without TLS; or forwarded by a member
+  that has not yet applied the removal. Each is counted in the frame counter.
+
+**What it does not change.** What is refused, and where: detection only, except the session close above. Frames and handshakes, not members; an
+unsigned frame's origin is not authenticated — a member can name a removed member as a `Signal`'s sender and raise the
+frame figure. A frame dropped before the check (the rate limit, the `Data` fast-path dedup, a decode error) is not
+counted, nor is a handshake whose chain the fleet CA did not issue (rustls's own refusal; the bulk fetch may then accept
+that certificate under `bulk_ca_pem_path`, so counting it there would count an accepted connection).
+
+New public items: `mycelium_core::bounds::RemovedFrame` and `HandshakeRefusal` (both `#[non_exhaustive]`, with `ALL` and
+`name`); `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at` and
+`removed_member_frames_refused`; `KeyStanding::count_handshake_refusal`, `handshakes_refused_at` and `handshakes_refused`
+(held on `KeyStanding` because both verifiers already hold it); `RemovedSet::generation`;
+`TransportBounds::sessions_closed_by_removal` (an accessor; the counter itself is private) and
+`count_session_closed_by_removal`.
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats` built by struct expression (it is not
+`#[non_exhaustive]`; as in §203) — add the three fields. Nothing else changes shape. No, for the session close: a
+behaviour change at run time, on a TLS node, for a peer already removed.
+
+- ***Check:*** each of the five frames from a removed origin is counted once at its own frame, a member's at none
+  (`lib_tests::a_removed_members_refused_frames_are_counted_by_frame`); the Ping arm's re-check is counted
+  (`lib_tests::test_a_removal_between_the_ping_arms_check_and_insert_still_wins`); each handshake reason, driven by a
+  real in-memory handshake, is counted once under its own reason, both ways for `removed`
+  (`tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`); a removal closes the removed member's live
+  TLS session and counts it, while a member forwarding a frame that names it keeps its own
+  (`lib_tests::a_removal_closes_the_removed_members_live_tls_session_and_no_other`); the counters are on `SystemStats`,
+  `/stats` and `/metrics` from a running node
+  (`lib_tests::the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`).
+- **Code:** `mycelium-core/src/bounds.rs` (`RemovedFrame`, `HandshakeRefusal`,
+  `TransportBounds::count_removed_member_frame`); the five arms in `mycelium-core/src/connection.rs`
+  (`handle_connection`, the frame arms and the session's removal re-judge); `mycelium-core/src/tls.rs` (`mesh_checks`, `refuse_if_removed`, `refuse_if_client`,
+  `refuse_if_revoked`); `mycelium-core/src/removal.rs` (`KeyStanding::count_handshake_refusal`, `RemovedSet::generation`);
+  `src/agent/http/node.rs`, `src/agent/introspect.rs`.
