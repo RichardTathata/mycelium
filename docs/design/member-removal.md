@@ -130,7 +130,8 @@ key is in its own certificate directory), reported `Present` or `Absent`. `Prese
   requests (since #936), signals and gossip writes (by node, and for writes by origin and signer) — each refusal counted
   at its frame (`TransportBounds::count_removed_member_frame`; `/stats` `removed_member_frames_refused` and
   `_by_frame`; `deprecations.md` §204; gate: `lib_tests::a_removed_members_refused_frames_are_counted_by_frame`; before
-  2026-12-08 none was) — and the node leaves the peer table and the
+  2026-12-08 none was; the handshake's refusal of its certificate is counted too, as `mesh_handshakes_refused`
+  `{reason="removed"}`, gate `tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`) — and the node leaves the peer table and the
   outbound writers: its data writer is evicted, the task signalled to exit, as its control lane is (before
   `c5-evict-data-writer`, a blind `remove` left the task running on its established mTLS session, fed by the shards'
   cached sender; gate: `lib_tests::member_removal::a_removed_members_data_writer_is_shut_down_and_nothing_more_reaches_it`).

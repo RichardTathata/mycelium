@@ -154,7 +154,7 @@ the notice.
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
 | 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
 | 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | unreleased (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)) |
-| 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending | unreleased (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused` to a struct literal; read `removed_member_frames_refused` (and `_by_frame`) on `/stats`, or `gossip_removed_member_frames_refused_total{frame}` | **Yes**, for the struct literal; nothing refused changes — a new counter ([§204](#204-a-removed-members-refused-frames-are-counted-by-frame-unreleased-c5-the-follow-up-to-936)) |
+| 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | unreleased (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused` and `mesh_handshakes_refused` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats`, or `gossip_removed_member_frames_refused_total{frame}` and `gossip_mesh_handshakes_refused_total{reason}` | **Yes**, for the struct literal; nothing refused changes — a new counter ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-unreleased-c5-the-follow-up-to-936)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8457,30 +8457,49 @@ on a node that measures itself late or still hears from the suspect, including o
   `tick_suspicion_in`, `merge_gossip`);
   the stamp in `mycelium-core/src/connection.rs` (`handle_connection`).
 
-## 204. A removed member's refused frames are counted, by frame (unreleased, C5, the follow-up to #936)
+## 204. A removed member's refused frames, and every refused mesh handshake, are counted (unreleased, C5, the follow-up to #936)
 
-**What changes.** The gossip read loop (`handle_connection`) refuses a frame whose origin is a removed member (closure
-plan C5) in five arms — `Ping`, `StateRequest` (since #936), `Signal`, `Data` and `SignedData` (for `SignedData`, the
-signer too) — and counted none of them, so a removed member that did not know it was removed kept sending with nothing
-an operator could see. The UDP side already counted (`SwimState::removed_refused`). Each refusal is now counted at its
-frame: **`GET /stats` `removed_member_frames_refused`** with **`removed_member_frames_refused_by_frame`** (`ping`,
-`state_request`, `signal`, `data`, `signed_data`), new field **`SystemStats::removed_member_frames_refused`**, and with
-`metrics` **`gossip_removed_member_frames_refused_total{frame}`**.
+**What changes.** Two places refuse a removed member (closure plan C5) and counted nothing, while the UDP side counted
+(`SwimState::removed_refused`), so a removed member that did not know it was removed kept sending or redialling with
+nothing an operator could see:
 
-**What it does not change.** What is refused, and where: detection only. The count is of frames, not members, and an
+- **The gossip read loop** (`handle_connection`) refuses a frame whose origin is a removed member in five arms — `Ping`,
+  `StateRequest` (since #936), `Signal`, `Data` and `SignedData` (for `SignedData`, the signer too). Each refusal is now
+  counted at its frame: **`GET /stats` `removed_member_frames_refused`** with **`removed_member_frames_refused_by_frame`**
+  (`ping`, `state_request`, `signal`, `data`, `signed_data`), new field **`SystemStats::removed_member_frames_refused`**,
+  and with `metrics` **`gossip_removed_member_frames_refused_total{frame}`**.
+- **Both mesh TLS certificate verifiers** (`tls.rs`, for a peer dialling in and for a peer this node or its bulk fetch
+  dials) run the fleet's own checks after the CA chain verified, and every refusal of theirs is now counted by reason:
+  `removed` (a removed member's key), `no_identity_key` (no Ed25519 key, so no member's), `unreadable_names`,
+  `client` and `consent` (a client or consent certificate), `revoked` (a key its node revoked, by a revocation this
+  node counted) — **`GET /stats` `mesh_handshakes_refused`** with **`mesh_handshakes_refused_by_reason`**, new field
+  **`SystemStats::mesh_handshakes_refused`**, and with `metrics` **`gossip_mesh_handshakes_refused_total{reason}`**. On
+  a TLS mesh the handshake is the door a removed member meets first, so `removed` is where one that keeps redialling
+  shows; its frames forwarded by members that have not yet applied the removal show in the frame counter.
+
+**What it does not change.** What is refused, and where: detection only. Frames and handshakes, not members; an
 unsigned frame's origin is not authenticated — a member can name a removed member as a `Signal`'s sender and raise the
-figure. A frame dropped before the check (the rate limit, the `Data` fast-path dedup, a decode error) is not counted, nor
-is a TLS handshake refused for a removed member's certificate (`tls.rs`, `refuse_if_removed`).
+frame figure. A frame dropped before the check (the rate limit, the `Data` fast-path dedup, a decode error) is not
+counted, nor is a handshake whose chain the fleet CA did not issue (rustls's own refusal; the bulk fetch may then accept
+that certificate under `bulk_ca_pem_path`, so counting it there would count an accepted connection).
 
-New public items: `mycelium_core::bounds::RemovedFrame` (`#[non_exhaustive]`, with `ALL` and `name`);
-`TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at` and `removed_member_frames_refused`.
+New public items: `mycelium_core::bounds::RemovedFrame` and `HandshakeRefusal` (both `#[non_exhaustive]`, with `ALL` and
+`name`); `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at` and
+`removed_member_frames_refused`; `KeyStanding::count_handshake_refusal`, `handshakes_refused_at` and `handshakes_refused`
+(held on `KeyStanding` because both verifiers already hold it).
 
 **Will the compiler tell me?** **Yes**, for a `SystemStats` built by struct expression (it is not
-`#[non_exhaustive]`; as in §203) — add the field. Nothing else changes shape.
+`#[non_exhaustive]`; as in §203) — add the two fields. Nothing else changes shape.
 
 - ***Check:*** each of the five frames from a removed origin is counted once at its own frame, a member's at none
-  (`lib_tests::a_removed_members_refused_frames_are_counted_by_frame`); the count is on `SystemStats`, `/stats` and
-  `/metrics` from a frame on a running node's gossip port
+  (`lib_tests::a_removed_members_refused_frames_are_counted_by_frame`); the Ping arm's re-check is counted
+  (`lib_tests::test_a_removal_between_the_ping_arms_check_and_insert_still_wins`); each handshake reason, driven by a
+  real in-memory handshake, is counted once under its own reason, both ways for `removed`
+  (`tls::ca_race_tests::every_mesh_handshake_refusal_is_counted_by_reason`); both counters are on `SystemStats`,
+  `/stats` and `/metrics` from a running node
   (`lib_tests::the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`).
-- **Code:** `mycelium-core/src/bounds.rs` (`RemovedFrame`, `TransportBounds::count_removed_member_frame`); the five arms
-  in `mycelium-core/src/connection.rs` (`handle_connection`); `src/agent/http/node.rs`, `src/agent/introspect.rs`.
+- **Code:** `mycelium-core/src/bounds.rs` (`RemovedFrame`, `HandshakeRefusal`,
+  `TransportBounds::count_removed_member_frame`); the five arms in `mycelium-core/src/connection.rs`
+  (`handle_connection`); `mycelium-core/src/tls.rs` (`mesh_checks`, `refuse_if_removed`, `refuse_if_client`,
+  `refuse_if_revoked`); `mycelium-core/src/removal.rs` (`KeyStanding::count_handshake_refusal`);
+  `src/agent/http/node.rs`, `src/agent/introspect.rs`.

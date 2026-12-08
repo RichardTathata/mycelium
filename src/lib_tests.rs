@@ -1765,6 +1765,11 @@ async fn the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_expor
     assert_eq!(stats["removed_member_frames_refused_by_frame"], serde_json::json!({
         "ping": 0, "state_request": 0, "signal": 1, "data": 0, "signed_data": 0,
     }), "{stats}");
+    // Beside it, the handshake refusals (no TLS on this node: all zero, every reason listed).
+    assert_eq!(stats["mesh_handshakes_refused"], 0, "{stats}");
+    assert_eq!(stats["mesh_handshakes_refused_by_reason"], serde_json::json!({
+        "removed": 0, "no_identity_key": 0, "unreadable_names": 0, "client": 0, "consent": 0, "revoked": 0,
+    }), "{stats}");
 
     // The recorder is process-wide, so another test's count may be in the series: at least this one.
     #[cfg(feature = "metrics")]

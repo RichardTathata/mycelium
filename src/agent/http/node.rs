@@ -218,6 +218,12 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         "removed_member_frames_refused_by_frame": mycelium_core::bounds::RemovedFrame::ALL.iter()
             .map(|f| (f.name().to_string(), json!(ctx.agent_ctx.transport_bounds.removed_member_frames_refused_at(*f))))
             .collect::<serde_json::Map<String, serde_json::Value>>(),
+        // Mesh TLS handshakes refused by the fleet's own certificate checks (C5's follow-up to #936) — the total, and
+        // the reason (`removed`, `no_identity_key`, `unreadable_names`, `client`, `consent`, `revoked`).
+        "mesh_handshakes_refused": ctx.agent_ctx.key_standing.handshakes_refused(),
+        "mesh_handshakes_refused_by_reason": mycelium_core::bounds::HandshakeRefusal::ALL.iter()
+            .map(|r| (r.name().to_string(), json!(ctx.agent_ctx.key_standing.handshakes_refused_at(*r))))
+            .collect::<serde_json::Map<String, serde_json::Value>>(),
         "identity_anchor_conflicts": ctx.agent_ctx.identity_anchor_conflicts
             .load(std::sync::atomic::Ordering::Relaxed),
         "cap_authz_violations": ctx.agent_ctx.cap_authz_violations

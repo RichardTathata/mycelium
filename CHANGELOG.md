@@ -61,19 +61,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it exports these metrics as summaries; `deprecations.md` §189). A test holds every `histogram!` in the library crates
   to the list.
 
-- **A removed member's refused frames are counted, by frame** (closure plan C5, the follow-up to #936;
-  `deprecations.md` §204). The gossip read loop's `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms each
-  refuse a frame whose origin is a removed member (for `SignedData`, the signer too) and none counted it, so a removed
-  member that did not know it was removed kept sending with nothing for an operator to see; the UDP side already
-  counted (`SwimState::removed_refused`). Now each refusal is counted at its frame: `GET /stats`
-  `removed_member_frames_refused` and `removed_member_frames_refused_by_frame` (`ping`, `state_request`, `signal`,
-  `data`, `signed_data`), **`SystemStats::removed_member_frames_refused`**, and with `metrics`
-  `gossip_removed_member_frames_refused_total{frame}`. Detection only: what is refused is unchanged. Frames, not
-  members, and not authenticated on an unsigned frame. Not counted: a TLS handshake refused for a removed member's
-  certificate. New public items: `mycelium_core::bounds::RemovedFrame` (`#[non_exhaustive]`),
-  `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at`, `removed_member_frames_refused`.
-  *Check:* `cargo test --lib -- a_removed_members_refused_frames_are_counted_by_frame
-  the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`.
+- **A removed member's refused frames, and every refused mesh handshake, are counted** (closure plan C5, the follow-up
+  to #936; `deprecations.md` §204). Two places refused a removed member and counted nothing: the gossip read loop's
+  `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms (a frame whose origin, or for `SignedData` whose signer,
+  is a removed member), and both mesh TLS certificate verifiers — on a TLS mesh, the door a removed member meets first.
+  So a removed member that did not know it was removed kept sending, or redialling, with nothing for an operator to see;
+  the UDP side already counted (`SwimState::removed_refused`). Now:
+  - each frame refusal is counted at its frame: `GET /stats` `removed_member_frames_refused` and
+    `removed_member_frames_refused_by_frame` (`ping`, `state_request`, `signal`, `data`, `signed_data`),
+    **`SystemStats::removed_member_frames_refused`**, with `metrics` `gossip_removed_member_frames_refused_total{frame}`;
+  - each handshake the verifiers' own checks refuse (after the CA chain verified), either side, is counted by reason:
+    `GET /stats` `mesh_handshakes_refused` and `mesh_handshakes_refused_by_reason` (`removed`, `no_identity_key`,
+    `unreadable_names`, `client`, `consent`, `revoked`), **`SystemStats::mesh_handshakes_refused`**, with `metrics`
+    `gossip_mesh_handshakes_refused_total{reason}`. The `client`, `consent` and `revoked` refusals were the same
+    uncounted gap, older than C5's.
+
+  Detection only: what is refused is unchanged. Frames and handshakes, not members; an unsigned frame's origin is not
+  authenticated. A chain the fleet CA did not issue is rustls's refusal and is not counted. New public items:
+  `mycelium_core::bounds::RemovedFrame` and `HandshakeRefusal` (both `#[non_exhaustive]`),
+  `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at`, `removed_member_frames_refused`,
+  `KeyStanding::count_handshake_refusal`, `handshakes_refused_at`, `handshakes_refused`. *Check:* `cargo test --lib --
+  a_removed_members_refused_frames_are_counted_by_frame the_removed_member_refusal_counter_is_on_stats_and_in_the_metrics_export`;
+  `cargo test -p mycelium-core --features tls --lib every_mesh_handshake_refusal_is_counted_by_reason`.
 
 ### Fixed
 

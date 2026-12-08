@@ -114,8 +114,9 @@ pub struct TransportBounds {
     /// removed, and keeps sending, visible. Frames, not members: a removed member's every frame counts, and a
     /// member can raise the figure at will by naming a removed member as a frame's origin (it is not
     /// authenticated on an unsigned frame). A frame dropped earlier — rate limit, `Data` fast-path dedup,
-    /// decode — is not counted. The UDP side counts apart (`SwimState::removed_refused`), and the TLS handshake's
-    /// refusal of a removed member's certificate is not counted.
+    /// decode — is not counted. The UDP side counts apart (`SwimState::removed_refused`), and a TLS handshake refused
+    /// for a removed member's certificate is counted at the connection (`KeyStanding::handshakes_refused_at`,
+    /// [`HandshakeRefusal::Removed`]).
     /// `GET /stats` `removed_member_frames_refused` (and `removed_member_frames_refused_by_frame`),
     /// `SystemStats::removed_member_frames_refused`.
     removed_member_frames_refused: [AtomicU64; 5],
@@ -192,6 +193,52 @@ impl StampDoor {
             StampDoor::AntiEntropy => "anti_entropy",
             StampDoor::Data => "data",
             StampDoor::SignedData => "signed_data",
+        }
+    }
+}
+
+/// Why a mesh TLS handshake was refused by the fleet's own checks — the checks both certificate verifiers
+/// (`tls.rs`, `RemovalAwareClientVerifier` for a peer dialling in, `RemovalAwareServerVerifier` for a peer this node
+/// dials) run **after** the CA chain verified: the breakdown of `KeyStanding::handshakes_refused`. A chain the fleet CA
+/// did not issue is rustls's own refusal and is not among them.
+///
+/// `#[non_exhaustive]`, as [`StampDoor`] is: a `match` outside this crate takes a wildcard arm, and
+/// [`HandshakeRefusal::ALL`] is to be iterated, not indexed by length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HandshakeRefusal {
+    /// The certificate's Ed25519 identity key is a removed member's (closure plan C5).
+    Removed,
+    /// The certificate carries no Ed25519 identity key, so it is no member's (#611's review, finding 6) — a
+    /// consent certificate (P-256) is refused here first.
+    NoIdentityKey,
+    /// The certificate's names cannot be read, so whether it is a client's cannot be told (fails closed).
+    UnreadableNames,
+    /// A client certificate (`mycelium-client://`, identity-and-lifecycle I1).
+    Client,
+    /// A consent certificate's scheme (`mycelium-consent://`, I7) under an Ed25519 key.
+    Consent,
+    /// The certificate's key was revoked by its node, by a revocation this node counted (post-360 row Q).
+    Revoked,
+}
+
+// One counter per reason: a reason added to `HandshakeRefusal::ALL` without one fails the build at the holder.
+impl HandshakeRefusal {
+    /// Every reason, in the order the counters are held.
+    pub const ALL: &'static [HandshakeRefusal] = &[
+        HandshakeRefusal::Removed, HandshakeRefusal::NoIdentityKey, HandshakeRefusal::UnreadableNames,
+        HandshakeRefusal::Client, HandshakeRefusal::Consent, HandshakeRefusal::Revoked,
+    ];
+
+    /// The reason's name on `/stats` (`mesh_handshakes_refused_by_reason`) and as the metric's `reason` label.
+    pub const fn name(self) -> &'static str {
+        match self {
+            HandshakeRefusal::Removed => "removed",
+            HandshakeRefusal::NoIdentityKey => "no_identity_key",
+            HandshakeRefusal::UnreadableNames => "unreadable_names",
+            HandshakeRefusal::Client => "client",
+            HandshakeRefusal::Consent => "consent",
+            HandshakeRefusal::Revoked => "revoked",
         }
     }
 }
