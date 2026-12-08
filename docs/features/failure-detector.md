@@ -48,7 +48,8 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
 - **The bound.** A peer that is really gone is declared `Dead` within `4 × swim_suspicion_timeout_ms +
   swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its suspicion and the last frame read from it —
   18.9 s at the defaults — however late this node's own timers run, provided they run at all. A node whose periods run
-  on time detects as SWIM always did (about 5 s).
+  on time detects as SWIM always did (about 5 s). A frame's stamp is rewritten at most once a millisecond, so the
+  declaration can come up to 1 ms early, never late.
 - **Eviction is whole.** A member declared `Dead` loses its data writer and its control lane together (the control
   lane's rule, [design](../design/control-lane.md)); a removed member is refused at the connection and by SWIM. Traffic
   holds a suspicion back from `Dead`; only the suspect clears it, by refuting it at a higher incarnation, which wins on

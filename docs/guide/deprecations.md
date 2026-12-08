@@ -8428,7 +8428,9 @@ incarnation over the unauthenticated SWIM datagrams already allows.
 
 **The bound.** A peer that is really gone is declared `Dead` within `4 × swim_suspicion_timeout_ms +
 swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its suspicion and the last frame read from it —
-**18.9 s at the defaults**, against 5.1 s before, on a node at the cap of its local health.
+**18.9 s at the defaults**, against 5.1 s before, on a node at the cap of its local health. "The last frame read" is
+the frame's stamp, which is rewritten at most once a millisecond, so a peer can be declared `Dead` up to 1 ms sooner
+than its newest frame implies, never later.
 
 **What it does not change.** Eviction: a member declared `Dead` here still loses its data writer and its control lane
 together (B1's M3), and a removed member is still dropped at the connection (C5). The probe interval is not stretched. No setting is added: the cap is a constant
