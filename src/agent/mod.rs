@@ -778,9 +778,11 @@ pub struct SystemStats {
 
     /// Cumulative inbound mesh TLS sessions this node closed because the peer its certificate names was removed while
     /// the session was open (closure plan C5; #939's review): judged by the key the handshake authenticated, on the
-    /// session's next frame after the removal, never by a frame's origin. A removed member that was connected when it
-    /// was removed shows here once, then in [`mesh_handshakes_refused`](Self::mesh_handshakes_refused) as it redials.
-    /// A silent session is closed by `inbound_idle_timeout_secs` instead. `0` without the `tls` feature.
+    /// session's next frame after the removal, never by a frame's origin. One per session (a member usually holds two:
+    /// its data writer and its control lane); a member that redials after its removal shows in
+    /// [`mesh_handshakes_refused`](Self::mesh_handshakes_refused).
+    /// A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) instead (0 = never: such a session
+    /// stays until the peer closes it). `0` without the `tls` feature.
     pub sessions_closed_by_removal: u64,
 
     /// Cumulative identity-anchor conflicts (identity-auth Phase 1b): a `sys/identity/{V}` KV

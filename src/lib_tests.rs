@@ -1743,7 +1743,7 @@ async fn a_removal_closes_the_removed_members_live_tls_session_and_no_other() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(closed, Ok(true), "A closed the removed member's session");
     assert!(!peers.pin().contains_key(&innocent), "the frame that found the session removed was not processed");
-    assert_eq!(bounds.sessions_closed_by_removal.load(std::sync::atomic::Ordering::Relaxed), 1, "counted once");
+    assert_eq!(bounds.sessions_closed_by_removal(), 1, "counted once");
     assert_eq!(bounds.removed_member_frames_refused_at(mycelium_core::bounds::RemovedFrame::Ping), 1,
                "C's forwarded frame naming B is refused at its arm, and does not close C's session");
 }

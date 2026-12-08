@@ -55,8 +55,8 @@ curl -s http://node:8080/stats | jq
 - `sessions_closed_by_removal` — inbound mesh TLS sessions this node closed because the peer **its certificate names**
   was removed while the session was open (C5; `deprecations.md` §204): judged by the key the handshake authenticated,
   on the session's next frame after the removal — never by a frame's origin, so a member forwarding a removed member's
-  frame keeps its session. One per member connected when it was removed; after it, the member's redials show in
-  `mesh_handshakes_refused` (`removed`). A silent session is closed by `inbound_idle_timeout_secs` (300 s by default),
+  frame keeps its session. One per session (a member usually holds two: its data writer and its control lane); after it, the member's redials show in
+  `mesh_handshakes_refused` (`removed`). A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) (0 = never: such a session stays until the peer closes it),
   not counted here. A session without TLS has no authenticated peer and is never closed so.
 - `mesh_handshakes_refused` — mesh TLS handshakes refused by the fleet's own certificate checks, run after the CA chain
   verified, on either side (a peer dialling in, a peer this node dials); `mesh_handshakes_refused_by_reason` splits it:

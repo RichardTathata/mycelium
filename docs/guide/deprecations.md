@@ -8484,14 +8484,14 @@ nothing an operator could see:
   change of roots) and closes a removed member's session, that frame unprocessed: **`GET /stats`
   `sessions_closed_by_removal`**, new field **`SystemStats::sessions_closed_by_removal`**, and with `metrics`
   **`gossip_sessions_closed_by_removal_total`**. It is never judged by a frame's origin: a member forwarding a removed
-  member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs` (300 s by default), not
-  by the removal. A session without TLS has no authenticated peer and is left as it was.
+  member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) (0 = never: such a session stays until the peer closes it),
+  not by the removal. A session without TLS has no authenticated peer and is left as it was.
 
   So a removed member's frames reach a node only on a session it opened before its removal, until the removal closes it
   (a short window: that session's next frame, counted); otherwise on a session without TLS; or forwarded by a member
   that has not yet applied the removal. Each is counted in the frame counter.
 
-**What it does not change.** What is refused, and where: detection only. Frames and handshakes, not members; an
+**What it does not change.** What is refused, and where: detection only, except the session close above. Frames and handshakes, not members; an
 unsigned frame's origin is not authenticated — a member can name a removed member as a `Signal`'s sender and raise the
 frame figure. A frame dropped before the check (the rate limit, the `Data` fast-path dedup, a decode error) is not
 counted, nor is a handshake whose chain the fleet CA did not issue (rustls's own refusal; the bulk fetch may then accept
@@ -8501,7 +8501,8 @@ New public items: `mycelium_core::bounds::RemovedFrame` and `HandshakeRefusal` (
 `name`); `TransportBounds::count_removed_member_frame`, `removed_member_frames_refused_at` and
 `removed_member_frames_refused`; `KeyStanding::count_handshake_refusal`, `handshakes_refused_at` and `handshakes_refused`
 (held on `KeyStanding` because both verifiers already hold it); `RemovedSet::generation`;
-`TransportBounds::sessions_closed_by_removal` and `count_session_closed_by_removal`.
+`TransportBounds::sessions_closed_by_removal` (an accessor; the counter itself is private) and
+`count_session_closed_by_removal`.
 
 **Will the compiler tell me?** **Yes**, for a `SystemStats` built by struct expression (it is not
 `#[non_exhaustive]`; as in §203) — add the three fields. Nothing else changes shape. No, for the session close: a

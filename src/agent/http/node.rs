@@ -222,8 +222,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         // the reason (`removed`, `no_identity_key`, `unreadable_names`, `client`, `consent`, `revoked`).
         "mesh_handshakes_refused": ctx.agent_ctx.key_standing.handshakes_refused(),
         // C5: inbound mesh sessions closed because their certificate's key was removed while they were open.
-        "sessions_closed_by_removal": ctx.agent_ctx.transport_bounds.sessions_closed_by_removal
-            .load(std::sync::atomic::Ordering::Relaxed),
+        "sessions_closed_by_removal": ctx.agent_ctx.transport_bounds.sessions_closed_by_removal(),
         "mesh_handshakes_refused_by_reason": mycelium_core::bounds::HandshakeRefusal::ALL.iter()
             .map(|r| (r.name().to_string(), json!(ctx.agent_ctx.key_standing.handshakes_refused_at(*r))))
             .collect::<serde_json::Map<String, serde_json::Value>>(),

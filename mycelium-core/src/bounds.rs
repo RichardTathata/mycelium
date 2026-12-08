@@ -125,7 +125,7 @@ pub struct TransportBounds {
     /// review round 1). Re-judged on the session's next frame after the removed set grows, as a change of roots is;
     /// that frame is not processed. A session without TLS has no authenticated peer and is never closed so.
     /// `GET /stats` `sessions_closed_by_removal`, `SystemStats::sessions_closed_by_removal`.
-    pub sessions_closed_by_removal: AtomicU64,
+    sessions_closed_by_removal: AtomicU64,
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
@@ -364,6 +364,12 @@ impl TransportBounds {
     /// Frames refused at every arm: `GET /stats` `removed_member_frames_refused`.
     pub fn removed_member_frames_refused(&self) -> u64 {
         RemovedFrame::ALL.iter().map(|f| self.removed_member_frames_refused_at(*f)).sum()
+    }
+
+    /// Inbound mesh sessions closed because their certificate's key was removed while they were open
+    /// ([`Self::count_session_closed_by_removal`]): `GET /stats` `sessions_closed_by_removal`.
+    pub fn sessions_closed_by_removal(&self) -> u64 {
+        self.sessions_closed_by_removal.load(Ordering::Relaxed)
     }
 
     /// Counts one inbound mesh session closed because its certificate's key was removed while it was open.
