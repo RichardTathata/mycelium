@@ -374,6 +374,12 @@ ids = ["rule:signal.admission", "rule:signal.forwarding", "rule:signal.suppressi
        "concept:control-lane"]
 
 [[feature]]
+name = "Failure detection (SWIM, local-health aware)"
+page = "failure-detector.md"
+example = "none"
+ids = []
+
+[[feature]]
 name = "Capability discovery"
 page = "capability-discovery.md"
 example = "hello_capability"

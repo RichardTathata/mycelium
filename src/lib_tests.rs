@@ -100,6 +100,10 @@ struct HandlerOpts {
     bounds:    Arc<mycelium_core::bounds::TransportBounds>,
     /// The node's removed members (closure plan C5), shared so a test can remove one.
     removed:   Arc<mycelium_core::removal::RemovedSet>,
+    /// The node's SWIM local health (§9 O15), shared so a test can watch a suspect's traffic.
+    swim_health: Arc<mycelium_core::swim_health::SwimHealth>,
+    /// The handler's peer writers, shared so a test can see whom the node opened a writer to.
+    peer_writers: Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
 }
 
 fn spawn_handler_with(
@@ -178,6 +182,7 @@ fn spawn_handler_with(
         identity_anchor_conflicts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         peers: Arc::new(papaya::HashMap::new()),
         control_lane: Arc::new(mycelium_core::control_lane::ControlLane::new(false, Arc::new(papaya::HashMap::new()))),
+        swim_health: Arc::clone(&opts.swim_health),
         rate_throttle: Arc::new(papaya::HashMap::new()),
         reorder_buf: None,
         reply_interceptor: None,
@@ -371,7 +376,7 @@ fn spawn_handler_with(
         task_ctx: Arc::clone(&task_ctx.core),
         peers,
         shutdown: Arc::clone(&shutdown_tx),
-        peer_writers: Arc::new(papaya::HashMap::new()),
+        peer_writers: Arc::clone(&opts.peer_writers),
         backoff: Duration::ZERO,
         n_shards: N_GOSSIP_SHARDS,
         intern_keys: true,
@@ -1500,6 +1505,181 @@ fn signed_data_over(update: GossipUpdate, signer: u64, sk: &ed25519_dalek::Signi
     let lo: [u8; 32] = sig[..32].try_into().unwrap();
     let hi: [u8; 32] = sig[32..].try_into().unwrap();
     WireMessage::SignedData { update, signer, signature: (lo, hi) }
+}
+
+/// **The read loop stamps a suspect's frames as evidence of life** (identity-and-lifecycle §9 O15,
+/// #868). A frame decoded from a watched origin (a member SWIM suspects) stamps it; a frame from an
+/// origin nobody suspects is not kept. The one TCP read loop is `handle_connection`, which serves the
+/// data connections and the control lanes alike (`grep -rn "read_frame(" mycelium-core/src src`).
+/// Seen failing first with the stamp removed from `connection.rs`.
+#[tokio::test]
+async fn a_suspects_frames_are_stamped_as_evidence_of_life() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, _rx) = mpsc::channel(10);
+    let suspect = NodeId::new("127.0.0.1", 7311).unwrap();
+    let other = NodeId::new("127.0.0.1", 7312).unwrap();
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    health.sync_watch(&[suspect.id_hash()]);
+    let opts = HandlerOpts { swim_health: Arc::clone(&health), ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+
+    let mut from_other = data_update("o15/other", b"v", 7312, false);
+    from_other.sender = other.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(from_other)).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("o15/other"), 500).await;
+    assert!(!health.is_watched(other.id_hash()), "a frame never starts a watch");
+    assert_eq!(health.last_heard(suspect.id_hash()), None);
+
+    let mut from_suspect = data_update("o15/suspect", b"v", 7311, false);
+    from_suspect.sender = suspect.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(from_suspect)).await;
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(suspect.id_hash()).is_some(), 500).await;
+}
+
+/// A handler whose node watches `members` (§9 O15), with `peers` and `removed` shared for the test.
+fn o15_handler(reader: TcpStream, members: &[&NodeId], peers: Arc<papaya::HashMap<NodeId, Instant>>,
+               removed: Arc<mycelium_core::removal::RemovedSet>)
+    -> (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<mycelium_core::swim_health::SwimHealth>) {
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(64);
+    std::mem::forget(rx);
+    let health = Arc::new(mycelium_core::swim_health::SwimHealth::new());
+    health.sync_watch(&members.iter().map(|m| m.id_hash()).collect::<Vec<_>>());
+    let opts = HandlerOpts { swim_health: Arc::clone(&health), removed, ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), peers, tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+    (store, health)
+}
+
+/// A frame from an origin nobody watches, applied once everything sent before it was read.
+async fn o15_fence(writer: &mut TcpStream, store: &Arc<papaya::HashMap<Arc<str>, StoreEntry>>, key: &'static str) {
+    let mut fence = data_update(key, b"f", 7399, false);
+    fence.sender = NodeId::new("127.0.0.1", 7399).unwrap().id_hash();
+    send_wire(writer, &WireMessage::Data(fence)).await;
+    let s = Arc::clone(store);
+    poll_until(|| s.pin().contains_key(key), 500).await;
+}
+
+/// **A frame this node refuses stamps no one** (§9 O15; #936's review, finding 2): a `SignedData`
+/// naming a watched member as its sender but signed by another is dropped (signer ≠ sender), and was
+/// stamped before the fix — the reviewer's probe. Seen failing first with the stamp back after decode.
+#[tokio::test]
+async fn a_refused_frame_naming_a_member_stamps_it_not() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7411).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    let mut u = data_update("o15/forged", b"v", 7411, false);
+    u.sender = member.id_hash();
+    send_wire(&mut writer, &WireMessage::SignedData { update: u, signer: 0xBAD, signature: ([0; 32], [0; 32]) }).await;
+    o15_fence(&mut writer, &store, "o15/fence-forged").await;
+    assert!(!store.pin().contains_key("o15/forged"), "refused");
+    assert_eq!(health.last_heard(member.id_hash()), None, "a refused frame is no evidence of life");
+}
+
+/// **A replayed duplicate stamps no one** (§9 O15; #936's review, finding 2): the seen-set drops the
+/// second copy of a frame, and it is not taken as fresh evidence. **Not a fail-first test:** a current
+/// `Data` duplicate is dropped by the read loop's fast path before it is decoded, so even the stamp
+/// placed right after decode (the bug of finding 2) never saw it; this pins that no later change
+/// stamps before dedup.
+#[tokio::test]
+async fn a_replayed_duplicate_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7412).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    let mut u = data_update("o15/once", b"v", 7412, false);
+    u.sender = member.id_hash();
+    send_wire(&mut writer, &WireMessage::Data(u.clone())).await;
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(member.id_hash()).is_some(), 500).await;
+    // Forget the stamp (the member leaves the watch and comes back), then replay the same frame.
+    health.sync_watch(&[]);
+    health.sync_watch(&[member.id_hash()]);
+    send_wire(&mut writer, &WireMessage::Data(u)).await;
+    o15_fence(&mut writer, &store, "o15/fence-dup").await;
+    assert_eq!(health.last_heard(member.id_hash()), None, "a duplicate is no evidence of life");
+}
+
+/// **A removed member's frame stamps no one** (§9 O15; #936's review, finding 4): a `StateRequest`
+/// from a removed member still in `peers` is not stamped, while the same frame from a member is. When
+/// written this arm had no removal check, and the test failed first with `stamp_alive`'s own removal
+/// guard removed; since round 3 the arm refuses a removed member itself
+/// (`a_removed_members_state_request_gets_no_reply`), so the guard in `stamp_alive` is a second check
+/// and this test pins the outcome through either.
+#[tokio::test]
+async fn a_removed_members_frame_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let gone = NodeId::new("127.0.0.1", 7413).unwrap();
+    let member = NodeId::new("127.0.0.1", 7414).unwrap();
+    let peers = Arc::new(papaya::HashMap::new());
+    peers.pin().insert(gone.clone(), Instant::now());
+    peers.pin().insert(member.clone(), Instant::now());
+    let removed = Arc::new(mycelium_core::removal::RemovedSet::default());
+    removed.remove(&gone, []);
+    let (_store, health) = o15_handler(reader, &[&gone, &member], peers, removed);
+    for sender in [&gone, &member] {
+        send_wire(&mut writer, &WireMessage::StateRequest { sender: sender.clone(), store_hash: 0, bucket_hashes: vec![] }).await;
+    }
+    let h = Arc::clone(&health);
+    poll_until(|| h.last_heard(member.id_hash()).is_some(), 500).await;
+    assert_eq!(health.last_heard(gone.id_hash()), None, "a removed member is never stamped");
+}
+
+/// **A removed member gets no anti-entropy reply** (closure plan C5; #936's review, round 3,
+/// finding 6). The `StateRequest` arm checked only that the sender was in `peers`, so a removed
+/// member still listed there was sent the store. Now it is refused by origin, as the other arms
+/// refuse a removed member's frames, and no writer to it is opened; a member's request is answered.
+/// Seen failing first on 75ceec8b: a writer to the removed member was opened for the reply.
+#[tokio::test]
+async fn a_removed_members_state_request_gets_no_reply() {
+    // `who` sends a StateRequest on a fresh connection, then a fence frame; returns whether a writer
+    // to `who` was opened for a reply by the time the fence was applied (frames on one connection are
+    // handled in order, and the reply's writer is claimed in the arm).
+    async fn answered(who: &NodeId, removed: bool, port: u16) -> bool {
+        let (mut writer, reader) = loopback_pair().await;
+        let peers = Arc::new(papaya::HashMap::new());
+        peers.pin().insert(who.clone(), Instant::now());
+        let opts = HandlerOpts { ..Default::default() };
+        if removed {
+            opts.removed.remove(who, []);
+        }
+        let writers = Arc::clone(&opts.peer_writers);
+        let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+        let (tx, _rx) = mpsc::channel(64);
+        let _ = spawn_handler_with(reader, Arc::clone(&store), peers, tx,
+                                   Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+        send_wire(&mut writer, &WireMessage::StateRequest { sender: who.clone(), store_hash: 0, bucket_hashes: vec![] }).await;
+        let mut fence = data_update("c5/fence", b"f", u64::from(port), false);
+        fence.sender = NodeId::new("127.0.0.1", port).unwrap().id_hash();
+        send_wire(&mut writer, &WireMessage::Data(fence)).await;
+        let s = Arc::clone(&store);
+        poll_until(|| s.pin().contains_key("c5/fence"), 500).await;
+        writers.pin().contains_key(who)
+    }
+    let member = NodeId::new("127.0.0.1", 7422).unwrap();
+    assert!(answered(&member, false, 7423).await, "a member's request is answered (the observable works)");
+    let gone = NodeId::new("127.0.0.1", 7421).unwrap();
+    assert!(!answered(&gone, true, 7424).await, "a removed member is sent no reply");
+}
+
+/// **An anti-entropy reply stamps no one** (§9 O15; #936's review, finding 4): a `StateResponse`
+/// carries others' old writes and names no origin. Its entries are applied; nobody is stamped. There
+/// is no guard to remove — the frame has no origin field — so this pins that no later change
+/// attributes it (to its connection, or to an entry's writer).
+#[tokio::test]
+async fn an_anti_entropy_reply_stamps_no_one() {
+    let (mut writer, reader) = loopback_pair().await;
+    let member = NodeId::new("127.0.0.1", 7415).unwrap();
+    let (store, health) = o15_handler(reader, &[&member], Arc::new(papaya::HashMap::new()), Arc::default());
+    send_wire(&mut writer, &WireMessage::StateResponse { entries: vec![crate::framing::SyncEntry {
+        key: Arc::from("o15/ae"), value: Bytes::from_static(b"v"), timestamp: 5, is_tombstone: false,
+    }] }).await;
+    o15_fence(&mut writer, &store, "o15/fence-ae").await;
+    assert!(store.pin().contains_key("o15/ae"), "the reply was applied");
+    assert_eq!(health.last_heard(member.id_hash()), None);
 }
 
 /// **A signature over the tagged message is accepted at the connection** (post-360 plan row F).
@@ -4949,6 +5129,7 @@ async fn test_subscribe_notified_via_gossip() {
             identity_anchor_conflicts: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             peers: Arc::new(papaya::HashMap::new()),
             control_lane: Arc::new(mycelium_core::control_lane::ControlLane::new(false, Arc::new(papaya::HashMap::new()))),
+            swim_health: Arc::default(),
             rate_throttle: Arc::new(papaya::HashMap::new()),
             reorder_buf: None,
             reply_interceptor: None,

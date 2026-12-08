@@ -153,6 +153,7 @@ the notice.
 | 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
 | 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
+| 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | unreleased (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8394,3 +8395,63 @@ window and so delays repair. A harness that waits for a write a peer may have dr
   signer is repaired. `cargo test --lib the_resync_turn_cycles_through_every_member_and_wraps`.
 - **Code:** `src/agent/tasks.rs` (`run_health_monitor`, the anti-entropy block, `next_in_turn`),
   `mycelium-core/src/writer.rs` (`request_state`), `mycelium-core/src/store.rs` (the cap warning).
+
+## 203. A SWIM observer that measures itself late stretches its timeouts, and a suspect whose frames still arrive is not declared Dead (unreleased, #868)
+
+**What changes.** "X is dead" is the observer's assessment, and an observer whose scheduler is starved reads acks late.
+Under CPU starvation a node declared a healthy peer `Dead` and `BecameDead` closed that peer's data writer and control
+lane — the links carrying its own promises to it (#868). Two changes, both in the SWIM failure detector
+(`swim_failure_detector`, on by default; identity-and-lifecycle §9 O15):
+
+- **Local health** (Lifeguard's local health multiplier). The prober keeps a score from 0 to 3, settled once a protocol
+  period: up one when the period saw this node, or its path to a peer, run slow — its tick, or a probe's timeout, fired
+  more than half a probe timeout after it was due; an answer arrived for a probe that had already timed out (once per
+  probe); it refuted a rumour about itself — and down one otherwise. A round whose own tick was late promotes only a
+  suspicion older than `4 × swim_suspicion_timeout_ms`. `swim_probe_timeout_ms` and `swim_suspicion_timeout_ms` are multiplied by `1 + score`, at most
+  4×. A node whose periods run on time has a score of 0 and detects exactly as before.
+- **Liveness from traffic.** A suspect from which a frame this node **accepted** (a signal, a KV write, a ping or a
+  state request — never a frame it refused, a duplicate, a removed member's, or an anti-entropy reply) was read after
+  the suspicion began and within the stretched suspicion timeout is not promoted to `Dead`. It stays `Suspect` until it
+  refutes the suspicion (a probe carries it, #798) or its frames stop.
+- **Another member's `Dead` is its assessment.** A `Dead` gossiped about a member from which this node accepted a frame
+  within its own stretched suspicion timeout is taken as this node's own suspicion: no eviction, no `Dead` re-gossiped on
+  its account, promotion on its own evidence under the bound below. "X is dead" is the other member's assessment; this
+  node's writer and lane to X are its own promises, and it holds first-hand evidence that X keeps X's. Without a recent
+  frame the `Dead` is applied as before; a refutation at a higher incarnation wins as before; a removed member's `Dead`
+  is never held (C5 is its own path).
+
+**Views can disagree while frames flow.** A member whose UDP is blocked one way but whose TCP is up stays `Suspect` at a
+node that keeps accepting its frames while others hold it `Dead`, for as long as its frames arrive. And an origin can be
+forged: without TLS any frame can name any sender, and on TLS an admitted member can name another as the sender of an
+unsigned `Signal`, holding off a `Dead` for that member at this node — no more than forging `Alive` at a higher
+incarnation over the unauthenticated SWIM datagrams already allows.
+
+**The bound.** A peer that is really gone is declared `Dead` within `4 × swim_suspicion_timeout_ms +
+swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its suspicion and the last frame read from it —
+**18.9 s at the defaults**, against 5.1 s before, on a node at the cap of its local health. "The last frame read" is
+the frame's stamp, which is rewritten at most once a millisecond, so a peer can be declared `Dead` up to 1 ms sooner
+than its newest frame implies, never later.
+
+**What it does not change.** Eviction: a member declared `Dead` here still loses its data writer and its control lane
+together (B1's M3), and a removed member is still dropped at the connection (C5). The probe interval is not stretched. No setting is added: the cap is a constant
+(`mycelium_core::swim_health::LOCAL_HEALTH_MAX_SCORE`).
+
+New public items: the module `mycelium_core::swim_health` (`SwimHealth`, `LOCAL_HEALTH_MAX_SCORE`,
+`LOCAL_HEALTH_MAX_MULTIPLIER`); `SwimState::with_health` (the local health given at construction) and
+`SwimState::health`; `SwimMembership::promote_expired_suspects_unless` and `member_hashes`; **`CoreCtx::swim_health`**;
+**`SystemStats::swim_local_health_multiplier`** (`GET /stats`; with `metrics` the gauge
+**`gossip_swim_local_health_multiplier`**) and **`SystemStats::swim_suspicions_held_by_traffic`** (the counter
+**`gossip_swim_suspicions_held_by_traffic_total`**, once per suspicion) and **`SystemStats::swim_gossiped_dead_held`**
+(**`gossip_swim_gossiped_dead_held_total`**).
+
+**Will the compiler tell me?** **Yes**, for a `SystemStats` or `CoreCtx` built by struct expression (neither is
+`#[non_exhaustive]`; as in §193) — add the fields. No, for the detection time: a behaviour change at run time, and only
+on a node that measures itself late or still hears from the suspect, including one another member reports dead.
+
+- ***Check:*** a starved observer does not declare a live peer `Dead` at the unstretched timeout
+  (`swim::tests::a_starved_observer_does_not_declare_a_live_peer_dead_on_its_own_late_evidence`); a peer really gone is
+  `Dead` within the bound (`swim::tests::a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`); a peer whose
+  acks are lost but whose frames arrive is held (`swim::tests::traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`).
+- **Code:** `mycelium-core/src/swim_health.rs`; `mycelium-core/src/swim.rs` (`run_swim_prober`, `prober_round`,
+  `tick_suspicion_in`, `merge_gossip`);
+  the stamp in `mycelium-core/src/connection.rs` (`handle_connection`).

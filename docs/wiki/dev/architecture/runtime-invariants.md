@@ -249,8 +249,12 @@ Gate: `self_targeted_signal_does_not_flood` (`src/lib_tests.rs`, verified failin
 **The second carve-out is keyed on origin, not on route: a removed member (closure plan C5,
 2.15.0).** A frame whose sender is on the removal ledger — a `Ping`, a `Signal`, a `Data` or
 `SignedData` write (for `SignedData`, the signer too) — is dropped at the connection before
-admission or forwarding (`mycelium-core/src/connection.rs`, the four
-`task_ctx.removed.is_node_removed` / `is_hash_removed` checks; `docs/design/member-removal.md`).
+admission or forwarding (`mycelium-core/src/connection.rs`, the `task_ctx.removed.is_node_removed` /
+`is_hash_removed` checks in the `Ping`, `StateRequest`, `Signal`, `Data` and `SignedData` arms;
+`docs/design/member-removal.md`). **The `StateRequest` arm had none until #936's review (2026-12-08):** it checked only
+that the sender was in `peers`, so a removed member still listed there was sent an anti-entropy reply — the store —
+for as long as it stayed in `peers`. Gate: `a_removed_members_state_request_gets_no_reply` (`src/lib_tests.rs`). Like
+the other arms' C5 drops it is not counted.
 This is **membership admission keyed on a KV-carried fact** (`sys/membership/removed/`,
 monotonic), applied to the frame's *origin*: the node is not a member, so nothing it sends is a
 frame of the mesh. It is not scope admission and not conditional forwarding — a frame from a member
@@ -484,6 +488,31 @@ Three corollaries hardened 2026-07-21 (the cold-start saga —
   `a_dead_bootstrap_peer_that_is_gone_costs_one_ping_a_window_and_stays_dead`,
   `relays_are_alive_members_only`, `a_removed_member_is_never_probed_or_taken_back_into_peers`,
   `the_rumour_reaches_the_suspect_through_a_roster_larger_than_the_sample`.
+
+- **An observer discounts its own late evidence; a suspect's traffic holds it from `Dead`** (identity-and-lifecycle
+  §9 O15, #868, 2026-12-07). "X is dead" is the observer's assessment, not X's promise, and `BecameDead` closes the
+  writer and the lane that carry the observer's own promises to X. Under CPU starvation a gateway read a live
+  provider's ack late, suspected it (two nodes: no relay) and 4 s later declared it `Dead`, so a cancel's lane copies
+  were dropped. Now the detector is Lifeguard-style (`mycelium-core/src/swim_health.rs`): a **local health score**
+  0–3, settled once a period by the prober (up on a late tick or timeout — more than half a probe timeout past due —
+  an ack after its probe timed out, or a self-refutation; down otherwise), multiplies the probe and suspicion timeouts
+  by `1 + score`; and a **suspect whose frames are accepted** (stamped by `stamp_alive` on each arm's accept path in
+  `handle_connection` — never a refused frame, a duplicate, a `StateResponse` or a removed member's) after the suspicion
+  began and within the stretched window is not promoted. The prober measures its own tick **before** promoting, and a
+  late round promotes only past `4·T_s` (#936's review: one long stall otherwise promoted on the pre-stall multiplier).
+  **Another member's gossiped `Dead`** for a member this node accepted a frame from within its own window is held as
+  its own suspicion — the writer and lane are this node's promises, the `Dead` is another's assessment. **Do not** let
+  traffic *clear* a suspicion (only the suspect refutes, by incarnation), skip suspecting on a late probe (a node
+  starved for good would never detect a dead peer), stretch without the cap (the bound below), or carve a lane out of
+  `BecameDead` (M3 stands), or stamp before a frame's refusals. The bound: `4·T_s + P + 8·T_p` from the later of the
+  suspicion and the last frame, 18.9 s at the defaults; a node on time detects as before. Gates:
+  `a_starved_observer_does_not_declare_a_live_peer_dead_on_its_own_late_evidence`,
+  `a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`,
+  `traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`,
+  `a_long_stall_does_not_promote_in_the_round_that_wakes_from_it`,
+  `a_gossiped_death_of_a_peer_this_node_hears_is_its_own_suspicion` (`mycelium-core/src/swim.rs`),
+  `a_suspects_frames_are_stamped_as_evidence_of_life`, `a_refused_frame_naming_a_member_stamps_it_not`
+  (`src/lib_tests.rs`).
 
 ## Anti-entropy is chunked; KV writes are size-gated (2026-07-02)
 

@@ -388,6 +388,16 @@ fn certificate_record_proves_itself(ctx: &CoreCtx, rest: &str, der: &[u8]) -> bo
     hex == key_hex && id.node_uris.contains(&crate::tls::node_uri(&node)) && tls.verify_member_cert(der)
 }
 
+/// Stamp an accepted frame's origin as alive for the SWIM failure detector (§9 O15): only a member
+/// this node watches, never a removed member. Every arm drops a removed member's frames before its
+/// stamp; the check here is the stamp's own second line, so a future arm that forgets C5 still
+/// stamps nothing.
+fn stamp_alive(ctx: &CoreCtx, origin: u64) {
+    if ctx.swim_health.is_watching() && !ctx.removed.is_hash_removed(origin) {
+        ctx.swim_health.note_frame(origin);
+    }
+}
+
 pub async fn handle_connection(
     socket: GossipStream,
     peer_addr: SocketAddr,
@@ -634,6 +644,10 @@ pub async fn handle_connection(
             }
         };
 
+        // Liveness from traffic (identity-and-lifecycle §9 O15, #868): each arm stamps its frame's
+        // origin with `stamp_alive` on its accept path only — after the frame filter, the removal
+        // checks, dedup, the signer and signature checks — never on a frame it drops (#936's review,
+        // finding 2). A `StateResponse` carries others' old writes and names no origin: never stamped.
         match msg {
             WireMessage::Ping { sender, known_peers } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]
@@ -702,6 +716,7 @@ pub async fn handle_connection(
                     }
                     is_new
                 };
+                stamp_alive(&task_ctx, sender.id_hash());
                 if sender_is_new {
                     // Event-driven fan-out activation (WS-B M4: bounded). Add the new peer
                     // to the *current* active forwarding set so it is immediately sendable
@@ -775,6 +790,13 @@ pub async fn handle_connection(
             WireMessage::StateRequest { sender, store_hash: their_hash, bucket_hashes: their_buckets } => {
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 { conn_peer = sender.id_hash(); }
+                // Closure plan C5: a removed member is not a peer and is sent nothing — no anti-entropy
+                // reply, so not the store — whether or not it is still listed in `peers` (#936's review,
+                // round 3: this arm had no removal check of its own). Not counted, as the other arms'
+                // C5 drops are not.
+                if task_ctx.removed.is_node_removed(&sender) {
+                    continue;
+                }
                 // Trusted-domain check: sender must be a known peer. We do not verify that
                 // peer_addr matches sender.to_socket_addr() — that would reject NAT'd topologies.
                 // In the trusted domain a connected node could spoof the sender field; the
@@ -783,6 +805,7 @@ pub async fn handle_connection(
                     warn!("Ignoring StateRequest from unknown peer {} (reported as {})", peer_addr, sender);
                     continue;
                 }
+                stamp_alive(&task_ctx, sender.id_hash());
                 // Rate-limit: one full anti-entropy scan per health-check interval per connection.
                 // A reconnecting peer gets a fresh connection and a fresh cooldown window.
                 if last_state_sent.is_some_and(|t| crate::sim_seam::mono_since(t) < anti_entropy_cooldown) {
@@ -962,6 +985,7 @@ pub async fn handle_connection(
                 if seen.mark_and_check(nonce, ts) {
                     continue;
                 }
+                stamp_alive(&task_ctx, sender.id_hash());
                 // Advance HLC on ordered signals so local writes after this
                 // observation carry a strictly greater timestamp.
                 if let Some(seq) = hlc_seq {
@@ -1149,6 +1173,7 @@ pub async fn handle_connection(
                 if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
                 // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                 // invariant 1). A gossip frame carries its originator's hash.
+                stamp_alive(&task_ctx, update.sender);
                 apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_messages_received_total").increment(1);
@@ -1352,6 +1377,7 @@ pub async fn handle_connection(
                 if intern_keys { update.key = intern_key(update.key, intern_max_keys); }
                 // Apply (running the `sys/` tripwire), then persist (persistence.rs durability
                 // invariant 1). A gossip frame carries its originator's hash.
+                stamp_alive(&task_ctx, update.sender);
                 apply_inbound_then_append(wal.as_ref(), &kv_state, &update, Origin::Sender(update.sender), &node_id_str, self_hash, &sys_violations, inbound_observer.as_ref()).await;
                 #[cfg(feature = "metrics")]
                 metrics::counter!("gossip_messages_received_total").increment(1);

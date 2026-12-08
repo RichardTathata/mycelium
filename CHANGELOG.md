@@ -121,6 +121,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   *Check:* `cargo test --lib seed_inbound_tests`.
 
+- **A starved node no longer declares a live peer `Dead` and closes the links that carry its own promises**
+  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §203](docs/guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)).
+  Under CPU starvation SWIM read a live peer's ack late, suspected it (in a two-node cluster there is no relay), and
+  `swim_suspicion_timeout_ms` later declared it `Dead`; `BecameDead` closed its data writer and control lane, so a
+  cancel's copies were dropped or its reply had no route. The SWIM failure detector is now Lifeguard-style:
+  - **Local health.** A score from 0 to 3, settled once a protocol period: up when the period saw this node run late
+    (its tick or a probe's timeout fired more than half a probe timeout after it was due, an ack arrived after its
+    probe timed out, it refuted a rumour about itself), down otherwise. The probe and suspicion timeouts are multiplied
+    by `1 + score`, at most 4×. A node whose periods run on time detects exactly as before.
+  - **Liveness from traffic.** A suspect from which an accepted frame was read after the suspicion began and within the
+    stretched window is not promoted to `Dead` (never a refused frame, a duplicate, an anti-entropy reply or a removed
+    member's frame). A round whose own tick was late promotes only past `4 × swim_suspicion_timeout_ms`.
+  - **Another member's `Dead` is its assessment:** gossiped about a member this node accepted a frame from within its
+    own window, it is held as this node's own suspicion (links kept, decided on its own evidence under the same bound);
+    otherwise applied as before.
+  - **The bound:** a peer really gone is `Dead` within `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms +
+    8 × swim_probe_timeout_ms` of the later of its suspicion and its last frame (18.9 s at the defaults).
+  - Eviction is unchanged: a member declared `Dead` here still loses its writer and its lane together (B1's M3), a
+    removed member is still dropped (C5). New: `SystemStats::swim_local_health_multiplier`,
+    `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` (`gossip_swim_local_health_multiplier`,
+    `gossip_swim_suspicions_held_by_traffic_total`, `gossip_swim_gossiped_dead_held_total`), `CoreCtx::swim_health`,
+    `SwimState::with_health`, the module `mycelium_core::swim_health`.
 - **A replayed node's tally-heartbeat grace no longer runs a step ahead of its recording** (#892).
   `tests/faults_replay.rs` diverged about once in 75 runs: `recorded: faults/settle sleep(2500ms)`, `replayed:
   ae/tally-heartbeat-grace sleep(100ms)`.
@@ -272,6 +294,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   store directly were uncounted (`mycelium_core::ops::count_local_write`).
 
 ### Security
+
+- **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
+  connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
+  `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
+  it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
+  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`), and like them not counted;
+  no writer to it is opened. *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
 
 - **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
   `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was

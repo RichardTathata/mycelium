@@ -1,0 +1,84 @@
+# Failure detection (SWIM, local-health aware)
+
+## What it is
+
+Each node finds out which members are up by probing one of them every protocol period over UDP: a direct probe, then
+an indirect one through other members, then a suspicion that gossips out and becomes `Dead` if the suspect does not
+refute it in time. A member declared `Dead` is removed from the node's peers and loses its data connection and its
+control lane together. The detector is Lifeguard-style: a node that measures its own timers running late stretches
+its probe and suspicion timeouts, up to 4×, and a suspect whose frames this node still accepts is not declared `Dead`.
+"X is dead" is the observer's assessment, so an observer discounts evidence its own starved scheduler gathered rather
+than closing the links that carry its own promises — and it does not act on another member's assessment either while
+it holds first-hand evidence the member is alive: a gossiped `Dead` for a member it heard within its own window becomes
+its own suspicion, decided on its own evidence.
+
+## When to use it, and when not
+
+- **Use it when** a fleet should notice a member that has gone and stop sending to it, without a coordinator and
+  without a TCP connection to every member: it is on by default.
+- **Not when** members are federated domains or a profile forbids unauthenticated UDP: SWIM's datagrams are not
+  signed, and `domain_profile = Enforced` refuses it ([`swim_failure_detector`](../reference/configuration.md#swim_failure_detector)).
+
+## Turn it on
+
+It is on by default; every node of one cluster must agree on it.
+
+- [`swim_failure_detector`](../reference/configuration.md#swim_failure_detector): on (`true`) by default.
+- [`swim_probe_interval_ms`](../reference/configuration.md#swim_probe_interval_ms): the protocol period, 500 ms.
+- [`swim_probe_timeout_ms`](../reference/configuration.md#swim_probe_timeout_ms): 300 ms, stretched by local health.
+- [`swim_suspicion_timeout_ms`](../reference/configuration.md#swim_suspicion_timeout_ms): 4 000 ms, stretched by local
+  health and held while the suspect's frames arrive.
+- [`swim_indirect_probes`](../reference/configuration.md#swim_indirect_probes) and
+  [`swim_udp_port`](../reference/configuration.md#swim_udp_port): the relays asked, and the UDP port.
+- The detector's state is [`SwimState`](../../mycelium-core/src/swim.rs), its loop
+  [`run_swim_prober`](../../mycelium-core/src/swim.rs), its local health
+  [`SwimHealth`](../../mycelium-core/src/swim_health.rs); `a_restarted_seed_that_is_suspected_is_probed_and_refutes`, in
+  [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs), runs the listener and the prober between live nodes.
+
+## See it work
+
+No runnable example exists. The tests run the detector's decisions as timelines, with no sleep: a starved observer
+keeps a live peer (`a_starved_observer_does_not_declare_a_live_peer_dead_on_its_own_late_evidence`), a peer really
+gone is declared `Dead` within the bound (`a_peer_that_is_gone_is_declared_dead_within_the_stated_bound`), and a peer
+whose acks are lost but whose frames arrive is held (`traffic_from_a_peer_whose_acks_are_lost_keeps_it_from_dead`), all
+in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
+
+## What it guarantees, and what it does not
+
+- **The bound.** A peer that is really gone is declared `Dead` within `4 × swim_suspicion_timeout_ms +
+  swim_probe_interval_ms + 8 × swim_probe_timeout_ms` of the later of its suspicion and the last frame read from it —
+  18.9 s at the defaults — however late this node's own timers run, provided they run at all. A node whose periods run
+  on time detects as SWIM always did (about 5 s). A frame's stamp is rewritten at most once a millisecond, so the
+  declaration can come up to 1 ms early, never late.
+- **Eviction is whole.** A member declared `Dead` loses its data writer and its control lane together (the control
+  lane's rule, [design](../design/control-lane.md)); a removed member is refused at the connection and by SWIM. Traffic
+  holds a suspicion back from `Dead`; only the suspect clears it, by refuting it at a higher incarnation, which wins on
+  every node.
+- **Only accepted frames count.** A frame the node refuses (a bad signer or signature, a removed member's), a
+  duplicate, and an anti-entropy reply are no evidence of life.
+- **Another member's `Dead`** about a member this node accepted a frame from within its own stretched suspicion
+  timeout is held as this node's own suspicion — its links kept, no `Dead` re-gossiped on its account — and decided
+  under the same bound; without such a frame it is applied, and a removed member's is never held.
+- **Views can disagree while frames flow.** A member that answers no probe but keeps sending accepted frames — its
+  UDP blocked one way, its TCP up — stays `Suspect` at a node that hears it, while members that do not hear it hold it
+  `Dead`. That lasts as long as its frames reach the node; the node declares it `Dead` one window after they stop.
+- **A forged origin can hold off a `Dead` at this node.** Without TLS any frame can name any origin; on TLS an admitted
+  member can still name another member as the sender of an unsigned `Signal` (signals are not signed), keeping that
+  member `Suspect` here against another member's `Dead`. That is no more than forging `Alive` at a higher incarnation
+  over the unauthenticated SWIM datagrams already allows (crash-fault model).
+- **Counted:** `swim_local_health_multiplier`, `swim_suspicions_held_by_traffic` and `swim_gossiped_dead_held` on
+  [`/stats`](../operations/observability.md#reading-stats), and their metrics in
+  [metrics.md](../operations/metrics.md).
+- **Not built:** Lifeguard's local health aware suspicion (a timeout that shrinks as other members confirm the
+  suspicion), which needs the suspector's identity on the wire; a detector on its own runtime; authenticated SWIM
+  datagrams. All three are stated in the plan row,
+  [identity-and-lifecycle §9 O15](../plans/identity-and-lifecycle.md#9--open-items-tracked).
+
+## Go deeper
+
+- The plan row and its reasoning: [identity-and-lifecycle §9 O15](../plans/identity-and-lifecycle.md#9--open-items-tracked);
+  the upgrade note, [`deprecations.md` §203](../guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868).
+- The original staging: [`v2-wsb-scale-transport.md`](../plans/v2-wsb-scale-transport.md) (M4/M5).
+- The invariants it keeps: the wiki's [runtime-invariants](../wiki/dev/architecture/runtime-invariants.md) page.
+- Code: [`swim.rs`](../../mycelium-core/src/swim.rs), [`swim_health.rs`](../../mycelium-core/src/swim_health.rs),
+  [`swim_membership.rs`](../../mycelium-core/src/swim_membership.rs).
