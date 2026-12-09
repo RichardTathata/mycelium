@@ -9,6 +9,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
+  `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control
+  frame's `may_open`, which evicts a lane it finds beside an unconnected data writer, each counted it when they met the
+  same lane in either order. Each lane now carries one flag (`WriterEntry::yielded`), shared with its task as
+  `connected` is, and whichever party sets it first counts; the counter no longer over-counts. What the lane and the
+  data writer do is unchanged. **A source break, named by the compiler:** a `mycelium_core::writer::WriterEntry` built
+  by struct expression adds `yielded: Arc::default()`, and a direct call of `run_peer_writer` passes it after
+  `connected`. Tests: `control_lane_tests::a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame` and
+  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick`, each seen failing first (`yielded` = 2).
+
 ## [2.42.0] — 2026-12-09
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an

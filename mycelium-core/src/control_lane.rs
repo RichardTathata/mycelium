@@ -272,14 +272,24 @@ impl ControlLane {
         if self.data_unconnected(peer) {
             // The lane yields now rather than at its next tick (#832's review, F2): a data writer that exists
             // without a socket is the case the yield is for.
-            let lane = self.writers.pin().get(peer).map(|e| e.is_live());
-            if lane == Some(true) {
-                self.stats.yielded.fetch_add(1, Ordering::Relaxed);
-                #[cfg(feature = "metrics")]
-                metrics::counter!("gossip_control_lane_yielded_total").increment(1);
-            }
-            if lane.is_some() {
-                self.evict(peer);
+            //
+            // Counted against the entry this call removes, outside the `compute` closure (which may run more than
+            // once), and only if the lane's own task has not counted the same yield (#944): one flag per lane,
+            // shared with its task, and whichever sets it first counts.
+            let guard = self.writers.pin();
+            if let papaya::Compute::Removed(_, e) = guard.compute(peer.clone(), |existing| match existing {
+                Some(_) => papaya::Operation::Remove,
+                None    => papaya::Operation::Abort(()),
+            }) {
+                if e.is_live() && !e.yielded.swap(true, Ordering::AcqRel) {
+                    self.stats.yielded.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("gossip_control_lane_yielded_total").increment(1);
+                }
+                // Signalled after the liveness read, so the task cannot have ended because of this signal.
+                let _ = e.peer_shutdown.send(true);
+                drop(guard);
+                publish_lane_gauge(&self.writers);
             }
             return Err(LaneVerdict::DataUnconnected);
         }

@@ -143,3 +143,11 @@ and returns, and the holder runs that request after the pass (gate
   (`src/agent/lifecycle.rs`).
 - **Cancelled flags:** `RegEntry::cancelled` — `Release` on handle drop, `Acquire` in the
   opacity watcher, so pre-drop work is visible before the watcher stops.
+- **Count-once claims — `swap(true, AcqRel)`:** when two parties can each observe the same event and count it, give the
+  event one flag both hold and count only on `!flag.swap(true, AcqRel)`. `WriterEntry::yielded` (#944): a control lane's
+  task (tick or per-batch check) and a control frame's `ControlLane::may_open` (which evicts the lane) both counted one
+  yield, in either order. The flag is made with the claim and shared with the task as `connected` is; `may_open` counts
+  against the entry its `compute` removed, **outside** the closure, and reads `is_live()` before it signals the task.
+  Gates `a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame` and
+  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick` (`src/control_lane_tests.rs`), each seen at 2
+  first.

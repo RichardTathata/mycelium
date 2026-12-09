@@ -9,7 +9,7 @@ use crate::{GossipAgent, GossipConfig, NodeId};
 use bytes::Bytes;
 use mycelium_core::control_lane::{ControlFrame, LaneVerdict, CONTROL_LANE_DEPTH, CONTROL_LANE_REFUSED_BACKOFF_MS, TEST_CONTROL_KIND};
 use mycelium_core::ops::emit_signal_control;
-use mycelium_core::writer::{WriteHold, TEST_CONNECT_HOLD, TEST_WRITE_HOLD};
+use mycelium_core::writer::{WriteHold, TEST_CONNECT_HOLD, TEST_WRITE_HOLD, TEST_YIELD_CHECK_HOLD, TEST_YIELD_EXIT_HOLD};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
@@ -805,6 +805,73 @@ async fn a_lane_yields_at_once_to_an_unconnected_data_writer() {
     assert_eq!(emit(&a, &nb, 2).lane, LaneVerdict::DataUnconnected);
     assert!(!lane_present(&a, &nb), "LINGERED: the lane was left for its tick to yield to the unconnected data writer");
     assert_eq!(a.task_ctx.control_lane.stats.yielded.load(Ordering::Relaxed), 1, "yielded once, by the eviction or its tick");
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// The setup of #944's two tests: A's lane to B open and connected, then A's data writer to B evicted and a new one
+/// held in its connect, so it exists without a socket. Returns the hooks (the connect hold among them).
+async fn a_lane_beside_an_unconnected_data_writer(a: &GossipAgent, nb: &NodeId, mut hooks: Hooks) -> Hooks {
+    assert_eq!(emit(a, nb, 1).lane, LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(a, nb)).await, "the lane connected");
+    let held = hooks.hold(&TEST_CONNECT_HOLD, nb.to_string());
+    mycelium_core::writer::evict_peer_writer(&a.peer_writers, nb);
+    a.connect_peer(nb.clone());
+    assert!(until(Duration::from_secs(10), || held.reached.load(Ordering::SeqCst) >= 1).await, "the data writer reached its held connect");
+    assert!(!data_connected(a, nb) && a.peer_writers.pin().get(nb).is_some_and(|e| e.is_live()), "a data writer exists without a socket");
+    hooks
+}
+
+/// **#944, window (a): the lane's tick counts first, then a control frame meets the stopping lane.** The lane's
+/// tick sees the unconnected data writer, counts its yield and is held on its stop path, its entry still live in
+/// the map. A control frame's `may_open` then finds that entry live and evicts it: one yield, counted once. Seen
+/// failing first on the code before the fix: `yielded` = 2, the tick's count and `may_open`'s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame() {
+    let (a, b, _na, nb) = pair(|c| { c.health_check_interval_secs = 60; c.reconnect_backoff_secs = 30; }, |_| {}).await;
+    let _rx = b.mesh().signal_rx(TEST_CONTROL_KIND);
+    let mut hooks = Hooks(Vec::new());
+    let exit = hooks.hold(&TEST_YIELD_EXIT_HOLD, format!("control/{nb}"));
+    let hooks = a_lane_beside_an_unconnected_data_writer(&a, &nb, hooks).await;
+    let yielded = || a.task_ctx.control_lane.stats.yielded.load(Ordering::Relaxed);
+    assert!(until(Duration::from_secs(10), || exit.reached.load(Ordering::SeqCst) >= 1).await, "the lane's tick yielded");
+    assert_eq!(yielded(), 1, "the tick counted its yield");
+    assert!(a.task_ctx.control_lane.writers().pin().get(&nb).is_some_and(|e| e.is_live()), "the stopping lane is still live in the map");
+    assert_eq!(emit(&a, &nb, 2).lane, LaneVerdict::DataUnconnected);
+    assert!(!lane_present(&a, &nb), "the control frame evicted the stopping lane");
+    assert_eq!(yielded(), 1, "TWICE: the control frame counted the yield the tick had counted");
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#944, window (b): a control frame counts first, then the lane's tick checks.** The lane's tick fires and the
+/// task is held past its `select!`, before it reads `should_yield`. The data writer then loses its socket, and a
+/// control frame's `may_open` counts the yield and evicts the lane. Released, the task's check is still true: one
+/// yield, counted once. Seen failing first on the code before the fix: `yielded` = 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick() {
+    let (a, b, _na, nb) = pair(|c| { c.health_check_interval_secs = 60; c.reconnect_backoff_secs = 30; }, |_| {}).await;
+    let _rx = b.mesh().signal_rx(TEST_CONTROL_KIND);
+    assert_eq!(emit(&a, &nb, 0).lane, LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the lane connected");
+    let mut hooks = Hooks(Vec::new());
+    let check = hooks.hold(&TEST_YIELD_CHECK_HOLD, format!("control/{nb}"));
+    assert!(until(Duration::from_secs(10), || check.reached.load(Ordering::SeqCst) >= 1).await, "the lane's tick fired and is held");
+    let mut hooks = a_lane_beside_an_unconnected_data_writer(&a, &nb, hooks).await;
+    let lane = &a.task_ctx.control_lane;
+    assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 0, "the held tick has not counted");
+    assert_eq!(emit(&a, &nb, 2).lane, LaneVerdict::DataUnconnected);
+    assert!(!lane_present(&a, &nb), "the control frame evicted the lane");
+    assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 1, "the control frame counted the yield");
+    // Released, the held tick reads `should_yield` (still true) and stops. Its task ends: the eviction told it to.
+    // A released hold on the stop path: its `reached` shows the task took the yield.
+    let exit = hooks.hold(&TEST_YIELD_EXIT_HOLD, format!("control/{nb}"));
+    exit.release();
+    check.release();
+    assert!(until(Duration::from_secs(10), || exit.reached.load(Ordering::SeqCst) >= 1).await, "the released tick yielded");
+    assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 1, "TWICE: the tick counted the yield the control frame had counted");
     drop(hooks);
     a.shutdown().await;
     b.shutdown().await;

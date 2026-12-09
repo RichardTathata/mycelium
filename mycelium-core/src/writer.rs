@@ -60,6 +60,22 @@ pub static TEST_CONNECT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<Wr
 static TEST_IDLE_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** hold on a control lane's yield stop path — after its tick or its per-batch check chose to yield and
+/// counted it, and before it closes its queue — until released, keyed as [`TEST_WRITE_HOLD`]. The lane's entry is
+/// still in the map and live in the hold: the window in which a control frame's `may_open` met it (#944, window a).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_YIELD_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only** hold in a control lane's yield tick, after the tick fired and before the lane reads `should_yield`,
+/// until released — keyed as [`TEST_WRITE_HOLD`]. In the hold the task is past its `select!`: the window in which a
+/// control frame's `may_open` could count and evict the lane before the task counted the same yield (#944, window b).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_YIELD_CHECK_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
 /// **Test-only:** run by [`claim_or_spawn`] after it spawns a writer and before it upgrades its claim, with the new
 /// writer's sender — keyed as [`TEST_WRITE_HOLD`] — so a test can evict the claim in that window (the lost spawn
 /// race, #867's enumeration, row 8).
@@ -240,6 +256,7 @@ pub async fn run_peer_writer(
     peer_fate_unknown: Arc<AtomicU64>,
     tls: Option<Arc<NodeTls>>,
     connected: Arc<AtomicBool>,
+    yielded: Arc<AtomicBool>,
     lane: Option<Arc<crate::control_lane::ControlLane>>,
 ) {
     let connected = ConnectedFlag(connected);
@@ -312,9 +329,10 @@ pub async fn run_peer_writer(
         // The idle arm uses pending() when no timeout is configured so it never fires.
         // `held` keeps the frame (and the batch `write` adds to it) counted until the end of this
         // iteration — written, or dropped by any `continue`/`break` below.
-        let (data, mut held): (Bytes, crate::outbound::Held) = tokio::select! { biased;
+        // `None`: the yield tick fired.
+        let taken: Option<(Bytes, crate::outbound::Held)> = tokio::select! { biased;
             msg = rx.recv() => match msg {
-                Some(d) => d,
+                Some(d) => Some(d),
                 None => break Stop::default(), // all senders dropped: the queue is closed and empty
             },
             _ = shutdown_rx.wait_for(|v| *v) => break Stop::default(),
@@ -334,18 +352,28 @@ pub async fn run_peer_writer(
                     Some(t) => t.tick().await,
                     None => std::future::pending().await,
                 }
-            } => {
-                if let Some(l) = lane.as_ref()
-                    && l.should_yield(&peer)
-                {
+            } => None,
+        };
+        let Some((data, mut held)) = taken else {
+            // The tick fired. Checked after the `select!`, which has ended, so a test hold here is past it.
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                let hold = TEST_YIELD_CHECK_HOLD.pin().get(&hook).cloned();
+                if let Some(h) = hold { h.wait().await; }
+            }
+            if let Some(l) = lane.as_ref()
+                && l.should_yield(&peer)
+            {
+                // Counted once per lane (#944): a control frame's `may_open` may have counted this yield already.
+                if !yielded.swap(true, Ordering::AcqRel) {
                     l.stats.yielded.fetch_add(1, Ordering::Relaxed);
                     #[cfg(feature = "metrics")]
                     metrics::counter!("gossip_control_lane_yielded_total").increment(1);
-                    debug!("Control lane to {peer} yields: its data writer has no connected socket");
-                    break Stop::default();
                 }
-                continue;
+                debug!("Control lane to {peer} yields: its data writer has no connected socket");
+                break Stop { yielded: true, ..Stop::default() };
             }
+            continue;
         };
         // Told to stop while frames were queued (#875's review, M1/M2): the biased `select!` takes a frame before it
         // sees the signal, so without this check a stopping writer wrote a batch the write `select!` then abandoned
@@ -358,11 +386,14 @@ pub async fn run_peer_writer(
         if let Some(l) = lane.as_ref()
             && l.should_yield(&peer)
         {
-            l.stats.yielded.fetch_add(1, Ordering::Relaxed);
-            #[cfg(feature = "metrics")]
-            metrics::counter!("gossip_control_lane_yielded_total").increment(1);
+            // Counted once per lane (#944), as at the tick.
+            if !yielded.swap(true, Ordering::AcqRel) {
+                l.stats.yielded.fetch_add(1, Ordering::Relaxed);
+                #[cfg(feature = "metrics")]
+                metrics::counter!("gossip_control_lane_yielded_total").increment(1);
+            }
             debug!("Control lane to {peer} yields: its data writer has no connected socket");
-            break Stop::never_left(held);
+            break Stop { yielded: true, ..Stop::never_left(held) };
         }
         idle_deadline = idle_from_now();
 
@@ -635,6 +666,11 @@ pub async fn run_peer_writer(
         let hold = TEST_IDLE_EXIT_HOLD.pin().get(&hook).cloned();
         if let Some(h) = hold { h.wait().await; }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    if stop.yielded {
+        let hold = TEST_YIELD_EXIT_HOLD.pin().get(&hook).cloned();
+        if let Some(h) = hold { h.wait().await; }
+    }
     rx.close();
     let mut queued = Vec::new();
     while let Some((_frame, h)) = rx.recv().await {
@@ -665,6 +701,9 @@ pub async fn run_peer_writer(
 struct Stop {
     /// The idle deadline fired.
     idle:       bool,
+    /// A control lane yielded (its tick or its per-batch check). Read only by a test hold (#944).
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
+    yielded:    bool,
     never_left: usize,
     unknown:    usize,
     _held:      Option<crate::outbound::Held>,
@@ -673,12 +712,12 @@ struct Stop {
 impl Stop {
     /// The frame(s) in hand, never written.
     fn never_left(held: crate::outbound::Held) -> Self {
-        Self { idle: false, never_left: held.len(), unknown: 0, _held: Some(held) }
+        Self { never_left: held.len(), _held: Some(held), ..Self::default() }
     }
 
     /// A batch whose write was interrupted: `unknown` of its frames (the rest were oversize, counted already).
     fn fate_unknown(held: crate::outbound::Held, unknown: usize) -> Self {
-        Self { idle: false, never_left: 0, unknown, _held: Some(held) }
+        Self { unknown, _held: Some(held), ..Self::default() }
     }
 }
 
@@ -711,6 +750,11 @@ pub struct WriterEntry {
     /// the live entry share it). Read by the control lane's rules (B1, M1): no lane opens to a peer whose
     /// data writer exists unconnected, and an open lane yields when it becomes so.
     pub connected:     Arc<AtomicBool>,
+    /// A control lane's: set by the first party that counts its yield — its task (tick or per-batch check) or a control
+    /// frame's [`ControlLane::may_open`](crate::control_lane::ControlLane::may_open) — so one yield is counted once
+    /// (#944). Shared by the pending sentinel, the live entry and the task, as `connected` is. A data writer's is never
+    /// read.
+    pub yielded:       Arc<AtomicBool>,
 }
 
 impl WriterEntry {
@@ -805,6 +849,7 @@ fn claim_or_spawn(
     let dropped = Arc::new(AtomicU64::new(0));
     let fate_unknown = Arc::new(AtomicU64::new(0));
     let connected = Arc::new(AtomicBool::new(false));
+    let yielded = Arc::new(AtomicBool::new(false));
     let pending = WriterEntry {
         tx: tx.clone(),
         peer_shutdown: Arc::clone(&peer_shutdown),
@@ -812,6 +857,7 @@ fn claim_or_spawn(
         dropped: Arc::clone(&dropped),
         fate_unknown: Arc::clone(&fate_unknown),
         connected: Arc::clone(&connected),
+        yielded: Arc::clone(&yielded),
     };
 
     let claim = guard.compute(peer.clone(), |existing| match existing {
@@ -837,6 +883,7 @@ fn claim_or_spawn(
         fate_unknown,
         tls,
         Arc::clone(&connected),
+        yielded,
         lane.clone(),
     ));
     let abort_handle = join_handle.abort_handle();
@@ -861,6 +908,7 @@ fn claim_or_spawn(
                 dropped: Arc::clone(&e.dropped),
                 fate_unknown: Arc::clone(&e.fate_unknown),
                 connected: Arc::clone(&e.connected),
+                yielded: Arc::clone(&e.yielded),
             }),
         _ => papaya::Operation::Abort(()),
     });
@@ -1080,7 +1128,7 @@ mod tests {
         let (tx, _rx) = mpsc::channel(1);
         let tx = crate::outbound::WriterTx::new(tx, Default::default());
         let (ps, ps_rx) = watch::channel(false);
-        (WriterEntry { tx, peer_shutdown: Arc::new(ps), abort_handle: None, dropped: Arc::new(AtomicU64::new(0)), fate_unknown: Arc::default(), connected: Arc::default() }, ps_rx)
+        (WriterEntry { tx, peer_shutdown: Arc::new(ps), abort_handle: None, dropped: Arc::new(AtomicU64::new(0)), fate_unknown: Arc::default(), connected: Arc::default(), yielded: Arc::default() }, ps_rx)
     }
 
     /// A NOT-live entry: the abort handle of a task that has already run to completion.
@@ -1092,7 +1140,7 @@ mod tests {
         let ah = jh.abort_handle();
         jh.await.unwrap();
         assert!(ah.is_finished(), "precondition: task finished ⇒ entry not live");
-        WriterEntry { tx, peer_shutdown: Arc::new(ps), abort_handle: Some(ah), dropped: Arc::new(AtomicU64::new(0)), fate_unknown: Arc::default(), connected: Arc::default() }
+        WriterEntry { tx, peer_shutdown: Arc::new(ps), abort_handle: Some(ah), dropped: Arc::new(AtomicU64::new(0)), fate_unknown: Arc::default(), connected: Arc::default(), yielded: Arc::default() }
     }
 
     /// The reconnect backoff drops frames while it is running, and stops dropping once it expires.
@@ -1125,7 +1173,7 @@ mod tests {
         TEST_CONNECT_HOLD.pin().insert(id(port).to_string(), Arc::clone(&attempts));
         let handle = tokio::spawn(run_peer_writer(
             id(port), rx, Duration::from_millis(200), WriterTiming::with_idle(Duration::ZERO),
-            sd_rx, psd_rx, Arc::clone(&dropped), Arc::clone(&peer_dropped), Arc::default(), None, Arc::default(), None,
+            sd_rx, psd_rx, Arc::clone(&dropped), Arc::clone(&peer_dropped), Arc::default(), None, Arc::default(), Arc::default(), None,
         ));
         let tried = || attempts.reached.load(Ordering::SeqCst);
 
@@ -1396,7 +1444,7 @@ mod tests {
         let sent = std::time::Instant::now();
         let handle = tokio::spawn(run_peer_writer(
             peer.clone(), rx, Duration::from_secs(30), timing, sd_rx, psd_rx,
-            Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::default(), None, Arc::default(), None,
+            Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)), Arc::default(), None, Arc::default(), Arc::default(), None,
         ));
         assert!(tx.send_counted(Bytes::from_static(b"one")).await);
         tokio::time::timeout(Duration::from_secs(30), handle).await.expect("the writer idles out in the end").unwrap();
@@ -1482,7 +1530,7 @@ mod tests {
         // A 60 s backoff: one dial in the test's life.
         let handle = tokio::spawn(run_peer_writer(
             peer.clone(), rx, Duration::from_secs(60), timing, sd_rx, psd_rx,
-            Arc::clone(&dropped), Arc::new(AtomicU64::new(0)), Arc::default(), None, Arc::clone(&connected), None,
+            Arc::clone(&dropped), Arc::new(AtomicU64::new(0)), Arc::default(), None, Arc::clone(&connected), Arc::default(), None,
         ));
         assert!(tx.send_counted(Bytes::from_static(b"one")).await);
         // Structural: the dial is over once it has either connected or been refused.
@@ -1561,7 +1609,7 @@ mod tests {
             let (psd, psd_rx) = watch::channel(false);
             let h = tokio::spawn(run_peer_writer(
                 peer, rx, Duration::from_secs(30), timing, sd_rx, psd_rx, Arc::clone(&self.dropped),
-                Arc::clone(&self.peer_dropped), Arc::clone(&self.peer_fate), None, Arc::default(), None,
+                Arc::clone(&self.peer_dropped), Arc::clone(&self.peer_fate), None, Arc::default(), Arc::default(), None,
             ));
             (h, sd, psd)
         }
@@ -1839,7 +1887,7 @@ mod tests {
         let running = tokio::spawn(std::future::pending::<()>());
         writers.pin().insert(peer.clone(), WriterEntry {
             tx: crate::outbound::WriterTx::new(tx, Default::default()), peer_shutdown: Arc::new(watch::channel(false).0),
-            abort_handle: Some(running.abort_handle()), dropped: Arc::default(), fate_unknown: Arc::default(), connected: Arc::default(),
+            abort_handle: Some(running.abort_handle()), dropped: Arc::default(), fate_unknown: Arc::default(), connected: Arc::default(), yielded: Arc::default(),
         });
         assert!(writers.pin().get(&peer).unwrap().is_live(), "precondition: its task still runs");
         let sd = Arc::new(watch::channel(false).0);
