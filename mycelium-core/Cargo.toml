@@ -75,7 +75,12 @@ url = "2"
 
 # TLS (optional — "tls" feature)
 tokio-rustls   = { version = "0.26", optional = true }
-rustls         = { version = "0.23", default-features = false, features = ["ring"], optional = true }
+# The aws-lc-rs provider, for the hybrid X25519MLKEM768 key exchange every TLS config is built with (post-quantum
+# plan PQ1, `mycelium_core::tls::crypto_provider`). Already compiled in every `tls` build through tokio-rustls's
+# default features. `ring` is no longer the provider Mycelium's configs use (it stays a crate, for rcgen and the
+# signature and erasure code that calls it directly; reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring`
+# provider for reqwest's own fallback).
+rustls         = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"], optional = true }
 rcgen          = { version = "0.13", optional = true }
 # ed25519-dalek 3 (curve25519-dalek 5, RUSTSEC-2026-0620; rust-ecosystem-watch W10).
 ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = true }
@@ -83,8 +88,9 @@ ed25519-dalek  = { version = "3",    features = ["pkcs8", "alloc"], optional = t
 # (rand 0.10); no `rand_core` RNG stack is declared for it.
 getrandom      = { version = "0.4",  optional = true }
 arc-swap       = { version = "1",    optional = true }
-# AES-256-GCM for the crypto-shred erasure helper (WS-F). Already in-tree via rustls's
-# ring backend — declaring it direct adds no new compiled crate.
+# AES-256-GCM for the crypto-shred erasure helper (WS-F), the consent key's P-256 signing and the SHA-256 digest in
+# `tls`. Already in-tree via rcgen (and, in a gateway build, reqwest's rustls) — declaring it direct adds no new
+# compiled crate.
 ring           = { version = "0.17", optional = true }
 # The erasure helper's key wipe (post-360 P3): the crate is `#![deny(unsafe_code)]`, and `zeroize`
 # is the audited volatile-write-plus-fence it replaced a hand-rolled `write_volatile` loop with.
@@ -93,7 +99,9 @@ zeroize        = { version = "1",    optional = true }
 # The X.509 parser rustls itself uses, for reading a peer certificate's `SubjectPublicKeyInfo` from
 # its structural position (post-360 plan row F; it replaced a byte-scan for the Ed25519 SPKI prefix).
 # Already in the tree via `rustls` — declaring it adds no new compiled crate.
-webpki         = { package = "rustls-webpki", version = "0.103", optional = true }
+# `aws-lc-rs`: the verification algorithms `tls::CLASSICAL_SIGNATURE_ALGORITHMS` names (post-quantum PQ1). rustls's
+# `aws_lc_rs` feature already enables it; named here because this crate uses the module directly.
+webpki         = { package = "rustls-webpki", version = "0.103", features = ["aws-lc-rs"], optional = true }
 
 # P-256 point decoding (identity-and-lifecycle I7, #800's review finding 4): a consent key's point is checked to be
 # on the curve at issue and at read, so the fleet CA never vouches for a key no device can hold. Arithmetic only (no
@@ -112,6 +120,9 @@ rustix = { version = "1", features = ["process", "fs"], optional = true }
 
 [dev-dependencies]
 proptest = "1"
+# A node from before post-quantum plan PQ1, built on rustls's `ring` provider (which has no hybrid group), for the
+# tests that a classical-only peer still connects. Test builds only.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 # ── loom concurrency-model-checker spike ────────────────────────────────────
 # The runnable loom models live in the sibling workspace crate `loom-spike/`

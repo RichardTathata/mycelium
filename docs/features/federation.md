@@ -63,6 +63,10 @@ prints each decision and asserts none, so its checks are the tests, `three_domai
   they expire, so a replayed credential is refused under any profile — per gateway, and forgotten at a restart. A door
   built on `FederationEdge::authorize` alone is replay-blind and must claim the credential itself
   ([federation § A credential is one call](../operations/federation.md#a-credential-is-one-call-replays)).
+- **Key exchange:** the edge's pinned client offers `X25519MLKEM768` first, on the mesh's provider, so a partner gateway
+  of this release negotiates it (`the_pinned_client_negotiates_the_hybrid_group`, in
+  [`src/federation/pinning.rs`](../../src/federation/pinning.rs); [post-quantum plan PQ1](../plans/post-quantum.md#pq1)).
+  Post-quantum confidentiality in transit only: the pins, the bundles and every signature are classical.
 - **Not built:** a per-partner cap across gateways — the cap is per gateway, so N gateways allow N × cap, and it bounds
   concurrency, not rate; streaming under a federated credential (calls are unary); `CallPolicy::require_body_binding`
   defaults to `false`, which gives no integrity guarantee against an active attacker; a pool with health memory — retire

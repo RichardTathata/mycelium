@@ -625,7 +625,7 @@ pub(crate) fn check_bulk_trust(cfg: &crate::config::GossipConfig, node: &NodeId)
                 return Err(GossipError::InvalidField { field: "gateway_tls", reason: format!("{}: holds no certificate", cert_path.display()) });
             };
             let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-                Arc::new(roots), Arc::new(rustls::crypto::ring::default_provider()),
+                Arc::new(roots), mycelium_core::tls::crypto_provider(),
             ).build().map_err(|e| refuse(e.to_string()))?;
             let ip = node.to_socket_addr().ip();
             let now = rustls::pki_types::UnixTime::since_unix_epoch(Duration::from_millis(crate::sim_seam::wall_now_ms()));
@@ -640,7 +640,7 @@ pub(crate) fn check_bulk_trust(cfg: &crate::config::GossipConfig, node: &NodeId)
                 && fleet_ca.exists()
                 && let Ok(fleet_roots) = bulk_roots_from_pem(&fleet_ca)
                 && let Ok(fleet) = rustls::client::WebPkiServerVerifier::builder_with_provider(
-                    Arc::new(fleet_roots), Arc::new(rustls::crypto::ring::default_provider()),
+                    Arc::new(fleet_roots), mycelium_core::tls::crypto_provider(),
                 ).build()
                 && chains(fleet.verify_server_cert(leaf, intermediates, &name, &[], now))
                 && (mycelium_core::tls::ed25519_key_from_cert_der(leaf.as_ref()).is_none()
@@ -704,7 +704,7 @@ fn chains(r: Result<rustls::client::danger::ServerCertVerified, rustls::Error>) 
 pub(crate) fn install_bulk_trust(ctx: &TaskCtx, cfg: &crate::config::GossipConfig) -> Result<(), crate::error::GossipError> {
     use crate::error::GossipError;
     let refuse = |e: String| GossipError::InvalidField { field: "gateway_tls.bulk_ca_pem_path", reason: e };
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = mycelium_core::tls::crypto_provider();
     let operator = match cfg.gateway_tls.as_ref().and_then(|g| g.bulk_ca_pem_path.as_ref()) {
         Some(path) => Some(
             rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(bulk_roots_from_pem(path)?), Arc::clone(&provider))
@@ -730,7 +730,7 @@ pub(crate) fn bulk_tls_client_config(
     fleet:    Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
     operator: Option<Arc<rustls::client::WebPkiServerVerifier>>,
 ) -> Result<rustls::ClientConfig, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = mycelium_core::tls::crypto_provider();
     let verifier = Arc::new(BulkServerVerifier { fleet, operator, provider: Arc::clone(&provider) });
     let mut client = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
@@ -1434,7 +1434,7 @@ mod tests {
         }
         let dir = std::env::temp_dir().join(format!("bulk-union-{}-{}", std::process::id(), alloc_port()));
         let (ca, cert, _) = operator_pki(&dir, "op");
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = mycelium_core::tls::crypto_provider();
         let operator = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(bulk_roots_from_pem(&ca).unwrap()), Arc::clone(&provider)).build().unwrap();
         let leaf = <rustls::pki_types::CertificateDer as rustls::pki_types::pem::PemObject>::pem_slice_iter(&std::fs::read(&cert).unwrap()).next().unwrap().unwrap();
         let name = rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::from([127, 0, 0, 1]).into());
@@ -1525,5 +1525,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(first.ok(), Some(payload), "the control: the first fetch verifies and succeeds");
         assert!(second.is_err(), "the caller's key is revoked: the second fetch must not ride the first handshake, got {second:?}");
+    }
+
+    /// **The bulk fetch client negotiates `X25519MLKEM768`** with a peer's gateway (post-quantum plan
+    /// PQ1): the client `install_bulk_trust` builds, over the fleet's check, against the gateway's
+    /// node-certificate config. Seen failing first: on `ring` it negotiated `X25519`.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[test]
+    fn the_bulk_fetch_client_negotiates_the_hybrid_group() {
+        let dir = std::env::temp_dir().join(format!("bulk-pq1-{}-{}", std::process::id(), alloc_port()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut cfg = mycelium_core::config::TlsConfig::default();
+        cfg.auto_cert_dir = dir.clone();
+        let id = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+        let node = mycelium_core::tls::load_or_generate(&cfg, &id, Arc::default(), Default::default()).unwrap();
+        let client = bulk_tls_client_config(Some(node.fleet_server_verifier()), None).unwrap();
+        let got = mycelium_core::tls::handshake_in_memory(Arc::new(client), node.gateway_server_config());
+        let _ = std::fs::remove_dir_all(&dir);
+        let hybrid = Some(rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(got, Ok((hybrid, hybrid)));
     }
 }

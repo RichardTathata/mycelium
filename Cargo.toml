@@ -151,7 +151,12 @@ reqwest      = { version = "0.12", features = ["json"], optional = true }
 
 # TLS (optional — enabled by the "tls" feature)
 tokio-rustls   = { version = "0.26", optional = true }
-rustls         = { version = "0.23", default-features = false, features = ["ring"], optional = true }
+# The aws-lc-rs provider, for the hybrid X25519MLKEM768 key exchange every TLS config is built with (post-quantum
+# plan PQ1, `mycelium_core::tls::crypto_provider`). Already compiled in every `tls` build through tokio-rustls's
+# default features. `ring` is no longer the provider Mycelium's configs use (it stays a crate, for rcgen and the
+# signature and erasure code that calls it directly; reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring`
+# provider for reqwest's own fallback).
+rustls         = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"], optional = true }
 rcgen          = { version = "0.13", optional = true }
 # X.509 reading for the federation edge's SPKI pins (`federation::pinning`). This is the parser
 # rustls already uses — it is in the tree via `rustls`, so declaring it adds no new compiled crate,

@@ -1209,3 +1209,42 @@ the tree.
 
 **Keep in mind:** a dependency's feature can open a parsing path our code never names. When an advisory is gated on a
 serde_json feature, check `cargo tree -e features -i serde_json`, not our own manifests.
+
+## TLS key exchange: one explicit provider, `X25519MLKEM768` first (2026-12-08, post-quantum PQ1)
+
+**The rule.** Every rustls config Mycelium builds is built with `builder_with_provider(mycelium_core::tls::crypto_provider())`
+(`mycelium-core/src/tls/provider.rs`), and so is every verifier inside one (`WebPkiClientVerifier` /
+`WebPkiServerVerifier::builder_with_provider`). **Never `ClientConfig::builder()` / `ServerConfig::builder()` /
+`Verifier::builder()` in library code**: those read the *process default*, which whoever installs first decides — an
+embedder or a dependency — and the node's promise to its peers (the hybrid group offered first) would follow it. Before
+PQ1 the mesh and gateway did exactly that; the bulk fetch and federation edge named `ring`, which has no ML-KEM.
+`ensure_crypto_provider` still installs the provider as the process default **if none is**, for an embedder's
+`ClientConfig::builder()`; it never overwrites one.
+
+**The provider changes key exchange, not verification.** `crypto_provider()` carries `CLASSICAL_SIGNATURE_ALGORITHMS`,
+exactly `ring`'s former verification set. aws-lc-rs's own list adds ML-DSA-44/65/87, ECDSA P-521 and ECDSA with SHA-512;
+taking the provider whole would have widened every verifier silently (#940's review, round 1, caught it). A test holds
+the set equal to `ring`'s entry for entry, and a P-521 chain is refused. Likewise the provider's key loader refuses at
+load a key `ring` did not load (P-521, ML-DSA, RSA above 4096 bits; round 2), so a gateway on one fails at configuration,
+not at its first handshake. Widening either is PQ3's decision.
+
+**The claim, exactly.** Post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group (two
+PQ1 nodes; a PQ1 gateway and a client that offers it). Identity, authority and signatures stay classical — Ed25519 for
+nodes, the CA and records; P-256 for consent keys — until [PQ3](../../plans/post-quantum.md#pq3). Classical peers still
+connect on X25519 (no wire change). Never write "post-quantum secure".
+
+**How to check a new TLS site.** `grep -rnE "ClientConfig::builder\(|ServerConfig::builder\(|Verifier::builder\(|crypto::ring::"
+src mycelium-core/src mycelium-*/src` — every production hit is a defect except test code that builds a pre-PQ1 peer on
+purpose. reqwest's own clients (LLM, A2A, MCP bridge, OIDC, egress, the wasm host's fetches) read the process default
+and fall back to `ring` — **but only on reqwest's rustls backend**. Mycelium's own reqwest clients (the CLI's calls to
+its gateway, `declare` and `dev consent` with write bearers; a node's LLM, A2A, MCP, egress and OIDC clients) run on
+reqwest's default **native-tls** backend (`Cargo.toml` keeps reqwest's default features), so their key exchange is the
+platform library's and no rustls default reaches them; round 2 of #940's review caught a claim otherwise. Making them
+hybrid is row [PQ1b](../../plans/post-quantum.md#pq1b) (a root-store decision). `install_process_default()` is an
+embedder helper for rustls clients that read the default; `main` calls it harmlessly ([plan D7](../../plans/post-quantum.md)).
+
+**Keep in mind:** `ring` is still compiled (rcgen, the consent key's P-256 signing, the erasure helper's AES-GCM, one
+SHA-256), and reqwest's `rustls-tls-manual-roots` still compiles rustls's `ring` provider for reqwest's own fallback —
+`ring` is no longer the provider *Mycelium's configs* use, and no opt-out feature brings it back: features
+unify across an embedder's graph, so one crate could lower every node's floor. Tests assert the negotiated group with
+`mycelium_core::tls::handshake_in_memory` (`test-support`).

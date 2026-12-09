@@ -232,13 +232,13 @@ impl ServerCertVerifier for PinnedServerVerifier {
 
 /// A rustls client config that trusts exactly these pins and no certificate authority.
 pub fn pinned_client_config(pins: Vec<[u8; 32]>) -> rustls::ClientConfig {
-    // Pin `ring` explicitly rather than depending on whichever provider a host installed first —
-    // the same reasoning as `mycelium_core::tls`, which installs it process-wide. Taking the
-    // provider by value here means this config is correct even in a process that installed none.
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // The mesh's provider (hybrid X25519MLKEM768 first, post-quantum plan PQ1), named explicitly rather
+    // than whichever provider a host installed first as the process default: the federation edge offers
+    // a partner the same key exchange the mesh offers a peer, in a process that installed none or another.
+    let provider = mycelium_core::tls::crypto_provider();
     rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
+        .expect("the aws-lc-rs provider supports the default protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedServerVerifier::new(pins, provider)))
         .with_no_client_auth()
@@ -359,7 +359,7 @@ mod tests {
         let impostor_cert = cert_with(&ed25519_key(), "partner.example");
         let impostor_pin = spki_sha256(&impostor_cert).unwrap();
 
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let provider = mycelium_core::tls::crypto_provider();
         let verifier = PinnedServerVerifier::new(vec![partner_pin], provider);
         let name = rustls::pki_types::ServerName::try_from("partner.example").unwrap();
         let now = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_800_000_000));
@@ -391,7 +391,7 @@ mod tests {
         let new_cert = cert_with(&ed25519_key(), "partner.example");
         let (old_pin, new_pin) = (spki_sha256(&old_cert).unwrap(), spki_sha256(&new_cert).unwrap());
 
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let provider = mycelium_core::tls::crypto_provider();
         let name = rustls::pki_types::ServerName::try_from("partner.example").unwrap();
         let now = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_800_000_000));
 
@@ -419,12 +419,25 @@ mod tests {
         use rustls::client::danger::ServerCertVerifier;
 
         let cert = cert_with(&ed25519_key(), "partner.example");
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let provider = mycelium_core::tls::crypto_provider();
         let verifier = PinnedServerVerifier::new(Vec::new(), provider);
         let name = rustls::pki_types::ServerName::try_from("partner.example").unwrap();
         let now = rustls::pki_types::UnixTime::since_unix_epoch(std::time::Duration::from_secs(1_800_000_000));
         assert!(verifier
             .verify_server_cert(&CertificateDer::from(cert), &[], &name, &[], now)
             .is_err());
+    }
+
+    /// **The federation edge's pinned client negotiates `X25519MLKEM768`** with a partner gateway that
+    /// offers it (post-quantum plan PQ1): the pin still decides who the partner is, and the key
+    /// exchange is the mesh's. Seen failing first: on `ring` it negotiated `X25519`.
+    #[test]
+    fn the_pinned_client_negotiates_the_hybrid_group() {
+        let partner = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let pin = spki_sha256(partner.cert.der()).unwrap();
+        let server = mycelium_core::tls::gateway_server_config_from_pem(&partner.cert.pem(), &partner.key_pair.serialize_pem()).unwrap();
+        let got = mycelium_core::tls::handshake_in_memory(Arc::new(pinned_client_config(vec![pin])), Arc::new(server));
+        let hybrid = Some(rustls::NamedGroup::X25519MLKEM768);
+        assert_eq!(got, Ok((hybrid, hybrid)));
     }
 }

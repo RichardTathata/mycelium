@@ -61,6 +61,12 @@ fn print_json(v: &serde_json::Value) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // This process's rustls default is Mycelium's provider (hybrid X25519MLKEM768 first, post-quantum PQ1), for any
+    // rustls client here that reads the default. Mycelium's own configs name the provider anyway, and the reqwest clients
+    // (the CLI's calls to its gateway, the node's LLM, A2A, MCP, egress, OIDC) run on native-tls, which this does not
+    // reach — plan row PQ1b.
+    #[cfg(feature = "tls")]
+    let _ = mycelium_core::tls::install_process_default();
     // `mycelium doctor` prints its report on stdout — JSON when asked — so its log lines go to stderr;
     // the node keeps its logs on stdout as before (#665's review, D1). `mycelium test` likewise, and at
     // WARN: its fleet's nodes would otherwise print every start-up block over the report.

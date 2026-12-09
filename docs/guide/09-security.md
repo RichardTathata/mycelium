@@ -101,6 +101,15 @@ separate CA host, is the **production posture** (`id.ca_key_off_node`; [cert-rot
 All gossip TCP connections between nodes now require mutual TLS. A node
 without a valid certificate cannot join the mesh.
 
+**Key exchange.** Every TLS configuration Mycelium builds (the mesh, the gateway, the bulk fetch, the federation edge)
+is built on one explicit provider, `mycelium_core::tls::crypto_provider()` — rustls's aws-lc-rs provider with the
+hybrid group `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — not the process default, so a provider your
+application installs for its own clients does not change what the node offers its peers. Two nodes of this release
+negotiate the hybrid group; a classical-only peer connects on X25519. This is post-quantum *confidentiality in
+transit* for the sessions that negotiate it: a recording of their traffic cannot later be decrypted through the key
+exchange. It is not more than that — the certificates, the node identity and every signature below are Ed25519, and a
+post-quantum signature is a later row ([post-quantum plan](../plans/post-quantum.md); `deprecations.md` §205).
+
 ---
 
 ## Node identity

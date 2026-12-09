@@ -329,6 +329,35 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
   a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
 
+- **Hybrid post-quantum key exchange, `X25519MLKEM768`, on every TLS configuration Mycelium builds** (post-quantum
+  plan PQ1, [`docs/plans/post-quantum.md`](docs/plans/post-quantum.md); `deprecations.md` §205). The mesh (both sides),
+  the gateway (node-certificate and operator-certificate paths), the bulk fetch client and the federation edge's pinned
+  client are now built on one explicit provider, `mycelium_core::tls::crypto_provider()` — rustls's aws-lc-rs provider
+  with `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — instead of `ring`, and **never the process default**, so
+  an embedder that installs a classical provider first does not lower the node's key exchange. X25519, P-256 and P-384
+  follow it: a pre-PQ1 node or a classical HTTP client still connects, on X25519; the wire is unchanged (v12).
+  **Signatures are unchanged both ways** (#940's review): the provider verifies exactly `ring`'s former set
+  (`CLASSICAL_SIGNATURE_ALGORITHMS`, not aws-lc-rs's, which adds ML-DSA, ECDSA P-521 and ECDSA with SHA-512), and its
+  key loader refuses at load a key `ring` did not load (P-521, ML-DSA, RSA above 4096 bits), so a gateway on such a key
+  fails at configuration as before. **Not covered: Mycelium's reqwest clients** — the CLI's calls to its fleet's
+  gateway, a node's LLM, A2A, MCP-bridge, egress and OIDC clients — run on reqwest's default native-tls backend, whose
+  key exchange is the platform library's (OpenSSL 3.5+ offers ML-KEM hybrids by default; older OpenSSL and macOS's
+  Security.framework path do not); plan row PQ1b. `mycelium_core::tls::install_process_default()` installs the provider
+  as the rustls process default where none is (an embedder helper; the binary calls it in `main`, harmlessly); Mycelium
+  also installs it, as it installed `ring` before, when it first builds a TLS config. **The claim, exactly:**
+  post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group; identity, authority and
+  signatures (Ed25519, P-256 consent keys) stay classical until PQ3. aws-lc-rs was already compiled into every `tls`
+  build (tokio-rustls's default features), so no new C build; `ring` is no longer the provider Mycelium's configs use,
+  but stays a crate (rcgen, the consent key's signing, the erasure helper, the RSA size check at load), and reqwest
+  still compiles rustls's `ring` provider for its own fallback. New public items: `mycelium_core::tls::{crypto_provider,
+  install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS, HYBRID_KEY_EXCHANGE}`, and under `test-support`
+  `handshake_in_memory`. Tests, each seen failing first: `tls::provider::tests::*` (mesh both ways, gateway both paths,
+  classical fallback, the verification set equal to `ring`'s, a P-521 chain refused, keys `ring` did not load refused
+  and those it did still loading), `agent::bulk::tests::the_bulk_fetch_client_negotiates_the_hybrid_group`,
+  `federation::pinning::tests::the_pinned_client_negotiates_the_hybrid_group`, `mycelium-core/tests/tls_process_default.rs`
+  (a classical process default installed first) and `tls_install_default.rs`. Not built: a negotiated-group counter, a
+  mode that requires the hybrid group, an embedder-supplied provider, PQ1b.
+
 - **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
   connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
   `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared

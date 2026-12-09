@@ -3081,16 +3081,22 @@ mod imp {
         key.try_into().ok()
     }
 
-    /// Install the process-wide ring crypto provider exactly once (idempotent).
-    /// rustls 0.23 resolves a process-level `CryptoProvider` when any config builder
-    /// runs and panics if none is set; we pin ring (default-features off) rather than
-    /// let aws-lc-rs auto-install. A second call — another agent, or a host that
-    /// installed one first — is the desired no-op.
+    /// Install [`crypto_provider`](super::crypto_provider) as the process default exactly once, if none
+    /// is installed (idempotent). Mycelium's own configs never read the process default — each is built
+    /// with that provider explicitly (post-quantum plan PQ1) — but an embedder's `ClientConfig::builder()`
+    /// panics without one when two providers are compiled in, and Mycelium has installed one since rustls
+    /// 0.23 (it was `ring` before PQ1). A host that installed its own first keeps it: the desired no-op.
     fn ensure_crypto_provider() {
         static INSTALL_CRYPTO_PROVIDER: std::sync::Once = std::sync::Once::new();
         INSTALL_CRYPTO_PROVIDER.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            let _ = super::install_process_default();
         });
+    }
+
+    /// The error a config build returns if [`crypto_provider`](super::crypto_provider) refused the default
+    /// protocol versions (TLS 1.2 and 1.3), which aws-lc-rs's does not.
+    fn protocol_versions(field: &'static str, e: rustls::Error) -> GossipError {
+        GossipError::InvalidField { field, reason: format!("TLS: the crypto provider refused the default protocol versions: {e}") }
     }
 
     /// Build a **server-only** rustls config (no client-cert demand) from a cert chain
@@ -3110,7 +3116,9 @@ mod imp {
         let key = pem_private_key(key_pem.as_bytes())
             .map_err(|e| GossipError::InvalidField { field: "gateway_tls", reason: format!("gateway TLS: parse key PEM: {e}") })?
             .ok_or_else(|| GossipError::InvalidField { field: "gateway_tls", reason: "gateway TLS: key PEM contained no private key".into() })?;
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(super::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| protocol_versions("gateway_tls", e))?
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .map_err(|e| GossipError::InvalidField { field: "gateway_tls", reason: format!("gateway TLS: build server config: {e}") })
@@ -3156,7 +3164,7 @@ mod imp {
         let root_store = Arc::new(root_store);
 
         // Server config: require client cert verified against CA
-        let verifier = WebPkiClientVerifier::builder(Arc::clone(&root_store))
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::clone(&root_store), super::crypto_provider())
             .build()
             .map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: build client verifier: {e}") })?;
 
@@ -3168,7 +3176,9 @@ mod imp {
             removed: Arc::clone(&removed),
             standing: Arc::clone(&standing),
         });
-        let mut server_config = ServerConfig::builder()
+        let mut server_config = ServerConfig::builder_with_provider(super::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| protocol_versions("tls", e))?
             .with_client_cert_verifier(verifier)
             .with_single_cert(vec![node_cert_der.clone()], key_der.clone_key())
             .map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: build server config: {e}") })?;
@@ -3181,19 +3191,21 @@ mod imp {
         // The gateway's certificate: SAME node cert/key, served with NO client-cert demand so
         // ordinary HTTP clients can connect (the node-cert-reuse gateway-TLS path). A key, not a
         // config: the gateway's one config resolves the current key at every handshake.
-        let gateway_signer = rustls::crypto::ring::default_provider()
+        let gateway_signer = super::crypto_provider()
             .key_provider
             .load_private_key(key_der.clone_key())
             .map_err(|e| GossipError::InvalidField { field: "gateway_tls", reason: format!("gateway TLS: load key: {e}") })?;
         let gateway_key = Arc::new(rustls::sign::CertifiedKey::new(vec![node_cert_der.clone()], gateway_signer));
 
         // Client config: present node cert, verify server against CA
-        let server_verifier = rustls::client::WebPkiServerVerifier::builder(Arc::clone(&root_store))
+        let server_verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::clone(&root_store), super::crypto_provider())
             .build()
             .map_err(|e| GossipError::InvalidField { field: "tls", reason: format!("TLS: build server verifier: {e}") })?;
         let fleet_server_verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
             Arc::new(RemovalAwareServerVerifier { inner: server_verifier, removed, standing });
-        let mut client_config = ClientConfig::builder()
+        let mut client_config = ClientConfig::builder_with_provider(super::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| protocol_versions("tls", e))?
             .dangerous()
             .with_custom_certificate_verifier(Arc::clone(&fleet_server_verifier))
             .with_client_auth_cert(vec![node_cert_der], key_der)
@@ -3206,7 +3218,9 @@ mod imp {
     /// The gateway's server config on the node-cert path: no client-cert demand, and a certificate
     /// resolved from `key` at every handshake (so a rotation is presented at once).
     pub(super) fn live_gateway_server_config(key: Arc<arc_swap::ArcSwap<rustls::sign::CertifiedKey>>) -> ServerConfig {
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(super::crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("the aws-lc-rs provider supports TLS 1.2 and 1.3")
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(LiveGatewayCert(key)))
     }
@@ -3522,6 +3536,13 @@ mod imp {
 
 #[cfg(feature = "tls")]
 pub(crate) use imp::create_private_dir;
+// The provider every TLS configuration here is built with: hybrid X25519MLKEM768 first (post-quantum plan PQ1).
+#[cfg(feature = "tls")]
+mod provider;
+#[cfg(feature = "tls")]
+pub use provider::{crypto_provider, install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS, HYBRID_KEY_EXCHANGE};
+#[cfg(all(feature = "tls", any(test, feature = "test-support")))]
+pub use provider::{handshake_in_memory, Negotiated};
 #[cfg(feature = "tls")]
 pub use imp::{ed25519_key_from_cert_der, gateway_server_config_from_pem, generate_rotation, generate_rotation_after, issue_client_cert, issue_client_cert_for_key, issue_consent_cert, issue_node_cert, p256_point_from_cert_der, issue_node_cert_for_key, load_or_generate, mint_ca, mint_ca_at, commit_successor, held_ca_commitment, pin_ca_commitment, sign_bytes, verify_bytes, writable_by_others};
 
