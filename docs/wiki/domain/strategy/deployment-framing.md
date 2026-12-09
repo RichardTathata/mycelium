@@ -16,5 +16,6 @@ distribution was sketched — [`docs/design/platform-sketch.md`](../../../design
 rows, no commitment**. It keeps this framing: such a platform would be a *separately named distribution around* the
 library, every service in it a participant that promises to the fleet and never a dependency of the fleet's execution
 (if it goes away the fleet keeps gossiping, deciding, healing and enforcing; management, visibility and new
-provisioning stop). The cross-node aggregation this page assigns to the operator's stack is exactly what such a
-distribution would hold. The library's own wording rule above is unchanged.
+provisioning stop). The cross-node aggregation this page assigns to the operator's stack is what such a distribution would
+hold — as an operator's stack around the library, never as a feature of the library. The library's own wording rule
+above — never call *the library* a platform — is unchanged.
