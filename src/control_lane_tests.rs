@@ -329,10 +329,16 @@ async fn a_refused_lane_connect_falls_back_and_backs_off() {
 /// one connection per source. A has no data writer to B, so its lane opens first and takes B's one slot. Then
 /// A's data writer is started: its first connect is refused, it sits unconnected, the lane **yields**
 /// (`yielded` = 1) within its tick — a quarter of the reconnect backoff — B's slot frees, and the data writer
-/// connects on its retry, no sooner than half its backoff: refused **exactly once**. Gossip to B resumes. Run at
+/// connects on its retry, no sooner than half its backoff: refused **at most once**. Gossip to B resumes. Run at
 /// the default backoff (5 s) and at 1 s. Seen failing first with the yield check removed (`should_yield`
 /// always `false`: the data writer was refused on every attempt while the lane stayed open); the tick's own
 /// bound is `the_yield_tick_beats_a_refused_writers_retry` (core).
+///
+/// **Zero refusals is a pass** (#942): the lane yields once the data writer exists without a socket
+/// (`should_yield` is `data_unconnected`), not once it has been refused. When the yield tick comes before
+/// the writer's first dial reaches B — a loaded run, or a slow dial — B's slot is free and the writer
+/// connects first time. Seen with a 2 s pause planted before the writer's dial (`TEST_CONNECT_PAUSE_MS`):
+/// an exact count of 1 failed with left 0 at both backoffs.
 #[cfg(feature = "tls")]
 async fn a_data_writer_is_refused_at_most_once_past_an_open_lane(tag: &str, backoff_secs: u64) {
     let (a, b, _na, nb, dir) = tls_pair_with(tag, false, |c| c.reconnect_backoff_secs = backoff_secs, |c| c.max_connections_per_source = 1).await;
@@ -353,9 +359,11 @@ async fn a_data_writer_is_refused_at_most_once_past_an_open_lane(tag: &str, back
         "STARVED: A's data writer never reconnected past the open lane",
     );
     assert_eq!(stats.yielded.load(Ordering::Relaxed), 1, "the lane yielded to the unconnected data writer");
-    assert_eq!(
-        b.system_stats().inbound_per_source_refused - refused_before, 1,
-        "ONCE: the data writer was refused more than once past the lane (backoff {backoff_secs} s)",
+    // The promise is at most once: 0 when the lane yielded before the writer's first dial reached B (#942).
+    let refused = b.system_stats().inbound_per_source_refused - refused_before;
+    assert!(
+        refused <= 1,
+        "ONCE: the data writer is refused at most once past the lane; it was refused {refused} times (backoff {backoff_secs} s)",
     );
     let mut resumed = false;
     for _ in 0..75 {
