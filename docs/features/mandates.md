@@ -154,10 +154,12 @@ work.
   window. A cancel asked again writes it durably and the KV then stops the call
   (`a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a_restarted_provider_admits_the_call_again`)
   ([ledger](../operations/what-is-proven.md#call-cancel-behind-collector)).
-- **Still open, for the `call:` mandate** (§9 O11): the revocation itself waits its turn at the gateway's WAL — one
-  sync per synced append, in arrival order — so the caller's acknowledgement, a mint, and (under `sync_mode =
-  "flush"`, where the gateway's connection reader waits on the WAL for each inbound record) the provider's answer to
-  the forward wait behind any burst; the receipt is then `DeliveryUnknown`, never a negative
+- **Closed for the `call:` mandate by §9 O11** (identity-and-lifecycle): the revocation no longer waits a sync per
+  synced append ahead of it at the gateway's WAL (PR 1, group commit), and under `sync_mode = "flush"` the gateway's
+  connection reader no longer waits on the WAL for each inbound record, so the provider's answer to the forward does
+  not queue behind a burst's syncs (PR 2, `deprecations.md` §207). Still open (§9 O13): behind the gateway's own gossip
+  flood, best-effort signals other than the cancel-forward and its reply (which ride the control lane) can be delayed
+  or dropped; a receipt that misses its window is `DeliveryUnknown`, never a negative
   ([ledger](../operations/what-is-proven.md#call-cancel-behind-collector)).
 
 ## Go deeper

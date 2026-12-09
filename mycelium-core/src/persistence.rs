@@ -282,24 +282,40 @@ impl WalHandle {
     /// the `Sync` is queued behind the record and its `fdatasync` covers it. Holding the window until
     /// a `flush`-mode ack added nothing but a node with a slow disk answering `Failed` (R8's review).
     ///
-    /// `Flush`: awaits the writer's ack after closing the window; `Err` if the writer is gone or the
-    /// write failed. `Async`/`Os`: a `try_send`, its drop counted; always `Ok`. A task cancelled
-    /// while the `Flush` send waits on a full queue drops the window unclosed, which counts a dropped
-    /// append.
+    /// The record is handed over by [`append_queued`](Self::append_queued): under `Flush` a blocking
+    /// send that waits while the queue is full and **does not await the record's sync** (§9 O11, PR 2);
+    /// `Err` only if the writer is gone. `Async`/`Os`: a `try_send`, its drop counted; always `Ok`. A
+    /// task cancelled while the `Flush` send waits on a full queue drops the window unclosed, which
+    /// counts a dropped append.
     pub async fn append_inbound(&self, entry: SyncEntry, window: InboundApply<'_>) -> io::Result<()> {
+        let r = self.append_queued(entry).await;
+        window.appended();
+        r
+    }
+
+    /// Hand a record to the writer **without awaiting its acknowledgement**, keeping backpressure —
+    /// the connection reader's append (an inbound record, a quorum-evidence record), whose result
+    /// nobody reads (identity-and-lifecycle §9 O11, PR 2; the maintainer's decision of 2026-11-21).
+    ///
+    /// `Flush`: a **blocking** send — while the writer's queue is full the caller waits, so a slow
+    /// disk still slows the reader and nothing is dropped — with no ack. The writer still syncs the
+    /// record: under `Flush` every batch that holds an append is synced before any of its members is
+    /// answered (`commit_batch`), and a failed write or sync is counted in
+    /// [`dropped_appends`](Self::dropped_appends) and poisons the writer, as for any member. What
+    /// changes is only that the caller does not pause for that sync before its next record, so a
+    /// `flush` node's reader may read its next frame before this record is on disk. Nothing is
+    /// claimed to anyone by this call: it is not an acknowledgement and makes no durability claim.
+    /// `Err` only if the writer is gone (the channel closed).
+    ///
+    /// `Async`/`Os`: exactly [`append`](Self::append) — a `try_send`, its drop counted; always `Ok`.
+    pub(crate) async fn append_queued(&self, entry: SyncEntry) -> io::Result<()> {
         match self.sync_mode {
-            SyncMode::Flush => {
-                let (tx, rx) = oneshot::channel();
-                let sent = self.tx.send(WalMsg::Append { entry, ack: Some(tx), force_sync: false }).await;
-                window.appended();
-                sent.map_err(|_| writer_gone())?;
-                rx.await.unwrap_or_else(|_| Err(writer_gone()))
-            }
-            SyncMode::Async | SyncMode::Os => {
-                let r = self.append(entry).await;
-                window.appended();
-                r
-            }
+            SyncMode::Flush => self
+                .tx
+                .send(WalMsg::Append { entry, ack: None, force_sync: false })
+                .await
+                .map_err(|_| writer_gone()),
+            SyncMode::Async | SyncMode::Os => self.append(entry).await,
         }
     }
 
@@ -591,9 +607,12 @@ impl WalHandle {
         rx.await.unwrap_or_else(|_| Err(writer_gone()))
     }
 
-    /// Test-only constructor over a raw channel (writer-death probes).
-    #[cfg(test)]
-    pub(crate) fn from_parts(tx: mpsc::Sender<WalMsg>, sync_mode: SyncMode) -> Self {
+    /// Test-only constructor over a raw channel (writer-death probes; and, for a dependent crate's
+    /// tests under `test-support`, a test standing in for the writer — one that takes the records and
+    /// answers nothing, as a writer held at its sync would).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn from_parts(tx: mpsc::Sender<WalMsg>, sync_mode: SyncMode) -> Self {
         let (_keep, refusing) = tokio::sync::watch::channel(None);
         Self {
             tx, sync_mode, dropped_appends: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)), refusing,

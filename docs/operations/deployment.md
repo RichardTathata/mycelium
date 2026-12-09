@@ -212,7 +212,7 @@ What a write acknowledgement means is the one operator decision:
 
 | `sync_mode` | Meaning of an acked write | Cost |
 |---|---|---|
-| `Flush` | the write returns after the record's `fdatasync`; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it via `persisted`, and **since v2.5.0 any write can ask for a receipt** — see below | ~1 ms/write on SSD |
+| `Flush` | the write returns after the record's `fdatasync`; a stopped WAL writer or disk error is **logged at `warn`** — plain `set`/`set_async` do not surface it (their `bool` is the gossip-queue result). Consensus commits and leases *do* surface it via `persisted`, and **since v2.5.0 any write can ask for a receipt** — see below. Records the node *receives* are synced too, by the writer's batch, but its connection reader does not wait for that sync before the next frame (`deprecations.md` §207) | ~1 ms/write on SSD |
 | `Async` (default) | OS-buffered; the last few writes can be lost on power failure | none |
 | `Os` | no explicit sync — development only; the writer treats it exactly as `Async`, so the guarantee `persist.sync_mode` reads `not_configured` and `secure-single-domain` refuses it | none |
 

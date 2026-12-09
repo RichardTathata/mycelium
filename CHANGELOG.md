@@ -26,6 +26,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_yield_a_control_frame_counted_is_not_counted_again_by_the_batch_check` (seen at 2 with the per-batch claim
   removed); `writer::tests::a_lane_that_stops_idle_is_not_counted_as_a_yield` and
   `a_lane_whose_write_failed_is_not_counted_as_a_yield` (seen at 1 before the stop path claimed the flag).
+- **Under `sync_mode = "flush"` the connection reader no longer waits for each received record's sync**
+  (identity-and-lifecycle §9 O11, PR 2, the maintainer's decision 3 of 2026-11-21; `deprecations.md` §207). The reader
+  applied each record it received — and the quorum-evidence record it writes for a signal — handed it to the WAL and
+  then awaited that record's sync before reading its next frame, discarding the answer. Group commit could not batch a
+  serial producer, so every frame behind a burst on one connection waited for the burst's syncs one by one: a
+  provider's reply to a cancel-forward behind its gossip could reach the gateway's caller too late (`DeliveryUnknown`),
+  and the 10⁵-call soak over a `flush` gateway failed. The reader now queues each record with a blocking send — a full
+  queue still holds it, nothing is dropped — and goes on; the writer syncs the record in its batch, and a failure is
+  counted and poisons the writer as before. Apply-then-WAL is unchanged, and no acknowledgement or receipt changes:
+  nobody read the reader's wait. A `flush` node may now apply and forward frames before the records ahead of them on
+  that connection are on its disk, up to the writer's queue of them. **And quorum evidence the store refuses at its
+  live-entry cap is no longer appended to the WAL or gossiped** (found while enumerating the reader's appends; the
+  sibling of ER43's S1(b)). With the 10⁵ soak re-run under `flush`, **row I4 closes**. Pinned:
+  `under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync` and
+  `quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossiped` (`src/lib_tests.rs`),
+  `under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
+  `under_flush_a_writer_held_at_its_sync_holds_the_reader_at_a_full_queue_and_drops_nothing` and
+  `the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`mycelium-core/src/connection.rs`), each seen failing
+  first. For a dependent crate's tests, `WalHandle::from_parts` is available under `test-support` (hidden).
 
 ## [2.42.0] — 2026-12-09
 
