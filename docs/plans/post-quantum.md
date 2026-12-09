@@ -37,7 +37,8 @@ and none may.
 
 ### PQ1 · Hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and the federation edge
 
-**State (2026-12-08):** *built* in this file's first PR; closes when an independent reviewer has checked each promise
+**State:** *built* (#940, merged as `58ea6aaf`; `main`'s CI green), released in v2.42.0; each promise's code and test
+checked present by the v2.42.0 release's §5b read. Closes when an independent reviewer has checked each promise
 below against the code and the test (verification policy rule 2).
 
 **Promises**, each with where it is delivered:
@@ -61,7 +62,9 @@ below against the code and the test (verification policy rule 2).
    (`mycelium-core/tests/tls_process_default.rs`, its own process).
 7. **Every direct `ring` use on a TLS path follows the provider** — the enumeration in the PR body (the grep and every
    hit, classified). What stays on `ring`: signature and AEAD code outside TLS (`consent_key.rs`, `erasure.rs`, the
-   P-256 verify and SHA-256 digest in `tls.rs`), and test-only constructions of a pre-PQ1 peer.
+   P-256 verify and SHA-256 digest in `tls.rs`), and test-only constructions of a pre-PQ1 peer; on the key-load path,
+   `rsa_loads_on_ring` (`tls/provider.rs`), which only asks whether `ring` would parse an RSA key (D9's bound); and the
+   test-build P-256 signer `sign_consent_p256_in_test_build`.
 8. **The identity, revocation and removal handshake tests pass under the new provider** — the `tls.rs` suites
    (`ca_race_tests`, `succession_tests`, the revoked-key and removed-member handshakes) and `lib_tests.rs`'s
    `a_revoked_keys_certificate_is_refused_at_a_peers_handshake`, run in CI's TLS lines.
@@ -164,4 +167,4 @@ assumption) is considered for a long-lived root CA, whose signatures are few and
 ## 3 · Where the rows ride
 
 PQ1 changes no public type, no configuration and no wire byte; it changes the provider (a behaviour change for an
-embedder, `deprecations.md` §205) and so rides in the next MINOR. PQ2 and PQ3 ride nowhere until they are buildable.
+embedder, `deprecations.md` §205) and so rides in v2.42.0. PQ2 and PQ3 ride nowhere until they are buildable.

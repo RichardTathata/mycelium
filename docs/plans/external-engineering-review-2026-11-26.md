@@ -7,7 +7,7 @@ bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45)
 (2026-12-05, rule 2, read at `main` `d8d1e3cf`, the follow-up the release owner's §5b decision asked for): tier 1's in
 the urgent-fixes file, beside each row's design; ER10–ER33 under each row of §4 below; bucket W below its rows in §9;
 buckets K and T, already in the rows, checked and given their files. Each row's *State now* line names what is *not
-built*, and ER33 is only partly delivered (R10-06 was taken out of #854). Open: §9's low batch, tier 3, ER19, ER26,
+built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. Open: tier 3, ER19, ER26,
 D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
@@ -1416,7 +1416,7 @@ Several are wider than filed; the siblings below were found by reading and are n
 - Docs (R26, into ER35): chapter 24's award example neither compiles nor uses the verified planner
   (`plan_award_verified` with a signed close).
 
-**State of the non-Rust half (branch `low-batch-non-rust`):** delivered, unreleased — the Ops Console's three (the
+**State of the non-Rust half:** delivered (#898, merged `4eb1ed36`), released in v2.42.0 — the Ops Console's three (the
 `staleness_known` reading, the member count from `view_confidence.peers_known`, every digit of the store hash; the
 render job's `values-fleet` and `values-stub` cases), the four Python items (the template reads `GOSSIP_HTTP_PORT`, else
 `http_port` from `node.toml`, and refuses a configuration with neither; the docstring says `result`; the first span that parses; `dict[str, str]`) and chapter 24 (quoted from
@@ -1424,6 +1424,20 @@ render job's `values-fleet` and `values-stub` cases), the four Python items (the
 **Not built here:** the gauge `mycelium_emergent_max_staleness_ms` at `0` with no peer heard, and the Diagnose caveat's
 "stalest 0 ms" for an isolated node (`src/agent/emergent.rs`, shown on the console's Diagnose tab; found in #898's
 review) — both Rust, for the Rust low-batch PR — and the metrics, quota and federation bullets.
+
+**State of the Rust half:** delivered (#902, merged `b0dbf50b`), released in v2.42.0; each promise beside its evidence.
+*Staleness gauge (R25):* no sample while no peer is heard — `an_isolated_node_exports_no_staleness_sample`,
+`the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness` (`src/lib_tests.rs`); §190. *Diagnose caveat
+(R25):* `the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard` (`src/agent/emergent.rs`).
+*Metrics (R27, into ER36):* every local write and delete counted — `mycelium_core::ops::count_local_write`,
+`every_direct_local_write_is_counted` (`src/agent/http/http_tests.rs`), §191; the entry figure counts live entries
+with tombstones beside it — `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it` (`emergent.rs`),
+`stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside` (`http_tests.rs`), §188; the latency metrics are
+histograms — `the_latency_metrics_are_exported_as_histograms` (`http_tests.rs`),
+`every_histogram_the_workspace_records_has_its_buckets` (`lib_tests.rs`), `mycelium::metrics_buckets`, §189.
+*Quota (R23):* `a_repair_releases_its_growth_on_failure_and_a_shrinking_repair_passes_at_quota`
+(`mycelium-reason/src/blob.rs`). *Federation (R24):* `a_late_sighting_does_not_replace_a_newer_one`
+(`src/federation/catalog.rs`).
 
 ### Not defects
 The HLC sharing a peer's stamp at the top of its 16-bit counter is the documented boundary (`hlc.rs:44-47`). A quorum

@@ -1,7 +1,8 @@
 # Phase-2 votes addressed to the proposer: design note
 
-**Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement is §6. PR 2, the
-switch off by default, is §7 (2026-12-07).** Issue #874. By default votes stay at the proposal's scope; with
+**Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement (#916, merged `4f1ef2c1`) is §6. PR
+2, the switch off by default (#938, merged `6b411c1d`), is §7 (2026-12-07); both released in v2.42.0. PRs 3 (route
+pinning) and 4 (the default flip) not built.** Issue #874. By default votes stay at the proposal's scope; with
 `consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
 §7 gives PR 2's own. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
 
@@ -484,7 +485,9 @@ anti-entropy pulls. Signals have no such path.
   issue **#917**.
 
 The measurement bootstraps each node to a random earlier one instead. The defect bears on option E, and on any
-`Individual` traffic to a shared seed (RPC, mailbox). This PR does not change it.
+`Individual` traffic to a shared seed (RPC, mailbox). This PR does not change it. Fixed in #921 (released in v2.42.0,
+`deprecations.md` §199): three members per bootstrap peer keep it in their forwarding sets; bounded, not guaranteed
+(`what-is-proven.md`, *seed-inbound-route-residual*).
 
 ---
 
@@ -518,12 +521,13 @@ sets the switch.
 | `mycelium-model` migration area | both | already one proposer per vote; unchanged |
 
 **Tests** (`src/consensus_votes_to_proposer_tests.rs`), each seen failing first with the scope choice planted back to
-`sig.scope`: a third member admits no phase-2 vote with the switch on and does with it off; a mixed pair (one on, one
-off) commits both ways, each vote at its voter's scope; the cross-group path commits from a member of one group and
-from a node in neither (planted: `Timeout { votes_last_ballot: 0 }`); in the relay line of
-`test_individual_signal_reaches_unpeered_target_via_relay` a vote reaches its unpeered proposer through a relay that
-does not admit it; in the random partial meshes of `test_individual_consumers_over_random_partial_meshes` every
-ballot commits and only the proposer admits a vote. `mycelium-core`'s
+`sig.scope`: `a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_with_it_off`;
+`a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope` (one on, one off);
+`a_cross_group_proposal_commits_with_votes_to_the_proposer`, from a member of one group and from a node in neither
+(planted: `Timeout { votes_last_ballot: 0 }`); `a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it`
+(the topology of `test_individual_signal_reaches_unpeered_target_via_relay`);
+`ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer` (the topology of
+`test_individual_consumers_over_random_partial_meshes`): every ballot commits and only the proposer admits a vote. `mycelium-core`'s
 `the_votes_to_proposer_switch_comes_from_the_environment` (planted: the variable not read).
 
 **The model.** `SlotModel::votes_to_proposer` (`with_votes_to_proposer()`), run by hand on the three message-grain

@@ -476,9 +476,9 @@ and `writer.rs`'s, are on no recorded path.
   `tests/replay-corpus/y2-schedule-run/choices.trace:132` records `n1 timer shutdown-flush sleep(2ms)` on n1, a peerless
   node whose grace ran 18 steps until shutdown. Its 2 ms steps keep the drift small, and each step is followed by a
   recorded clock read.
-- **Fixed-step chains in the WASM host and the gateway, on no recorded path:** `mycelium-wasm-host/src/activation_egress.rs:871`
+- **Fixed-step chains in the WASM host and the gateway, on no recorded path:** `mycelium-wasm-host/src/activation_egress.rs:884`
   `activation_egress.tunnel_idle` (a tunnel's idle check, `idle_ms / 4` each pass), `activation_egress.rs:606`
-  `activation_egress.accept` (a 50 ms retry after a failed accept) and `src/agent/http/mesh.rs:527` `rpc-serve/window`
+  `activation_egress.accept` (a 50 ms retry after a failed accept) and `src/agent/http/mesh.rs:539` `rpc-serve/window`
   (a full window looked at again each second). Each re-arms a fixed step after the last; no recording runs a hosted
   activation's egress proxy or a served call's full window.
 
