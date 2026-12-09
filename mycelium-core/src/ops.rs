@@ -114,6 +114,26 @@ pub fn emit_signal(
     )
 }
 
+/// B1 spike (test-only, not for merge): [`emit_signal`] for an Individual frame, plus `lane(&bytes)` with the
+/// **same encoded frame** (same nonce), so a second connection can carry a copy the receiver's nonce check
+/// dedups. The shared copy goes through the shard exactly as `emit_signal` sends it.
+#[cfg(feature = "test-frame-filter")]
+pub fn emit_signal_with_lane(
+    ctx:     &CoreCtx,
+    kind:    Arc<str>,
+    target:  crate::node_id::NodeId,
+    payload: Bytes,
+    lane:    impl FnOnce(Bytes),
+) -> bool {
+    let nonce = crate::sim_seam::rng_u64_from(NONCE_STREAM, 1);
+    let ts = crate::hlc::physical_ms(ctx.hlc.current());
+    ctx.seen.mark_and_check(nonce, ts);
+    let scope = SignalScope::Individual(target);
+    let msg = WireMessage::Signal { ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(), kind, payload, hlc_seq: None };
+    lane(crate::codec::wire_to_bytes(&msg));
+    dispatch_gossip_try_send(&ctx.gossip_txs, msg, ctx.node_id.id_hash(), forward_hint(&scope), &ctx.kv_state.dropped_frames)
+}
+
 /// Like [`emit_signal`] but stamps an HLC sequence number for ordered delivery.
 pub fn emit_signal_ordered(
     ctx:     &CoreCtx,

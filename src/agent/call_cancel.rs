@@ -865,13 +865,23 @@ pub(crate) fn serve(agent: &crate::GossipAgent) {
     // Detached, as `replica_sync::serve` is: the loop ends when `rpc_rx` yields `None` at shutdown.
     tokio::spawn(async move {
         while let Some(req) = rx.recv().await {
+            #[cfg(test)]
+            let spike_t = mycelium_core::sim_seam::wall_now_ms();
+            #[cfg(test)]
+            if mycelium_core::writer::spike_probe() { eprintln!("SPIKE serve: a cancel-forward dequeued at wall {spike_t} ms"); }
             match admit(&ctx, &req) {
-                Err(reply) => super::rpc::rpc_respond_ctx(&ctx, &req, reply),
+                Err(reply) => {
+                    #[cfg(test)]
+                    if mycelium_core::writer::spike_probe() { eprintln!("SPIKE serve: refused at admit at wall {} ms: {}", mycelium_core::sim_seam::wall_now_ms(), String::from_utf8_lossy(&reply)); }
+                    super::rpc::rpc_respond_ctx(&ctx, &req, reply)
+                }
                 Ok((by, signed)) => {
                     let ctx = Arc::clone(&ctx);
                     let permit = Arc::clone(&waits).try_acquire_owned().ok();
                     tokio::spawn(async move {
                         let reply = answer(&ctx, &by, &signed, permit.is_some()).await;
+                        #[cfg(test)]
+                        if mycelium_core::writer::spike_probe() { eprintln!("SPIKE serve: answered at wall {} ms (dequeued {spike_t}): {}", mycelium_core::sim_seam::wall_now_ms(), String::from_utf8_lossy(&reply)); }
                         drop(permit);
                         super::rpc::rpc_respond_ctx(&ctx, &req, reply);
                     });
@@ -895,6 +905,65 @@ impl crate::GossipAgent {
     /// revoke is idempotent and the forward is sent again. Counted by class in `GET /stats` `call_cancel_receipts`.
     pub async fn cancel_call(&self, term: &str) -> Result<CancelReceipt, CancelRefusal> {
         cancel(&self.task_ctx, term).await
+    }
+}
+
+/// **B1 spike, test-only, not for merge.** A second connection per peer for the cancel-forward: a second writer
+/// map, filled by the same `get_or_spawn_writer`, each entry its own `run_peer_writer` task and mTLS connection.
+/// `MYC_SPIKE_LANE=1` sends a copy of each cancel-forward (the same encoded frame, so the same nonce) on it, besides
+/// the shared path; the receiver is unchanged and its node-wide nonce check drops whichever copy is second.
+#[cfg(test)]
+pub(crate) mod spike_lane {
+    use super::*;
+    use mycelium_core::sim_seam::ChanVerdict;
+    use mycelium_core::writer::{get_or_spawn_writer, WriterEntry, WriterTiming};
+
+    pub(crate) struct Lane {
+        pub(crate) writers:     papaya::HashMap<NodeId, WriterEntry>,
+        pub(crate) backoff:     Duration,
+        pub(crate) timing:      WriterTiming,
+        pub(crate) shutdown_tx: Arc<tokio::sync::watch::Sender<bool>>,
+        pub(crate) dropped:     Arc<AtomicU64>,
+        pub(crate) tls:         Option<Arc<crate::tls::NodeTls>>,
+        pub(crate) unsent:      mycelium_core::outbound::Unsent,
+    }
+
+    static LANES: std::sync::LazyLock<papaya::HashMap<String, Arc<Lane>>> = std::sync::LazyLock::new(papaya::HashMap::new);
+    /// The depth the design note gives the lane (D5).
+    const LANE_DEPTH: usize = 64;
+
+    pub(crate) fn on() -> bool { std::env::var("MYC_SPIKE_LANE").is_ok_and(|v| v == "1") }
+
+    pub(crate) fn register(node: &NodeId, lane: Lane) { LANES.pin().insert(node.to_string(), Arc::new(lane)); }
+
+    /// The cancel-forward's emission: the shared copy as `emit_signal` sends it and, with the lane on, the same bytes
+    /// on the control connection to `target`.
+    pub(crate) fn emit(ctx: &TaskCtx, kind: Arc<str>, target: NodeId, payload: Bytes) {
+        if std::env::var_os("MYC_SPIKE_HOLD").is_some() {
+            mycelium_core::writer::SPIKE_HOLD_FROM.store(ctx.node_id.id_hash(), Ordering::SeqCst);
+            if mycelium_core::writer::spike_probe() { eprintln!("SPIKE hold armed at wall {} ms", mycelium_core::sim_seam::wall_now_ms()); }
+        }
+        let lane = if on() { LANES.pin().get(&ctx.node_id.to_string()).cloned() } else { None };
+        let probe = mycelium_core::writer::spike_probe();
+        let wall = mycelium_core::sim_seam::wall_now_ms();
+        let shared = mycelium_core::ops::emit_signal_with_lane(ctx, kind, target.clone(), payload, |bytes| {
+            let Some(l) = lane else { return };
+            let spawn = || get_or_spawn_writer(&target, &l.writers, LANE_DEPTH, l.backoff, &l.timing, &l.shutdown_tx, &l.dropped, l.tls.clone(), &l.unsent);
+            let len = bytes.len();
+            let Some(tx) = spawn() else { return };
+            let mut v = tx.try_send_counted("spike/control", bytes.clone());
+            if matches!(v, ChanVerdict::Closed)
+                && let Some(tx) = spawn()
+            {
+                v = tx.try_send_counted("spike/control", bytes);
+            }
+            if probe {
+                eprintln!("SPIKE lane: cancel-forward to {target} offered at wall {wall} ms ({len} B): {}", match v { ChanVerdict::Sent => "sent", ChanVerdict::Full => "FULL", ChanVerdict::Closed => "CLOSED" });
+            }
+        });
+        if probe {
+            eprintln!("SPIKE shared: cancel-forward to {target} offered at wall {wall} ms: {}", if shared { "into the shard" } else { "SHARD FULL, dropped" });
+        }
     }
 }
 

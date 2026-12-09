@@ -459,6 +459,8 @@ pub async fn handle_connection(
     // sender) — what an anti-entropy entry is attributed to for the frame filter.
     #[cfg(any(test, feature = "test-frame-filter"))]
     let mut conn_peer: u64 = 0;
+    #[cfg(feature = "test-frame-filter")]
+    let (mut spike_frames, mut spike_held): (u64, bool) = (0, false);
 
     loop {
         // A large frame grew the buffer (doubling, up to ~16 MiB for a 10 MB frame); give it back
@@ -622,6 +624,22 @@ pub async fn handle_connection(
                 }
             }
         };
+
+        // B1 spike (test-only): count this connection's frames, and — the T1r variant — hold the reader of the
+        // connection from `SPIKE_HOLD_FROM` (a data connection: it named its sender in a Ping/StateRequest) once,
+        // for `MYC_SPIKE_HOLD_MS`, after the cancel is armed. A control connection never names its sender this way.
+        #[cfg(feature = "test-frame-filter")]
+        {
+            spike_frames += 1;
+            let from = crate::writer::SPIKE_HOLD_FROM.load(std::sync::atomic::Ordering::SeqCst);
+            if !spike_held && from != 0 && conn_peer == from {
+                spike_held = true;
+                let ms = crate::writer::spike_hold_ms();
+                eprintln!("SPIKE reader {peer_addr}: holding this data connection's reader for {ms} ms at wall {} ms (frame #{spike_frames})", crate::sim_seam::wall_now_ms());
+                crate::sim_seam::sleep_ms("spike/hold-reader", ms).await;
+                eprintln!("SPIKE reader {peer_addr}: released at wall {} ms", crate::sim_seam::wall_now_ms());
+            }
+        }
 
         match msg {
             WireMessage::Ping { sender, known_peers } => {
@@ -946,7 +964,15 @@ pub async fn handle_connection(
                     continue;
                 }
                 let ts = crate::hlc::physical_ms(hlc.current()); // C11: dedup TTL, fails closed
-                if seen.mark_and_check(nonce, ts) {
+                let dup = seen.mark_and_check(nonce, ts);
+                #[cfg(feature = "test-frame-filter")]
+                if crate::writer::spike_probe() && &*kind == "sys.call-cancel.v1" {
+                    eprintln!(
+                        "SPIKE recv cancel-forward nonce {nonce:016x} at wall {} ms on {peer_addr} (frame #{spike_frames} on this connection): {}",
+                        crate::sim_seam::wall_now_ms(), if dup { "DUPLICATE, dropped" } else { "FIRST, delivered" },
+                    );
+                }
+                if dup {
                     continue;
                 }
                 // Advance HLC on ordered signals so local writes after this

@@ -479,6 +479,13 @@ pub(crate) async fn rpc_call_framed(
     buf.put_u64_le(reply.nonce());
     buf.put(payload);
 
+    #[cfg(test)]
+    if &*kind == super::call_cancel::CANCEL_RPC_KIND {
+        super::call_cancel::spike_lane::emit(ctx, kind, target.clone(), buf.freeze());
+    } else {
+        emit_signal(ctx, kind, SignalScope::Individual(target.clone()), buf.freeze());
+    }
+    #[cfg(not(test))]
     emit_signal(ctx, kind, SignalScope::Individual(target.clone()), buf.freeze());
     #[cfg(test)]
     after_emit::run(&ctx.node_id);

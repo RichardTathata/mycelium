@@ -29,6 +29,24 @@ const STATE_REQ_CHAN: &str = "writer/state-request";
 pub static TEST_CONNECT_PAUSE_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// B1 spike (test-only): whether `MYC_SPIKE_PROBE` asks for the spike's prints.
+#[cfg(feature = "test-frame-filter")]
+pub fn spike_probe() -> bool {
+    static P: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MYC_SPIKE_PROBE").is_some());
+    *P
+}
+/// B1 spike (test-only): the `id_hash` of the node whose data connection a receiver holds once (T1r); 0 = none.
+#[cfg(feature = "test-frame-filter")]
+pub static SPIKE_HOLD_FROM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// B1 spike (test-only): how long the T1r hold lasts (`MYC_SPIKE_HOLD_MS`, default 5000).
+#[cfg(feature = "test-frame-filter")]
+pub fn spike_hold_ms() -> u64 {
+    std::env::var("MYC_SPIKE_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5_000)
+}
+/// B1 spike (test-only): whether an encoded frame is a cancel-forward request.
+#[cfg(feature = "test-frame-filter")]
+pub fn spike_is_cancel(b: &[u8]) -> bool { b.windows(18).any(|w| w == b"sys.call-cancel.v1") }
+
 /// **Test-only** pause, per destination peer (`NodeId` as a string), in each batch a writer writes,
 /// after the queue is drained into the buffer and before the flush — so a test can hold dequeued frames
 /// inside the write while the node shuts down.
@@ -186,6 +204,8 @@ pub async fn run_peer_writer(
             // bumps the generation, so a handshake tagged with the current generation ran under the current roots.
             #[cfg(feature = "tls")]
             let judged_at = tls.as_ref().map_or(0, |t| t.roots_generation());
+            #[cfg(feature = "test-frame-filter")]
+            let spike_t0 = std::time::Instant::now();
             let attempt = async {
                 #[cfg(any(test, feature = "test-frame-filter"))]
                 {
@@ -213,6 +233,10 @@ pub async fn run_peer_writer(
             };
             match outcome {
                 Ok(Ok(gs)) => {
+                    #[cfg(feature = "test-frame-filter")]
+                    if spike_probe() && spike_is_cancel(&data) {
+                        eprintln!("SPIKE writer to {peer}: TCP connect + mTLS handshake took {:.1} ms (the frame that opened it is a cancel-forward)", spike_t0.elapsed().as_secs_f64() * 1e3);
+                    }
                     // Identity-auth Phase 1b: harvest the peer's CA-validated Ed25519 key
                     // from its cert (outbound side, so it correlates to the NodeId we
                     // dialed) and record it as an authenticated anchor. Non-fatal — a

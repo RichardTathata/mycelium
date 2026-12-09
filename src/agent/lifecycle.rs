@@ -1072,6 +1072,17 @@ impl GossipAgent {
             tls:            self.task_ctx.tls.get().cloned(),
         };
 
+        // B1 spike (test-only): this node's control-lane writers, beside `peer_writers`.
+        #[cfg(test)]
+        super::call_cancel::spike_lane::register(&self.node_id, super::call_cancel::spike_lane::Lane {
+            writers:     papaya::HashMap::new(),
+            backoff:     ctx.backoff,
+            timing:      ctx.idle_timeout.clone(),
+            shutdown_tx: Arc::clone(&self.shutdown_tx),
+            dropped:     Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            tls:         self.task_ctx.tls.get().cloned(),
+            unsent:      self.task_ctx.gossip_txs.unsent().clone(),
+        });
         let rxs = self.gossip_rxs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
