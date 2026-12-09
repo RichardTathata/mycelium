@@ -106,8 +106,9 @@ fn rsa_loads_on_ring(der: &PrivateKeyDer<'_>) -> bool {
 
 /// The certificate and handshake signature algorithms every Mycelium verifier accepts: exactly the set rustls
 /// 0.23.46's `ring` provider accepted before PQ1 (ECDSA P-256 and P-384 with SHA-256 and SHA-384, Ed25519, RSA PSS and
-/// PKCS#1 at 2048–8192 bits), computed by aws-lc-rs. No ML-DSA, no P-521, no ECDSA with SHA-512 (post-quantum plan PQ1;
-/// PQ3 widens it). A test holds it equal to `ring`'s list, entry for entry.
+/// PKCS#1 at 2048–8192 bits — `ring` verified RSA signatures up to 8192 bits but loaded signing keys only up to 4096,
+/// which is why the key loader's bound is the narrower one), computed by aws-lc-rs. No ML-DSA, no P-521, no ECDSA
+/// with SHA-512 (post-quantum plan PQ1; PQ3 widens it). A test holds it equal to `ring`'s list, entry for entry.
 pub static CLASSICAL_SIGNATURE_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[
         algs::ECDSA_P256_SHA256,
