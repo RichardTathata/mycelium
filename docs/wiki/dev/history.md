@@ -22,6 +22,28 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.42.0 release — 2026-12-09 (tag `v2.42.0`) — hybrid post-quantum key exchange, the registered PEN, Lifeguard SWIM
+
+A **MINOR** cut from `main` at `58ea6aaf` (#940) on `release-2.42.0`, approved by the maintainer on 2026-12-09. 28
+merges since v2.41.0 (#898–#940). **Post-quantum PQ1** (#940): every TLS configuration Mycelium builds is on one
+explicit aws-lc-rs provider that offers `X25519MLKEM768` first, never the process default — confidentiality in
+transit for a session that negotiates it; signatures and the keys a node loads are exactly `ring`'s former sets;
+Mycelium's reqwest clients are not covered (PQ1b). **The registered IANA PEN 67762** (#919): the consent grade and
+`caGeneration` OIDs moved off the documentation PEN, both `…_IS_PROVISIONAL` constants are `false`, so a release
+build issues and reads consent certificates and `caGeneration`, and the retired arc is refused by name; the
+`provisional-*` features stay test-only. **SWIM, Lifeguard-style** (§9 O15, #868: #931's tests, #936), and **C5's
+follow-up** — a removed member's `StateRequest` unanswered, its frames and every refused mesh handshake counted, a
+removal closing its live TLS session (#936's review, #939). **Dependencies:** Rust 1.97.0 (#923), wasmtime 51.0.1
+(#928) with three sandbox gaps closed, ed25519-dalek 3 (#915, a source break), serde_json 1.0.157 (#932, released in
+2.41.1; #935 brought 2.41.1's docs to `main`). **#874:** PR 1 measured (#916, design #906), PR 2
+`consensus_votes_to_proposer`, off by default (#938). **Fixes:** #927 (#937), #917 (#921), #895 (#907), #904 (#914),
+#897 (#901), #892 (#910), C7's matrix (#912); flakes #900, #924, #930, #931. **The engineering review:** the ER
+closures into their rows (#899), the low batch (#898, #902), a declared `[[mcp_bridge]]` (#905), docs drift (#903).
+Companions: `mycelium-py` 0.2.17, `mycelium-reason` 0.12.1; `mycelium-ts` 0.2.10, `mycelium-guardrails` 1.1.1,
+`langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium` 0.1.2 unchanged. Wire **v12** unchanged; source
+breaks named by the compiler (§198, §202, struct literals, two enums `#[non_exhaustive]`); upgrade notes
+`deprecations.md` §188–§205 (§194, §195 not used; §201 is 2.41.1's). Log: `.log/2026-12-09-release-v2.42.0.md`.
+
 ## v2.41.1 release — 2026-12-07 (tag `v2.41.1`) — serde_json 1.0.157 for RUSTSEC-2026-0650 and -0649
 
 A **security PATCH** cut from the v2.41.0 tag on `release-2.41.x`, not from `main`, which carries unreleased MINOR

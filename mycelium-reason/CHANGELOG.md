@@ -8,9 +8,18 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
+## [0.12.1] — 2026-12-09
+
+On mycelium v2.42.0. A PATCH: no public API change. Requires `mycelium` 2.41.0 or later, as 0.12.0 did.
+
+- **The blob store's account after a repair** (the engineering review of 2026-11-26, §9, R23). A repair — a put over a
+  damaged copy the account already counts — that failed kept the growth it reserved, so the account charged bytes never
+  written; and a repair that does not grow usage was refused when the store stood past its quota (a smaller quota at
+  reopen), leaving the damage in place. A failed repair now gives its growth back, and a write that adds nothing is
+  never refused; growth past the quota is refused as before (`FsBlobStore`,
+  `a_repair_releases_its_growth_on_failure_and_a_shrinking_repair_passes_at_quota`).
 - **The manifest asks for `serde_json = "1.0.157"`** (was `"1"`), for RUSTSEC-2026-0650 (mycelium 2.41.1, #932), so a
-  downstream resolve cannot pick a vulnerable serde_json. No code change, and the version stays 0.12.0 until the next
-  cut. One byte change comes with 1.0.157: a trace anchor (`TraceRecorder::anchor`) over an event `detail` holding a
+  downstream resolve cannot pick a vulnerable serde_json. One byte change comes with 1.0.157: a trace anchor (`TraceRecorder::anchor`) over an event `detail` holding a
   float of 1e16 or more is computed over `1e+16`, not `1e16`, so it does not match an anchor recorded before the bump
   (mycelium's `deprecations.md` §201).
 

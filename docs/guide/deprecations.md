@@ -138,24 +138,24 @@ the notice.
 | 184 | a dashboard or alert on `dropped_frames` (or `gossip_frames_dropped_total`) tuned to its old, narrower meaning; code that builds `WriterTiming` or `WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | 2.41.0 (#867's enumeration) | read `frames_fate_unknown` beside `dropped_frames`; add `fate_unknown` / `dropped_on_evict` (or start from `WriterTiming::from_config`) and `WriterEntry::fate_unknown`; pass `run_peer_writer` its `peer_fate_unknown` | Yes for the literals and the call; no for the counters' meaning |
 | 185 | a build that enables `provisional-consent-grade` or `provisional-ca-generation` (on `mycelium` or `mycelium-core`); a release check that expected a provisional OID constant to block a release by itself | 2.41.0 (#885) | append `--cfg mycelium_unstable_provisional_oids` to `RUSTFLAGS`/`RUSTDOCFLAGS` where either feature is enabled; never enable either in a shipped build | **Yes** — a `compile_error!` names the feature and the cfg ([§185](#185-the-provisional-oid-features-need---cfg-mycelium_unstable_provisional_oids-a-provisional-oid-no-longer-blocks-a-release-by-itself-2410-885)) |
 | 186 | a decider (service or consent) or a script that re-sent a signed grant issue or refusal after a member — or its own cleanup — deleted the answer's KV record, and expected it admitted again; an operator of a gateway with no `[persistence]`, or at its first start under `[persistence]`, that answers signed issues right after it starts; a reader of `already_revoked` from a checkpoint it planted | 2.41.0 (identity-and-lifecycle I7-S, PR 2) | nothing for an honest decider: a decision is answered once; at a gateway with no `[persistence]`, sign again once `max_clock_drift_ms` has passed since the start (or give it `[persistence]`); read `/stats` `grant_decision_memory` | No — a behaviour change |
-| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)); **lifted, unreleased:** wasmtime 51 compiles it again ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
+| 187 | an operator or publisher whose hosted WASM component uses the wide-arithmetic proposal (`i64.add128`, `i64.sub128`, `i64.mul_wide_s`, `i64.mul_wide_u`; a guest built with `+wide-arithmetic`) | 2.41.0 (#896, wasmtime 49.0.7 → 48.0.11) | rebuild the component without `+wide-arithmetic` | **No** — the install fails to compile the component, by name (`wide arithmetic support is not enabled`) ([§187](#187-a-hosted-component-that-uses-wide-arithmetic-is-refused-at-compile-2410-896)); **lifted in 2.42.0:** wasmtime 51 compiles it again ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-2420)) |
 
-| 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats` or `FleetSnapshot` with a struct literal | unreleased (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held ([§188](#188-the-entry-figure-counts-live-entries-and-tombstones-are-counted-beside-it-unreleased-engineering-review-2026-11-26-9-r27)) |
-| 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | unreleased (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear ([§189](#189-the-two-latency-metrics-are-prometheus-histograms-unreleased-engineering-review-2026-11-26-9-r27)) |
-| 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | unreleased (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-unreleased-engineering-review-2026-11-26-9-r25)) |
-| 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | unreleased (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-unreleased-engineering-review-2026-11-26-9-r27)) |
-| 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | unreleased (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-905)) |
-| 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | unreleased (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)) |
-| 196 | a fleet holding a consent certificate whose grade sits under `1.3.6.1.4.1.32473.7.1`, or a CA certificate carrying `caGeneration` under `1.3.6.1.4.1.32473.2.1` (minted by a test build with `provisional-consent-grade` or `provisional-ca-generation`, or written by hand); an operator who relied on a shipped binary refusing `tls issue --consent`, a `gateway_consent_principals` table, a consent decision, `mycelium dev consent` or `tls commit` | unreleased (identity-and-lifecycle I7 and I2; the registered IANA PEN 67762) | re-issue such a certificate under the registered arc (`tls issue --consent`; a successor from a fresh CA with `tls commit`); leave `gateway_consent_principals` empty where no consent principal should decide; upgrade every node before any succession | **Yes**, for an exhaustive `match` on `CaGenerationError` or `CaCommitError` (now `#[non_exhaustive]`; `CaGenerationError` gains `Retired`); otherwise **no** — a behaviour change: a certificate under the retired arc is refused by name in every build, and every build now issues and reads the registered one ([§196](#196-the-consent-grade-and-cageneration-extensions-are-issued-and-read-under-the-registered-iana-pen-67762-a-certificate-under-the-documentation-pen-arc-32473-is-refused-unreleased-identity-and-lifecycle-i7-and-i2)) |
-| 197 | an embedder whose in-process Rust code subscribes to `consensus.vote` and reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks` (`/stats`) or on `gossip_signals_delivered_total{kind="consensus.vote"}`; a recording replayed across the switch; code that builds `GossipConfig` with an exhaustive struct literal (it is `#[non_exhaustive]`, §109) | unreleased (#874, PR 2; the default flips one MINOR later) | nothing while the switch is off. Turning it on: read votes only at their proposer; re-baseline the two counters; in a partial mesh, check the electorate's sends first (the design note's § Measured) | No — off by default; with it on, a behaviour change at run time ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-unreleased-874)) |
-| 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | unreleased (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-unreleased)) |
-| 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | unreleased (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-917)) |
-| 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | unreleased (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)) |
+| 188 | a dashboard, alert or script that reads the entry figure — `gossip_store_entries`, `GET /stats` `store_entries`, the fleet snapshot's `store_entries` (`/gateway/fleet`, `diagnose_fleet`), a `sys/health/` report's `store_entries` — as the store's slot count, tombstones included; code that builds `SystemStats` or `FleetSnapshot` with a struct literal | 2.42.0 (engineering review 2026-11-26, §9, R27) | read `store_entries` as live entries and the new `store_tombstones` / `gossip_store_tombstones` beside it (their sum is the old figure); add `store_tombstones` to a literal | **Yes**, for a struct literal; **no** for the figure: it reads lower by the tombstones held ([§188](#188-the-entry-figure-counts-live-entries-and-tombstones-are-counted-beside-it-2420-engineering-review-2026-11-26-9-r27)) |
+| 189 | a query on `gossip_rpc_latency_ms` or `gossip_control_lane_connect_ms` with a `quantile` label (the summary the recorder exported) | 2.42.0 (engineering review 2026-11-26, §9, R27) | `histogram_quantile(q, sum(rate(<name>_bucket[5m])) by (le))`; the bundled Grafana panel already queries `_bucket` | No — the `quantile` series are gone, `_bucket` series appear ([§189](#189-the-two-latency-metrics-are-prometheus-histograms-2420-engineering-review-2026-11-26-9-r27)) |
+| 190 | an alert or panel on `mycelium_emergent_max_staleness_ms` that read `0` as fresh, or `absent()` of it as "detectors off" | 2.42.0 (engineering review 2026-11-26, §9, R25) | read a missing sample as unknown; alert on `mycelium_emergent_peers_heard == 0` for the isolated node | No — the sample is absent while no peer is heard ([§190](#190-no-staleness-sample-while-no-peer-is-heard-2420-engineering-review-2026-11-26-9-r25)) |
+| 191 | a rate or alert on `gossip_kv_writes_total` or `gossip_kv_deletes_total` tuned to their old, narrower count | 2.42.0 (engineering review 2026-11-26, §9, R27) | re-baseline the two rates | No — the counters read higher, by the node's own direct writes ([§191](#191-every-local-kv-write-and-delete-is-counted-2420-engineering-review-2026-11-26-9-r27)) |
+| 192 | code that read a bridged MCP server's error text (`connect_mcp_server`'s `McpError`, or a forwarded call's `-32000`/`-32603` message), expecting the HTTP client's message with the URL; a bridged call that ran longer than 30 s; a server whose answers exceed 10 MiB | 2.42.0 (#905) | read the class (`data.reason` on a forward's error; the error's text names `scheme://host:port` and the class); keep a bridged call under 30 s, the `/mcp` door's own wait | **No** — a behaviour change at run time ([§192](#192-a-bridged-mcp-servers-errors-are-classes-a-forward-waits-at-most-30-s-an-answer-is-read-up-to-10-mib-2420-905)) |
+| 193 | an operator or script that relied on a peer writer's dial to a down peer on the same host *succeeding* now and then (a self-connect, #895); code that builds `SystemStats` or `mycelium_core::writer::WriterTiming` with a struct literal | 2.42.0 (#895) | nothing for the dial (the socket was never the peer); add `outbound_self_connects_refused` / `self_connects` to a struct literal | **Yes**, for the struct literals; no, for the dial ([§193](#193-a-dial-that-connects-to-itself-is-refused-and-counted-2420-895)) |
+| 196 | a fleet holding a consent certificate whose grade sits under `1.3.6.1.4.1.32473.7.1`, or a CA certificate carrying `caGeneration` under `1.3.6.1.4.1.32473.2.1` (minted by a test build with `provisional-consent-grade` or `provisional-ca-generation`, or written by hand); an operator who relied on a shipped binary refusing `tls issue --consent`, a `gateway_consent_principals` table, a consent decision, `mycelium dev consent` or `tls commit` | 2.42.0 (identity-and-lifecycle I7 and I2; the registered IANA PEN 67762) | re-issue such a certificate under the registered arc (`tls issue --consent`; a successor from a fresh CA with `tls commit`); leave `gateway_consent_principals` empty where no consent principal should decide; upgrade every node before any succession | **Yes**, for an exhaustive `match` on `CaGenerationError` or `CaCommitError` (now `#[non_exhaustive]`; `CaGenerationError` gains `Retired`); otherwise **no** — a behaviour change: a certificate under the retired arc is refused by name in every build, and every build now issues and reads the registered one ([§196](#196-the-consent-grade-and-cageneration-extensions-are-issued-and-read-under-the-registered-iana-pen-67762-a-certificate-under-the-documentation-pen-arc-32473-is-refused-2420-identity-and-lifecycle-i7-and-i2)) |
+| 197 | an embedder whose in-process Rust code subscribes to `consensus.vote` and reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks` (`/stats`) or on `gossip_signals_delivered_total{kind="consensus.vote"}`; a recording replayed across the switch; code that builds `GossipConfig` with an exhaustive struct literal (it is `#[non_exhaustive]`, §109) | 2.42.0 (#874, PR 2; the default flips one MINOR later) | nothing while the switch is off. Turning it on: read votes only at their proposer; re-baseline the two counters; in a partial mesh, check the electorate's sends first (the design note's § Measured) | No — off by default; with it on, a behaviour change at run time ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)) |
+| 198 | code that passes an `ed25519_dalek::SigningKey` (or `VerifyingKey`) built with `ed25519-dalek` 2 to a Mycelium function — `ClientSigner::new` / `with_instance`, `mycelium_core::tls::sign_bytes`, `CaCommitment::sign`, `PresentedCall::sign`, `CatalogReply::signed`, `FederationEdge::with_signing_key`, the audit and role-claim `sign`s, a companion's `Award::signed`, `ContractNet::offer_signed` / `close` / `assess`, `InstallableEntry::signed_by` / `accepted_by`, `Provisioner::with_install_rights` or the wasm host's `tools` functions (the full list with lines in §198) — or that reads `NodeTls::signing_key()` into an `ed25519-dalek` 2 type | 2.42.0 (rust-ecosystem-watch W10) | depend on `ed25519-dalek = "3"`; build keys with `SigningKey::from_bytes` as before; for random keys, fill 32 bytes from the OS (`getrandom::fill`) and call `from_bytes`, or `SigningKey::generate` with a `rand_core` 0.10 RNG | **Yes** — a type mismatch between the two major versions; no signature, key encoding or acceptance changes ([§198](#198-ed25519-dalek-3-the-signing-key-in-the-public-api-is-ed25519-dalek-3s-signatures-and-acceptance-are-unchanged-2420)) |
+| 199 | a capacity plan or alert that assumed a seed every node bootstraps to carries no inbound forwarding connection or anti-entropy pull once SWIM has de-pinned it | 2.42.0 (#917) | budget three inbound connections and three pulls per resync window per bootstrap peer (about `3/q` with membership views holding a fraction *q*) | No — a behaviour change at run time ([§199](#199-a-seed-every-node-bootstraps-to-keeps-three-inbound-forwarders-through-the-de-pin-2420-917)) |
+| 200 | building `mycelium-wasm-host` (or `examples/coop` with `wasm`) on Rust older than 1.97; a hosted component that uses the threads proposal (a shared memory, an atomic instruction); one whose linear memories together pass the memory cap, or whose tables pass 1 000 000 elements; a metered component with no room in its budget for one unit of fuel per page it grows | 2.42.0 (rust-ecosystem-watch W4, wasmtime 48.0.11 → 51.0.1) | build with 1.97 or later; rebuild a component without atomics or shared memory; raise `with_memory_limit` for the total; leave fuel for the pages a call grows. A component that uses wide arithmetic (§187) compiles again | For the floor, **yes** (cargo names the `rust-version`); the rest are behaviour changes at install and at run time ([§200](#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-2420)) |
 | 201 | a holder of a signed `mycelium-agentfacts` document or CRDT field, or a `mycelium-reason` trace anchor, whose content holds a float of 1e16 or more; a fleet mixing 2.41.0 and a release with serde_json 1.0.157 during the upgrade | 2.41.1 (RUSTSEC-2026-0650, serde_json 1.0.143 → 1.0.157) | re-sign (or re-anchor) such a document after the upgrade; upgrade every node of a fleet that gossips signed agentfacts fields before relying on them; carry such a number as a string | **No** — a signature over such a float made by one version fails at the other ([§201](#201-serde_json-10157-writes-a-positive-exponent-with-a--and-bytes-signed-over-its-encoding-change-with-it-2411)) |
-| 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | unreleased (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-unreleased-927)) |
-| 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | unreleased (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)) |
-| 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | unreleased (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-unreleased-c5-the-follow-up-to-936)) |
-| 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | unreleased (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-unreleased-post-quantum-pq1)) |
+| 202 | a node with SWIM off (`swim_failure_detector = false`, which `domain_profile = "enforced"` requires) that sent no anti-entropy pull to a settled peer; a capacity plan or alert that assumed so; code that waited out a dropped write with a re-write of its own | 2.42.0 (#927) | budget one `StateRequest` per node per resync window (`health_check_interval_secs × peer_eviction_intervals`), about N/k answered per responder on average, an empty exchange when the stores agree; end a call to `mycelium_core::writer::request_state` whose value must be `()` with `;` | For `request_state` used as a `()` value, **yes** (it now returns `bool`); otherwise no — a behaviour change at run time ([§202](#202-with-swim-off-a-node-re-syncs-from-one-forwarding-member-per-resync-window-in-turn-2420-927)) |
+| 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | 2.42.0 (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-2420-868)) |
+| 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | 2.42.0 (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-2420-c5-the-follow-up-to-936)) |
+| 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | 2.42.0 (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-2420-post-quantum-pq1)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7806,11 +7806,11 @@ default) are unaffected.
   compile.
 - **Code:** `mycelium-wasm-host/src/host.rs` (`WasmHost::build`). Test: `host::tests::the_engine_refuses_wide_arithmetic`.
 
-*Lifted, unreleased (2026-12-06):* the host moved to wasmtime 51, where the proposal is on by default and Tier 1 on
+*Lifted in 2.42.0 (2026-12-06):* the host moved to wasmtime 51, where the proposal is on by default and Tier 1 on
 x86_64 (the aarch64 targets are Tier 2, as every proposal is there), the condition this entry named. A component that
 uses it compiles again (§200); the test is now `host::tests::the_engine_accepts_wide_arithmetic`.
 
-## 188. The entry figure counts live entries, and tombstones are counted beside it (unreleased, engineering review 2026-11-26, §9, R27)
+## 188. The entry figure counts live entries, and tombstones are counted beside it (2.42.0, engineering review 2026-11-26, §9, R27)
 
 **What changes.** A node's *entry* figure was the store's slot count — live entries **and tombstones** — in four places,
 and live entries only in a fifth (`SystemStats::store_entries`, since the 2026-07-15 audit). A node that had deleted
@@ -7845,7 +7845,7 @@ hidden namespace (§99's limit); `store_tombstones` shows that some record was d
   (`src/agent/http/http_tests.rs`), `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it`
   (`src/agent/emergent.rs`).
 
-## 189. The two latency metrics are Prometheus histograms (unreleased, engineering review 2026-11-26, §9, R27)
+## 189. The two latency metrics are Prometheus histograms (2.42.0, engineering review 2026-11-26, §9, R27)
 
 **What changes.** `gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are recorded with `histogram!`, and the
 docs called them histograms, but the recorder had no buckets configured, so it exported them as **summaries**
@@ -7865,7 +7865,7 @@ before. A histogram aggregates across nodes (`sum by (le)`), which a summary's q
 - **Code:** `src/agent/http/mod.rs` (`prometheus_builder`), `src/lib.rs` (`metrics_buckets`). Test: `the_latency_metrics_are_exported_as_histograms`
   (`src/agent/http/http_tests.rs`).
 
-## 190. No staleness sample while no peer is heard (unreleased, engineering review 2026-11-26, §9, R25)
+## 190. No staleness sample while no peer is heard (2.42.0, engineering review 2026-11-26, §9, R25)
 
 **What changes.** `mycelium_emergent_max_staleness_ms` was exported as `0` when this node heard no peer inside the
 window — an isolated node looked the freshest in the fleet, and no staleness alert could fire for it. With no peer
@@ -7889,7 +7889,7 @@ isolated node. A panel shows a gap where it showed `0`.
   `the_first_scrape_after_a_peer_is_heard_exports_the_fresh_staleness` (`src/lib_tests.rs`),
   `the_partial_view_caveat_says_staleness_is_unknown_when_no_peer_is_heard` (`src/agent/emergent.rs`).
 
-## 191. Every local KV write and delete is counted (unreleased, engineering review 2026-11-26, §9, R27)
+## 191. Every local KV write and delete is counted (2.42.0, engineering review 2026-11-26, §9, R27)
 
 **What changes.** `gossip_kv_writes_total` and `gossip_kv_deletes_total` counted the `mycelium_core::ops` verbs and
 not the writers that apply to the store directly: the gateway's zero-ack `PUT`/`DELETE` and its other routes through
@@ -7910,7 +7910,7 @@ soft-state refresh is a write each tick).
 - **Code:** `mycelium-core/src/ops.rs` (`count_local_write`) and each writer it names. Test:
   `every_direct_local_write_is_counted` (`src/agent/http/http_tests.rs`).
 
-## 192. A bridged MCP server's errors are classes; a forward waits at most 30 s; an answer is read up to 10 MiB (#905)
+## 192. A bridged MCP server's errors are classes; a forward waits at most 30 s; an answer is read up to 10 MiB (2.42.0, #905)
 
 **What changes.** The declared MCP bridge (`[[mcp_bridge]]`) and `connect_mcp_server` share one bridging path, and
 three things about it change for a server bridged in code too:
@@ -7945,7 +7945,7 @@ serves it (§137). Only a declared bridge refuses a name another source on the n
   answered when its bridge is withdrawn (`agent::mcp_declared::tests::a_hung_forward_does_not_keep_the_bridges_tools_advertised`).
 - **Code:** `src/agent/mcp.rs` (`BridgeTransport`, `BridgeFailure`, `forward_bridged`, `BRIDGED_FORWARD_TIMEOUT`).
 
-## 193. A dial that connects to itself is refused and counted (unreleased, #895)
+## 193. A dial that connects to itself is refused and counted (2.42.0, #895)
 
 **What changes.** On Linux, a connect to a closed port on the same host can return a socket connected to itself: the
 kernel's ephemeral source port equals the destination port, and TCP's simultaneous open joins the socket to itself. A
@@ -7983,9 +7983,15 @@ that was never a connection to the peer.
   (`writer::tests::a_dial_that_connects_to_itself_is_dropped_and_counted_and_the_peer_binds_its_port`).
 - **Code:** `mycelium-core/src/self_connect.rs`; the dial in `mycelium-core/src/writer.rs` (`run_peer_writer`).
 
-## 196. The consent grade and `caGeneration` extensions are issued and read under the registered IANA PEN 67762; a certificate under the documentation-PEN arc 32473 is refused (unreleased, identity-and-lifecycle I7 and I2)
+## 194. Not used (reserved for a sibling pull request that needed none)
 
-*Numbered 196: §193–§195 were reserved for sibling pull requests at the time of writing.*
+No entry. The number was reserved while §193 and §196 were written in parallel; no change took it.
+
+## 195. Not used (reserved for a sibling pull request that needed none)
+
+No entry. Reserved with §194; no change took it.
+
+## 196. The consent grade and `caGeneration` extensions are issued and read under the registered IANA PEN 67762; a certificate under the documentation-PEN arc 32473 is refused (2.42.0, identity-and-lifecycle I7 and I2)
 
 **The OIDs.** IANA has registered the project's Private Enterprise Number, **67762**
 (https://www.iana.org/assignments/enterprise-numbers/). The two extensions keep their sub-arcs and move to it (the
@@ -8076,10 +8082,7 @@ successor again with `tls commit` from a fresh CA (a CA commits once).
   `tests/fixtures/cli/tls-commit.json`); `scripts/check-release-blockers.sh --self-test` (the tree reports no blocker); the shipped binary,
   `scripts/check-shipped-consent-refusal.sh` and `scripts/check-shipped-ca-generation-refusal.sh` (CI's Eve fleet job).
 
-## 197. Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default (unreleased, #874)
-
-*Numbered 197: §196 was taken by the PEN 67762 change; the design note (`docs/design/consensus-votes-individual.md`)
-was written when §196 was the next free number.*
+## 197. Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default (2.42.0, #874)
 
 **What changes.** A consensus acceptor answers a proposal it accepts with two phase-2 votes, the bound `VoteForValue`
 and the legacy `VoteWithLocality`. Until now both went at the scope the proposal arrived with: `Group(g)` for a group
@@ -8155,7 +8158,7 @@ decision (`COMMIT`, `consensus/life/…`).
   `mycelium-core/src/config.rs` (`consensus_votes_to_proposer`); the model's flag, `SlotModel::votes_to_proposer`
   (`mycelium-model/src/slot.rs`).
 
-## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (unreleased)
+## 198. ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are unchanged (2.42.0)
 
 **What changes.** Mycelium, `mycelium-core` and the companions move from `ed25519-dalek` 2.2.0 to 3.0.0 (and so from
 `curve25519-dalek` 4.1.3 to 5.1.0, which fixes RUSTSEC-2026-0620; rust-ecosystem-watch W10). Every public function that
@@ -8212,7 +8215,7 @@ getrandom's `sys_rng` feature. The `two-domains` template and the examples show 
 - **Code:** `Cargo.toml`, `mycelium-core/Cargo.toml` (`ed25519-dalek = "3"`), `mycelium-core/src/sim_seam.rs`
   (`os_random_fill`, `os_random_u64`, `generate_signing_key`).
 
-## 199. A seed every node bootstraps to keeps three inbound forwarders through the de-pin (#917)
+## 199. A seed every node bootstraps to keeps three inbound forwarders through the de-pin (2.42.0, #917)
 
 **What changes.** Under SWIM (the default), a node that knows more than `k + k/3` peers removes its bootstrap peers
 from its active set — its forwarding set — and from the reconcile pool (the de-pin). Before this change every node
@@ -8254,7 +8257,7 @@ the de-pin will read three (or a few more at sparse membership).
   three and each forwards to the seed. `agent::tasks::reconcile_tests::bootstrap_keepers_are_exact_under_agreeing_views_and_nonzero_while_a_nearest_member_holds_the_seed`.
 - **Code:** `src/agent/tasks.rs` (`run_health_monitor`, `BOOTSTRAP_KEEPERS`, `keeps_bootstrap_route`).
 
-## 200. The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is the instance's total, and the host's floor is Rust 1.97 (unreleased)
+## 200. The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is the instance's total, and the host's floor is Rust 1.97 (2.42.0)
 
 **What changes.** `mycelium-wasm-host` moves from wasmtime 48.0.11 (the 48 long-term-support line, v2.41.x) to 51.0.1,
 the current line (rust-ecosystem-watch W4). With it the host's engine and store limits are tightened where a review of
@@ -8353,7 +8356,7 @@ anyway.
 - **Code:** `Cargo.lock`, the manifests' `serde_json = "1.0.157"`. Test:
   `mycelium-agentfacts` `tests::the_signed_encoding_of_a_large_float_is_pinned`.
 
-## 202. With SWIM off, a node re-syncs from one forwarding member per resync window, in turn (unreleased, #927)
+## 202. With SWIM off, a node re-syncs from one forwarding member per resync window, in turn (2.42.0, #927)
 
 **What changes.** Without SWIM, a node's health monitor now pulls state (a `StateRequest` carrying its Merkle digest)
 from **one** live member of its forwarding set per resync window, `health_check_interval_secs ×
@@ -8398,7 +8401,7 @@ window and so delays repair. A harness that waits for a write a peer may have dr
 - **Code:** `src/agent/tasks.rs` (`run_health_monitor`, the anti-entropy block, `next_in_turn`),
   `mycelium-core/src/writer.rs` (`request_state`), `mycelium-core/src/store.rs` (the cap warning).
 
-## 203. A SWIM observer that measures itself late stretches its timeouts, and a suspect whose frames still arrive is not declared Dead (unreleased, #868)
+## 203. A SWIM observer that measures itself late stretches its timeouts, and a suspect whose frames still arrive is not declared Dead (2.42.0, #868)
 
 **What changes.** "X is dead" is the observer's assessment, and an observer whose scheduler is starved reads acks late.
 Under CPU starvation a node declared a healthy peer `Dead` and `BecameDead` closed that peer's data writer and control
@@ -8458,7 +8461,7 @@ on a node that measures itself late or still hears from the suspect, including o
   `tick_suspicion_in`, `merge_gossip`);
   the stamp in `mycelium-core/src/connection.rs` (`handle_connection`).
 
-## 204. A removed member's refused frames, and every refused mesh handshake, are counted, and a removal closes the member's live TLS session (unreleased, C5, the follow-up to #936)
+## 204. A removed member's refused frames, and every refused mesh handshake, are counted, and a removal closes the member's live TLS session (2.42.0, C5, the follow-up to #936)
 
 **What changes.** Two places refuse a removed member (closure plan C5) and counted nothing, while the UDP side counted
 (`SwimState::removed_refused`), so a removed member that did not know it was removed kept sending or redialling with
@@ -8524,7 +8527,7 @@ behaviour change at run time, on a TLS node, for a peer already removed.
   `refuse_if_revoked`); `mycelium-core/src/removal.rs` (`KeyStanding::count_handshake_refusal`, `RemovedSet::generation`);
   `src/agent/http/node.rs`, `src/agent/introspect.rs`.
 
-## 205. Every TLS config is built on an explicit aws-lc-rs provider that offers X25519MLKEM768 first, and Mycelium installs it as the process default instead of ring (unreleased, post-quantum PQ1)
+## 205. Every TLS config is built on an explicit aws-lc-rs provider that offers X25519MLKEM768 first, and Mycelium installs it as the process default instead of ring (2.42.0, post-quantum PQ1)
 
 **What changes.** Every rustls configuration Mycelium builds — the mesh's server and client configs and their
 certificate verifiers, the gateway's (node-certificate and operator-certificate paths, and the gateway signing key),
@@ -8538,7 +8541,9 @@ negotiates X25519, as before. The wire (v12) and the certificates are unchanged,
 verifies**: the provider carries exactly `ring`'s former verification set (`mycelium_core::tls::CLASSICAL_SIGNATURE_ALGORITHMS`),
 not aws-lc-rs's own, which adds ML-DSA-44/65/87, ECDSA P-521 and ECDSA P-256/P-384 with SHA-512 — a P-521 chain is
 refused as it was. **The keys a node signs with are unchanged too**: the provider's key loader refuses, at load, any key
-`ring` did not load — ECDSA P-521, ML-DSA, RSA above 4096 bits — which aws-lc-rs's own loader takes; a gateway given such
+`ring` did not load — ECDSA P-521, ML-DSA, RSA above 4096 bits (the verification set still accepts RSA signatures up to 8192
+bits, as `ring` did: it verified RSA that large but loaded signing keys only up to 4096) — which aws-lc-rs's own loader
+takes; a gateway given such
 a key fails at configuration, as before.
 
 **For an embedder.**

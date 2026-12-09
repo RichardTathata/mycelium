@@ -13,7 +13,7 @@ and a wall-clock deadline per call; where `fuel_per_call` or
 `operator_fuel_per_call` is set, fuel is metered by who signed the entry, and with neither set nothing is metered;
 and guest code runs on a blocking thread, never on the node's async workers. The engine compiles only proposals inside
 wasmtime's security policy: the threads proposal (shared memories, atomics) is refused at compile
-([deprecations §200](../guide/deprecations.md#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-unreleased)).
+([deprecations §200](../guide/deprecations.md#200-the-wasm-host-runs-on-wasmtime-51-wide-arithmetic-compiles-again-threads-are-refused-the-memory-cap-is-the-instances-total-and-the-hosts-floor-is-rust-197-2420)).
 
 ## When to use it, and when not
 
@@ -61,7 +61,7 @@ installs a WASM component that arrives over the mesh, and the component is bridg
   ([deprecations §103](../guide/deprecations.md)): `rpc/call` reached the serve loop under `mesh:write` alone, and
   a tap read every invocation's arguments. **Not built:** a gateway route to a hosted capability outside the
   `tool` namespace.
-- **At a provider with enforcement on, a member's direct call is decided before the component runs** (unreleased,
+- **At a provider with enforcement on, a member's direct call is decided before the component runs** (2.41.0,
   [deprecations §108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14)):
   a `tool/{name}` component as the tool it is (`tools/call` on `tool:{name}@{node}`), any other as `cap.invoke` on
   `cap:{namespace}/{name}@{node}` — [provider enforcement](provider-enforcement.md). The bridge hands a tool call

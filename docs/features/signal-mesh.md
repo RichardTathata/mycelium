@@ -52,12 +52,12 @@ does not depend on membership).
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) — forwarded, or `ttl_exhausted`,
   `terminates_here`, `seen`; [`signal.suppression`](../reference/rule-catalogue.md#signalsuppression) — `suppressed` (dropped) or
   `delivered`, rev 2 (rev 1 described a hold the code does not have), never changing forwarding.
-- **A consensus vote is `Individual` behind a switch** (unreleased, [deprecations §197](../guide/deprecations.md)):
+- **A consensus vote is `Individual` behind a switch** (2.42.0, [deprecations §197](../guide/deprecations.md)):
   with [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) a node addresses
   its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the proposal's group or
   the cluster. Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
-- **Consensus messages are never shed** (unreleased; [deprecations §183](../guide/deprecations.md), provisional):
+- **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is
   fixed, so shedding its message moves no work to another node and costs the proposer a ballot. A full channel still
@@ -68,14 +68,14 @@ does not depend on membership).
   are now structurally 0; the totals `signals_shed_inbound` and `signals_shed_local` still count other kinds.
   Tests: `under_a_forced_shed_a_consensus_proposal_and_vote_are_delivered_and_another_kind_is_shed`,
   `a_consensus_signal_emitted_into_a_full_shard_is_delivered_locally_and_counted_unqueued` (`src/consensus_drop_tests.rs`).
-- **Every loss on a node is counted, by door** (unreleased; the consensus drop counters): shed on receipt
+- **Every loss on a node is counted, by door** (2.41.0; the consensus drop counters): shed on receipt
   (`signals_shed_inbound` — the shed comes after the seen-set, so a relayed copy of a shed signal is dropped as a
   duplicate), shed on emit (`signals_shed_local`), a relay refused by a full gossip shard (`signal_forwards_dropped`),
   a full subscriber (`signal_handler_drops`), an emit not queued (`signal_emits_unqueued`) — on `SystemStats` and
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
-- **A bootstrap peer keeps an inbound route through the de-pin** (unreleased, #917;
+- **A bootstrap peer keeps an inbound route through the de-pin** (2.42.0, #917;
   [deprecations §199](../guide/deprecations.md)). A relay and the Individual flood fallback send only to a node's
   forwarding set, so a node in no one's set receives nothing of any scope. Under SWIM a node that knows more than
   `k + k/3` peers drops its bootstrap peers from that set (the de-pin, which keeps a shared seed from carrying `O(N)`

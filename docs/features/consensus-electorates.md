@@ -75,7 +75,7 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   `consensus_record_acceptance_group` on and every acceptance its carry hears of names its group — detected (the
   completion reports the conflict), not prevented
   ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)).
-- **Consensus messages are never shed under load; a full queue can still drop one, counted** (unreleased;
+- **Consensus messages are never shed under load; a full queue can still drop one, counted** (2.41.0;
   [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
   `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node
   — it costs the proposer the ballot. On defaults an overloaded acceptor fills its listener queue (512 proposals, 256

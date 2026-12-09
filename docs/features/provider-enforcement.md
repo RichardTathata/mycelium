@@ -103,7 +103,7 @@ confirmed stop, checked against the class's bound. CI runs it.
   The provider's caller-context refusal at this door carries no `data` and is still `502` at the gateway.
 - **Not stopped, at that door:** work a model endpoint has already begun when the backend's future is dropped (it
   may finish generating), and anything a custom `LlmBackend` runs on a task of its own.
-- **A hosted capability, `cap.invoke/{ns}/{name}`** (unreleased, [§108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14);
+- **A hosted capability, `cap.invoke/{ns}/{name}`** (2.41.0, [§108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14);
   [ledger](../operations/what-is-proven.md#hosted-capability-decided-at-provider)). A hosted WASM component is
   served on this kind, and a member's direct `rpc_call` of it is decided before the component runs — on the
   capability the **kind** names, never the envelope's claim:
