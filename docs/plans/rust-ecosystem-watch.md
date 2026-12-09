@@ -107,7 +107,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   - The Rust goal to bring `wasm32-wasip3` to tier 2 ([goal](https://goals.rust-lang.org/2026/wasm-components.html)):
     not confirmed stable as of 2026-11-10.
 - **Where Mycelium is:**
-  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:468`,
+  - The host links WASI 0.2 synchronously (`mycelium-wasm-host/src/host.rs:524`,
     `wasmtime_wasi::p2::add_to_linker_sync`), on wasmtime 51.0.1, the current line (`mycelium-wasm-host/Cargo.toml`),
     since 2026-12-06. It was on 48.0.11, the LTS line, from 2026-12-05 (v2.41.0, and v2.41.1), because 50.x and 51.x need Rust
     1.97.0 and the toolchain was then 1.96.0. `wasmtime-wasi` is built with `p1` and `p2` only: WASI 0.3 (`p3`, in 51's
@@ -134,7 +134,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
     moving to the 48 LTS line, 48.0.11, released in v2.41.0. Six are reachable by a hosted component or treated as
     reachable (CHANGELOG, 2.41.0, Security), and two of those (-0646, -0647) are guest-triggered panics, one of them in
     component-model async. Staying on an LTS line keeps security fixes coming without a toolchain bump for each. Agreed 2026-12-05: the toolchain move to
-    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release. Both are built (2026-12-06; #923, and #928 stacked on it).
+    1.97 and the move to wasmtime 51 are each their own PR, after the v2.41.0 release. Both merged 2026-12-07 (#923 `93817316`, #928 `f2c5cad5`) and released in v2.42.0.
   - **The cost of the current line:** each wasmtime major can raise its `rust-version` (49 needed 1.96, 50 and 51 need
     1.97, 52.0.0-rc.1 declares 1.98). An advisory fixed only on a line above the pinned toolchain needs a toolchain
     bump first, or a return to the 48 LTS line (supported to about 2028-08). Check the crates index's `rust-version`
@@ -146,8 +146,8 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 
 ### W5. Hybrid post-quantum key exchange in TLS
 
-- **State:** `plan` — now row [PQ1](post-quantum.md#pq1) of [`post-quantum.md`](post-quantum.md) (2026-12-08), built
-  in that plan's first PR; `adopted` at the first release that carries it. The plan also holds the design row for
+- **State:** `adopted` — row [PQ1](post-quantum.md#pq1) of [`post-quantum.md`](post-quantum.md) (2026-12-08), built
+  in #940 and released in v2.42.0. The plan also holds the design row for
   crypto agility (PQ2) and the blocked row for hybrid signatures (PQ3).
 - **Upstream:** rustls offers `X25519MLKEM768` through its `aws-lc-rs` provider (in core rustls since 0.23.22; the
   `prefer-post-quantum` feature makes it the preferred group rather than enabling it) —
@@ -169,7 +169,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 - **Cost and risk:** no new C build (it was there already). **The claim stays exact:** post-quantum key exchange
   protects session establishment; it does not make the Ed25519 identity signatures, or the system, quantum-resistant
   ([PQ3](post-quantum.md#pq3)).
-- **Next:** review and release PQ1; then `adopted`.
+- **Next:** PQ1b's root-store decision; D8's negotiated-group counter before any required-hybrid mode.
 
 ### W6. Async memory and dynamically dispatched async traits
 
@@ -230,7 +230,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 
 ### W9. `object_store` and its two unmaintained dependencies
 
-- **State:** `watch`, **mechanically**: two watched advisories (below), each with an exit, a check and an issue. The
+- **State:** `watch`, **mechanically** (the table, the script and the job: #915): two watched advisories (below), each with an exit, a check and an issue. The
   maintainer's rule (2026-12-06): *update the same week the exit lands.*
 - **Upstream:** [object_store on crates.io](https://crates.io/crates/object_store);
   [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) (`chrono` unmaintained) and
@@ -273,7 +273,7 @@ security PATCH, not a watch.
 
 ### W10. `curve25519-dalek` 4 and its AVX-512 advisory
 
-- **State:** `adopted` — closed by the ed25519-dalek 3 upgrade (2026-12-06; the PR is in the review log).
+- **State:** `adopted` — closed by the ed25519-dalek 3 upgrade (2026-12-06; #915, merged `25de7b1d`, released in v2.42.0).
 - **Upstream:** [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620) (2026-11-29): a scalar-multiplication
   arithmetic bug in `curve25519-dalek`'s AVX-512 backend; patched in >= 5.1.0. `ed25519-dalek` 3.0.0 (2026-07-06, MSRV
   1.85) is built on `curve25519-dalek` 5.
@@ -300,7 +300,7 @@ security PATCH, not a watch.
 
 ### W11. `paste`, unmaintained, in the GPU demo through wgpu's Metal backend
 
-- **State:** `adopted` — closed by the same PR as W10 (2026-12-06), because its exit had already opened.
+- **State:** `adopted` — closed by the same PR as W10 (#915, 2026-12-06), because its exit had already opened.
 - **Upstream:** [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436) (`paste` unmaintained). It reached
   `examples/conway-gpu/Cargo.lock` through `metal` 0.29 (`wgpu-hal` 22's Metal backend; its own issue
   [gfx-rs/metal-rs#403](https://github.com/gfx-rs/metal-rs/issues/403) is open). wgpu moved its Metal backend to
@@ -324,7 +324,8 @@ security PATCH, not a watch.
 | 2026-11-22 | maintainer + Claude | **W1:** `plan` now has its row, [security-operations SO3](security-operations.md) (release attestations, verified in the workflow before upload; D10). Built in SO3's PR; `adopted` at the first attested tag. |
 | 2026-11-29 | maintainer + Claude | **W10 added** (`curve25519-dalek` 4.1.3, RUSTSEC-2026-0620, AVX-512 backend), state `watch`. Not reachable in any shipped build (nightly-only path); CI's audit ignores the id for the root and fuzz lockfiles, dated; removed when `ed25519-dalek` moves to dalek 5. |
 | 2026-12-05 | Claude | **W4:** wasmtime 49.0.7 → 48.0.11 (the LTS line) for fourteen advisories of 2026-12-04 with no 49.x fix, which CI's audit was failing every PR on; 50.x and 51.x declare `rust-version = 1.97.0`, above the pinned toolchain, and 51.0.1 builds the host unchanged on 1.97.0. Six reachable or treated as reachable; released in v2.41.0. No state change. |
-| 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |
+| 2026-12-06 | maintainer + Claude | The maintainer: *update those that can be updated now; flag the others as needing watching so they are updated as soon as possible.* **W10 `adopted`** (#915) (ed25519-dalek 3.0.0 / curve25519-dalek 5.1.0; golden vectors pinned on 2.2.0 hold byte for byte; RUSTSEC-2026-0620's ignore removed from both lockfiles). **W11 added and `adopted`** (`paste` through wgpu 22's `metal`: its exit had been open since wgpu 29; the GPU demo moves to wgpu 31 and its ignore is removed). **W9** stays `watch`, now mechanical: a *Watched advisories* table, `scripts/check-advisory-exits.py` and the CI job `advisory-exits` (main and weekly), issues #908 (chrono) and #909 (humantime); upstream has merged humantime's removal (apache/arrow-rs-object-store#938), unreleased. |
 | 2026-12-06 | Claude | **W4, W6:** the pinned toolchain moves 1.96.0 → 1.97.0 (`rust-toolchain.toml`, every CI and release pin, three Dockerfiles' builders, `Dockerfile.node`'s by the full `1.97.0` tag and digest), the first of the two PRs agreed on 2026-12-05 (#923); `rust-version` unchanged (1.89; 1.95 for the wasm host). The move to wasmtime 51 is the second. No state change. |
-| 2026-12-06 | Claude | **W4:** wasmtime 48.0.11 → 51.0.1, the second of the two PRs agreed on 2026-12-05, on the 1.97.0 toolchain. `cargo audit` clean before and after; every wasmtime (91) and wasmtime-wasi (11) advisory in RustSec lists 51.0.1 as patched; none is open against 51. Release notes for 49–51 read against the host: wide arithmetic compiles again (Tier 1 on 51 on x86_64; §200 lifts §187), `memory.grow` costs fuel per page (after a successful grow for a run-time count; a constant count of 128 or fewer is charged before). The review of the bump closed three older sandbox gaps: threads (Tier 2) off, the memory cap made the instance's total, tables bounded, `wasmtime-wasi` built without 51's new default `p3`. State stays `watch`: the row's subject, the host's use of WASI 0.3 and async components, has not moved. |
+| 2026-12-06 | Claude | **W4:** wasmtime 48.0.11 → 51.0.1, the second of the two PRs agreed on 2026-12-05 (#928), on the 1.97.0 toolchain. `cargo audit` clean before and after; every wasmtime (91) and wasmtime-wasi (11) advisory in RustSec lists 51.0.1 as patched; none is open against 51. Release notes for 49–51 read against the host: wide arithmetic compiles again (Tier 1 on 51 on x86_64; §200 lifts §187), `memory.grow` costs fuel per page (after a successful grow for a run-time count; a constant count of 128 or fewer is charged before). The review of the bump closed three older sandbox gaps: threads (Tier 2) off, the memory cap made the instance's total, tables bounded, `wasmtime-wasi` built without 51's new default `p3`. State stays `watch`: the row's subject, the host's use of WASI 0.3 and async components, has not moved. |
 | 2026-12-08 | maintainer + Claude | **W5 `plan`:** the maintainer agreed a post-quantum plan, [`post-quantum.md`](post-quantum.md): PQ1 (the hybrid key exchange on every TLS path, built in its first PR), PQ2 (crypto agility, a design ADR), PQ3 (hybrid signatures, blocked upstream). W5's spike question answered while building PQ1: an embedder-installed aws-lc-rs default would have reached the mesh and gateway (they read the process default), but not the bulk fetch or federation edge (they named `ring`); and the minimal core TLS build already compiled aws-lc-rs. |
+| 2026-12-09 | Claude | **W5 `adopted`:** PQ1 (#940) released in v2.42.0; W4's wasmtime 51 (#928) and Rust 1.97 (#923) and W10/W11 (#915) released in the same tag. |

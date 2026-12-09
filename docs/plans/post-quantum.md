@@ -29,7 +29,7 @@ and none may.
 | D6 | FIPS or another provider | An embedder that enables rustls's `fips` feature gets aws-lc-rs's FIPS groups; `X25519MLKEM768` is among them (ML-KEM first, SP 800-56C), so it stays offered first. **X25519 is not**: a pre-PQ1 peer (which offers an X25519 key share first) then reaches P-256 through a HelloRetryRequest, one more round trip. And a `fips` build does not make Mycelium FIPS-validated: its direct `ring` uses (the consent key's P-256 signing, the erasure helper's AES-GCM, one SHA-256 digest) are not FIPS-module code. An **embedder-supplied provider** (an HSM, a different library) is *not built*: there is no field for it. The `#[non_exhaustive]` `TlsConfig` (§109) can take one later without a source break. |
 | D7 | Clients other code builds | **Outside PQ1's promise.** Mycelium's reqwest clients — the `mycelium` CLI's calls to its fleet's own gateway (`declare`, `dev consent`, which carry `cap:write` / `llm:write` bearers) and a node's LLM, A2A, MCP-bridge, egress and OIDC clients — run on reqwest's **default backend, native-tls** (`Cargo.toml` leaves reqwest's default features on): OpenSSL on Linux, Security.framework on macOS. Their key exchange is that library's: OpenSSL 3.5 and later offers ML-KEM hybrids by default, older OpenSSL (the release image's Debian bookworm ships 3.0) and native-tls's Security.framework path do not. The rustls process default never reaches them. Making them hybrid is row [PQ1b](#pq1b). `install_process_default` (which `main` calls) is an embedder helper: it gives a rustls client that reads the process default — a `ClientConfig::builder()`, a reqwest client on its rustls backend — the hybrid provider; harmless in the binary, it does not touch native-tls. Also outside: the `skillrunner` binary (`src/bin/skillrunner`), the wasm host's blob and object-store fetches, companion crates' clients. |
 | D8 | A negotiated-group counter | **Not built in PQ1's PR**: counting needs a hook at each of the three handshake sites (the mesh's accept and dial, the gateway's listener), which PR #939 is changing at the same time, and a `SystemStats` field (a struct-literal break). A follow-up row, before any D4 refusal. |
-| D9 | The signatures a node verifies, and the keys it signs with | **Exactly `ring`'s former sets.** Verification: `CLASSICAL_SIGNATURE_ALGORITHMS` — aws-lc-rs's own list adds ML-DSA-44/65/87, ECDSA P-521 and P-256/P-384 with SHA-512, which the provider swap would otherwise have accepted silently on every verifier (#940's review, round 1). Signing keys: the provider's `key_provider` refuses at load any key that cannot sign with one of those schemes (P-521, ML-DSA) and RSA outside `ring`'s 2048–4096 bits — aws-lc-rs loads all of them, so an operator's gateway would have started and failed at handshake (round 2). PQ1 changes key exchange only; PQ3 widens both deliberately. |
+| D9 | The signatures a node verifies, and the keys it signs with | **Exactly `ring`'s former sets.** Verification: `CLASSICAL_SIGNATURE_ALGORITHMS` — aws-lc-rs's own list adds ML-DSA-44/65/87, ECDSA P-521 and P-256/P-384 with SHA-512, which the provider swap would otherwise have accepted silently on every verifier (#940's review, round 1). Signing keys: the provider's `key_provider` refuses at load any key that cannot sign with one of those schemes (P-521, ML-DSA) and RSA outside `ring`'s 2048–4096 bits (the verification set keeps RSA at 2048–8192 bits because `ring` did: it verified RSA signatures up to 8192 bits but loaded signing keys only up to 4096) — aws-lc-rs loads all of them, so an operator's gateway would have started and failed at handshake (round 2). PQ1 changes key exchange only; PQ3 widens both deliberately. |
 
 ## 2 · The rows
 
@@ -37,7 +37,8 @@ and none may.
 
 ### PQ1 · Hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and the federation edge
 
-**State (2026-12-08):** *built* in this file's first PR; closes when an independent reviewer has checked each promise
+**State:** *built* (#940, merged as `58ea6aaf`; `main`'s CI green), released in v2.42.0; each promise's code and test
+checked present by the v2.42.0 release's §5b read. Closes when an independent reviewer has checked each promise
 below against the code and the test (verification policy rule 2).
 
 **Promises**, each with where it is delivered:
@@ -61,7 +62,9 @@ below against the code and the test (verification policy rule 2).
    (`mycelium-core/tests/tls_process_default.rs`, its own process).
 7. **Every direct `ring` use on a TLS path follows the provider** — the enumeration in the PR body (the grep and every
    hit, classified). What stays on `ring`: signature and AEAD code outside TLS (`consent_key.rs`, `erasure.rs`, the
-   P-256 verify and SHA-256 digest in `tls.rs`), and test-only constructions of a pre-PQ1 peer.
+   P-256 verify and SHA-256 digest in `tls.rs`), and test-only constructions of a pre-PQ1 peer; on the key-load path,
+   `rsa_loads_on_ring` (`tls/provider.rs`), which only asks whether `ring` would parse an RSA key (D9's bound); and the
+   test-build P-256 signer `sign_consent_p256_in_test_build`.
 8. **The identity, revocation and removal handshake tests pass under the new provider** — the `tls.rs` suites
    (`ca_race_tests`, `succession_tests`, the revoked-key and removed-member handshakes) and `lib_tests.rs`'s
    `a_revoked_keys_certificate_is_refused_at_a_peers_handshake`, run in CI's TLS lines.
@@ -164,4 +167,4 @@ assumption) is considered for a long-lived root CA, whose signatures are few and
 ## 3 · Where the rows ride
 
 PQ1 changes no public type, no configuration and no wire byte; it changes the provider (a behaviour change for an
-embedder, `deprecations.md` §205) and so rides in the next MINOR. PQ2 and PQ3 ride nowhere until they are buildable.
+embedder, `deprecations.md` §205) and so rides in v2.42.0. PQ2 and PQ3 ride nowhere until they are buildable.

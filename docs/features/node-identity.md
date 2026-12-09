@@ -45,7 +45,7 @@ certificate where the CA key is. The two-domain scaffold's
   removed member that keeps redialling or sending shows there.
 - `a_pre_issued_node_cert_starts_without_the_ca_key_and_mints_nothing`, in
   [`mycelium-core/src/tls.rs`](../../mycelium-core/src/tls.rs).
-- `ca_cert_pem` names **one** certificate, the fleet CA's: a file of two is refused at start by name (unreleased,
+- `ca_cert_pem` names **one** certificate, the fleet CA's: a file of two is refused at start by name (2.41.0,
   [`deprecations.md` §111](../guide/deprecations.md)). `mycelium tls ca` gives the CA a subject naming the fleet and
   its generation, and every issuer writes that subject as a certificate's issuer, so a certificate from another
   fleet is refused as `UnknownIssuer`

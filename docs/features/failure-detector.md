@@ -77,7 +77,7 @@ in [`mycelium-core/src/swim.rs`](../../mycelium-core/src/swim.rs).
 ## Go deeper
 
 - The plan row and its reasoning: [identity-and-lifecycle §9 O15](../plans/identity-and-lifecycle.md#9--open-items-tracked);
-  the upgrade note, [`deprecations.md` §203](../guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868).
+  the upgrade note, [`deprecations.md` §203](../guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-2420-868).
 - The original staging: [`v2-wsb-scale-transport.md`](../plans/v2-wsb-scale-transport.md) (M4/M5).
 - The invariants it keeps: the wiki's [runtime-invariants](../wiki/dev/architecture/runtime-invariants.md) page.
 - Code: [`swim.rs`](../../mycelium-core/src/swim.rs), [`swim_health.rs`](../../mycelium-core/src/swim_health.rs),

@@ -7,7 +7,7 @@ its [evidence journal](../guide/00-concepts.md#evidence-journal) from configurat
 reads this node's unit from the declaration, builds the reference evaluator from that unit's `[[rule]]`s only, and
 attaches all four before the node serves a request. A node built from a file, such as the published `mycelium`
 binary, then decides the doors it serves by the rules it declares — a hosted capability's
-`cap.invoke/{ns}/{name}` kind, called directly by a member, among them (unreleased;
+`cap.invoke/{ns}/{name}` kind, called directly by a member, among them (2.41.0;
 [ledger](../operations/what-is-proven.md#hosted-capability-decided-at-provider)): a bare `cap:{ns}/{name}` in the
 unit is qualified to this node, as a bare `tool:`, `skill:` and `prompt:` are.
 
@@ -58,7 +58,7 @@ treasurer issues a grant at the gateway and revokes it, and the provider door re
   and a rule names it so; the scaffold fixes its issuer (`gateway_identity_issuer`) so its unit can.
 - **This node only:** a bare `tool:<name>`, `skill:<ns>/<name>`, `prompt:<ns>/<name>` (since 2.41) or
   `cap:<ns>/<name>` (a hosted capability outside the `tool` namespace, decided under the operation `cap.invoke`;
-  unreleased, [§108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14))
+  2.41.0, [§108](../guide/deprecations.md#108-an-enforcing-provider-decides-a-hosted-capabilitys-kind-capinvokensname-2410-the-decision-of-2026-11-14))
   is qualified to this node, so the node admits only the tools, skills, prompt skills and hosted capabilities it
   serves itself.
 - **The clock:** the gate's guarantee assumes every issuing authority's clock is within `skew_ms` of this node's.

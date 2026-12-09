@@ -9,6 +9,175 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.42.0] — 2026-12-09
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
+embedder, each named by the compiler: every public function that takes an `ed25519_dalek` type takes 3.x's (§198);
+`mycelium_core::writer::request_state` returns `bool` (§202); a `SystemStats`, `FleetSnapshot`, `CoreCtx` or
+`WriterTiming` built by struct expression (§188, §193, §203, §204); an exhaustive `match` on `CaGenerationError` or
+`CaCommitError`, now `#[non_exhaustive]` (§196); and `mycelium-wasm-host` needs Rust 1.97 (§200). It carries:
+
+- **Hybrid post-quantum key exchange, `X25519MLKEM768`** (post-quantum plan PQ1, #940, §205): every TLS configuration
+  Mycelium builds — the mesh, the gateway, the bulk fetch client, the federation edge's pinned client — is built on one
+  explicit aws-lc-rs provider that offers the hybrid group first, never on the process default. **The claim, exactly:**
+  post-quantum *confidentiality in transit* for a session that negotiates the hybrid group, not "post-quantum secure":
+  identity, authority and signatures stay classical (PQ3), and the signatures a node verifies and the keys it loads are
+  exactly `ring`'s former sets. A peer that offers only classical groups still connects, on X25519. **Not covered:**
+  Mycelium's reqwest clients (the CLI's calls to a gateway, a node's LLM, A2A, MCP-bridge, egress and OIDC clients),
+  whose key exchange is the platform TLS library's (plan row PQ1b).
+- **The registered IANA PEN 67762** (#919, §196). The consent grade (`1.3.6.1.4.1.67762.7.1`) and `caGeneration`
+  (`1.3.6.1.4.1.67762.2.1`) extensions left the documentation PEN 32473, and `CONSENT_GRADE_OID_IS_PROVISIONAL` and
+  `CA_GENERATION_OID_IS_PROVISIONAL` are `false`. **What changes for a release build:** the shipped binary now issues
+  and reads consent certificates, verifies consent decisions, starts with a `gateway_consent_principals` table, runs
+  `mycelium dev consent`, and runs `tls commit` and pins a `ca-commit.pem` — none of which a 2.41.x release build did; a
+  certificate under the retired arc is refused by name in every build. `scripts/check-release-blockers.sh --release`
+  reports no blocker and no warning. **Unchanged:** `provisional-consent-grade` and `provisional-ca-generation` stay
+  test-only switches that still compile only with `--cfg mycelium_unstable_provisional_oids` (§185), and a release
+  build enabling either is still refused.
+- **SWIM, Lifeguard-style** (identity-and-lifecycle §9 O15, #868, #936, §203): a node that measures itself late
+  stretches its probe and suspicion timeouts, and a suspect whose frames still arrive is not declared `Dead`, so a
+  starved node no longer closes the links that carry its own promises.
+- **Closure plan C5's follow-up** (#936's review, #939, §204): a removed member is not answered a `StateRequest`, its
+  refused frames and every refused mesh handshake are counted by reason, and a removal closes the live TLS session the
+  member opened before it.
+- **Dependencies:** wasmtime 51.0.1, off the 48 LTS line — wide arithmetic compiles again, the threads proposal is
+  refused, the memory cap is the instance's total, tables are bounded (#928, §200); Rust 1.97.0 pinned (#923);
+  ed25519-dalek 3.0.0 and curve25519-dalek 5.1.0 for RUSTSEC-2026-0620, which no shipped build reached (#915, §198);
+  the GPU demo on wgpu 31, so `paste` left the tree.
+- **v2.41.1's fix:** serde_json 1.0.157 (RUSTSEC-2026-0650, -0649; #932, §201), released in 2.41.1 and on `main` since
+  (#935); see `[2.41.1]`.
+- **Consensus (#874):** PR 1 measured what a phase-2 vote costs (#916, test only); PR 2,
+  `GossipConfig::consensus_votes_to_proposer`, sends phase-2 votes `Individual` to the proposer, **off by default**
+  (#938, §197); the default becomes on one MINOR later.
+- **Fixes:** with SWIM off a dropped write is repaired (#927, §202); a seed every node bootstraps to keeps three inbound
+  forwarders through the de-pin (#917, §199); a dial that connects to itself is refused and counted (#895, §193); a
+  replayed tally-heartbeat grace stays on its recording's grid (#892); no test, example or script releases a port it
+  picked or hard-codes one in `alloc_port`'s band (#897, #904); the C7 bypass matrix fails when a revocation does not
+  reach a member's doors (#912); and the flakes #900, #924, #930 and #931.
+- **The engineering review of 2026-11-26:** the ER closures folded into their rows (#899), the low batch (#898, #902;
+  §188–§191), and a declared MCP bridge, `[[mcp_bridge]]`, so the released binary bridges an external MCP server with no
+  code (#905, §192).
+
+Companions on their own tags: **`mycelium-py` 0.2.17** (`call_typed` takes the first span that parses and types its
+`context`; `scatter_gather`'s docstring), **`mycelium-reason` 0.12.1** (R23, the blob store's account after a repair;
+the `serde_json = "1.0.157"` floor). Unchanged: `mycelium-ts` 0.2.10 (a doc comment only), `mycelium-guardrails`
+1.1.1, `langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium` 0.1.2.
+
+### Upgrade notes
+
+Each is a section of `docs/guide/deprecations.md`, **§188–§205** (§194 and §195 were reserved for sibling pull
+requests and are not used; §201 is 2.41.1's, repeated here for an upgrade from 2.41.0); read the ones that touch your
+deployment before upgrading. **§198 is the widest source break.**
+
+**Upgrade order, where a section states one:**
+- **§196** — every node runs v2.42.0 or later **before a successor CA enters any node's roots and before
+  `ca-commit.pem` is copied to any node** (a 2.41.x node reads a successor's `caGeneration` under 67762 as generation 0
+  and leaves its legacy class open); upgrade the gateways before enrolling consent principals.
+- **§201** (from 2.41.0 only) — upgrade every node, then re-sign or re-anchor what holds a float of 1e16 or more.
+- **§197** — none: nodes with `consensus_votes_to_proposer` on and off mix in any order. **§205** — none: a mixed
+  pair connects on X25519 until both ends run 2.42.0.
+- **§188** — during a rolling upgrade, `store_convergence`'s spread compares old nodes' slot counts with new nodes'
+  live counts; it closes when the fleet runs one version.
+
+**The sections:**
+- **§188** — The entry figure counts live entries, and tombstones are counted beside it.
+- **§189** — `gossip_rpc_latency_ms` and `gossip_control_lane_connect_ms` are Prometheus histograms.
+- **§190** — No `mycelium_emergent_max_staleness_ms` sample while no peer is heard.
+- **§191** — Every local KV write and delete is counted.
+- **§192** — A bridged MCP server's errors are classes; a forward waits at most 30 s; an answer is read up to 10 MiB.
+- **§193** — A dial that connects to itself is refused and counted.
+- **§196** — The consent grade and `caGeneration` extensions are issued and read under the registered PEN 67762; a
+  certificate under the documentation-PEN arc 32473 is refused.
+- **§197** — Phase-2 votes addressed to the proposer, behind `consensus_votes_to_proposer`; off by default.
+- **§198** — ed25519-dalek 3: the signing key in the public API is ed25519-dalek 3's; signatures and acceptance are
+  unchanged.
+- **§199** — A seed every node bootstraps to keeps three inbound forwarders through the de-pin.
+- **§200** — The WASM host runs on wasmtime 51: wide arithmetic compiles again, threads are refused, the memory cap is
+  the instance's total, and the host's floor is Rust 1.97.
+- **§201** — (2.41.1) serde_json 1.0.157 writes a positive exponent with a `+`, and bytes signed over its encoding
+  change with it.
+- **§202** — With SWIM off, a node re-syncs from one forwarding member per resync window, in turn.
+- **§203** — A SWIM observer that measures itself late stretches its timeouts, and a suspect whose frames still arrive
+  is not declared `Dead`.
+- **§204** — A removed member's refused frames, and every refused mesh handshake, are counted, and a removal closes the
+  member's live TLS session.
+- **§205** — Every TLS config is built on an explicit aws-lc-rs provider that offers `X25519MLKEM768` first, and
+  Mycelium installs it as the process default instead of `ring`.
+
+### Security
+
+- **A removal closes the live TLS session the removed member opened before it** (closure plan C5; #939's review, round
+  1; `deprecations.md` §204). The removal evicted this node's outbound writer to the member and cleared `peers`, but an
+  inbound mesh session the member had opened stayed open while it kept sending: every frame refused at its arm, the
+  socket and its read loop held, the idle timeout never reached. The read loop now re-judges the key the handshake
+  authenticated on the session's first frame after the removed set grows (`RemovedSet::generation`, beside the roots
+  re-judge) and closes a removed member's session, that frame unprocessed; counted as `sessions_closed_by_removal`
+  (`/stats`, `SystemStats`, `gossip_sessions_closed_by_removal_total`). Never by a frame's origin: a member forwarding a
+  removed member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs`; a session
+  without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
+  a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
+
+- **Hybrid post-quantum key exchange, `X25519MLKEM768`, on every TLS configuration Mycelium builds** (post-quantum
+  plan PQ1, [`docs/plans/post-quantum.md`](docs/plans/post-quantum.md); `deprecations.md` §205). The mesh (both sides),
+  the gateway (node-certificate and operator-certificate paths), the bulk fetch client and the federation edge's pinned
+  client are now built on one explicit provider, `mycelium_core::tls::crypto_provider()` — rustls's aws-lc-rs provider
+  with `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — instead of `ring`, and **never the process default**, so
+  an embedder that installs a classical provider first does not lower the node's key exchange. X25519, P-256 and P-384
+  follow it: a pre-PQ1 node or a classical HTTP client still connects, on X25519; the wire is unchanged (v12).
+  **Signatures are unchanged both ways** (#940's review): the provider verifies exactly `ring`'s former set
+  (`CLASSICAL_SIGNATURE_ALGORITHMS`, not aws-lc-rs's, which adds ML-DSA, ECDSA P-521 and ECDSA with SHA-512), and its
+  key loader refuses at load a key `ring` did not load (P-521, ML-DSA, RSA above 4096 bits), so a gateway on such a key
+  fails at configuration as before. **Not covered: Mycelium's reqwest clients** — the CLI's calls to its fleet's
+  gateway, a node's LLM, A2A, MCP-bridge, egress and OIDC clients — run on reqwest's default native-tls backend, whose
+  key exchange is the platform library's (OpenSSL 3.5+ offers ML-KEM hybrids by default; older OpenSSL and macOS's
+  Security.framework path do not); plan row PQ1b. `mycelium_core::tls::install_process_default()` installs the provider
+  as the rustls process default where none is (an embedder helper; the binary calls it in `main`, harmlessly); Mycelium
+  also installs it, as it installed `ring` before, when it first builds a TLS config. **The claim, exactly:**
+  post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group; identity, authority and
+  signatures (Ed25519, P-256 consent keys) stay classical until PQ3. aws-lc-rs was already compiled into every `tls`
+  build (tokio-rustls's default features), so no new C build; `ring` is no longer the provider Mycelium's configs use,
+  but stays a crate (rcgen, the consent key's signing, the erasure helper, the RSA size check at load), and reqwest
+  still compiles rustls's `ring` provider for its own fallback. New public items: `mycelium_core::tls::{crypto_provider,
+  install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS, HYBRID_KEY_EXCHANGE}`, and under `test-support`
+  `handshake_in_memory`. Tests, each seen failing first: `tls::provider::tests::*` (mesh both ways, gateway both paths,
+  classical fallback, the verification set equal to `ring`'s, a P-521 chain refused, keys `ring` did not load refused
+  and those it did still loading), `agent::bulk::tests::the_bulk_fetch_client_negotiates_the_hybrid_group`,
+  `federation::pinning::tests::the_pinned_client_negotiates_the_hybrid_group`, `mycelium-core/tests/tls_process_default.rs`
+  (a classical process default installed first) and `tls_install_default.rs`. Not built: a negotiated-group counter, a
+  mode that requires the hybrid group, an embedder-supplied provider, PQ1b.
+
+- **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
+  connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
+  `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
+  it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
+  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`); no writer to it is
+  opened. Every arm's refusal is now counted (see Added, `removed_member_frames_refused`). *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
+
+- **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
+  `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
+  reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source
+  break:** every public function that takes an `ed25519_dalek` type (`mycelium_core::tls::sign_bytes`,
+  `CaCommitment::sign`, `PresentedCall::sign`, the audit and role-claim `sign`s, the companions' signers) now takes
+  3.x's, so a caller depends on `ed25519-dalek = "3"`. **No byte changes:** a golden fixture written by 2.2.0 before the
+  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, the verifying keys, the PKCS#8 key encoding and twelve
+  signing sites' records; the other sites sign through the same pinned primitive) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
+  `from_bytes`, `is_weak`, `verify_strict` and `verify` on both versions. Key generation draws 32 bytes from the OS
+  through one seam, `mycelium_core::sim_seam::os_random_fill` (getrandom 0.4, already in the tree), and the direct
+  `rand_core` 0.6 dependency is gone. The door returns an error when the OS source fails, and each caller refuses (a
+  `GossipError` at key generation and the CA mint; `503 os_random_unavailable` on `rpc/serve`, where the stream id used
+  to be drawn with a panic). `check-sim-seams` now counts `SysRng`, `getrandom::` and the door's own callers beside
+  `OsRng`, since the door is not a replay seam.
+- **The GPU demo is on wgpu 31, so `paste` (RUSTSEC-2024-0436, unmaintained) has left the tree** (rust-ecosystem-watch
+  W11). wgpu 29 moved its Metal backend from `metal` to `objc2-metal` (gfx-rs/wgpu#5641); `examples/conway-gpu` moves
+  from wgpu 22, and its lockfile's ignore is gone.
+- **The advisories CI still accepts are watched mechanically** (rust-ecosystem-watch W9, "Watched advisories").
+  `scripts/check-advisory-exits.py` checks, for each id the `audit` job ignores, whether RustSec lists a patched version
+  or the crate that pulls it in has released without it. It fails when an ignored id has no row. The new CI job
+  `advisory-exits` runs it on every push to `main` and weekly, never on a pull request, and goes red with a warning
+  naming the advisory when its exit opens. Two rows today: `chrono` (RUSTSEC-2026-0543, #908) and `humantime`
+  (RUSTSEC-2026-0542, #909), both through `object_store` 0.14.2. Upstream has merged humantime's removal
+  (apache/arrow-rs-object-store#938) but not yet released it.
+
 ### Added
 
 - **A declared MCP bridge, `[[mcp_bridge]]`** ([feature page](docs/features/mcp-tools.md#declare-a-bridge-in-configuration);
@@ -112,7 +281,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     a refused key stays divergent); its "live-entry cap reached" warning is now rate-limited to one per ten seconds per
     process (shared by every node the process runs), with the count suppressed; it names the key, not the node.
   - ***Check:*** `cargo test --lib --features test-frame-filter swim_off_` (seen failing first: the repair test on main,
-    the one-pull-per-window test on this PR's first head, which pulled every member per window) and, with `tls`,
+    the one-pull-per-window test on #937's first head, which pulled every member per window) and, with `tls`,
     `swim_off_a_signed_write_dropped_for_an_unknown_signer_is_repaired`. Related: #563, a `cap/` advertisement missed at
     startup and seen only at its 30 s refresh. A sooner trigger, such as a pull when a peer's identity is first
     accepted, is not built.
@@ -145,7 +314,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   *Check:* `cargo test --lib seed_inbound_tests`.
 
 - **A starved node no longer declares a live peer `Dead` and closes the links that carry its own promises**
-  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §203](docs/guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-unreleased-868)).
+  (identity-and-lifecycle §9 O15, refs #868; [`deprecations.md` §203](docs/guide/deprecations.md#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-2420-868)).
   Under CPU starvation SWIM read a live peer's ack late, suspected it (in a two-node cluster there is no relay), and
   `swim_suspicion_timeout_ms` later declared it `Dead`; `BecameDead` closed its data writer and control lane, so a
   cancel's copies were dropped or its reply had no route. The SWIM failure detector is now Lifeguard-style:
@@ -200,7 +369,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A dial that connects to itself is refused and counted, so it no longer holds a down local peer's port** (#895;
   the remedy for a peer port taken by a legitimate connection or a cross-connect is keeping peer ports out of the
-  ephemeral range, #904; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-unreleased-895)).
+  ephemeral range, #904; [§193](docs/guide/deprecations.md#193-a-dial-that-connects-to-itself-is-refused-and-counted-2420-895)).
   On Linux a connect to a closed port on this host can return a socket connected to itself (the ephemeral source port
   equals the destination port; TCP simultaneous open). A peer writer kept it as its connection, and it held the peer's
   `ip:port`, so the peer's restart failed with `AddrInUse` despite `SO_REUSEADDR`. Every dial that owns its socket now
@@ -252,20 +421,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   Test and harness only; `test_util` is test-only (`test-util` feature). *Check:* none.
 
-### Documentation
-
-- **Released docs corrected against the code at 2.41.0** (a docs audit). The WASM host's artifact publish answers a
-  store at its entry cap `507 store_full`, not `503 not written` (the feature page, both SDKs' module docs and their
-  stubbed tests; the 2.41.0 notes and deprecations §141 carry a dated post-release correction). `prov.presence_floor`
-  is rev 5 and `prov.demand_response` rev 4 on their feature pages, with `reserved_name`. The `max_store_entries` row
-  says `-32027` is a refused call mint's alone and names the fire-and-forget writers that still gossip a refused
-  value. The ER9 entry carries a dated correction: three readers of the membership intents keep their own reading
-  (ER9-F1, not built). ER6-T's fourth form (a lost `Ack` with no restart) is named beside the other three; the
-  tuple-space id assumption names ER3-F1's discriminator; `StateMachine::state`'s doc no longer calls the KV key
-  durable. No behaviour change.
-
-### Fixed
-
 - **The Ops Console's Fleet and Integrity tabs show what the node said** (the engineering review of 2026-11-26, §9's
   low batch, R25 ×3). The Integrity tab counted a `fleetView.nodes` that `/gateway/fleet` never carried, so every
   node showed `0` members; it now shows the roster (`view_confidence.peers_known`) plus the node. A node that hears no
@@ -315,80 +470,6 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`gossip_kv_writes_total` and `gossip_kv_deletes_total` count every local write** (engineering review 2026-11-26,
   §9, R27; `deprecations.md` §191): the gateway's zero-ack `PUT`/`DELETE` and every other writer that applies to the
   store directly were uncounted (`mycelium_core::ops::count_local_write`).
-
-### Security
-
-- **A removal closes the live TLS session the removed member opened before it** (closure plan C5; #939's review, round
-  1; `deprecations.md` §204). The removal evicted this node's outbound writer to the member and cleared `peers`, but an
-  inbound mesh session the member had opened stayed open while it kept sending: every frame refused at its arm, the
-  socket and its read loop held, the idle timeout never reached. The read loop now re-judges the key the handshake
-  authenticated on the session's first frame after the removed set grows (`RemovedSet::generation`, beside the roots
-  re-judge) and closes a removed member's session, that frame unprocessed; counted as `sessions_closed_by_removal`
-  (`/stats`, `SystemStats`, `gossip_sessions_closed_by_removal_total`). Never by a frame's origin: a member forwarding a
-  removed member's frame keeps its session. A silent session is closed by `inbound_idle_timeout_secs`; a session
-  without TLS has no authenticated peer and is unchanged. *Check:* `cargo test --lib --features tls
-  a_removal_closes_the_removed_members_live_tls_session_and_no_other`.
-
-- **Hybrid post-quantum key exchange, `X25519MLKEM768`, on every TLS configuration Mycelium builds** (post-quantum
-  plan PQ1, [`docs/plans/post-quantum.md`](docs/plans/post-quantum.md); `deprecations.md` §205). The mesh (both sides),
-  the gateway (node-certificate and operator-certificate paths), the bulk fetch client and the federation edge's pinned
-  client are now built on one explicit provider, `mycelium_core::tls::crypto_provider()` — rustls's aws-lc-rs provider
-  with `X25519MLKEM768` (X25519 + ML-KEM-768) offered first — instead of `ring`, and **never the process default**, so
-  an embedder that installs a classical provider first does not lower the node's key exchange. X25519, P-256 and P-384
-  follow it: a pre-PQ1 node or a classical HTTP client still connects, on X25519; the wire is unchanged (v12).
-  **Signatures are unchanged both ways** (#940's review): the provider verifies exactly `ring`'s former set
-  (`CLASSICAL_SIGNATURE_ALGORITHMS`, not aws-lc-rs's, which adds ML-DSA, ECDSA P-521 and ECDSA with SHA-512), and its
-  key loader refuses at load a key `ring` did not load (P-521, ML-DSA, RSA above 4096 bits), so a gateway on such a key
-  fails at configuration as before. **Not covered: Mycelium's reqwest clients** — the CLI's calls to its fleet's
-  gateway, a node's LLM, A2A, MCP-bridge, egress and OIDC clients — run on reqwest's default native-tls backend, whose
-  key exchange is the platform library's (OpenSSL 3.5+ offers ML-KEM hybrids by default; older OpenSSL and macOS's
-  Security.framework path do not); plan row PQ1b. `mycelium_core::tls::install_process_default()` installs the provider
-  as the rustls process default where none is (an embedder helper; the binary calls it in `main`, harmlessly); Mycelium
-  also installs it, as it installed `ring` before, when it first builds a TLS config. **The claim, exactly:**
-  post-quantum *confidentiality in transit* for sessions that negotiate the hybrid group; identity, authority and
-  signatures (Ed25519, P-256 consent keys) stay classical until PQ3. aws-lc-rs was already compiled into every `tls`
-  build (tokio-rustls's default features), so no new C build; `ring` is no longer the provider Mycelium's configs use,
-  but stays a crate (rcgen, the consent key's signing, the erasure helper, the RSA size check at load), and reqwest
-  still compiles rustls's `ring` provider for its own fallback. New public items: `mycelium_core::tls::{crypto_provider,
-  install_process_default, is_hybrid, CLASSICAL_SIGNATURE_ALGORITHMS, HYBRID_KEY_EXCHANGE}`, and under `test-support`
-  `handshake_in_memory`. Tests, each seen failing first: `tls::provider::tests::*` (mesh both ways, gateway both paths,
-  classical fallback, the verification set equal to `ring`'s, a P-521 chain refused, keys `ring` did not load refused
-  and those it did still loading), `agent::bulk::tests::the_bulk_fetch_client_negotiates_the_hybrid_group`,
-  `federation::pinning::tests::the_pinned_client_negotiates_the_hybrid_group`, `mycelium-core/tests/tls_process_default.rs`
-  (a classical process default installed first) and `tls_install_default.rs`. Not built: a negotiated-group counter, a
-  mode that requires the hybrid group, an embedder-supplied provider, PQ1b.
-
-- **A removed member is no longer sent the store when it asks for it** (closure plan C5; #936's review, round 3). The
-  connection's `StateRequest` arm checked only that the sender was in `peers`; unlike the `Ping`, `Signal`, `Data` and
-  `SignedData` arms it had no removal check, so a removed member still listed in `peers` — until the removal cleared
-  it, or after a re-insert — was answered with an anti-entropy reply: the store, or every bucket that differed. It is
-  now refused by origin like the other arms' frames (`task_ctx.removed.is_node_removed`); no writer to it is
-  opened. Every arm's refusal is now counted (see Added, `removed_member_frames_refused`). *Check:* `cargo test --lib a_removed_members_state_request_gets_no_reply`.
-
-- **ed25519-dalek 3.0.0, and with it curve25519-dalek 5.1.0, for RUSTSEC-2026-0620** (rust-ecosystem-watch W10;
-  `deprecations.md` §198). The advisory, a scalar-multiplication bug in curve25519-dalek 4's AVX-512 backend, was
-  reachable only with a nightly compiler, so in no shipped build; its CI ignore is gone from both lockfiles. **A source
-  break:** every public function that takes an `ed25519_dalek` type (`mycelium_core::tls::sign_bytes`,
-  `CaCommitment::sign`, `PresentedCall::sign`, the audit and role-claim `sign`s, the companions' signers) now takes
-  3.x's, so a caller depends on `ed25519-dalek = "3"`. **No byte changes:** a golden fixture written by 2.2.0 before the
-  upgrade (`tests/fixtures/ed25519/vectors.json`, with RFC 8032, the verifying keys, the PKCS#8 key encoding and twelve
-  signing sites' records; the other sites sign through the same pinned primitive) holds byte for byte on 3.0.0, and the 914 C2SP/CCTV edge-case vectors get the same answer from
-  `from_bytes`, `is_weak`, `verify_strict` and `verify` on both versions. Key generation draws 32 bytes from the OS
-  through one seam, `mycelium_core::sim_seam::os_random_fill` (getrandom 0.4, already in the tree), and the direct
-  `rand_core` 0.6 dependency is gone. The door returns an error when the OS source fails, and each caller refuses (a
-  `GossipError` at key generation and the CA mint; `503 os_random_unavailable` on `rpc/serve`, where the stream id used
-  to be drawn with a panic). `check-sim-seams` now counts `SysRng`, `getrandom::` and the door's own callers beside
-  `OsRng`, since the door is not a replay seam.
-- **The GPU demo is on wgpu 31, so `paste` (RUSTSEC-2024-0436, unmaintained) has left the tree** (rust-ecosystem-watch
-  W11). wgpu 29 moved its Metal backend from `metal` to `objc2-metal` (gfx-rs/wgpu#5641); `examples/conway-gpu` moves
-  from wgpu 22, and its lockfile's ignore is gone.
-- **The advisories CI still accepts are watched mechanically** (rust-ecosystem-watch W9, "Watched advisories").
-  `scripts/check-advisory-exits.py` checks, for each id the `audit` job ignores, whether RustSec lists a patched version
-  or the crate that pulls it in has released without it. It fails when an ignored id has no row. The new CI job
-  `advisory-exits` runs it on every push to `main` and weekly, never on a pull request, and goes red with a warning
-  naming the advisory when its exit opens. Two rows today: `chrono` (RUSTSEC-2026-0543, #908) and `humantime`
-  (RUSTSEC-2026-0542, #909), both through `object_store` 0.14.2. Upstream has merged humantime's removal
-  (apache/arrow-rs-object-store#938) but not yet released it.
 
 ### Changed
 
@@ -481,6 +562,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     the host does not call them.
 
   **Check:** `grep -A1 '^name = "wasmtime"$' Cargo.lock` shows `51.0.1`.
+
+### Documentation
+
+- **Released docs corrected against the code at 2.41.0** (a docs audit). The WASM host's artifact publish answers a
+  store at its entry cap `507 store_full`, not `503 not written` (the feature page, both SDKs' module docs and their
+  stubbed tests; the 2.41.0 notes and deprecations §141 carry a dated post-release correction). `prov.presence_floor`
+  is rev 5 and `prov.demand_response` rev 4 on their feature pages, with `reserved_name`. The `max_store_entries` row
+  says `-32027` is a refused call mint's alone and names the fire-and-forget writers that still gossip a refused
+  value. The ER9 entry carries a dated correction: three readers of the membership intents keep their own reading
+  (ER9-F1, not built). ER6-T's fourth form (a lost `Ack` with no restart) is named beside the other three; the
+  tuple-space id assumption names ER3-F1's discriminator; `StateMachine::state`'s doc no longer calls the KV key
+  durable. No behaviour change.
 
 ## [2.41.1] — 2026-12-07
 

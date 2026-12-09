@@ -600,7 +600,7 @@ certificate for the principal **supersedes** the older key, by a per-principal h
 (journaled under `[persistence]`, `identity/client-certs.journal`), so an overwrite of the newer record cannot bring the
 older key back. A record counts by the certificate it holds, never by its KV write time — `sys/client-cert/` is
 member-writable, like `sys/identity-cert/`.
-**Consent certificates are a second principal kind in the same fold** (identity-and-lifecycle I7, PR 1, unreleased): a
+**Consent certificates are a second principal kind in the same fold** (identity-and-lifecycle I7, PR 1, 2.41.0; in every build from 2.42.0, §196): a
 P-256 key's certificate naming `mycelium-consent://{issuer}/{name}`, for `consent:{issuer}/{name}`, with a grade
 extension (`consent_identity`, `mycelium-core/src/tls.rs`). The scheme is bound to the key kind — no reader accepts the
 consent scheme over Ed25519, the client scheme over P-256, or both schemes — and **no grade, no consent**. Each
@@ -623,7 +623,7 @@ follows each release build through the workspace's feature graph), and mycelium-
 without `--cfg mycelium_unstable_provisional_oids` (a `compile_error!`; `scripts/check-provisional-oid-cfg.sh`), so a
 downstream crate cannot turn one on by accident. `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) would block a
 release by itself while `true`; it is `false` since I7-S's second PR, so `--release` over the tree reports no blocker. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
-**A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, unreleased).
+**A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, 2.41.0; in every build from 2.42.0).
 `grant_decision::verify` (`src/agent/grant_decision.rs`) decodes a decision's key by its kind — 32 bytes Ed25519 for a
 `token:` decider, a 65-byte P-256 point for a `consent:` one, the kind bound to the principal — and checks a consent
 signature with the one P-256 verifier, `verify_consent_p256` (`mycelium-core/src/tls.rs`), which returns `false` in
@@ -654,7 +654,7 @@ member-writable — never audit from it — and an issue's record carries none. 
 enforcement point reads a grade, or a signed decision, from `params`**, so a companion door cannot assert one by
 naming its point `gateway:grants/issue`. The general rule: a fact an enforcement point verified goes to the envelope
 in a typed, crate-private argument, never through the request's own `_meta`.
-**The developer's device is the only agent that can say how a consent key is guarded** (I7, PR 3a, unreleased:
+**The developer's device is the only agent that can say how a consent key is guarded** (I7, PR 3a, 2.41.0, in every build from 2.42.0:
 `mycelium dev consent`, `src/dev_consent.rs`, `mycelium-core/src/consent_key.rs`). `dev`'s software key is a `0600`
 PKCS#8 file in a `0700` directory under the home, refused when either is wider, a symbolic link, or inside a worktree
 (any ancestor holding `.git`). **`dev` signs with it only under a certificate graded `tty`**: a certificate calling
@@ -690,7 +690,7 @@ not read (accepted by the maintainer for the software key, 2026-11-20), and the 
 output say so. (5) **Flush the terminal before a prompt** (`tcflush`): typed-ahead text with no
 newline otherwise answers a bare return. It protects a person from their own keystrokes and stops no process that can
 type.
-**The roots can change on a live node** (identity-and-lifecycle I2, PR 1, unreleased): `NodeTls` holds its chain
+**The roots can change on a live node** (identity-and-lifecycle I2, PR 1, 2.41.0): `NodeTls` holds its chain
 checks behind `ArcSwap` and a **roots generation** (`mycelium-core/src/tls.rs`). `reroot_material` builds material for
 the node's *current* key over a set of roots with no CA key; `activate` swaps the chain checks, then bumps the
 generation (`Release`); a reader loads the generation (`Acquire`) before the verifier (`verify_member_cert_tagged`), and
