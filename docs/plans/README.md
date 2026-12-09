@@ -158,6 +158,7 @@ future contributor needs so they don't re-litigate a settled choice — lives he
 
 | Doc | What it is |
 |---|---|
+| [`../design/platform-sketch.md`](../design/platform-sketch.md) | A hypothetical **platform distribution around the library** — eleven services, each a participant that promises to the fleet and never a dependency of its execution; what exists today, the stated gaps, where it is delicate. **A sketch, recorded 2026-12-09 at the maintainer's request: not a plan, no rows, no commitment**; the library's positioning is unchanged. |
 | [`mycelium-blackboard.md`](mycelium-blackboard.md) | The blackboard *design rationale* (worked example, `rd`/`in` split, non-goals). ✅ Built — the phased build plan is [`v2-wsg-g3-blackboard.md`](v2-wsg-g3-blackboard.md). |
 
 ## Proposed — not yet started
