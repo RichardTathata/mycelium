@@ -190,7 +190,10 @@ pub struct ControlLaneStats {
     /// ([`CONTROL_LANE_REFUSED_BACKOFF_MS`]); a TCP connect that failed or timed out (the peer down or
     /// restarting) starts only the node's reconnect backoff (#832's review, F3).
     pub connect_failed:  AtomicU64,
-    /// Lanes closed because the peer's data writer lost its socket (M1).
+    /// Lanes closed beside an unconnected data writer (M1) — by their own tick or per-batch check, or evicted by a
+    /// control frame's [`ControlLane::may_open`] (a just-claimed lane whose task never ran included) — each lane once
+    /// (#944, [`WriterEntry::yielded`](crate::writer::WriterEntry::yielded)). A lane that stopped for another reason
+    /// (idle, a failed connect or write) and is met as it stops is not counted.
     pub yielded:         AtomicU64,
     /// Copies a lane took and did not write: lost to a failed connect, a failed write or a yield. Not in
     /// `dropped_frames`, which stays the data path's.
@@ -272,14 +275,24 @@ impl ControlLane {
         if self.data_unconnected(peer) {
             // The lane yields now rather than at its next tick (#832's review, F2): a data writer that exists
             // without a socket is the case the yield is for.
-            let lane = self.writers.pin().get(peer).map(|e| e.is_live());
-            if lane == Some(true) {
-                self.stats.yielded.fetch_add(1, Ordering::Relaxed);
-                #[cfg(feature = "metrics")]
-                metrics::counter!("gossip_control_lane_yielded_total").increment(1);
-            }
-            if lane.is_some() {
-                self.evict(peer);
+            //
+            // Counted against the entry this call removes, outside the `compute` closure (which may run more than
+            // once), and only if the lane's own task has not counted the same yield (#944): one flag per lane,
+            // shared with its task, and whichever sets it first counts.
+            let guard = self.writers.pin();
+            if let papaya::Compute::Removed(_, e) = guard.compute(peer.clone(), |existing| match existing {
+                Some(_) => papaya::Operation::Remove,
+                None    => papaya::Operation::Abort(()),
+            }) {
+                if e.is_live() && !e.yielded.swap(true, Ordering::AcqRel) {
+                    self.stats.yielded.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(feature = "metrics")]
+                    metrics::counter!("gossip_control_lane_yielded_total").increment(1);
+                }
+                // Signalled after the liveness read, so the task cannot have ended because of this signal.
+                let _ = e.peer_shutdown.send(true);
+                drop(guard);
+                publish_lane_gauge(&self.writers);
             }
             return Err(LaneVerdict::DataUnconnected);
         }
