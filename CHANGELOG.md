@@ -14,12 +14,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
   `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control
   frame's `may_open`, which evicts a lane it finds beside an unconnected data writer, each counted it when they met the
-  same lane in either order. Each lane now carries one flag (`WriterEntry::yielded`), shared with its task as
-  `connected` is, and whichever party sets it first counts; the counter no longer over-counts. What the lane and the
-  data writer do is unchanged. **A source break, named by the compiler:** a `mycelium_core::writer::WriterEntry` built
+  same lane in either order; and a lane that stopped for another reason (idle, a failed connect or write) was counted
+  as a yield when a control frame met it while it stopped (#945's review). Each lane now carries one flag
+  (`WriterEntry::yielded`), shared with its task as `connected` is and claimed once, by the lane's yield, by its task
+  stopping for any other reason, or by `may_open` evicting it; only a yield or `may_open`'s eviction counts. So the
+  counter counts lanes closed beside an unconnected data writer, each once, and no longer over-counts. What the lane
+  and the data writer do is unchanged. **A source break, named by the compiler:** a `mycelium_core::writer::WriterEntry` built
   by struct expression adds `yielded: Arc::default()`, and a direct call of `run_peer_writer` passes it after
   `connected`. Tests: `control_lane_tests::a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame` and
-  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick`, each seen failing first (`yielded` = 2).
+  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick`, each seen failing first (`yielded` = 2);
+  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_batch_check` (seen at 2 with the per-batch claim
+  removed); `writer::tests::a_lane_that_stops_idle_is_not_counted_as_a_yield` and
+  `a_lane_whose_write_failed_is_not_counted_as_a_yield` (seen at 1 before the stop path claimed the flag).
 
 ## [2.42.0] — 2026-12-09
 

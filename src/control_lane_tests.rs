@@ -9,7 +9,7 @@ use crate::{GossipAgent, GossipConfig, NodeId};
 use bytes::Bytes;
 use mycelium_core::control_lane::{ControlFrame, LaneVerdict, CONTROL_LANE_DEPTH, CONTROL_LANE_REFUSED_BACKOFF_MS, TEST_CONTROL_KIND};
 use mycelium_core::ops::emit_signal_control;
-use mycelium_core::writer::{WriteHold, TEST_CONNECT_HOLD, TEST_WRITE_HOLD, TEST_YIELD_CHECK_HOLD, TEST_YIELD_EXIT_HOLD};
+use mycelium_core::writer::{WriteHold, TEST_CONNECT_HOLD, TEST_WRITE_HOLD, TEST_BATCH_YIELD_CHECK_HOLD, TEST_YIELD_CHECK_HOLD, TEST_YIELD_EXIT_HOLD};
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
@@ -872,6 +872,40 @@ async fn a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick() {
     check.release();
     assert!(until(Duration::from_secs(10), || exit.reached.load(Ordering::SeqCst) >= 1).await, "the released tick yielded");
     assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 1, "TWICE: the tick counted the yield the control frame had counted");
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#944 at the per-batch check (#945's review, F2): a control frame counts first, then the lane's batch checks.** The
+/// lane takes a frame and is held before its per-batch `should_yield`, past its stop-signal check. The data writer then
+/// loses its socket, and a control frame's `may_open` counts the yield and evicts the lane. Released, the task's check
+/// is true: one yield, counted once. Seen failing first with the per-batch site's `swap` neutered (counting
+/// unconditionally): `yielded` = 2.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yield_a_control_frame_counted_is_not_counted_again_by_the_batch_check() {
+    let (a, b, _na, nb) = pair(|c| { c.health_check_interval_secs = 60; c.reconnect_backoff_secs = 30; }, |_| {}).await;
+    let _rx = b.mesh().signal_rx(TEST_CONTROL_KIND);
+    assert_eq!(emit(&a, &nb, 0).lane, LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the lane connected");
+    let mut hooks = Hooks(Vec::new());
+    let batch = hooks.hold(&TEST_BATCH_YIELD_CHECK_HOLD, format!("control/{nb}"));
+    assert_eq!(emit(&a, &nb, 1).lane, LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || batch.reached.load(Ordering::SeqCst) >= 1).await, "the lane took the frame and is held");
+    let held = hooks.hold(&TEST_CONNECT_HOLD, nb.to_string());
+    mycelium_core::writer::evict_peer_writer(&a.peer_writers, &nb);
+    a.connect_peer(nb.clone());
+    assert!(until(Duration::from_secs(10), || held.reached.load(Ordering::SeqCst) >= 1).await, "the data writer reached its held connect");
+    let lane = &a.task_ctx.control_lane;
+    assert_eq!(emit(&a, &nb, 2).lane, LaneVerdict::DataUnconnected);
+    assert!(!lane_present(&a, &nb), "the control frame evicted the lane");
+    assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 1, "the control frame counted the yield");
+    // Released, the held batch reads `should_yield` (true) and stops: a released hold on the stop path shows it.
+    let exit = hooks.hold(&TEST_YIELD_EXIT_HOLD, format!("control/{nb}"));
+    exit.release();
+    batch.release();
+    assert!(until(Duration::from_secs(10), || exit.reached.load(Ordering::SeqCst) >= 1).await, "the released batch check yielded");
+    assert_eq!(lane.stats.yielded.load(Ordering::Relaxed), 1, "TWICE: the batch check counted the yield the control frame had counted");
     drop(hooks);
     a.shutdown().await;
     b.shutdown().await;

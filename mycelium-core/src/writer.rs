@@ -76,6 +76,20 @@ pub static TEST_YIELD_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc
 pub static TEST_YIELD_CHECK_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** hold before a control lane's per-batch yield check — after it took a frame and found no stop signal,
+/// before it reads `should_yield` — until released, keyed as [`TEST_WRITE_HOLD`]. The per-batch twin of
+/// [`TEST_YIELD_CHECK_HOLD`] (#945's review, F2).
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_BATCH_YIELD_CHECK_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only** hold on every writer's stop path, whatever made it stop, before it closes its queue — keyed as
+/// [`TEST_WRITE_HOLD`]. The entry is still live in its map in the hold (#945's review, F1).
+#[cfg(test)]
+static TEST_STOP_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
 /// **Test-only:** run by [`claim_or_spawn`] after it spawns a writer and before it upgrades its claim, with the new
 /// writer's sender — keyed as [`TEST_WRITE_HOLD`] — so a test can evict the claim in that window (the lost spawn
 /// race, #867's enumeration, row 8).
@@ -383,6 +397,11 @@ pub async fn run_peer_writer(
             break Stop::never_left(held);
         }
         // A control lane yields before each batch, too (M1).
+        #[cfg(any(test, feature = "test-support"))]
+        if lane.is_some() {
+            let hold = TEST_BATCH_YIELD_CHECK_HOLD.pin().get(&hook).cloned();
+            if let Some(h) = hold { h.wait().await; }
+        }
         if let Some(l) = lane.as_ref()
             && l.should_yield(&peer)
         {
@@ -656,6 +675,12 @@ pub async fn run_peer_writer(
         held.release();
     };
 
+    // #944, #945's review F1: the lane's ending is accounted for — by its own yield (counted above) or by whatever else
+    // stopped it (idle, a failed connect or write, a closed queue, a stop signal). Claimed before the stop path, with no
+    // await since the loop chose to stop, so a control frame's `may_open` that meets the lane while it stops does not
+    // count a yield it never made. One `may_open` that claims the flag between the choice and this store did close the
+    // lane beside an unconnected data writer, and counts that once. A data writer's flag is never read.
+    yielded.store(true, Ordering::Release);
     // The task stops (rows 7–9 of #867's enumeration): evicted, shut down, idle, a lane's yield or failure. Close the
     // queue first, so a frame offered from now on is refused (`Closed`) and its sender respawns a writer or counts it,
     // rather than accepted here and lost; then take what it holds — `recv` returns `None` only once the queue is empty
@@ -669,6 +694,11 @@ pub async fn run_peer_writer(
     #[cfg(any(test, feature = "test-support"))]
     if stop.yielded {
         let hold = TEST_YIELD_EXIT_HOLD.pin().get(&hook).cloned();
+        if let Some(h) = hold { h.wait().await; }
+    }
+    #[cfg(test)]
+    {
+        let hold = TEST_STOP_HOLD.pin().get(&hook).cloned();
         if let Some(h) = hold { h.wait().await; }
     }
     rx.close();
@@ -750,10 +780,13 @@ pub struct WriterEntry {
     /// the live entry share it). Read by the control lane's rules (B1, M1): no lane opens to a peer whose
     /// data writer exists unconnected, and an open lane yields when it becomes so.
     pub connected:     Arc<AtomicBool>,
-    /// A control lane's: set by the first party that counts its yield — its task (tick or per-batch check) or a control
-    /// frame's [`ControlLane::may_open`](crate::control_lane::ControlLane::may_open) — so one yield is counted once
-    /// (#944). Shared by the pending sentinel, the live entry and the task, as `connected` is. A data writer's is never
-    /// read.
+    /// A control lane's: whether its ending is accounted for (#944). Claimed once, by the first of: its task's yield
+    /// (tick or per-batch check, counted in `yielded`); its task stopping for any other reason (idle, a failed connect or
+    /// write, a closed queue, a stop signal — not counted); or a control frame's
+    /// [`ControlLane::may_open`](crate::control_lane::ControlLane::may_open) evicting it beside an unconnected data
+    /// writer (counted). So `yielded` counts lanes **closed beside an unconnected data writer**, each once — a lane
+    /// `may_open` evicts as a just-claimed pending entry whose task never ran included. Shared by the pending sentinel,
+    /// the live entry and the task, as `connected` is. A data writer's is set as it stops and never read.
     pub yielded:       Arc<AtomicBool>,
 }
 
@@ -1845,6 +1878,82 @@ mod tests {
         assert!(wait_until(|| unsent.get() == 0, Duration::from_secs(5)).await, "the frames left the outbound count");
         let (dropped, fate, evict, ..) = c.read();
         assert_eq!((dropped, fate, evict), (3, 0, 3), "ROW 8: the lost spawn's frames (dropped, fate-unknown, on evict)");
+    }
+
+    /// **#945's review, F1: a lane that stops idle is not counted as a yield.** The lane's idle deadline fires and it is
+    /// held on its stop path, its entry still live. The peer's data writer then exists without a socket, and a control
+    /// frame's `may_open` meets the stopping lane and evicts it. The lane never yielded, so `yielded` stays 0. Seen
+    /// failing first on #945's first head, where only a yield claimed the flag: `yielded` = 1.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lane_that_stops_idle_is_not_counted_as_a_yield() {
+        let peer = id(16); // never dialled: no frame is sent
+        let key = hook_key(&peer, true);
+        let hold = WriteHold::new();
+        TEST_STOP_HOLD.pin().insert(key.clone(), Arc::clone(&hold));
+        let data: Arc<papaya::HashMap<NodeId, WriterEntry>> = Arc::new(papaya::HashMap::new());
+        let lane = Arc::new(crate::control_lane::ControlLane::new(true, Arc::clone(&data)));
+        let c = Counts::default();
+        let sd = Arc::new(watch::channel(false).0);
+        let unsent = crate::outbound::Unsent::default();
+        // A 30 s backoff makes the yield tick 1 s; the idle bound is 0.2 s and no data writer exists, so the lane stops idle.
+        let _tx = get_or_spawn_lane(&peer, &lane, Duration::from_secs(30),
+            &c.timing(Duration::from_millis(200), Duration::from_secs(5), Duration::from_secs(60)), &sd, None, &unsent).unwrap();
+        assert!(wait_until(|| hold.reached.load(Ordering::SeqCst) == 1, Duration::from_secs(10)).await, "the lane idled out");
+        assert!(lane.writers().pin().get(&peer).is_some_and(|e| e.is_live()), "the stopping lane is still live in the map");
+        let (e, _ps) = live_entry(); // a data writer without a socket
+        data.pin().insert(peer.clone(), e);
+        assert_eq!(lane.may_open(&peer), Err(crate::control_lane::LaneVerdict::DataUnconnected));
+        hold.release();
+        TEST_STOP_HOLD.pin().remove(&key);
+        assert!(lane.writers().pin().get(&peer).is_none(), "the control frame evicted the stopping lane");
+        assert_eq!(lane.stats.yielded.load(Ordering::SeqCst), 0, "COUNTED: an idle stop was counted as a yield");
+    }
+
+    /// **#945's review, F1: a lane whose write fails is not counted as a yield** — the likely real case: the peer drops,
+    /// the lane's write fails, the data writer goes into its backoff, and a cancel arrives while the lane stops. The
+    /// lane connects to a listener that resets each connection; frames are offered until a write fails and the lane is
+    /// held on its stop path (`Stop::fate_unknown`). A control frame's `may_open` then meets it beside an unconnected
+    /// data writer. Seen failing first on #945's first head: `yielded` = 1.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lane_whose_write_failed_is_not_counted_as_a_yield() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = id(listener.local_addr().unwrap().port());
+        let resetter = tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                #[allow(deprecated)]
+                let _ = s.set_linger(Some(Duration::ZERO)); // closed with a reset
+                drop(s);
+            }
+        });
+        let key = hook_key(&peer, true);
+        let hold = WriteHold::new();
+        TEST_STOP_HOLD.pin().insert(key.clone(), Arc::clone(&hold));
+        let data: Arc<papaya::HashMap<NodeId, WriterEntry>> = Arc::new(papaya::HashMap::new());
+        let lane = Arc::new(crate::control_lane::ControlLane::new(true, Arc::clone(&data)));
+        let c = Counts::default();
+        let sd = Arc::new(watch::channel(false).0);
+        let unsent = crate::outbound::Unsent::default();
+        let tx = get_or_spawn_lane(&peer, &lane, Duration::from_secs(30),
+            &c.timing(Duration::ZERO, Duration::from_secs(5), Duration::from_secs(60)), &sd, None, &unsent).unwrap();
+        // Offer frames until one's write fails: the first may land in the socket buffer before the reset arrives.
+        let mut stopped = false;
+        for _ in 0..50 {
+            let _ = tx.try_send_counted("t", Bytes::from_static(b"frame"));
+            if wait_until(|| hold.reached.load(Ordering::SeqCst) == 1, Duration::from_millis(200)).await {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "the lane's write failed and it stopped");
+        assert_eq!(lane.stats.connect_failed.load(Ordering::SeqCst), 0, "precondition: it connected, so the write failed");
+        assert!(lane.writers().pin().get(&peer).is_some_and(|e| e.is_live()), "the stopping lane is still live in the map");
+        let (e, _ps) = live_entry(); // the data writer, in its backoff without a socket
+        data.pin().insert(peer.clone(), e);
+        assert_eq!(lane.may_open(&peer), Err(crate::control_lane::LaneVerdict::DataUnconnected));
+        hold.release();
+        TEST_STOP_HOLD.pin().remove(&key);
+        resetter.abort();
+        assert_eq!(lane.stats.yielded.load(Ordering::SeqCst), 0, "COUNTED: a failed write was counted as a yield");
     }
 
     /// **#867's enumeration, row 9: a frame accepted as the writer idles out is counted.** The idle deadline fires and

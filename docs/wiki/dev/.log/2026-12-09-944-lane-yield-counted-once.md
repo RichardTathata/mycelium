@@ -8,6 +8,10 @@
   `connected` is; every counting site counts on `!swap(true, AcqRel)`. `may_open` counts against the entry its
   `compute` removed, outside the closure. Chosen over "count only at the party that removes the entry": the task
   never removes its own entry (the reap does), so that rule would have changed the lane's map lifecycle.
+- Review round 1 (#945): the flag is claimed on **every** stop, not only a yield — a lane stopping idle or on a failed
+  write was counted as a yield by a `may_open` that met it in its stop path. The task stores the flag as it leaves its
+  loop; only a yield or `may_open`'s eviction counts. A per-batch twin hold (`TEST_BATCH_YIELD_CHECK_HOLD`) pins that
+  site's claim; a test-only `TEST_STOP_HOLD` holds any stop.
 - The tick's yield check now runs after its `select!` ends (the select yields `None` for a tick), so a test hold there
   is past the select; two test holds, `writer::TEST_YIELD_CHECK_HOLD` and `TEST_YIELD_EXIT_HOLD`.
 - Pages: [lock-free-and-atomics](../concurrency/lock-free-and-atomics.md) (count-once claims, in the ordering policy);

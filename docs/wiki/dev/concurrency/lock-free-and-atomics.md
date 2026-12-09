@@ -148,6 +148,10 @@ and returns, and the holder runs that request after the pass (gate
   task (tick or per-batch check) and a control frame's `ControlLane::may_open` (which evicts the lane) both counted one
   yield, in either order. The flag is made with the claim and shared with the task as `connected` is; `may_open` counts
   against the entry its `compute` removed, **outside** the closure, and reads `is_live()` before it signals the task.
-  Gates `a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame` and
-  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick` (`src/control_lane_tests.rs`), each seen at 2
-  first.
+  **Claim on every ending, not only the counted one** (#945's review, F1): a lane that stopped idle or on a failed
+  write was still live through its stop path, so `may_open` claimed the clear flag and counted a yield it never made.
+  The task now stores the flag as it leaves its loop for any reason (no await since the choice), so the flag means
+  "this lane's ending is accounted for". Gates `a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame`,
+  `a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick` and `…_by_the_batch_check`
+  (`src/control_lane_tests.rs`), each seen at 2 first; `writer::tests::a_lane_that_stops_idle_is_not_counted_as_a_yield`
+  and `a_lane_whose_write_failed_is_not_counted_as_a_yield`, each seen at 1 first.

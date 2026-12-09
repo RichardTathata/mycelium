@@ -156,7 +156,7 @@ the notice.
 | 203 | a dashboard or runbook that expects SWIM to declare a peer `Dead` exactly `swim_suspicion_timeout_ms` after its suspicion; code that builds `SystemStats` or `mycelium_core::CoreCtx` with a struct literal | 2.42.0 (identity-and-lifecycle §9 O15, #868) | nothing for a healthy node (it detects as before); allow up to `4 × swim_suspicion_timeout_ms + swim_probe_interval_ms + 8 × swim_probe_timeout_ms` (18.9 s at the defaults) on a node whose own timers run late, and read `swim_local_health_multiplier`; add `swim_local_health_multiplier` / `swim_suspicions_held_by_traffic` / `swim_gossiped_dead_held` and `swim_health` to a struct literal; expect a peer this node still hears to stay up here when another member reports it dead | **Yes**, for the struct literals; no, for the detection time — a behaviour change at run time ([§203](#203-a-swim-observer-that-measures-itself-late-stretches-its-timeouts-and-a-suspect-whose-frames-still-arrive-is-not-declared-dead-2420-868)) |
 | 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | 2.42.0 (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-2420-c5-the-follow-up-to-936)) |
 | 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | 2.42.0 (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-2420-post-quantum-pq1)) |
-| 206 | a dashboard or alert on `control_lane_yielded` (or `gossip_control_lane_yielded_total`) tuned to its old reading, which could count one yield twice; code that builds `mycelium_core::writer::WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#944) | nothing for the counter (it reads at most the old figure); add `yielded: Arc::default()` to a `WriterEntry` literal, and pass `Arc::default()` after `connected` to `run_peer_writer` | **Yes**, for a struct literal or a direct call; no for the counter, which reads lower by the double counts ([§206](#206-a-control-lanes-yield-is-counted-once-unreleased-944)) |
+| 206 | a dashboard or alert on `control_lane_yielded` (or `gossip_control_lane_yielded_total`) tuned to its old reading, which could count one yield twice, or count as a yield a lane that stopped idle or on a failed write; code that builds `mycelium_core::writer::WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#944) | nothing for the counter (it reads at most the old figure: lanes closed beside an unconnected data writer, each once); add `yielded: Arc::default()` to a `WriterEntry` literal, and pass `Arc::default()` after `connected` to `run_peer_writer` | **Yes**, for a struct literal or a direct call; no for the counter, which reads lower by the over-counts ([§206](#206-a-control-lanes-yield-is-counted-once-unreleased-944)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8605,14 +8605,21 @@ close a lane for that reason and both counted: the lane's own task, at its yield
 control frame's `ControlLane::may_open`, which evicts a live lane it finds beside an unconnected data writer (#832's
 review, F2). They could meet one lane: the task counted and, while it ran its stop path, its entry stayed live in the
 map, so a control frame counted it again (window a); or `may_open` counted and evicted it while the task was past its
-`select!` and before its own check, which then counted too (window b). Either way one yield read 2.
+`select!` and before its own check, which then counted too (window b). Either way one yield read 2. And a lane that
+stopped for another reason — idle, a failed connect or write, a closed queue — kept its entry live through its stop
+path too, so a control frame that met it there beside an unconnected data writer counted a yield it never made (the
+likely real case: the peer drops, the lane's write fails, the data writer goes into its backoff, and a cancel arrives).
 
 Now each lane carries one flag, `WriterEntry::yielded: Arc<AtomicBool>`, made with the lane's claim and shared with its
-task as `connected` is; each of the three counting sites counts only when it is the first to set it
-(`swap(true, AcqRel)`). `may_open` removes the lane's entry first and counts against the entry it removed, outside the
-map's `compute` closure, so a retried closure never counts. The figure now reads at most the old one: lower by the
-double counts. What the lane and the data writer do — when a lane yields, what it drops, when it is evicted — is
-unchanged. A data writer's flag is never read.
+task as `connected` is. It means "this lane's ending is accounted for", and it is claimed once: by the lane's yield (its
+tick or per-batch check, `swap(true, AcqRel)`, counted); by its task as it leaves its loop for any other reason
+(`store(true, Release)` before the stop path, with no await since the loop chose to stop; not counted); or by
+`may_open`, which removes the lane's entry and counts against the entry it removed, outside the map's `compute`
+closure, so a retried closure never counts. So `control_lane_yielded` counts **lanes closed beside an unconnected data
+writer, each once** — a lane `may_open` evicts as a just-claimed entry whose task never ran included, and a lane whose
+own stop and `may_open`'s eviction meet in the instant between its loop's choice and its claim counted once, as
+`may_open`'s. The figure reads at most the old one. What the lane and the data writer do — when a lane yields, what it
+drops, when it is evicted — is unchanged. A data writer's flag is set as it stops and never read.
 
 **Will the compiler tell me?** **Yes**, for code that builds these by struct expression or calls them positionally:
 - a `mycelium_core::writer::WriterEntry` literal — add `yielded: Arc::default()`;
@@ -8625,5 +8632,9 @@ No, for the counter: it reads lower, by the yields it counted twice.
   a control frame meets the stopping lane (`a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame`), and a
   control frame counts first while the tick is past its `select!`
   (`a_yield_a_control_frame_counted_is_not_counted_again_by_the_tick`); each read `yielded` = 2 before the fix, 1 after.
-- **Code:** `mycelium-core/src/writer.rs` (`WriterEntry::yielded`, `run_peer_writer`'s two yield sites,
+  The per-batch site: `a_yield_a_control_frame_counted_is_not_counted_again_by_the_batch_check` (2 with that site's
+  claim removed). A lane that stops for another reason: `cargo test -p mycelium-core --lib not_counted_as_a_yield`
+  (`a_lane_that_stops_idle_is_not_counted_as_a_yield`, `a_lane_whose_write_failed_is_not_counted_as_a_yield`), each
+  read 1 before the stop path claimed the flag, 0 after.
+- **Code:** `mycelium-core/src/writer.rs` (`WriterEntry::yielded`, `run_peer_writer`'s two yield sites and its stop path,
   `claim_or_spawn`); `mycelium-core/src/control_lane.rs` (`ControlLane::may_open`). Tests: `src/control_lane_tests.rs`.
