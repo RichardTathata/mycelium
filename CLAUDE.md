@@ -198,6 +198,8 @@ is the state of play).
 - **Post-quantum** (`docs/plans/post-quantum.md`, agreed 2026-12-08): PQ1 released in v2.42.0; open: PQ1b (Mycelium's reqwest
   clients), the negotiated-group counter (D8) and a required-hybrid mode; PQ2 (crypto agility, wire v13) is design, PQ3
   (hybrid signatures) blocked upstream.
+- **Runtime gaps** (`docs/plans/runtime-gaps-2026-12-09.md`, agreed 2026-12-09): RG1 lost-majority recovery (design
+  first), RG2 a footprint and load measurement, RG3 one application under a fault matrix.
 - **Consensus votes (#874):** `consensus_votes_to_proposer` released off in v2.42.0; its default becomes on one MINOR
   later (§197).
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been
