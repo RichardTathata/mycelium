@@ -542,8 +542,8 @@ this section.
   (`src/agent/lifecycle.rs:215-217`, `:274`, `:349-354` — the directory is `{base_path}/{node_id}/kv/`,
   `PersistenceConfig::base_path`, `mycelium-core/src/config.rs:394-397`). **An electorate member must configure
   `[persistence]`:** without it `persist_sync` returns `true` with nothing on disk ("no promise was made",
-  `src/consensus.rs:3094-3096`) and the node answers anyway, so the hazard below recurs on every restart. **There is
-  no empty-acceptor guard:** `prewarm_accepted` restores whatever it finds and the call site logs only when it found
+  `src/consensus.rs:3094-3096`) and the node answers anyway, so the hazard below recurs on every restart. **Before #605
+  there was no empty-acceptor guard (§8.5 now states the three detections):** `prewarm_accepted` restores whatever it finds and the call site logs only when it found
   something. Anti-entropy does not close the gap either — the record is gossiped (`src/consensus.rs:3659-3662`),
   and a peer's copy of this node's *own* record is applied to a fresh store as a repair
   (`mycelium-core/src/connection.rs:66-68`, `anti_entropy_repair_after_a_restart_is_not_a_namespace_violation`) —
@@ -700,21 +700,9 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
 - **The migration and #605's empty-store detection.** A successor member that crashed before the predecessor's
   records reached its disk is a *lost-gossip* member, not an empty store: its own acceptor records are intact, and
   what it lacks are the predecessor's genesis, retirement and certificates — which is why the completion stands as
-  proof and the records are fsynced at completion (§8.3). #605's refusal of a known electorate member whose store
-  holds no acceptor records is about the member's own answers and is orthogonal: it refuses the start, this fsyncs
+  proof and the records are fsynced at completion (§8.3). #605's warning for a known electorate member whose store
+  holds nothing for its genesis is about the member's own answers and is orthogonal: it warns at start, this fsyncs
   what the start will need.
-- **An acceptor restarted over an empty or older store is not detected — nor a member without persistence.** The
-  guarantee rests on each member's durable acceptor record (§8.3): `prewarm_accepted` restores what it finds,
-  `start()` does not refuse a known electorate member whose store holds no records, and a member with no
-  `[persistence]` answers with nothing on disk (`persist_sync` returns `true`). A member reissued its `NodeId` over
-  an empty directory, restored from an older backup, or simply restarted without persistence, can promise below
-  what it promised and forget what it accepted, and two values can be decided. The rule is operational — configure
-  persistence; restore with the latest directory, or retire onto the removal ledger. The mechanical half, queued as
-  a code PR from #604's review: refuse genesis adoption for a member without `[persistence]`; warn by name when a
-  member of an adopted electorate holds zero own `sys/consensus-accepted/` records for it; and at
-  `connection.rs:66-68` compare an inbound copy of this node's own record against memory and warn when it holds a
-  promise or acceptance the node has forgotten — stated with what that cannot see (a promise whose gossip reached
-  no survivor; a stale copy whose forgotten answers were on slots since ended).
 - **An acceptor restarted over an empty or older store is detected, not prevented — and a member without
   persistence is refused.** The guarantee rests on each member's durable acceptor record (§8.3): `prewarm_accepted`
   restores what it finds, and a member reissued its `NodeId` over an empty directory, restored from an older backup,

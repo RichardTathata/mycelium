@@ -162,6 +162,20 @@ future contributor needs so they don't re-litigate a settled choice — lives he
 
 ## Proposed — not yet started
 
+[`runtime-gaps-2026-12-09.md`](runtime-gaps-2026-12-09.md) — **runtime gaps: a lost majority recovered, a footprint
+measured, one application under failure** (**agreed 2026-12-09** by delegation, rev 0.1). From a comparative reading of
+Akka's published capabilities page against `main` at `867130c0`; most of what it raised was already on
+[`what-is-proven.md`](../operations/what-is-proven.md), and three items are new work. **RG1**, disaster recovery for an
+electorate that lost its majority — an operator's signed forced genesis from the survivors' durable acceptor records,
+the former members fenced, what may be lost stated in the record; a *design* row first, which also decides whether a
+member restarted over an empty or older store is refused rather than warned (*not yet buildable*). **RG2**, per-node
+resident memory, startup to ready and idle CPU, and the same under sustained load, on the published node with TLS,
+persistence and evidence recording on, with a bench job against a stored baseline; no footprint claim until its numbers
+exist (the hosted half — footprint, startup, idle, the bench job — *buildable*; the sustained-load half needs a machine, as V1 does). **RG3**, one application — order,
+reservation, a steward's grant, an external fulfilment call, a projection, the evidence — across independent nodes under
+a fault matrix, with no new mechanism (*buildable*). Platform programmes were considered and left out; durable workflows
+and an entity's ownership lifecycle are an open question for the maintainer, not a row.
+
 [`post-quantum.md`](post-quantum.md) — **post-quantum cryptography: hybrid key exchange now, crypto agility designed,
 hybrid signatures blocked** (**agreed with the maintainer 2026-12-08**, rev 0.1; decisions D1–D9). Three rows from the
 Rust ecosystem watch's W5: **PQ1**, hybrid `X25519MLKEM768` key exchange on the mesh, the gateway, the bulk fetch and
