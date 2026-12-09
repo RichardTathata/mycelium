@@ -229,7 +229,7 @@ is no `tls succeed` and no successor-signed record yet, and `tls commit` (below)
 while its certificate extension's identifier is provisional, so a CA compromise is still recovered by re-issue under a
 new CA and a restart of every node. What this release changes, and an operator should know:
 
-- **The commitment, and a node's pin of it** (unreleased; `deprecations.md` §120). The first step of a succession is
+- **The commitment, and a node's pin of it** (2.41.0; `deprecations.md` §120). The first step of a succession is
   the **old CA's own promise**: on the issuer's host,
   ```bash
   mycelium tls commit --ca-dir ./fleet-ca --successor ./fleet-ca-2   # refused by a shipped build for now, by name
