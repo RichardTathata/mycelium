@@ -15,7 +15,7 @@
 #   make test-scale                     # 100 nodes (default)
 #   make test-scale SCALE_WORKERS=49   # 50 nodes
 #
-# Resource note: each Mycelium node is ~20 MB RSS. 100 nodes ≈ 2 GB total.
+# Resource note: each Mycelium node is ~20 MB RSS, unmeasured (see docs/plans/runtime-gaps-2026-12-09.md RG2). 100 nodes ≈ 2 GB total.
 # Docker build cache must be warm — run `make test` first to prime it.
 
 services:

@@ -171,7 +171,7 @@ the former members fenced, what may be lost stated in the record; a *design* row
 member restarted over an empty or older store is refused rather than warned (*not yet buildable*). **RG2**, per-node
 resident memory, startup to ready and idle CPU, and the same under sustained load, on the published node with TLS,
 persistence and evidence recording on, with a bench job against a stored baseline; no footprint claim until its numbers
-exist (footprint half *buildable*; the load half needs a machine, as V1 does). **RG3**, one application — order,
+exist (the hosted half — footprint, startup, idle, the bench job — *buildable*; the sustained-load half needs a machine, as V1 does). **RG3**, one application — order,
 reservation, a steward's grant, an external fulfilment call, a projection, the evidence — across independent nodes under
 a fault matrix, with no new mechanism (*buildable*). Platform programmes were considered and left out; durable workflows
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.

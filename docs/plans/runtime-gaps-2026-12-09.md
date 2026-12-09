@@ -3,7 +3,8 @@
 **Status:** **agreed 2026-12-09** (rev 0.1), by delegation: the maintainer delegated the plan decisions and agreed these
 three rows on 2026-12-09. Three rows: **RG1**, disaster recovery for an electorate that lost its majority, is a *design*
 row — *not yet buildable* until its design note is reviewed and adopted; **RG2**, a footprint and load measurement, is
-*buildable* for its footprint half and *not yet buildable* for its sustained-load half, which needs a machine; **RG3**,
+*buildable* for its hosted half (footprint, startup, idle, a bench job) and *not yet buildable* for its machine half
+(sustained load), which needs a machine; **RG3**,
 one complete application under failure, is *buildable*. The scope was read on `main` at `867130c0` (v2.42.0 plus #945);
 nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. Rows close on
 evidence (verification policy rule 2).
@@ -63,11 +64,12 @@ taken its decisions.
 
 **What exists today.** An electorate group's members are fixed at genesis and change only by a migration — declare the
 successor, retire the group into it, complete the carry ([`consensus-electorate.md`](../design/consensus-electorate.md)
-§8.3; `a_value_chosen_in_a_retired_group_is_carried_by_its_successor`, `src/lib_tests.rs`). The retirement is a decision
-of a **strict majority** of the retiring group, and a genesis that cannot complete is superseded only by one that names
-a strict majority of it (`check_genesis`, `src/agent/electorate.rs`; §8.4,
-`an_undecided_genesis_is_superseded_by_one_naming_the_live_roster`). So a group that has lost its majority can neither
-decide, nor retire, nor be superseded: it stays stopped, and if it held the fleet's exclusive default, the cluster-scoped
+§8.3; `a_value_chosen_in_a_retired_group_is_carried_by_its_successor`, `src/lib_tests.rs`). The retirement is a strict-majority
+decision of the retiring group on `electorate/{g}/retire` (§8.3). Supersession (§8.4; `check_genesis`,
+`src/agent/electorate.rs`; `an_undecided_genesis_is_superseded_by_one_naming_the_live_roster`) applies only to a genesis
+that never completed, and needs a genesis naming a strict majority of it; an adopted group cannot be superseded at all.
+So an adopted group that has lost its majority can neither decide nor retire, and no supersession applies: it stays
+stopped, and if it held the fleet's exclusive default, the cluster-scoped
 exclusive verbs stop with it. The proof page says *not built*; `post-360-hardening.md` (P2, *Not built* and *Stated
 limits*) and `external-critique-2026-11-12.md` (CR9's *Does not*) say the same. There is no row.
 
@@ -118,10 +120,12 @@ only on its signature:
    discovery ([`consensus-electorate.md`](../design/consensus-electorate.md) §2.1).
 6. **The exclusive default.** How the default moves when the lost group held it (today it moves only by retirement,
    `Retirement::passes_default`).
-7. **A member restarted over an empty or older store — whether detection becomes a refusal.** Today it is detected and
-   warned, not refused: `acceptor_memory_empty_for_electorate` counts a member of a committed genesis whose memory holds
-   nothing for that slot, and a peer's copy of the member's own record above its memory withholds the slot until the
-   next start (`src/agent/acceptor_guard.rs`; rule [`cons.acceptor_memory`](../reference/rule-catalogue.md#consacceptor_memory);
+7. **A member restarted over an empty or older store — whether detection becomes a start-time refusal.** Today: no
+   `[persistence]` is refused; an empty store is warned (`acceptor_memory_empty_for_electorate` counts a member of a
+   committed genesis whose memory holds nothing for that slot); an older store that still holds its genesis record is
+   caught only when a peer's copy of the member's own record arrives above its memory before it answers a higher
+   ballot, which withholds the slot until the next start. Otherwise it is not detected, and nothing refuses the start
+   (`src/agent/acceptor_guard.rs`; rule [`cons.acceptor_memory`](../reference/rule-catalogue.md#consacceptor_memory);
    [diagnostics](../operations/diagnostics.md), *The acceptor's memory guard*;
    `a_member_restarted_over_an_empty_store_is_warned_once_its_genesis_is_learned`,
    `a_forgotten_promise_withholds_the_slot_so_a_second_value_is_not_decided`). It is warned rather than refused because
@@ -158,15 +162,18 @@ change consensus outside electorate groups.
 
 ### RG2 · A footprint and load measurement
 
-**State (2026-12-09):** the footprint half and the bench job *buildable*; the sustained-load half *not yet buildable* —
+**State (2026-12-09):** the hosted half and the bench job *buildable*; the machine half (sustained load) *not yet buildable* —
 it needs a machine, as V1 does.
 
 **What exists today.** Micro-benchmarks only: `benches/throughput.rs` (KV, scan, signal fan-out, capability resolution)
 and `benches/gateway_overhead.rs` on criterion 0.5 (`Cargo.toml`), measured once on a development machine with no
 network I/O (2026-07-10; [`tuning.md`](../operations/tuning.md) § Performance baselines). CI compiles the benches
 (`cargo clippy --benches --features gateway,test-util`, `.github/workflows/ci.yml`) and never runs them. Resident memory
-is read in one place, the call soak's `rss_kib` (`src/agent/call_soak_tests.rs`,
-`the_memory_a_held_call_window_takes_is_measured_on_each_node`), with both nodes in one process. The 100-node suites
+is read in two places, both in-process tests: the call soak's `rss_kib` (`src/agent/call_soak_tests.rs`,
+`the_memory_a_held_call_window_takes_is_measured_on_each_node`, both nodes in one process) and the wasm host's
+`rss_kib` (`mycelium-wasm-host/src/http_source.rs`, the ignored test
+`a_large_blob_stages_to_disk_within_a_memory_bound`). The one per-node figure in the tree, "each Mycelium node is ~20 MB
+RSS" in `tests/integration/docker-compose.scale.yml`, was never measured; this row's numbers replace it. The 100-node suites
 (`scale-nightly.yml`, `scripts/scale-nightly-local.sh`) have not run green since 2026-09-24
 ([V1](../operations/what-is-proven.md#v1-nightly-scale-runner)), and the adopter surface's Y9, a scale run on a runner the
 workflow provisions, is paused until a cloud credential is held.
@@ -183,10 +190,13 @@ only with these numbers beside it.
   `src/agent/http/node.rs`), on an empty store and on a store of a stated size, so WAL replay is in the figure;
 - **idle CPU per node** over a stated window;
 - **the same under a stated sustained load** — KV writes, signals and governed calls with their evidence recorded, at
-  stated rates — with throughput and latency percentiles;
-- at **stated cluster sizes**: 1, 3 and 10 nodes on a hosted runner; 20 and 100 on the machine.
+  stated rates — with throughput and latency percentiles.
 
-**A bench job with a stored baseline.** A CI job that runs the footprint half and the criterion benches against a
+**Two halves.** The **hosted half** runs on a hosted CI runner: resident memory, startup to ready and idle CPU at 1, 3
+and 10 nodes, and the bench job below. The **machine half** runs the sustained load, at 1, 3, 10, 20 and 100 nodes, on
+a machine — hosted-runner load figures are too noisy to state.
+
+**A bench job with a stored baseline.** A CI job that runs the hosted half and the criterion benches against a
 baseline kept in the repository, failing on a regression beyond a stated tolerance; the hosted runner's noise is
 measured and stated, and a figure is always the platform's it ran on.
 
@@ -197,15 +207,17 @@ was shown.
 **No footprint claim** enters `docs/positioning.md`, `README.md`, a deck or a feature page until this row's numbers
 exist, and any such claim then quotes its number and its platform.
 
-**Exit:** the footprint half's figures in `tuning.md` from the CI job, the bench job green against its stored
-baseline on `main`; the sustained-load half's figures at 20 and 100 nodes from a run on the machine, dated.
+**Exit:** the hosted half's figures (resident memory, startup to ready, idle CPU at 1, 3 and 10 nodes) in `tuning.md`
+from the CI job, and the bench job green against its stored baseline on `main`; the machine half's sustained-load
+figures at 1, 3, 10, 20 and 100 nodes in `tuning.md` from a run on the machine, dated; the unmeasured ~20 MB figure in
+`tests/integration/docker-compose.scale.yml` replaced by the measured one.
 
 **Does not:** compare Mycelium with another runtime — a Mycelium node is one OS process holding one node, while other
 runtimes count many units per process, so a per-node figure set beside a per-unit one compares different things; that
-is out of scope. Tune anything: a finding is its own row. Replace Y9 or V1: the sustained-load half runs on their
+is out of scope. Tune anything: a finding is its own row. Replace Y9 or V1: the machine half runs on their
 machine, when one exists.
 
-**Depends on:** for the footprint half and the bench job, nothing; for the sustained-load half, a machine — V1's
+**Depends on:** for the hosted half and the bench job, nothing; for the machine half, a machine — V1's
 self-hosted runner, or the runner Y9 would provision.
 
 **Size:** M.
@@ -277,12 +289,14 @@ results are a row on the proof page.
 performance (RG2).
 
 **Depends on:** nothing new. The rolling-upgrade fault depends on the pairs the upgrade notes support
-(`docs/guide/deprecations.md`, `CHANGELOG.md`) — the previous MINOR to the current one.
+(`docs/guide/deprecations.md`, `CHANGELOG.md`) — the previous MINOR to the current one. The harness needs a
+previous-MINOR node image beside the current one, and a size-limited data volume for the full-disk fault — test
+infrastructure, not library mechanism.
 
 **Size:** M–L.
 
 ## 3 · Order
 
-RG3 first, with RG2's footprint half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
-should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's sustained-load
-half waits on a machine.
+RG3 first, with RG2's hosted half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
+should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's machine half
+waits on a machine.
