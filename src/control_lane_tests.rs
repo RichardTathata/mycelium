@@ -962,3 +962,88 @@ async fn a_lane_whose_handshake_times_out_waits_only_the_reconnect_backoff() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A's warm-up toward `to` (`ControlLane::warm`, #952).
+fn warm(a: &GossipAgent, to: &NodeId) -> LaneVerdict {
+    a.task_ctx.control_lane.warm(&a.task_ctx, to)
+}
+
+/// **#952's review, finding 1: warm-ups take no slot of the lane's queue.** A's lane to B is opened by a warm-up and
+/// held in its connect; 64 more warm-ups follow, as a gateway dispatching calls to B would offer. Then the lane still
+/// takes [`CONTROL_LANE_DEPTH`] control frames, each `sent`, none `full`. Seen failing first with the warm-up a queued
+/// empty frame (PR #955's first head): the warm-ups filled the lane, and the first control frame was `Full`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame() {
+    let (a, b, _na, nb) = pair(|_| {}, |_| {}).await;
+    let _rx = b.mesh().signal_rx_with_capacity(TEST_CONTROL_KIND, 1_024);
+    let mut hooks = Hooks(Vec::new());
+    let connect_hold = hooks.hold(&TEST_CONNECT_HOLD, format!("control/{nb}"));
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent, "the warm-up opened the lane");
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 1).await, "the warm-up's lane reached its connect");
+    for _ in 0..CONTROL_LANE_DEPTH {
+        let _ = warm(&a, &nb);
+    }
+    let stats = &a.task_ctx.control_lane.stats;
+    for n in 0..CONTROL_LANE_DEPTH as u64 {
+        assert_eq!(emit(&a, &nb, n).lane, LaneVerdict::Sent, "FULL: control frame {n} was refused behind the warm-ups");
+    }
+    assert_eq!(stats.full.load(Ordering::Relaxed), 0, "FULL: a control frame was refused behind the warm-ups");
+    assert_eq!(stats.sent.load(Ordering::Relaxed), CONTROL_LANE_DEPTH as u64, "the warm-ups are not counted sent");
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#952's review, finding 2: a lane that stops in a warm-up's connect counts nothing dropped** — evicted, or the node
+/// shut down. A's lane to B is opened by a warm-up and held in its connect, more warm-ups offered behind it; the lane
+/// is evicted, and `dropped` stays 0; opened again the same way, the node shuts down, and `dropped` stays 0. Seen
+/// failing first with the warm-up a queued empty frame (PR #955's first head): each warm-up in hand or queued was
+/// counted `dropped`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lane_stopped_in_its_warm_up_counts_nothing_dropped() {
+    let (a, b, _na, nb) = pair(|_| {}, |_| {}).await;
+    let mut hooks = Hooks(Vec::new());
+    let connect_hold = hooks.hold(&TEST_CONNECT_HOLD, format!("control/{nb}"));
+    let stats = &a.task_ctx.control_lane.stats;
+    // Evicted.
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 1).await, "the warm-up's lane reached its connect");
+    for _ in 0..5 {
+        let _ = warm(&a, &nb);
+    }
+    a.task_ctx.control_lane.evict(&nb);
+    assert!(until(Duration::from_secs(10), || !a.task_ctx.control_lane.writers().pin().get(&nb).is_some_and(|e| e.is_live())).await, "the lane stopped");
+    assert_eq!(stats.dropped.load(Ordering::Relaxed), 0, "DROPPED: the evicted lane counted its warm-ups");
+    // Shut down.
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 2).await, "the second warm-up's lane reached its connect");
+    for _ in 0..5 {
+        let _ = warm(&a, &nb);
+    }
+    a.shutdown().await;
+    assert_eq!(stats.dropped.load(Ordering::Relaxed), 0, "DROPPED: the lane stopped at shutdown counted its warm-ups");
+    assert_eq!(a.task_ctx.gossip_txs.unsent().underflows(), 0, "nothing released that was not held");
+    drop(hooks);
+    b.shutdown().await;
+}
+
+/// **#952's review, finding 3: no warm-up without a connected data writer.** A has no data writer to C (it has never
+/// sent C anything). A warm-up toward C opens nothing — `DataUnconnected` — so under a per-source cap of 1 the lane's
+/// connect cannot take the slot the call's own data connection to C needs; the cancel opens the lane, as before the
+/// warm-up. Seen failing first with the warm-up's rules those of a frame (PR #955's first head): the lane to C opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_warm_up_without_a_connected_data_writer() {
+    let (a, b, _na, _nb) = pair(|_| {}, |_| {}).await;
+    let pc = alloc_port();
+    let nc = id(pc);
+    let mut cc = GossipConfig::default();
+    cc.bind_port = pc;
+    let c = GossipAgent::new(nc.clone(), cc);
+    c.start().await.unwrap();
+    assert!(a.peer_writers.pin().get(&nc).is_none(), "A has no data writer to C");
+    assert_eq!(warm(&a, &nc), LaneVerdict::DataUnconnected, "no warm-up beside no connected data writer");
+    assert!(!lane_present(&a, &nc), "RACED: a warm-up opened a lane to C with no data connection to it");
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}

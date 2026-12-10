@@ -158,7 +158,7 @@ the notice.
 | 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | 2.42.0 (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-2420-post-quantum-pq1)) |
 | 206 | a dashboard or alert on `control_lane_yielded` (or `gossip_control_lane_yielded_total`) tuned to its old reading, which could count one yield twice, or count as a yield a lane that stopped idle or on a failed write; code that builds `mycelium_core::writer::WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#944) | nothing for the counter (it reads at most the old figure: lanes closed beside an unconnected data writer, each once); add `yielded: Arc::default()` to a `WriterEntry` literal, and pass `Arc::default()` after `connected` to `run_peer_writer` | **Yes**, for a struct literal or a direct call; no for the counter, which reads lower by the over-counts ([§206](#206-a-control-lanes-yield-is-counted-once-unreleased-944)) |
 | 207 | a `flush` node's operator or code that relied on the connection reader holding each received record's sync before it read the next frame — or on a received record being on this node's disk before the node forwarded it; quorum evidence written at the store's live-entry cap | unreleased (identity-and-lifecycle §9 O11, PR 2) | nothing: every received record is still synced under `flush`, in the writer's batch, and the readers stay within a bounded lead of the disk; a forwarded record's durability was never claimed | **No** for the behaviour; **yes** for a `WalMsg::Append` literal or exhaustive match, which gains a `lead` field ([§207](#207-under-sync_mode--flush-the-connection-reader-queues-each-received-record-and-does-not-wait-for-its-sync-quorum-evidence-the-store-refuses-is-not-persisted-unreleased-identity-and-lifecycle-9-o11-pr-2)) |
-| 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway sent cancellable calls to in the last 30 s, or is cancelling at | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
+| 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway has dispatched cancellable calls to and not been idle toward for 30 s | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8713,32 +8713,37 @@ only then, inside bound 1 (identity-and-lifecycle I4, exit 4: the provider's sto
 gateway whose runtime is saturated by its own work each await of that handshake waits its turn behind the ready tasks:
 on CI a 2 317 ms connect made a 2 467 ms stop, outside *F* = 2 s (#952). The gateway now opens the lane when it
 **dispatches a cancellable call** — a call it mints a `call:` mandate for (`gateway_mint_call_mandates`), through
-`/mcp`, `/a2a` or its dispatch — by offering the lane an empty frame its writer takes as a warm-up: it connects if it
-has no socket and writes this node's `Ping` with no peers as the lane's first frame, or nothing on a lane already
-connected (`ControlLane::warm`, `mycelium-core/src/control_lane.rs`; `writer.rs`). Offered on
-each such dispatch, it keeps the lane from its 30 s idle eviction (`writer_idle_timeout_secs`) while calls go to that
-provider; a cancel then finds the lane connected.
+`/mcp`, `/a2a` or its dispatch (`ControlLane::warm`, `mycelium-core/src/control_lane.rs`; `writer.rs`). **A warm-up
+never occupies the lane's queue and never races the call it precedes:**
+- it opens a lane only where the gateway's **data writer to the provider is live and connected**, so under a
+  per-source cap of 1 it cannot take the slot the call's own data connection needs;
+- where a lane writer to the provider is live — connected or still connecting — it does nothing;
+- otherwise it spawns the lane writer **flagged** to connect at once, and enqueues nothing: no slot of the lane's 64,
+  nothing counted `sent`, `full` or `dropped`, whatever stops the lane.
 
-What holds as before:
-- **The same rules decide whether a lane opens** (design D4, M1, C5): not with `control_lane = false`, not to a
-  removed member, not within a refused connect's backoff, never beside a data writer to the peer that has no socket.
-- **One ping on the wire, no control frame:** a lane the warm-up opened carries this node's `Ping` (no peers) as its
-  first frame — a receiver closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`,
-  so a lane that only connected would be closed under the cancel — and a ping from a known peer only refreshes its
-  liveness there. The warm-up is never counted as `control_lane_sent` or `control_lane_full`, and a lane that stops
-  with one in hand counts nothing `dropped`.
-- **The lane's other bounds:** depth 64, idle eviction 30 s after its last frame or warm-up, the yield within 1 s of the
-  data writer losing its socket.
+The lane so opened writes one frame, an empty `StateResponse` — a v12 frame, the answer to an anti-entropy probe whose
+digests match — because a receiver closes an inbound connection whose first frame has not begun within
+`handshake_timeout_ms` (10 s). At the provider it changes nothing but `gossip_anti_entropy_rounds_total` (one round
+counted per lane opened). The lane is then idle-evicted 30 s after that frame, or after its last control frame.
 
-What is different: a lane is open toward each provider this gateway has sent a cancellable call to in the last 30 s,
-not only while a cancel is forwarded. Each counts against the provider's `max_connections` and
-`max_connections_per_source`, as §169 states for a lane; the requirement is unchanged — allow 2 per node behind one
-source address, or set `control_lane = false` — but it is now met routinely rather than at a cancel. A per-source refusal
-is met at the dispatch and backs the lane off for 300 s, as at a cancel. **Not changed, stated:** a call that outlives
-the lane's 30 s idle with no other dispatch to its provider finds the lane closed, and its cancel opens it again, inside
-bound 1; the provider's lane back to the gateway still opens with its first answer.
+What holds as before: the rules that decide whether a lane opens (`control_lane = false`, a removed member, a refused
+connect's 300 s backoff, never beside an unconnected data writer), the lane's depth of 64, its yield, its counters.
 
-**Will the compiler tell me?** No. New: `ControlLane::warm` (public) and `Held::release_one`.
+What is different: a lane is open toward a provider from a cancellable call's dispatch, not only while a cancel is
+forwarded. Each counts against the provider's `max_connections` and `max_connections_per_source`, as §169 states for a
+lane; the requirement is unchanged — allow 2 per node behind one source address, or set `control_lane = false` — but
+it is now met routinely rather than at a cancel. A per-source refusal is met at the dispatch and backs the lane off for
+300 s, as at a cancel.
+
+**Not changed, stated** — a cancel's frame still meets an unopened lane, and its connect is inside bound 1, when:
+- the lane has carried nothing for 30 s and was evicted (a warm-up opens a lane where none is live; it does not hold
+  one open), until the next cancellable dispatch to that provider opens it again;
+- the gateway had no connected data writer to the provider at the call's dispatch;
+- the cancel is asked before the warm-up's own connect completes — it waits for the rest of that connect.
+
+The provider's lane back to the gateway still opens with its first answer (the receipt's latency, not the stop).
+
+**Will the compiler tell me?** No. New: `ControlLane::warm` (public).
 
 **What you do.** Nothing, where §169's per-source requirement already holds. A provider that receives cancellable
 calls from many gateways holds one more inbound connection from each while they send.
@@ -8746,8 +8751,9 @@ calls from many gateways holds one more inbound connection from each while they 
 - ***Check:*** on a gateway with `gateway_mint_call_mandates` on, after a client's call through `/mcp`, `curl -s
   $GATEWAY/metrics | grep -E 'gossip_control_lanes_connected|gossip_control_lane_sent_total'` — the gauge reads 1
   (it read 0 until a cancel) and nothing is counted sent (`SystemStats::control_lanes_open` and `control_lane_sent`
-  in process).
-  In the tree: `cargo test --lib --features compliance,a2a -- a_cancel_does_not_wait_for_its_lanes_connect a_lanes_warm_up_counts_nothing`.
-- **Code:** `mycelium-core/src/control_lane.rs` (`warm`, `offer`); `mycelium-core/src/writer.rs` (the warm-up's
-  connect and skip); `mycelium-core/src/outbound.rs` (`Held::release_one`); `src/agent/gateway_caller.rs` (the
+  in process). In the tree: `cargo test --lib --features compliance,a2a -- a_cancel_does_not_wait_for_its_lanes_connect
+  a_lanes_warm_up_counts_nothing a_lane_opened_ahead_of_its_cancel` and `cargo test --lib -- control_lane_tests::warm_ups
+  control_lane_tests::a_lane_stopped_in_its_warm_up control_lane_tests::no_warm_up`.
+- **Code:** `mycelium-core/src/control_lane.rs` (`warm`, `take_warm_up`, `lane_tx`); `mycelium-core/src/writer.rs`
+  (the warm start); `mycelium-core/src/outbound.rs` (`CountedRx::held_none`); `src/agent/gateway_caller.rs` (the
   dispatch's `warm`).

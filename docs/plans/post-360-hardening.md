@@ -2460,28 +2460,37 @@ in every round that opened the lane the stop came 18 ms p50, 117 ms max after th
 cancel's task first polled 644 ms late. So the spawns, the revoke write and the provider's side were not the cost; the
 lane's connect was, and nothing requires it to happen at the cancel. **Fixed in the product:** the gateway opens the
 lane when it dispatches a cancellable (minted) call (`ControlLane::warm`, called in `gateway_caller.rs` after
-`cancelled_before_sent`): an empty frame the lane's writer takes as a warm-up — it connects if it has no socket and
-writes the gateway's `Ping` as the lane's first frame (on a lane already connected, nothing), counted as no frame;
-offered on each such dispatch, it keeps the lane from its 30 s idle eviction while
-calls go to that provider (`deprecations.md` §209). Test: `a_cancel_does_not_wait_for_its_lanes_connect`
+`cancelled_before_sent`). As revised by #955's review round 1 (the maintainer's decision: *a warm-up never occupies
+the lane's queue and never races the call it precedes*): only beside a connected data writer to the provider, and only
+where no lane writer is live, it spawns the lane writer flagged to connect at once — nothing queued, nothing counted —
+and the lane's first frame is an empty `StateResponse` (`deprecations.md` §209). Test: `a_cancel_does_not_wait_for_its_lanes_connect`
 (`call_cancel_lane_tests.rs`; the lane's connect held unless it began before the cancel, the data writer held, the
 stop asserted inside *F* of `cancel_call`'s entry), seen failing first with the dispatch's `warm` removed — *"LATE: the
 call still ran 5.009s after `cancel_call` began … (the dispatch opened the lane: false)"*; and
 `a_lanes_warm_up_counts_nothing`. **Found by the after-fix load run, fixed in the same PR:** a lane that only
 connected was closed by the provider at its first-frame bound (`handshake_timeout_ms`, 10 s; counted
 `inbound_connections_timed_out`), and a cancel asked after that met the closed lane at its write — `dropped 1`, the
-first attempt lost, a 1.93 s stop after a reconnect on the retry. The warm-up now writes the gateway's `Ping` as the
-lane's first frame (`a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound`, seen failing first
-with the ping removed). **Rule 1:** `git grep -n "frame_minting(\|forward_once(\|emit_signal_control(\|rpc_call_framed_control(\|rpc_respond_control(" -- src mycelium-core/src ':!*tests*'`
+first attempt lost, a 1.93 s stop after a reconnect on the retry. The warm-up now writes a first frame
+(`a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound`, seen failing first with it removed) —
+first the gateway's `Ping`, which the review found hit the provider's TCP ping arm (a write to the SWIM-owned peers
+table, and for an unknown sender a ping-back and `request_state`), so now an empty `StateResponse`, which changes
+nothing at the provider but its anti-entropy round counter. **Found by #955's review, fixed:** warm-ups were queued
+empty frames, so 64 of them filled the lane ahead of a cancel (`Full`) and a lane stopped in its connect counted them
+`dropped`; and under a per-source cap of 1 a warm-up's connect, made with no data writer yet, could take the slot the
+call's own data connection needed (`warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame`,
+`a_lane_stopped_in_its_warm_up_counts_nothing_dropped`, `no_warm_up_without_a_connected_data_writer`, each seen failing
+first against the first head). **Rule 1:** `git grep -n "frame_minting(\|forward_once(\|emit_signal_control(\|rpc_call_framed_control(\|rpc_respond_control(" -- src mycelium-core/src ':!*tests*'`
 — one mint site, so one dispatch, opens the lane for every cancellable call through `/mcp`, `/a2a` and the gateway's
 dispatch; the three cancel doors (`cancel` for `cancel_call`; `cancel_at_door` for `/mcp` `notifications/cancelled`
 and `/a2a` `tasks/cancel`) reach the lane only through `forward_once` → `attempt` → `rpc_call_framed_control`; the one
-control kind is `sys.call-cancel.v1`. **Not fixed, stated:** a call that outlives the lane's 30 s idle with no other
-dispatch to its provider finds the lane closed, and its cancel opens it again inside bound 1; the provider's answer lane
-back to the gateway still opens with its first answer (the receipt's latency, not the stop). **Rates:** before the
+control kind is `sys.call-cancel.v1`. **Not fixed, stated:** a cancel's frame still meets the lane's connect inside
+bound 1 where the lane was idle-evicted 30 s after its last frame (a warm-up opens a lane, it does not hold one open),
+where the gateway had no connected data writer to the provider at the dispatch, or where the cancel is asked before the
+warm-up's own connect completes; the provider's answer lane back to the gateway still opens with its first answer (the
+receipt's latency, not the stop). **Rates:** before the
 fix, 0 of 165 asserted rounds failed locally (the longest stop 1 729 ms; the CI runner is slower, about 4 failures in 58
 main runs); after it, under the same load, 56 runs of 56 passed (57 asserted rounds), the stop 29 ms p50, 167 ms p90,
-498 ms max, no lane frame dropped ([what-is-proven](../operations/what-is-proven.md#call-cancel-behind-collector)).
+498 ms max, no lane frame dropped; with the warm-up as revised by #955's review, 32 of 32, 18 ms p50, 161 ms max ([what-is-proven](../operations/what-is-proven.md#call-cancel-behind-collector)).
 
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow

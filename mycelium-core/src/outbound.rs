@@ -147,14 +147,6 @@ impl Held {
         self.n == 0
     }
 
-    /// Release one frame held now (a lane's warm-up, which is not a frame in flight).
-    pub fn release_one(&mut self) {
-        if self.n > 0 {
-            self.n -= 1;
-            self.unsent.sub(1);
-        }
-    }
-
     /// Release every frame held now.
     pub fn release(&mut self) {
         self.unsent.sub(std::mem::take(&mut self.n));
@@ -193,6 +185,11 @@ impl<T> CountedRx<T> {
         let item = self.rx.try_recv().ok()?;
         held.add_one();
         Some(item)
+    }
+
+    /// A guard holding no frame (a lane's warm-up, which has none in hand, #952).
+    pub(crate) fn held_none(&self) -> Held {
+        self.unsent.held(0)
     }
 
     /// Close the queue without dropping it: a send from now on is refused (`Closed`), and what is queued stays

@@ -127,8 +127,10 @@ work.
   ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)). **The lane opens with the call's dispatch**, not
   with its cancel (#952, [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
   the lane's TCP and mTLS handshake, run by the cancel's own frame on a gateway saturated by its own mints, had put
-  seconds inside bound 1 (a 2 317 ms connect in a 2 467 ms stop on CI); a call that outlives the lane's 30 s idle with no
-  other dispatch to its provider still meets a closed lane at its cancel. It costs one more connection per provider a
+  seconds inside bound 1 (a 2 317 ms connect in a 2 467 ms stop on CI). The warm-up queues nothing and opens a lane only
+  beside a connected data writer to the provider. A cancel still meets the connect where the lane was idle-evicted 30 s
+  after its last frame, where there was no connected data writer at the dispatch, or where it is asked before the
+  warm-up's connect completes. It costs one more connection per provider a
   gateway sends cancellable calls to, idle-evicted, against the provider's `max_connections_per_source` (allow 2 per node). Tests:
   [`src/agent/call_cancel_lane_tests.rs`](../../src/agent/call_cancel_lane_tests.rs).
 - **Not built, for the `call:` mandate:** a receipt on the A2A or MCP wire (by decision, Q2: the doors answer what

@@ -255,8 +255,9 @@ fn jittered(backoff: Duration) -> Duration {
 /// [`yield_tick_ms`](crate::control_lane::yield_tick_ms) tick, counted
 /// `yielded`); a failed connect starts the lane's refused backoff and ends the task; a failed write ends
 /// the task; and every frame it takes and does not write — a batch of unknown fate included — is counted in the
-/// lane's `dropped` only, once. It never sits in a reconnect backoff: the next control frame opens a new lane, if
-/// the rules allow.
+/// lane's `dropped` only, once. It never sits in a reconnect backoff: the next control frame — or a gateway's
+/// warm-up at a cancellable call's dispatch (`ControlLane::warm`, #952) — opens a new lane, if the rules allow. A lane
+/// a warm-up spawned connects at once with no frame in hand and writes an empty `StateResponse` as its first frame.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_peer_writer(
     peer: NodeId,
@@ -335,6 +336,9 @@ pub async fn run_peer_writer(
     // The one place the deadline is armed: at the start, when a batch's first frame is taken, and after its write.
     let idle_from_now = || (!idle_timeout.is_zero()).then(|| ttime::Instant::now() + idle_timeout);
     let mut idle_deadline: Option<ttime::Instant> = idle_from_now();
+    // A lane spawned by a warm-up (`ControlLane::warm`, #952) connects at once, with no frame in hand, and writes an
+    // empty `StateResponse` as its first frame. A flag, never a queued frame: it takes no slot of the lane's channel.
+    let mut warm_start = lane.as_ref().is_some_and(|l| l.take_warm_up(&peer));
 
     // What the task holds as it stops: the frames in hand that never left, the frames of a batch whose write was
     // interrupted (fate unknown), and the guard that keeps them in the outbound count until they are counted here.
@@ -344,7 +348,8 @@ pub async fn run_peer_writer(
         // `held` keeps the frame (and the batch `write` adds to it) counted until the end of this
         // iteration — written, or dropped by any `continue`/`break` below.
         // `None`: the yield tick fired.
-        let taken: Option<(Bytes, crate::outbound::Held)> = tokio::select! { biased;
+        let warm_up = std::mem::take(&mut warm_start);
+        let taken: Option<(Bytes, crate::outbound::Held)> = if warm_up { Some((Bytes::new(), rx.held_none())) } else { tokio::select! { biased;
             msg = rx.recv() => match msg {
                 Some(d) => Some(d),
                 None => break Stop::default(), // all senders dropped: the queue is closed and empty
@@ -367,7 +372,7 @@ pub async fn run_peer_writer(
                     None => std::future::pending().await,
                 }
             } => None,
-        };
+        } };
         let Some((data, mut held)) = taken else {
             // The tick fired. Checked after the `select!`, which has ended, so a test hold here is past it.
             #[cfg(any(test, feature = "test-support"))]
@@ -389,13 +394,6 @@ pub async fn run_peer_writer(
             }
             continue;
         };
-        // A lane's warm-up (`ControlLane::warm`, #952): an empty frame that opens the connection below, on which the
-        // lane writes only its first ping. Not a frame in flight, so not counted as one that never left if the lane stops
-        // with it in hand.
-        let warm_up = lane.is_some() && data.is_empty();
-        if warm_up {
-            held.release();
-        }
         // Told to stop while frames were queued (#875's review, M1/M2): the biased `select!` takes a frame before it
         // sees the signal, so without this check a stopping writer wrote a batch the write `select!` then abandoned
         // (counted fate-unknown though it never left), or, in its backoff, burned its queue through the backoff drop
@@ -447,8 +445,6 @@ pub async fn run_peer_writer(
             }
         }
 
-        // A warm-up writes its lane's first frame only on a connect it opened.
-        let fresh = conn.is_none();
         // Lazily establish (or re-establish) the connection. The connect and the TLS handshake are
         // bounded together by `timing.connect`, and shutdown or eviction interrupts them (row B):
         // a peer that accepts TCP and never answers the handshake used to park this task.
@@ -584,16 +580,10 @@ pub async fn run_peer_writer(
             }
         }
 
-        // Connected. A warm-up that opened the connection writes the lane's first frame (a receiver closes a connection
-        // whose first frame has not begun within `handshake_timeout_ms`); on a lane connected already it writes nothing.
-        let data = if warm_up {
-            match (fresh, lane.as_ref().and_then(|l| l.warm_up_ping())) {
-                (true, Some(ping)) => ping,
-                _ => continue,
-            }
-        } else {
-            data
-        };
+        // Connected. A warm-up writes the lane's first frame — a receiver closes an inbound connection whose first frame
+        // has not begun within `handshake_timeout_ms` — as an empty `StateResponse`, which changes nothing at the
+        // receiver but its anti-entropy round counter (#952).
+        let data = if warm_up { crate::codec::wire_to_bytes(&WireMessage::StateResponse { entries: Vec::new() }) } else { data };
 
         // Write this frame and any others already queued, then flush once.
         //
@@ -631,11 +621,6 @@ pub async fn run_peer_writer(
             let mut wrote_any = false;
             wrote_any |= frame_fits(&peer, write_frame(c, &data).await)?;
             while let Some(more) = rx.try_recv_into(&mut held) {
-                // A lane's warm-up taken into the batch: the lane is connected already, nothing to write.
-                if more.is_empty() && lane.is_some() {
-                    held.release_one();
-                    continue;
-                }
                 wrote_any |= frame_fits(&peer, write_frame(c, &more).await)?;
             }
             // The test pause sits after the queue is drained into the buffer and before the flush: the
@@ -681,7 +666,7 @@ pub async fn run_peer_writer(
             }
             if lane.is_some() {
                 // The batch in hand was lost with the socket; a lane does not back off and retry, it
-                // closes, and the next control frame opens a new one if the rules allow.
+                // closes, and the next control frame (or a dispatch's warm-up, #952) opens a new one if the rules allow.
                 warn!("Write to control lane {} failed; the lane closes", peer);
                 break Stop::fate_unknown(held, unknown);
             }

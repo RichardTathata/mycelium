@@ -16,3 +16,11 @@ promise); `docs/design/control-lane.md` D1's cost; feature pages `signal-mesh.md
 `docs/guide/deprecations.md` §209; `docs/plans/post-360-hardening.md` §3.6 (the flake, closed);
 `docs/operations/what-is-proven.md#call-cancel-behind-collector`. Open: a call that outlives the lane's 30 s idle with
 no other dispatch to its provider meets a closed lane at its cancel.
+
+**#955's review, round 1 (same day).** The warm-up was a queued empty frame: 64 filled the lane ahead of a cancel, a lane
+stopped in its connect counted them `dropped`, and with no data writer yet its connect could take a per-source slot of
+1 from the call's own connection. Now (`warm`): only beside a connected data writer, only where no lane writer is live,
+the writer spawned with a start-up flag (`take_warm_up`), nothing queued; the first frame an empty `StateResponse`, not
+a `Ping` (which hit the provider's TCP ping arm and the SWIM-owned peers table). Pages updated as above, and
+`mycelium-core/src/config.rs` / `docs/reference/configuration.md` (the lane's lifetime; the stale "no kind uses it").
+

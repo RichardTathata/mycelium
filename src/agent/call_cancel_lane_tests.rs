@@ -46,6 +46,13 @@ async fn hold_data_writer(g: &super::call_mint_tests::N, to: &NodeId, tag: &str)
     hold
 }
 
+/// `g`'s data writer to `p` is live and connected: the precondition of a dispatch's warm-up (#952's review, finding
+/// 3 — no warm-up beside an unconnected data writer), awaited before a test's call so the warm-up is not skipped.
+async fn data_writer_connected(g: &super::call_mint_tests::N, p: &super::call_mint_tests::N) {
+    let connected = || g.a.peer_writers.pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+    assert!(until(connected, Duration::from_secs(30)).await, "the gateway's data writer to the provider connected");
+}
+
 /// A running client call through `g` to `p`, and its term.
 async fn running_call(g: &Arc<super::call_mint_tests::N>, p: &super::call_mint_tests::N) -> (tokio::task::JoinHandle<serde_json::Value>, String) {
     let g2 = Arc::clone(g);
@@ -108,6 +115,7 @@ async fn a_cancel_does_not_wait_for_its_lanes_connect() {
     let g = Arc::new(g);
     let connect = ConnectHold(format!("control/{}", p.a.node_id()), WriteHold::new());
     mycelium_core::writer::TEST_CONNECT_HOLD.pin().insert(connect.0.clone(), Arc::clone(&connect.1));
+    data_writer_connected(&g, &p).await;
     let (answered, term) = running_call(&g, &p).await;
     // A connect begun before the cancel completes; one not begun stays held, as a handshake on a starved runtime does.
     let opened_early = until(|| connect.1.reached.load(Ordering::SeqCst) >= 1, Duration::from_secs(10)).await;
@@ -152,15 +160,20 @@ async fn a_cancel_does_not_wait_for_its_lanes_connect() {
 /// frame removed (a lane connected and writing nothing): *"CLOSED: the provider closed an inbound connection on its
 /// first-frame bound (0 → 1)"*. Under load the same closure lost a cancel's first attempt at its write (`dropped 1`)
 /// and its retry reconnected inside bound 1: a 1.93 s stop.
+///
+/// **Why a bounded wait** (#952's review): what is asserted is an absence — the provider did *not* close the lane at
+/// its bound. Nothing marks a first frame read on an inbound connection, so the only evidence is the bound passing
+/// without the closure, which the wait ends at once if it comes: it lasts twice the bound and half a second.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound() {
     const F_MS: u64 = super::call_mint_tests::F_MS;
     const FIRST_FRAME_MS: u64 = 1_000;
     let (g, p, cert_dir) = pair(Opts { mint: true, provider_handshake_ms: Some(FIRST_FRAME_MS), ..Opts::default() }).await;
     let g = Arc::new(g);
+    data_writer_connected(&g, &p).await;
     let (answered, term) = running_call(&g, &p).await;
     let lane_connected = || g.ctx().control_lane.writers().pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
-    assert!(until(lane_connected, Duration::from_secs(10)).await, "the dispatch opened the lane to the provider");
+    assert!(until(lane_connected, Duration::from_secs(30)).await, "the dispatch opened the lane to the provider");
     let timed_out = || p.a.system_stats().inbound_connections_timed_out;
     let before = timed_out();
     // The bound passes twice over unless the provider closes the lane first, which ends the wait at once.
@@ -188,16 +201,17 @@ async fn a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bo
 }
 
 /// **A lane's warm-up counts nothing** (#952). A client's call dispatched through `g` to `p` opens `g`'s lane to
-/// `p` and connects it (its one frame is `g`'s `Ping`); nothing was offered to it but the warm-up, so its counters stay at 0 —
+/// `p` and connects it (its one frame an empty `StateResponse`); nothing was offered to it but the warm-up, so its counters stay at 0 —
 /// `sent`, `full`, `dropped` — the outbound count was never released below zero, and `p` received no control frame on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lanes_warm_up_counts_nothing() {
     let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let served = test_hooks::served(p.a.node_id());
+    data_writer_connected(&g, &p).await;
     let (answered, _term) = running_call(&g, &p).await;
     let lane_connected = || g.ctx().control_lane.writers().pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
-    assert!(until(lane_connected, Duration::from_secs(10)).await, "the dispatch opened the lane to the provider");
+    assert!(until(lane_connected, Duration::from_secs(30)).await, "the dispatch opened the lane to the provider");
     let s = g.a.system_stats();
     assert_eq!((s.control_lane_sent, s.control_lane_full, s.control_lane_dropped, s.control_lanes_open), (0, 0, 0, 1), "the warm-up is no frame");
     assert_eq!(test_hooks::served(p.a.node_id()), served, "nothing reached the provider's cancel receiver");

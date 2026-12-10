@@ -125,10 +125,13 @@ does not depend on membership).
   answer only for a request that passed the receive boundary signed as its own sender. **A gateway opens the lane when
   it dispatches a cancellable call** ([`ControlLane::warm`](../../mycelium-core/src/control_lane.rs), #952,
   [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
-  an empty frame the writer takes as a warm-up — it connects and writes this node's `Ping` as the lane's first frame (a
-  receiver closes a connection whose first frame has not begun within `handshake_timeout_ms`), counted as no frame — so the cancel's
-  frame does not wait for the lane's TCP and mTLS handshake, which on a runtime saturated by the gateway's own work
-  took seconds inside bound 1.
+  only beside a connected data writer to the provider and where no lane writer is live, it spawns the lane writer
+  flagged to connect at once — no queued frame, no slot of the 64, nothing counted — and the lane's first frame is an
+  empty `StateResponse` (a receiver closes a connection whose first frame has not begun within `handshake_timeout_ms`;
+  this frame changes nothing there but its anti-entropy round counter). So the cancel's frame does not wait for the
+  lane's TCP and mTLS handshake, which on a runtime saturated by the gateway's own work took seconds inside bound 1.
+  Not covered: a lane idle-evicted 30 s after its last frame, no connected data writer at the dispatch, or a cancel
+  asked before the warm-up's connect completes — then the cancel's frame meets the connect, as before.
 - **Evidence:** the ledger rows
   [one stalled subscriber does not veto its kind, and the signal log is bounded](../operations/what-is-proven.md#silent-slow-stalled-peers-closed-stalled)
   and the [hot-path costs](../operations/what-is-proven.md#hot-path-cost), which give the signal fan-out.
