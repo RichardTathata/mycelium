@@ -8724,7 +8724,12 @@ never occupies the lane's queue and never races the call it precedes:**
 The lane so opened writes one frame, an empty `StateResponse` — a v12 frame, the answer to an anti-entropy probe whose
 digests match — because a receiver closes an inbound connection whose first frame has not begun within
 `handshake_timeout_ms` (10 s). At the provider it changes nothing but `gossip_anti_entropy_rounds_total` (one round
-counted per lane opened). The lane is then idle-evicted 30 s after that frame, or after its last control frame.
+counted per lane opened, and per keepalive below) — so while cancellable calls flow, a provider's warm-ups keep that
+counter rising, which can mask an anti-entropy stall there (`docs/operations/metrics.md`). **A warm-up on a live lane
+stamps it** (#955's review, round 2): the lane's idle arm, finding a warm-up within its last idle window, writes another
+empty `StateResponse` and re-arms instead of closing, so **a warm-up holds the lane open while cancellable calls keep
+coming** (the keepalive also resets the provider's `inbound_idle_timeout_secs`). With no warm-up and no control frame for
+30 s, the lane closes as before.
 
 What holds as before: the rules that decide whether a lane opens (`control_lane = false`, a removed member, a refused
 connect's 300 s backoff, never beside an unconnected data writer), the lane's depth of 64, its yield, its counters.
@@ -8736,8 +8741,8 @@ it is now met routinely rather than at a cancel. A per-source refusal is met at 
 300 s, as at a cancel.
 
 **Not changed, stated** — a cancel's frame still meets an unopened lane, and its connect is inside bound 1, when:
-- the lane has carried nothing for 30 s and was evicted (a warm-up opens a lane where none is live; it does not hold
-  one open), until the next cancellable dispatch to that provider opens it again;
+- no cancellable call has been dispatched to that provider for 30 s and the lane carried nothing, so it was evicted
+  (a warm-up now holds the lane open while cancellable calls keep coming), until the next dispatch opens it again;
 - the gateway had no connected data writer to the provider at the call's dispatch;
 - the cancel is asked before the warm-up's own connect completes — it waits for the rest of that connect.
 

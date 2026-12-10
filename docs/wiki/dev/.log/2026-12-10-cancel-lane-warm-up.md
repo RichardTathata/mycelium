@@ -24,3 +24,10 @@ the writer spawned with a start-up flag (`take_warm_up`), nothing queued; the fi
 a `Ping` (which hit the provider's TCP ping arm and the SWIM-owned peers table). Pages updated as above, and
 `mycelium-core/src/config.rs` / `docs/reference/configuration.md` (the lane's lifetime; the stale "no kind uses it").
 
+**#955's review, round 2.** A warm-up on a live lane did nothing, so the lane idled out 30 s after its first frame
+whatever dispatches followed. Now `warm` stamps an atomic per peer (`warm_stamps`); the lane's idle arm, finding a
+warm-up within its last idle window, writes an empty `StateResponse` keepalive and re-arms — nothing queued, nothing
+counted, no Mutex; the keepalive also resets the provider's inbound idle bound. Test
+`control_lane_tests::warm_ups_hold_a_live_lane_open_past_its_idle_window`. `docs/operations/metrics.md` and the Grafana
+panel note that a provider's `gossip_anti_entropy_rounds_total` counts each warm-up and keepalive, which can mask an
+anti-entropy stall while cancellable calls flow.

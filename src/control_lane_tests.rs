@@ -1047,3 +1047,35 @@ async fn no_warm_up_without_a_connected_data_writer() {
     b.shutdown().await;
     c.shutdown().await;
 }
+
+/// **#955's review, round 2: warm-ups hold a live lane open while they keep coming, and only then.** The lane's idle
+/// timeout is 1 s here (`writer_idle_timeout_secs`, the clock the lane's idle arm runs on). A's lane to B is opened by a
+/// warm-up; then, for three idle windows, A writes to its KV (which keeps its data writer, the warm-up's precondition,
+/// busy) and warms B every 200 ms, as a gateway dispatching cancellable calls would. The lane is the same writer
+/// throughout, still connected — no reconnect — and counts nothing. Once the warm-ups stop, it closes idle. Seen
+/// failing first on #955's round-1 head, where a warm-up on a live lane did nothing: the lane idled out 1 s after its
+/// first frame and a warm-up opened another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_ups_hold_a_live_lane_open_past_its_idle_window() {
+    let (a, b, _na, nb) = pair(|c| c.writer_idle_timeout_secs = 1, |_| {}).await;
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the warm-up's lane connected");
+    let lane_flag = |a: &GossipAgent| a.task_ctx.control_lane.writers().pin().get(&nb).filter(|e| e.is_live()).map(|e| Arc::clone(&e.connected));
+    let first = lane_flag(&a).expect("a live lane");
+    for i in 0..15 {
+        let _ = a.kv().set(format!("hold/{i}"), b"x".to_vec());
+        let _ = warm(&a, &nb);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let now = lane_flag(&a);
+        assert!(
+            now.as_ref().is_some_and(|c| Arc::ptr_eq(c, &first) && c.load(Ordering::Acquire)),
+            "IDLED: the lane warm-ups kept coming to was closed or replaced {} ms in (idle timeout 1 s)", (i + 1) * 200
+        );
+    }
+    let stats = &a.task_ctx.control_lane.stats;
+    assert_eq!((stats.sent.load(Ordering::Relaxed), stats.full.load(Ordering::Relaxed), stats.dropped.load(Ordering::Relaxed)), (0, 0, 0), "the keepalives count nothing");
+    // The warm-ups stop: the lane closes idle within a window or two.
+    assert!(until(Duration::from_secs(10), || lane_flag(&a).is_none()).await, "HELD: the lane stayed open with no warm-up");
+    a.shutdown().await;
+    b.shutdown().await;
+}

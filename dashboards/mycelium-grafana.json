@@ -95,6 +95,7 @@
         },
         "overrides": []
       },
+      "description": "Merkle anti-entropy rounds, counted at the receiver of each StateResponse. At a provider, each control-lane warm-up from a gateway also counts one (its empty first frame, and a keepalive each idle window while cancellable calls flow; #952), which can mask an anti-entropy stall there.",
       "gridPos": { "h": 8, "w": 8, "x": 16, "y": 1 },
       "id": 3,
       "targets": [

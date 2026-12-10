@@ -2484,7 +2484,8 @@ first against the first head). **Rule 1:** `git grep -n "frame_minting(\|forward
 dispatch; the three cancel doors (`cancel` for `cancel_call`; `cancel_at_door` for `/mcp` `notifications/cancelled`
 and `/a2a` `tasks/cancel`) reach the lane only through `forward_once` → `attempt` → `rpc_call_framed_control`; the one
 control kind is `sys.call-cancel.v1`. **Not fixed, stated:** a cancel's frame still meets the lane's connect inside
-bound 1 where the lane was idle-evicted 30 s after its last frame (a warm-up opens a lane, it does not hold one open),
+bound 1 where the lane was evicted after 30 s with no cancellable dispatch to its provider and no frame (since round 2 of #955's
+review a warm-up on a live lane holds it open, with a keepalive, while calls keep coming),
 where the gateway had no connected data writer to the provider at the dispatch, or where the cancel is asked before the
 warm-up's own connect completes; the provider's answer lane back to the gateway still opens with its first answer (the
 receipt's latency, not the stop). **Rates:** before the

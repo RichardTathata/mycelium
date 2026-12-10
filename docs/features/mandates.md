@@ -128,8 +128,8 @@ work.
   with its cancel (#952, [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
   the lane's TCP and mTLS handshake, run by the cancel's own frame on a gateway saturated by its own mints, had put
   seconds inside bound 1 (a 2 317 ms connect in a 2 467 ms stop on CI). The warm-up queues nothing and opens a lane only
-  beside a connected data writer to the provider. A cancel still meets the connect where the lane was idle-evicted 30 s
-  after its last frame, where there was no connected data writer at the dispatch, or where it is asked before the
+  beside a connected data writer to the provider. A cancel still meets the connect where the lane was evicted after 30 s
+  with no cancellable dispatch to the provider and no frame (warm-ups hold it open while calls keep coming), where there was no connected data writer at the dispatch, or where it is asked before the
   warm-up's connect completes. It costs one more connection per provider a
   gateway sends cancellable calls to, idle-evicted, against the provider's `max_connections_per_source` (allow 2 per node). Tests:
   [`src/agent/call_cancel_lane_tests.rs`](../../src/agent/call_cancel_lane_tests.rs).

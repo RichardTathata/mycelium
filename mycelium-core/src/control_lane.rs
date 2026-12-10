@@ -225,6 +225,10 @@ pub struct ControlLane {
     /// writer, taken by the writer as it starts. A flag, never a queued frame: a warm-up takes no slot of the lane's
     /// [`CONTROL_LANE_DEPTH`].
     warm_pending: papaya::HashSet<NodeId>,
+    /// Per peer, when a warm-up last found a live lane to it or opened one (`sim_seam::mono_now_ns`; #955's review,
+    /// round 2): the lane's idle arm reads it, and keeps the lane open while warm-ups keep coming. One atomic per
+    /// peer, stored on each warm-up; nothing queued, nothing counted.
+    warm_stamps: papaya::HashMap<NodeId, Arc<std::sync::atomic::AtomicU64>>,
     /// The counters.
     pub stats: ControlLaneStats,
 }
@@ -238,7 +242,27 @@ impl ControlLane {
             data,
             refused_until: papaya::HashMap::new(),
             warm_pending: papaya::HashSet::new(),
+            warm_stamps: papaya::HashMap::new(),
             stats: ControlLaneStats::default(),
+        }
+    }
+
+    /// Whether a warm-up toward `peer` came within the last `window` (the lane's idle timeout): its idle arm then keeps
+    /// the lane open, with a keepalive frame, instead of closing it.
+    pub(crate) fn warmed_within(&self, peer: &NodeId, window: std::time::Duration) -> bool {
+        let Some(at) = self.warm_stamps.pin().get(peer).map(|s| s.load(Ordering::Acquire)) else { return false };
+        crate::sim_seam::mono_now_ns().saturating_sub(at) < window.as_nanos() as u64
+    }
+
+    /// Stamp a warm-up toward `peer` now.
+    fn stamp_warm(&self, peer: &NodeId) {
+        let now = crate::sim_seam::mono_now_ns();
+        let stamps = self.warm_stamps.pin();
+        match stamps.get(peer) {
+            Some(s) => s.store(now, Ordering::Release),
+            None => {
+                let _ = stamps.get_or_insert_with(peer.clone(), || Arc::new(std::sync::atomic::AtomicU64::new(now)));
+            }
         }
     }
 
@@ -434,7 +458,11 @@ impl ControlLane {
     /// The writer, so flagged, connects and writes an empty `StateResponse` as the lane's first frame — a receiver
     /// closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`, and an empty
     /// `StateResponse` (a v12 frame, the answer to an anti-entropy probe whose digests match) changes nothing there
-    /// but its `gossip_anti_entropy_rounds_total`. The lane is then idle-evicted 30 s after that frame, or its last.
+    /// but its `gossip_anti_entropy_rounds_total`. **A warm-up on a live lane stamps it** (#955's review, round 2): the
+    /// lane's idle arm, finding a warm-up within its last idle window, writes another empty `StateResponse` and re-arms
+    /// instead of closing — so the lane stays open while cancellable calls keep coming to `target`, and the keepalive
+    /// also resets the receiver's `inbound_idle_timeout_secs`. With no warm-up for an idle window, and no frame, the
+    /// lane closes as before.
     pub fn warm(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> LaneVerdict {
         if !self.enabled {
             return LaneVerdict::Off;
@@ -446,6 +474,8 @@ impl ControlLane {
             return LaneVerdict::DataUnconnected;
         }
         if self.writers.pin().get(target).is_some_and(|e| e.is_live()) {
+            // A live lane is held open while warm-ups keep coming (#955's review, round 2): its idle arm reads this.
+            self.stamp_warm(target);
             return LaneVerdict::Sent;
         }
         if let Err(v) = self.may_open(target) {
@@ -454,6 +484,7 @@ impl ControlLane {
         // Flagged before the spawn, so the writer reads it as it starts. A flag left by a spawn that lost a race to
         // another writer is taken by the next writer to `target`, which then connects at once: harmless.
         self.warm_pending.pin().insert(target.clone());
+        self.stamp_warm(target);
         match self.lane_tx(ctx, target) {
             Some(_) => LaneVerdict::Sent,
             None => {

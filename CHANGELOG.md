@@ -23,7 +23,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   counted `sent`, `full` or `dropped` — and the lane's first frame is an empty `StateResponse` (a provider closes a
   connection whose first frame has not begun within `handshake_timeout_ms`; this frame changes nothing there but its
   anti-entropy round counter). A lane is therefore open toward a provider from a cancellable call's dispatch, not only
-  while a cancel is forwarded. Not covered, stated: a lane idle-evicted 30 s after its last frame, no connected data
+  while a cancel is forwarded. Not covered, stated: a lane evicted after 30 s with no cancellable dispatch to its provider and no frame (warm-ups hold it open while calls keep coming), no connected data
   writer at the dispatch, a cancel asked before the warm-up's connect completes. Tests: `call_cancel_lane_tests::a_cancel_does_not_wait_for_its_lanes_connect`, seen failing first with the
   dispatch's warm-up removed (the call still ran 5.0 s after the cancel);
   `a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound`, seen failing first with the warm-up's
