@@ -751,9 +751,10 @@ impl CallSink {
         self.forwards_noted.load(Ordering::SeqCst)
     }
 
-    /// **What the provider answered a forward noted after `after`** (the newest such), waiting up to `within_ms` for it
-    /// (the forward times itself out at [`CANCEL_FORWARD_TIMEOUT_MS`]). `None`: no answer was noted in time — read as
-    /// no stop seen.
+    /// **What the provider answered a forward noted after `after`**, waiting up to `within_ms` for one (the forward
+    /// times itself out at [`CANCEL_FORWARD_TIMEOUT_MS`]): a **decisive** answer (`stopped`, `not_running`) among them if
+    /// any — a concurrent cancel's `DeliveryUnknown` never masks one (ER26's round 3) — else the newest. `None`: no
+    /// answer was noted in time — read as no stop seen.
     #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
     pub(crate) async fn forwarded_class(&self, after: u64, within_ms: u64) -> Option<CancelClass> {
         let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
@@ -761,10 +762,7 @@ impl CallSink {
             let noted = self.forwarded_note.notified();
             tokio::pin!(noted);
             noted.as_mut().enable();
-            let newest = self.forwards_noted.load(Ordering::SeqCst);
-            if newest > after
-                && let Some(class) = self.forwarded.pin().get(&newest).cloned()
-            {
+            if let Some(class) = self.answer_after(after) {
                 return Some(class);
             }
             let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
@@ -778,12 +776,48 @@ impl CallSink {
         }
     }
 
+    /// The answer `forwarded_class` reads now: the newest decisive one noted after `after`, else the newest noted.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
+    fn answer_after(&self, after: u64) -> Option<CancelClass> {
+        let map = self.forwarded.pin();
+        let mut answers: Vec<(u64, CancelClass)> = map.iter().filter(|(k, _)| **k > after).map(|(k, v)| (*k, v.clone())).collect();
+        answers.sort_by_key(|(k, _)| *k);
+        answers.iter().rev().find(|(_, c)| is_decisive(c)).or(answers.last()).map(|(_, c)| c.clone())
+    }
+
+    /// A decisive answer the provider has already given for this call, if any (ER26's round 3).
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
+    pub(crate) fn decisive(&self) -> Option<CancelClass> {
+        self.forwarded.pin().values().find(|c| is_decisive(c)).cloned()
+    }
+
     fn note_forwarded(&self, class: &CancelClass) {
         // The key is claimed first; a reader that sees the count before the entry is in waits for the notify below.
         let next = self.forwards_noted.fetch_add(1, Ordering::SeqCst) + 1;
-        self.forwarded.pin().insert(next, class.clone());
+        let map = self.forwarded.pin();
+        map.insert(next, class.clone());
+        // Bounded (ER26's round 3): past `MAX_FORWARD_ANSWERS`, the oldest non-decisive answers go, logged; a decisive
+        // one is kept (it also stops further forwards, `cancel_at_door`).
+        if map.len() > MAX_FORWARD_ANSWERS {
+            let mut stale: Vec<u64> = map.iter().filter(|(k, c)| **k != next && !is_decisive(c)).map(|(k, _)| *k).collect();
+            stale.sort_unstable();
+            for key in stale.into_iter().take(map.len() - MAX_FORWARD_ANSWERS) {
+                if let Some(dropped) = map.remove(&key) {
+                    tracing::warn!(term = ?self.term(), key, class = dropped.label(), "a call's oldest undecisive cancel-forward answer was dropped at the bound");
+                }
+            }
+        }
+        drop(map);
         self.forwarded_note.notify_waiters();
     }
+}
+
+/// How many forwards' answers a [`CallSink`] keeps (ER26's round 3).
+const MAX_FORWARD_ANSWERS: usize = 16;
+
+/// `stopped` and `not_running`: the provider said how the work ended.
+fn is_decisive(class: &CancelClass) -> bool {
+    matches!(class, CancelClass::Stopped | CancelClass::NotRunning)
 }
 
 /// One `/a2a` cancel deciding a task's record ([`CallSink::begin_deciding`]); dropped, it has decided.
@@ -841,6 +875,12 @@ pub(crate) async fn cancel_at_door(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> 
     std::sync::atomic::fence(Ordering::SeqCst);
     let Some(term) = sink.term().map(str::to_string) else { return Ok(DoorCancel::BeforeMint) };
     let pending = super::call_issuer::begin_revoke(ctx, &term)?;
+    // ER26's round 3: the provider has already answered decisively for this call (`stopped` or `not_running`): it holds
+    // the revocation and has said how the work ended, so no forward is sent again; the revocation is still recorded.
+    if sink.decisive().is_some() {
+        super::call_issuer::finish_revoke(ctx, &pending).await?;
+        return Ok(DoorCancel::Revoked);
+    }
     let (ctx2, checkpoint, target, sink2, window_end_ms, term2) = (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), Arc::clone(sink), pending.window_end_ms, term.clone());
     ctx.spawn_task(async move {
         let settle = |class: CancelClass| {
@@ -1467,6 +1507,33 @@ pub(crate) mod test_hooks {
 
 #[cfg(test)]
 mod tests {
+
+    /// **ER26's round 3: a concurrent cancel's `DeliveryUnknown` does not mask a decisive answer.** Two forwards'
+    /// answers are noted after a cancel began — `stopped`, then another cancel's `DeliveryUnknown` — and the cancel
+    /// reads `stopped`; with none decisive it reads the newest. Seen failing first on a24e1504, which returned the newest
+    /// (`DeliveryUnknown`).
+    #[tokio::test]
+    async fn a_decisive_forward_answer_is_read_before_a_newer_undecisive_one() {
+        let sink = super::CallSink::default();
+        sink.note_forwarded(&super::CancelClass::Stopped);
+        sink.note_forwarded(&super::CancelClass::DeliveryUnknown);
+        assert_eq!(sink.forwarded_class(0, 50).await, Some(super::CancelClass::Stopped));
+        assert_eq!(sink.forwarded_class(1, 50).await, Some(super::CancelClass::DeliveryUnknown), "only the answers after `after`");
+    }
+
+    /// **ER26's round 3: a call's forward answers are bounded, and a decisive one is kept.** A `stopped` answer, then
+    /// forty unknown ones: at most `MAX_FORWARD_ANSWERS` are held, the oldest undecisive dropped, and `stopped` stays.
+    #[tokio::test]
+    async fn a_calls_forward_answers_are_bounded_and_keep_the_decisive_one() {
+        let sink = super::CallSink::default();
+        sink.note_forwarded(&super::CancelClass::Stopped);
+        for _ in 0..40 {
+            sink.note_forwarded(&super::CancelClass::DeliveryUnknown);
+        }
+        assert!(sink.forwarded.len() <= super::MAX_FORWARD_ANSWERS, "{}", sink.forwarded.len());
+        assert_eq!(sink.decisive(), Some(super::CancelClass::Stopped));
+        assert_eq!(sink.forwarded_class(0, 50).await, Some(super::CancelClass::Stopped));
+    }
     use super::*;
 
     /// A provider's answers read as their classes, a boundary refusal as `Refused`, and anything else as

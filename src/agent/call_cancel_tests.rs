@@ -766,6 +766,44 @@ async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **ER26's round 3: a cancel after the provider has answered decisively sends no forward again.** Alice's skill
+/// runs; her first cancel's durable write is held until the stop its forward caused has parked the send's answer, then
+/// refused: the provider answered `stopped`, the task is kept (`-32603`). Her second cancel records the revocation and
+/// reads the held `stopped` — `canceled` — without forwarding again: the gateway's forward attempts do not move. Seen
+/// failing first on a24e1504: the second cancel sent a forward (attempts + 1).
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_after_a_decisive_forward_answer_sends_no_forward() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let id = "t-decided";
+    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().insert(node.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(1)));
+    let g2 = Arc::clone(&g);
+    let cancel = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-decided"})).await });
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains(id), Duration::from_secs(10)).await, "the stop's answer is parked");
+    assert!(until(|| stat(&g, "receipts", "stopped") >= 1, Duration::from_secs(10)).await, "the provider answered stopped");
+    drop(held);
+    let v = tokio::time::timeout(Duration::from_secs(15), cancel).await.expect("the first cancel is answered").unwrap();
+    call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().remove(&node);
+    assert_eq!(v["error"]["code"], -32603, "not recorded, kept: {v}");
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered");
+    let attempts = forwards(&g)["attempts"].as_u64();
+    let v = tokio::time::timeout(Duration::from_secs(15), a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": id}))).await.expect("the second cancel is answered");
+    assert_eq!(v["result"]["status"]["state"], "canceled", "the held stopped answer, recorded: {v}");
+    assert_eq!(forwards(&g)["attempts"].as_u64(), attempts, "no forward sent again: {}", forwards(&g));
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
 /// **L5 (#799's confirm round): the `/mcp` table's eviction removes only the stale entry it scanned.** The table is
 /// full of entries past `call_mandate_ttl_secs`; between the eviction's scan and its removals, key 0's old call ends
 /// and a fresh call registers at key 0. The eviction must leave the fresh entry, so its cancel still finds it. Seen

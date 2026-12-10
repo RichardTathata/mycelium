@@ -834,6 +834,16 @@ contract's A2A cancellation cell stays *not carried*.
 | 3: `settle`'s `compute` closures took their value out of an `Option`, so a retried closure inserted nothing | Both branches build the record afresh for each attempt. No fail-first test: a papaya retry cannot be forced from outside. |
 | 4: two round-1 tests depended on a KV round trip being slower than a few steps | `call_cancel::test_hooks::HOLD_PARK` (with `AT_PARK_GATE`) holds the send before it parks, so each test fixes the order it reads; ×10 green. |
 
+**Review round 3 (2026-12-10, the review confirmed round 2 at a24e1504).**
+
+| Finding | Delivered by |
+|---|---|
+| 1: `forwarded_class` returned the newest answer, so a concurrent cancel's `DeliveryUnknown` could mask `stopped` | `CallSink::answer_after` (`src/agent/call_cancel.rs`): the newest decisive answer (`stopped`, `not_running`) after the cancel began, else the newest. Test `call_cancel::tests::a_decisive_forward_answer_is_read_before_a_newer_undecisive_one`, seen failing on a24e1504 (it read `DeliveryUnknown`). |
+| 2: one map entry and one forward per cancel | `cancel_at_door` sends no forward where the sink holds a decisive answer (the revocation is still recorded), and the `/a2a` cancel reads that answer; the map keeps at most `MAX_FORWARD_ANSWERS` (16), dropping the oldest undecisive answers with a warning. Tests `call_cancel_tests::a_cancel_after_a_decisive_forward_answer_sends_no_forward` (seen failing on a24e1504: the forward was sent again) and `call_cancel::tests::a_calls_forward_answers_are_bounded_and_keep_the_decisive_one` (new API). |
+
+*Not built (round 3):* a repeated forward meeting a provider that evicted its stop record (it keeps the newest 1 024)
+answers `not_running`, and the gateway then records the parked stop text as `completed` — pre-existing, issue #956.
+
 #### ER27 · The TypeScript SDK *(R22 Eve void result, R22 Eve partial unit; with R8-03, R8-05)*
 
 A void tool's result is `undefined` and the `text` field is dropped (`mycelium-ts/src/eve.ts:706`, `:644`). An

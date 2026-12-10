@@ -31,3 +31,6 @@ cancellation cells.
   order noted), so a cancel after a lost forward answer can still decide; `settle`'s `compute` closures build their
   value per attempt (papaya may retry); `TaskStatusUpdate.status?` named as a TypeScript source break; the two tests
   that raced a KV round trip hold the send before it parks (`HOLD_PARK`).
+- **Review round 3.** A decisive forward answer is read before a newer undecisive one; a cancel after a decisive answer
+  sends no forward; a call keeps at most 16 forward answers (oldest undecisive dropped, logged). Pre-existing, opened
+  as #956: a repeated forward after the provider evicted its stop record reads a stopped task as `completed`.

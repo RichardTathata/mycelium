@@ -56,7 +56,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`a_resend_does_not_overwrite_a_newer_cancelled_record`). Each seen failing on the PR's first head, f24de43d.
   **Review round 2:** a later cancel forwards again and reads its own forward's answer (each forward's answer is kept,
   not only the first), so a cancel after a lost forward answer can still record `canceled`
-  (`a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward`, seen failing on 9c8c302a).
+  (`a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward`, seen failing on 9c8c302a). **Round 3:** a
+  decisive answer (`stopped`, `not_running`) is read before a concurrent cancel's newer `DeliveryUnknown`; a cancel
+  after a decisive answer sends no forward again; a call keeps at most 16 forward answers, the oldest undecisive
+  dropped with a warning. Open: #956 (a repeated forward after the provider evicted its stop record).
 - **`mycelium-py` and `mycelium-ts`: `A2aClient.send` reports a cancelled task** (ER26; `deprecations.md` §208).
   `send` raises (rejects with) `TaskCanceledError`, an `A2aError` with `code` `0` and the task's id, where it returned
   `""`, the same as a completed task with no text. The TypeScript `stream` ends at the pre-0.2 event that claims no

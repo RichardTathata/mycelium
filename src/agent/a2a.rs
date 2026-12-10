@@ -1370,7 +1370,9 @@ async fn handle_tasks_cancel(
         if let Some(call) = call {
             _deciding = Some(call.begin_deciding());
             // ER26's round 2: this cancel reads its own forward's answer, not one an earlier cancel's forward noted.
-            let forwards_before = call.forwards_noted();
+            // ER26's round 3: where the provider has already answered decisively, no forward is sent again
+            // (`cancel_at_door`), and that answer is read.
+            let forwards_before = if call.decisive().is_some() { 0 } else { call.forwards_noted() };
             let recorded = super::call_cancel::cancel_at_door(&state.task_ctx, &call).await;
             // The send answered while the cancel was recorded (#821's review, F1, and its confirm round): the provider's
             // stop, or a call that completed on its own. The provider's answer to the forward decides, three ways, and an

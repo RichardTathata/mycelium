@@ -8766,7 +8766,9 @@ pre-0.2 stream's "cancel not recorded" event carries none, so under `strictNullC
 
 **A later cancel reads its own forward** (the review's round 2): each forward's answer is kept, so a cancel after one
 whose forward's answer was lost forwards again and decides by the provider's answer to that forward — `canceled` where
-the provider confirms its stop — rather than answering unknown until the task's TTL.
+the provider confirms its stop — rather than answering unknown until the task's TTL. Where the provider has already
+answered `stopped` or `not_running`, a later cancel sends no forward again and reads that answer; a concurrent cancel's
+unknown never masks it. (Open: #956 — a repeated forward after the provider evicted its stop record.)
 
 **What you do.** A Python or TypeScript caller of `A2aClient.send` catches `TaskCanceledError` where it read `""` for a
 cancelled task. A client that read a cancelled task's send or stream for a result reads `canceled` there now, as
