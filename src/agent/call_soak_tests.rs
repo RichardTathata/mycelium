@@ -702,8 +702,13 @@ async fn soak(s: Soak) -> Report {
             let finished = tools.finished[*i].load(Ordering::SeqCst);
             if cancelled(*i) {
                 // A tool's future is dropped and the node answers `cancelled`; a skill is told its authority lapsed and
-                // answers for itself.
-                let stopped = if lane(*i) == Lane::McpDoor { answer.contains("cancelled") } else { answer.contains(&format!("stopped:{i}")) };
+                // answers for itself — and at `/a2a` its send is answered what the task's record says, `canceled`, as
+                // `tasks/cancel` answered (ER26), not the skill's stop text.
+                let stopped = match lane(*i) {
+                    Lane::McpDoor => answer.contains("cancelled"),
+                    Lane::A2a => answer.contains(r#""status":{"state":"canceled"}"#) && !answer.contains("completed"),
+                    Lane::Both => answer.contains(&format!("stopped:{i}")),
+                };
                 assert!(stopped && !finished, "call {i} ({:?}) was cancelled: answered {answer}; its handler finished: {finished}", lane(*i));
             } else {
                 assert!(answer.contains(&format!("done:{i}")) && finished, "call {i} ({:?}) completed on its own: answered {answer}; its handler finished: {finished}", lane(*i));
