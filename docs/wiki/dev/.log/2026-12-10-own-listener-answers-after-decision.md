@@ -5,15 +5,15 @@
   Under load it also failed in the `group` arm: 6 of 58 runs locally, before the fix.
 - **Cause, a model expectation wrong in one interleaving and not a product defect.** The proposer counts itself, commits on
   `⌊g/2⌋` remote votes and records the decided floor before returning. Its own listener answers the same `PROPOSE` from
-  its queue. When that runs late, `claim` (`ballot > floor`) refuses, and the listener sends a `Nack` to itself and no
-  vote. A refusal at the decided ballot is the floor's rule. The test's settle did not wait for the proposer's own
+  its queue. When that runs late, `claim` (`ballot > floor`) refuses, and the listener sends a refusal (`PromiseTerm` + `Nack`) to
+  itself and no vote. A refusal at the decided ballot is the floor's rule. The test's settle did not wait for the proposer's own
   answer either.
 - **Fix, in the test:**
   - the settle waits for the proposer's own answer, both vote forms or the `Nack` (`answers`, `answer`);
   - the model pins own votes `= 2 × (1 − own refusals)`.
   - A first version also waited for every member's late answer. It never settled in 5 of 200 runs during a load spike,
     with a remote frame lost on the way, so it was dropped. The residual is #953.
-  - Fail-first: `consensus::TEST_HOLD_PROPOSALS` (test-only) holds a listener before its claim. The new test
+  - Fail-first: `consensus::hold_proposals` (test-only, an RAII guard with a `reached` count) holds a listener before its claim. The new test
     `a_proposers_own_listener_that_hears_its_proposal_after_the_decision_refuses_it` failed with CI's message on the
     old assertions.
   - After the fix: 199 of 200 under the same load, with no own-vote failure. The one failure is #953: a relay lost

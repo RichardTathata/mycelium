@@ -428,7 +428,7 @@ A proposer counts itself (`voters.insert(self…)`), commits on `⌊g/2⌋` remo
 proposer's own store, the gossiped `consensus/decided/` key or the commit. Then `claim` (`ballot > floor`) refuses it:
 a `PromiseTerm` and a `Nack` to the proposer, no vote. A test that waits for a member's votes after the commit waits
 for an answer that may never be a vote. Wait for **an answer**, either both vote forms or the `Nack`, and assert on the
-votes that came. Only the quorum the proposer needed is sure to have voted. `TEST_HOLD_PROPOSALS`
+votes that came. Only the quorum the proposer needed is sure to have voted. `hold_proposals`
 (`src/consensus.rs`, test-only) holds a node's listener before its claim and forces the order. Under load,
 `vote_sends_in_a_full_mesh_are_the_models` missed its proposer's own two vote frames in 6 of 58 runs. Its settle now
 waits for the proposer's own answer, which is counted on the proposer's node (`consensus_vote_cost_tests.rs`,

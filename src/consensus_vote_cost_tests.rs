@@ -66,11 +66,12 @@ fn classify_frame(_me: &NodeId, buf: &[u8]) -> Option<String> {
         return None;
     };
     if !kind.starts_with("consensus.") { return None; }
-    // A member's refusal of a proposal: the `Nack` that only a refused proposal carries (`emit_refusal`), counted as
-    // `refuse|slot|scope|origin` — the answer of a member that heard the proposal after its node had decided.
+    // A member's refusal of a proposal: the `Nack` that only a refused proposal carries (`emit_refusal`, beside its
+    // `PromiseTerm`), counted as `refuse|slot|seen_ballot|scope|origin` — the answer of a member that heard the
+    // proposal after its node had decided, when `seen_ballot` is the decided ballot (`answers`).
     if &*kind == consensus_kind::NACK
-        && let Some(ConsensusMsg::Nack { slot, .. }) = decode_consensus_msg(&payload) {
-            return Some(format!("refuse|{slot}|{}|{sender}", scope_label(&scope)));
+        && let Some(ConsensusMsg::Nack { slot, seen_ballot }) = decode_consensus_msg(&payload) {
+            return Some(format!("refuse|{slot}|{seen_ballot}|{}|{sender}", scope_label(&scope)));
         }
     match phase2(&payload) {
         Some((form, slot)) => Some(format!("send|{slot}|{form}|{}|{sender}", scope_label(&scope))),
@@ -207,10 +208,11 @@ async fn settle(mesh: &Mesh, done: impl Fn(&Snapshot) -> bool) -> Option<Snapsho
     found
 }
 
-/// Each node's answer to one slot's proposal, read where it was emitted (a frame entering its origin's shard): its
-/// `(bound, legacy, refusal)` frames. Only nodes that emitted one appear.
-fn answers(per_node: &Snapshot, slot: &str) -> BTreeMap<String, (u64, u64, u64)> {
-    let mut out: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+/// Each node's answer to one slot's proposal, decided at `decided`, read where it was emitted (a frame entering its
+/// origin's shard): its `(bound, legacy, refusal at the decided ballot, refusal at any other)` frames. Only nodes that
+/// emitted one appear.
+fn answers(per_node: &Snapshot, slot: &str, decided: u64) -> BTreeMap<String, (u64, u64, u64, u64)> {
+    let mut out: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
     for (node, snap) in per_node {
         for (key, cnt) in snap {
             match key.split('|').collect::<Vec<_>>().as_slice() {
@@ -218,7 +220,10 @@ fn answers(per_node: &Snapshot, slot: &str) -> BTreeMap<String, (u64, u64, u64)>
                     let e = out.entry(node.clone()).or_default();
                     if *form == "bound" { e.0 += cnt; } else { e.1 += cnt; }
                 }
-                ["frame", "refuse", sl, _, origin] if *sl == slot && origin == node => out.entry(node.clone()).or_default().2 += cnt,
+                ["frame", "refuse", sl, seen, _, origin] if *sl == slot && origin == node => {
+                    let e = out.entry(node.clone()).or_default();
+                    if seen.parse::<u64>().ok() == Some(decided) { e.2 += cnt; } else { e.3 += cnt; }
+                }
                 _ => {}
             }
         }
@@ -226,16 +231,28 @@ fn answers(per_node: &Snapshot, slot: &str) -> BTreeMap<String, (u64, u64, u64)>
     out
 }
 
-/// A whole answer: both vote forms (`voted`), or one refusal (`refused`) — the listener's `claim` refused the
-/// proposal, here because its node had decided the slot at that ballot before the listener heard it. `None` for
-/// anything else: half emitted, which the settle waits out, or a shape the model has no place for, which it never
-/// settles on.
-fn answer((bound, legacy, refusal): (u64, u64, u64)) -> Option<&'static str> {
-    match (bound, legacy, refusal) {
-        (1, 1, 0) => Some("voted"),
-        (0, 0, 1) => Some("refused"),
+/// A whole answer: both vote forms (`voted`), or one refusal at the decided ballot (`refused`) — #951's case: the
+/// listener heard the proposal after its node had recorded the decided floor at that ballot, and `claim` refused it.
+/// `None` for anything else: half emitted, which the settle waits out, or a shape the model has no place for — a
+/// refusal at another ballot among them, which says something else refused — which it never settles on.
+fn answer((bound, legacy, refusal, other): (u64, u64, u64, u64)) -> Option<&'static str> {
+    match (bound, legacy, refusal, other) {
+        (1, 1, 0, 0) => Some("voted"),
+        (0, 0, 1, 0) => Some("refused"),
         _ => None,
     }
+}
+
+/// **A refusal counts as an answer only at the decided ballot** (#954's review). A node's `Nack` for the slot at
+/// another ballot is not #951's case — the floor refuses at the ballot it records — and is no whole answer, so the
+/// settle never takes it. Seen failing first with `answers` reading every refusal as one at the decided ballot.
+#[test]
+fn a_refusal_at_another_ballot_is_not_an_answer() {
+    let snap = |label: &str| -> Snapshot { vec![("p".into(), vec![(label.to_string(), 1)])] };
+    let at = |label: &str| answers(&snap(label), "s", 3).get("p").copied().and_then(answer);
+    assert_eq!(at("frame|refuse|s|3|individual|p"), Some("refused"), "a refusal at the decided ballot is an answer");
+    assert_eq!(at("frame|refuse|s|9|individual|p"), None, "a refusal at a later ballot is not");
+    assert_eq!(at("frame|refuse|s|2|individual|p"), None, "a refusal at an earlier ballot is not");
 }
 
 /// One case's result, per ballot unless named otherwise.
@@ -289,7 +306,7 @@ impl Cost {
 /// electorate — one at a time, or (`concurrent`) in rounds where every member proposes its own slot at once — and
 /// counts every phase-2 vote frame they cost.
 ///
-/// `hold`: a ballot whose proposer's own listener is held (`consensus::TEST_HOLD_PROPOSALS`) until the proposal has
+/// `hold`: a ballot whose proposer's own listener is held (`consensus::hold_proposals`) until the proposal has
 /// ended, so it hears its own proposal only after its node decided.
 async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize, hold: Option<usize>) -> Cost {
     let mesh = Mesh::start(n, g, to_proposer, late).await;
@@ -314,7 +331,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     };
     let lost_before = lost();
     let tag = format!("{}{}{}", if to_proposer { "ind" } else { "grp" }, if concurrent { "c" } else { "s" }, if late { "l" } else { "e" });
-    let mut slots: Vec<(String, String)> = Vec::new();
+    // Each ballot's slot, proposer and decided ballot.
+    let mut slots: Vec<(String, String, u64)> = Vec::new();
     let round = if concurrent { g } else { 1 };
     let mut b = 0;
     while b < ballots {
@@ -323,13 +341,10 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             .collect();
         // The held ballot's proposer listens for nothing until its proposal ends (committed on the remote votes and
         // its own claim): then its listener hears the proposal with the decision already recorded on its node.
-        let held: Vec<(String, Arc<tokio::sync::Semaphore>)> = this_round.iter().enumerate()
+        let held: Vec<crate::consensus::ProposalHoldGuard> = this_round.iter().enumerate()
             .filter(|(j, _)| hold == Some(b + j))
-            .map(|(_, (proposer, slot))| {
-                let (node, gate) = (mesh.agents[*proposer].node_id().to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
-                crate::consensus::TEST_HOLD_PROPOSALS.pin().insert(node.clone(), (slot.clone(), Arc::clone(&gate)));
-                (node, gate)
-            }).collect();
+            .map(|(_, (proposer, slot))| crate::consensus::hold_proposals(mesh.agents[*proposer].node_id(), slot))
+            .collect();
         let handles: Vec<_> = this_round.iter().map(|(proposer, slot)| {
             let (a, slot) = (Arc::clone(&mesh.agents[*proposer]), slot.clone());
             tokio::spawn(async move {
@@ -338,17 +353,18 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         }).collect();
         let mut results = Vec::new();
         for h in handles { results.push(h.await.expect("the proposal task")); }
-        for (node, gate) in held {
-            crate::consensus::TEST_HOLD_PROPOSALS.pin().remove(&node);
-            gate.add_permits(1);
+        // The hold engaged (its listener reached the proposal) before it is released.
+        for guard in held {
+            let engaged = until(Duration::from_secs(10), || guard.reached() >= 1).await;
+            assert!(engaged, "N={n} g={g} {tag}: the held listener never reached its proposal");
         }
         for ((proposer, slot), res) in this_round.into_iter().zip(results) {
-            if !matches!(res, ConsensusResult::Committed { .. }) {
-            let mut c: Vec<_> = mesh.counts().into_iter().filter(|(k, _)| k.contains("other|")).collect();
-            c.sort();
-            panic!("N={n} g={g} {tag} {slot}: {res:?}; other consensus traffic: {c:#?}");
-        }
-            slots.push((slot, mesh.agents[proposer].node_id().to_string()));
+            let ConsensusResult::Committed { ballot, .. } = res else {
+                let mut c: Vec<_> = mesh.counts().into_iter().filter(|(k, _)| k.contains("other|")).collect();
+                c.sort();
+                panic!("N={n} g={g} {tag} {slot}: {res:?}; other consensus traffic: {c:#?}");
+            };
+            slots.push((slot, mesh.agents[proposer].node_id().to_string(), ballot));
         }
         b += round;
     }
@@ -368,8 +384,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     // admissions and the shard totals are not required, and the tally is then read once it stops moving.
     let full_mesh = n == g;
     let settled = |per_node: &Snapshot, require_group: bool| {
-        slots.iter().all(|(slot, p)| {
-            let answered = answers(per_node, slot);
+        slots.iter().all(|(slot, p, decided)| {
+            let answered = answers(per_node, slot, *decided);
             let whole = answered.values().all(|a| answer(*a).is_some()) && answered.contains_key(p);
             if !whole { return false; }
             let (mut emitted, mut emitted_remote, mut at_p, mut admitted, mut entered, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
@@ -431,8 +447,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     let mut per_ballot = Vec::new();
     let mut scope_seen = std::collections::BTreeSet::new();
     let (mut refusals, mut own_refused_at) = (0u64, Vec::new());
-    for (i, (slot, p)) in slots.iter().enumerate() {
-        for (node, a) in answers(&per_node, slot) {
+    for (i, (slot, p, decided)) in slots.iter().enumerate() {
+        for (node, a) in answers(&per_node, slot, *decided) {
             if answer(a) == Some("refused") {
                 refusals += 1;
                 if &node == p { own_refused_at.push(i); }
@@ -516,8 +532,9 @@ fn print_table(rows: &[Cost]) {
 /// admits it. Under `Individual(proposer)` a remote voter's frame costs one send, the proposer's own costs none, and
 /// only the proposer admits. Every member answers each proposal once — the proposer's own listener too, over the wire
 /// — so a ballot's vote frames number up to `2g`, not the note's `2(g − 1)`: a member that hears the proposal only
-/// after the decision reached its node refuses it instead (`assert_the_model`; #951). The decodes the proposer makes
-/// are not pinned: it stops reading at quorum.
+/// after the decision reached its node refuses it instead (`assert_the_model`; #951). That is the exception: across
+/// the run's 30 ballots the proposer's own listener votes on all but at most a third of them (`assert_own_votes_carried`), so the
+/// figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn vote_sends_in_a_full_mesh_are_the_models() {
     let mut rows = Vec::new();
@@ -529,6 +546,27 @@ async fn vote_sends_in_a_full_mesh_are_the_models() {
         }
     }
     print_table(&rows);
+    assert_own_votes_carried(&rows);
+}
+
+/// The share of a run's ballots on which the proposer's own listener may refuse instead of voting: a third.
+/// Measured under heavy load (#954's review: 156 runs, four parallel loops with CPU burners, load average 61–144): no
+/// own refusal in 129 runs, one in 25, two in 2 — never more than 2 of 30. A listener held on every ballot refuses on all
+/// 30.
+const OWN_REFUSALS_MAX_THIRD: usize = 3;
+
+/// **The proposer's own listener votes on most ballots.** `assert_the_model` lets it refuse on any one ballot (#951's
+/// interleaving, a listener that ran late); this bounds how often, over the whole run, so that a listener that never
+/// votes — the note's `2(g − 1)` the measurement exists to refute — fails here (seen failing first with every ballot
+/// held: 30 of 30 refused).
+#[track_caller]
+fn assert_own_votes_carried(rows: &[Cost]) {
+    let ballots: usize = rows.iter().map(|c| c.ballots).sum();
+    let refused: usize = rows.iter().map(|c| c.own_refused_at.len()).sum();
+    eprintln!("own refusals: {refused} of {ballots} ballots");
+    assert!(refused * OWN_REFUSALS_MAX_THIRD <= ballots,
+        "the proposer's own listener refused on {refused} of {ballots} ballots, more than a third: {:?}",
+        rows.iter().map(|c| (c.g, c.scope, c.own_refused_at.clone())).collect::<Vec<_>>());
 }
 
 /// **The proposer's own listener hears its proposal after its node decided.** The proposer counts itself and needs
