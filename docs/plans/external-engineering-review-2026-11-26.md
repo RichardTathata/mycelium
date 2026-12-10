@@ -807,10 +807,24 @@ answers. Push notifications and persistence: none (not served; the table is in m
 | *D13: listed under* Not built*, and refused by name* | `a2a.rs:289-303` (`SendRequest::current`): `configuration.blocking: false` and `configuration.returnImmediately: true` refused `-32004`, naming the option. `docs/features/a2a.md` lists it under *Not built*. Test `a_non_blocking_send_is_refused_by_name` (`a2a_er26_tests.rs:75`), seen failing on main: accepted. |
 | Documents | `docs/features/a2a.md`; `deprecations.md` §208; `CHANGELOG.md` (Unreleased, Fixed); the wiki's `dev/security.md` and `dev/.log/2026-12-10-er26-a2a-one-reading.md`. |
 
+**Review round 1 (2026-12-10, the independent review of f24de43d; the maintainer's rule: the send is answered exactly
+what the task's record says once the cancel has finished deciding; where the cancel's outcome is unknown, the send gets
+the canceller's unknown answer, `-32603`, task kept, never a terminal state).**
+
+| Finding | Delivered by |
+|---|---|
+| 1 (significant): a refused cancel's `Undecided` was a `OnceLock` a later recorded cancel could not change | `CallSink::begin_deciding`/`decided` (`src/agent/call_cancel.rs`) replace the decision: the send waits until no cancel is deciding and reads the record (`TaskReservation::settle`, `src/agent/a2a.rs`). Test `call_cancel_tests::a_send_after_a_refused_then_a_recorded_cancel_reads_canceled` (a refusal hook, `call_issuer::test_hooks::REFUSE_REVOKE_WRITES`), seen failing on f24de43d: the send answered `-32603` while the record said `canceled`. |
+| 2: two concurrent cancels could answer differently | `answer_from_record` (`a2a.rs`): each cancel's answer is read from the record. Test `two_concurrent_cancels_answer_what_the_record_says`, seen failing on f24de43d: the second answered `-32603` while the record said `canceled`. |
+| 3: the wiki said the send waits "≤ 6 s" | `docs/wiki/dev/security.md`, worded as §208: the durable write has no timeout of its own. |
+| 4: the SDKs returned `""` for a cancelled task; the TS stream dereferenced `event.status`; the Python docstring | `TaskCanceledError` in `mycelium-py/src/mycelium/a2a.py` and `mycelium-ts/src/a2a.ts`; the TS reader ends at an event with no `status`; the docstring. Tests `test_a_cancelled_send_raises_task_canceled_not_an_empty_answer`, `mycelium-ts/tests/a2a_canceled.test.ts`, each seen failing on f24de43d's SDK sources. READMEs, CHANGELOG, §208. |
+| 5 (pre-existing, #821): a lost forward answer recorded the stop's text as `completed` | The `_` arm records nothing: the task is kept, the cancel and the send answer `-32603`. `a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed` pinned the old behaviour and is changed in the open; seen failing on f24de43d. |
+| 6 (pre-existing): a pre-0.2 re-send inserted unconditionally | `settle`'s re-send arm writes only over the completed record it re-sends, or where none is. Test `a2a::er26_tests::a_resend_does_not_overwrite_a_newer_cancelled_record` (the eviction sweep run with its clock past the TTL), seen failing on f24de43d. |
+| 7: the spec's names | 1.0's `a2a.proto` (`lf.a2a.v1`) spells `TASK_STATE_CANCELED = 5`, as `/a2a` answers; its `SendMessageConfiguration` has `return_immediately` (`returnImmediately`) and no `blocking`, which 0.3's `MessageSendConfiguration` has; refusing `blocking: false` on a 1.0 send is harmless. §208. |
+
 *Not built:* a unary send's task still reads `submitted` until it ends (only a stream says `working`); a send's
-`configuration.pushNotificationConfig` is still not read (push is listed under *Not built*, not refused); A2A 1.0's
-cancelled state is spelled `TASK_STATE_CANCELED` here, as before — whether 1.0's enum is `CANCELLED` is not checked
-in this row; the adapter contract's A2A cancellation cell stays *not carried*.
+`configuration.pushNotificationConfig` is still not read (push is listed under *Not built*, not refused); the adapter
+contract's A2A cancellation cell stays *not carried*; a second cancel after a forward whose answer was lost reads the
+first forward's class (`CallSink::forwarded` is set once), so it too answers unknown until the task's TTL.
 
 #### ER27 · The TypeScript SDK *(R22 Eve void result, R22 Eve partial unit; with R8-03, R8-05)*
 

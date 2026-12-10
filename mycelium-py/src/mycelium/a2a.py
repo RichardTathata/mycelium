@@ -26,7 +26,7 @@ import httpx
 from ._pool import ClientPool
 from .client_sig import ClientSigner, a2a_binding
 
-__all__ = ["A2aClient", "A2aError", "ActionRefusedError"]
+__all__ = ["A2aClient", "A2aError", "ActionRefusedError", "TaskCanceledError"]
 
 
 class A2aError(Exception):
@@ -106,6 +106,17 @@ class ActionRefusedError(A2aError):
     def checked(self) -> list:
         """What the evaluator reports it checked."""
         return self.data.get("checked", [])
+
+
+class TaskCanceledError(A2aError):
+    """The task was cancelled (engineering review ER26): its send was answered ``status.state`` ``"canceled"`` — a
+    cancel recorded at the gateway won — so there is no result. Distinct from an empty answer, which :meth:`A2aClient.send`
+    returns as ``""``. Not a JSON-RPC error: :attr:`code` is ``0``, and :attr:`task_id` names the task.
+    """
+
+    def __init__(self, task_id: str) -> None:
+        super().__init__(0, f"the task {task_id} was cancelled; it has no result", {"task_id": task_id})
+        self.task_id = task_id
 
 
 def _raise_for_error(error: Dict) -> None:
@@ -282,7 +293,9 @@ class A2aClient:
 
         Raises
         ------
-        KeyError
+        TaskCanceledError
+            If the task was cancelled (its send is answered ``canceled``).
+        A2aError
             If the server responds with a JSON-RPC error.
         """
         tid      = task_id or str(uuid.uuid4())
@@ -300,6 +313,8 @@ class A2aClient:
         if "error" in body:
             _raise_for_error(body["error"])
         task = body.get("result", {})
+        if task.get("status", {}).get("state") == "canceled":
+            raise TaskCanceledError(task.get("id", tid))
         return _extract_text(task)
 
     # ── Task lifecycle ────────────────────────────────────────────────────────
@@ -352,7 +367,9 @@ class A2aClient:
         Each yielded dict is a deserialized ``task_status_update`` SSE event,
         e.g. ``{"id": "…", "status": {"state": "working"}}``.
 
-        The iterator terminates when the stream closes (completed or failed).
+        The iterator terminates when the stream closes, after its terminal event: ``completed``, ``failed`` or
+        ``canceled``; or, where a cancel of the task was not recorded or its outcome is not known at the gateway, an
+        event with no ``status`` and ``error`` ``"cancel_not_recorded"`` — the task is kept.
 
         Parameters
         ----------

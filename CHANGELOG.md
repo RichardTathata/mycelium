@@ -46,7 +46,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_stops_the_skill`;
   `a2a::er26_tests::a_cancelled_task_reads_canceled_at_tasks_get_and_at_a_second_cancel` and
   `a_non_blocking_send_is_refused_by_name`; `a_send_that_ends_after_its_cancel_is_answered_canceled` (new API, seen
-  failing against a plant of main's rule).
+  failing against a plant of main's rule). **Review round 1:** the send waits until no cancel of the task is deciding
+  and answers exactly what the record says, so a refused cancel followed by a recorded one reads `canceled`
+  (`a_send_after_a_refused_then_a_recorded_cancel_reads_canceled`), and two concurrent cancels answer the same
+  (`two_concurrent_cancels_answer_what_the_record_says`); a forward whose answer is lost no longer records the call's
+  answer as the task's result — the task is kept and the send and the cancel answer `-32603`
+  (`a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed`, which pinned the old behaviour, changed in
+  the open); a pre-0.2 re-send writes only over the completed record it re-sends
+  (`a_resend_does_not_overwrite_a_newer_cancelled_record`). Each seen failing on the PR's first head, f24de43d.
+- **`mycelium-py` and `mycelium-ts`: `A2aClient.send` reports a cancelled task** (ER26; `deprecations.md` §208).
+  `send` raises (rejects with) `TaskCanceledError`, an `A2aError` with `code` `0` and the task's id, where it returned
+  `""`, the same as a completed task with no text. The TypeScript `stream` ends at the pre-0.2 event that claims no
+  state (`error` `cancel_not_recorded`) instead of reading past it. Tests: `test_a_cancelled_send_raises_task_canceled_not_an_empty_answer`
+  (`mycelium-py/tests/test_a2a_tasks.py`); `mycelium-ts/tests/a2a_canceled.test.ts`.
 - **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
   `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control
   frame's `may_open`, which evicts a lane it finds beside an unconnected data writer, each counted it when they met the

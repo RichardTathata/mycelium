@@ -137,7 +137,7 @@ export function taskParams(taskId: string, skillId: string, message: string, opt
  * const card   = await client.fetchCard();
  * const reply  = await client.send("compute/gpu", "hello");
  * for await (const event of client.stream("compute/gpu", "hello")) {
- *   console.log(event.status.state);
+ *   console.log(event.status?.state);
  * }
  * ```
  */
@@ -223,6 +223,18 @@ export class ActionRefusedError extends A2aError {
   }
 }
 
+/**
+ * The task was cancelled (engineering review ER26): its send was answered `status.state` `"canceled"` — a cancel
+ * recorded at the gateway won — so there is no result. Distinct from an empty answer, which `send` returns as `""`.
+ * Not a JSON-RPC error: `code` is `0`, and `taskId` names the task.
+ */
+export class TaskCanceledError extends A2aError {
+  constructor(readonly taskId: string) {
+    super(0, `the task ${taskId} was cancelled; it has no result`, { task_id: taskId });
+    this.name = "TaskCanceledError";
+  }
+}
+
 /** Throw the most specific error type this JSON-RPC error warrants. */
 export function raiseForError(error: {
   code: number;
@@ -273,10 +285,15 @@ export type Part = { type: "text"; text: string };
 
 export interface TaskStatusUpdate {
   id:     string;
-  status: TaskStatus;
+  /**
+   * Absent on one event only: a cancel of the task was not recorded, or its outcome is not known at the gateway
+   * (`error` `"cancel_not_recorded"`), so no state is claimed; that event ends the stream.
+   */
+  status?: TaskStatus;
   /** Present when state is "completed". */
   artifacts?: Artifact[];
   error?: string;
+  detail?: string;
 }
 
 // ── Client ─────────────────────────────────────────────────────────────────
@@ -325,6 +342,7 @@ export class A2aClient {
    * @param skillId  Skill ID in `"ns/name"` format, e.g. `"compute/gpu"`.
    * @param message  Plain-text input to the skill.
    * @returns First text part of the completed task's first artifact.
+   * @throws {TaskCanceledError} When the task was cancelled (its send is answered `canceled`).
    * @throws {Error} On JSON-RPC error or HTTP failure.
    */
   async send(skillId: string, message: string, opts?: SendOptions): Promise<string> {
@@ -351,7 +369,9 @@ export class A2aClient {
     if (body.error) {
       raiseForError(body.error);
     }
-    return extractText(body.result ?? { id: taskId, status: { state: "failed" } });
+    const task = body.result ?? { id: taskId, status: { state: "failed" } };
+    if (task.status?.state === "canceled") throw new TaskCanceledError(task.id ?? taskId);
+    return extractText(task);
   }
 
   // ── Task lifecycle ──────────────────────────────────────────────────────
@@ -397,7 +417,8 @@ export class A2aClient {
 
   /**
    * Send a `tasks/sendSubscribe` request and yield status events until the
-   * task reaches a terminal state (`completed`, `failed`, or `canceled`).
+   * task reaches a terminal state (`completed`, `failed`, or `canceled`), or an event with no `status` — a cancel
+   * not recorded, or whose outcome the gateway does not know (`error` `"cancel_not_recorded"`); the task is kept.
    *
    * @param skillId  Skill ID in `"ns/name"` format.
    * @param message  Plain-text input.
@@ -435,14 +456,15 @@ export class A2aClient {
           if (line.startsWith("data:")) {
             const data = line.slice(5).trim();
             if (!data) continue;
+            let event: TaskStatusUpdate;
             try {
-              const event = JSON.parse(data) as TaskStatusUpdate;
-              yield event;
-              const { state } = event.status;
-              if (state === "completed" || state === "failed" || state === "canceled") return;
+              event = JSON.parse(data) as TaskStatusUpdate;
             } catch {
-              // ignore malformed SSE data
+              continue; // ignore malformed SSE data
             }
+            yield event;
+            const state = event.status?.state;
+            if (state === undefined || state === "completed" || state === "failed" || state === "canceled") return;
           }
         }
       }

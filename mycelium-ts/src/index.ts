@@ -41,6 +41,7 @@ export {
   TaskStatusUpdate,
   A2aError,
   ActionRefusedError,
+  TaskCanceledError,
   argumentsDigest,
   mandateArgumentsDigest,
   mandateRequestBytes,

@@ -76,11 +76,14 @@ is a manual run with a real model.
   record becomes `canceled` and stays until the task table's five-minute expiry, so `tasks/get` reads `canceled`, a
   second cancel answers `canceled`, and the task's own send — unary or streamed — is answered what the record says
   when it ends: `canceled` (a stream's terminal status, `final`) where the cancel won, never `completed` with the
-  stop's text. A send whose answer arrives while its cancel is being recorded waits for the cancel's decision: the
-  provider's `not_running` makes it `completed`, with the call's result, and the cancel answers *"task already
-  completed"*; a cancel that is not recorded (the disk refused it) answers its send `-32603` too, and the task is
-  kept for a second cancel. A stream records `working` and `input-required` before it says them, so a `tasks/get`
-  after the event reads the same state; a unary send's task reads `submitted` until it ends.
+  stop's text. A send whose answer arrives while a cancel is being recorded waits until no cancel of the task is
+  deciding, then is answered exactly what the record says: the provider's `not_running` makes it `completed`, with
+  the call's result, and the cancel answers *"task already completed"*; where the record is still pending — a cancel
+  the disk refused, or a forward whose answer is not known — the cancel and the send both answer `-32603` and the task
+  is kept for a second cancel; nothing reads `completed`. Two cancels of one task answer the same. A stream records
+  `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state; a unary
+  send's task reads `submitted` until it ends. In `mycelium-py` and `mycelium-ts`, `A2aClient.send` raises
+  `TaskCanceledError` for a cancelled task.
 - **A non-blocking send is refused by name** (decision D13): a task here is complete when its send returns, so
   `configuration.blocking: false` and `configuration.returnImmediately: true` are refused `-32004`, before anything
   runs; use `message/stream` or `SendStreamingMessage` to follow a task while it runs.

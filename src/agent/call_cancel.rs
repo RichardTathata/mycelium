@@ -680,13 +680,12 @@ pub(crate) struct CallSink {
     /// the cancel to decide (#821's review, F1).
     #[cfg(feature = "a2a")]
     parked: OnceLock<super::a2a::Task>,
-    /// What the `/a2a` door's cancel decided the task's record says (ER26): the send whose answer arrived once the
-    /// cancel had begun waits for it, so the sender, `tasks/get` and `tasks/cancel` give one reading. Set once, by the
-    /// cancel (or its drop guard, `Undecided`); a later cancel of a kept task changes the record, not this.
+    /// How many `/a2a` cancels of this call are deciding the task's record now (ER26): a send whose answer arrives once
+    /// a cancel has begun waits until none is, then answers what the record says. Counted by [`DecidingGuard`].
     #[cfg(feature = "a2a")]
-    decided: OnceLock<super::a2a::CancelDecision>,
+    deciding: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "a2a")]
-    decided_note: tokio::sync::Notify,
+    deciding_note: tokio::sync::Notify,
 }
 
 impl CallSink {
@@ -704,6 +703,8 @@ impl CallSink {
     /// Park the send's answer while the cancel decides; `false` if one is parked already.
     #[cfg(feature = "a2a")]
     pub(crate) fn park(&self, task: super::a2a::Task) -> bool {
+        #[cfg(test)]
+        test_hooks::PARKED_TASKS.pin().insert(task.id.clone());
         self.parked.set(task).is_ok()
     }
 
@@ -713,24 +714,25 @@ impl CallSink {
         self.parked.get()
     }
 
-    /// Record what the cancel decided the task's record says; the first decision stands.
+    /// A cancel of this call begins deciding the task's record; it has decided when the guard drops — on every exit,
+    /// and when its request ends first. Taken before the cancel sets the flag, so a send that sees the flag sees it.
     #[cfg(feature = "a2a")]
-    pub(crate) fn decide(&self, decision: super::a2a::CancelDecision) {
-        let _ = self.decided.set(decision);
-        self.decided_note.notify_waiters();
+    pub(crate) fn begin_deciding(self: &Arc<Self>) -> DecidingGuard {
+        self.deciding.fetch_add(1, Ordering::SeqCst);
+        DecidingGuard(Arc::clone(self))
     }
 
-    /// **The cancel's decision**, waited for. Not bounded here: every cancel that set the flag decides on each of its
-    /// exits, and its drop guard decides `Undecided` if its request ends first (`handle_tasks_cancel`), so the wait is
-    /// the cancel's own — its durable write, and the forward's answer within [`CANCEL_FORWARD_TIMEOUT_MS`] and a second.
+    /// **Wait until no cancel of this call is deciding the task's record** (ER26). Not bounded here: it is the cancels'
+    /// own wait — each one's durable write, which has no timeout of its own, and the forward's answer within
+    /// [`CANCEL_FORWARD_TIMEOUT_MS`] and a second.
     #[cfg(feature = "a2a")]
-    pub(crate) async fn decision(&self) -> super::a2a::CancelDecision {
+    pub(crate) async fn decided(&self) {
         loop {
-            let noted = self.decided_note.notified();
+            let noted = self.deciding_note.notified();
             tokio::pin!(noted);
             noted.as_mut().enable();
-            if let Some(d) = self.decided.get() {
-                return *d;
+            if self.deciding.load(Ordering::SeqCst) == 0 {
+                return;
             }
             noted.await;
         }
@@ -762,6 +764,18 @@ impl CallSink {
     fn note_forwarded(&self, class: &CancelClass) {
         let _ = self.forwarded.set(class.clone());
         self.forwarded_note.notify_waiters();
+    }
+}
+
+/// One `/a2a` cancel deciding a task's record ([`CallSink::begin_deciding`]); dropped, it has decided.
+#[cfg(feature = "a2a")]
+pub(crate) struct DecidingGuard(Arc<CallSink>);
+
+#[cfg(feature = "a2a")]
+impl Drop for DecidingGuard {
+    fn drop(&mut self) {
+        self.0.deciding.fetch_sub(1, Ordering::SeqCst);
+        self.0.deciding_note.notify_waiters();
     }
 }
 
@@ -1274,6 +1288,10 @@ pub(crate) mod test_hooks {
             permit.forget();
         }
     }
+
+    /// The `/a2a` task ids whose send's answer was parked while a cancel ran (ER26's round 1: a test waits for it).
+    #[cfg(feature = "a2a")]
+    pub(crate) static PARKED_TASKS: std::sync::LazyLock<papaya::HashSet<String>> = std::sync::LazyLock::new(papaya::HashSet::new);
 
     /// Per gateway node: forwards are sent, and their answers are lost (the receipt answers `DeliveryUnknown`).
     pub(crate) static LOSE_FORWARD_ANSWER: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);

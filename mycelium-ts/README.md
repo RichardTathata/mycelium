@@ -544,7 +544,10 @@ the holder's principal as the pending list names it. A signed decision is refuse
 `A2aClient.getTask(id)` and `cancel(id)` are `tasks/get` and `tasks/cancel`: the task as the node holds it, readable
 and cancellable by the identity that created it; a cancel records the task `canceled`, which its send, its
 stream and `getTask` then read too, and stops the work only on a gateway that mints `call:` mandates and where the
-provider's agent promised to stop; a terminal task throws (adopter-surface X7, the adapter contract).
+provider's agent promised to stop; a terminal task throws (adopter-surface X7, the adapter contract). A `send` whose
+task was cancelled rejects with `TaskCanceledError` (an `A2aError`, `code` `0`, `taskId`), never `""`; a send or
+stream whose cancel was not recorded, or whose outcome the gateway does not know, gets the cancel's `-32603`
+(`A2aError`) or a final event with no `status`, which ends the stream (engineering review ER26).
 
 ### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
 

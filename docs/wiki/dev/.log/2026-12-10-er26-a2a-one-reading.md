@@ -14,10 +14,17 @@ cancellation cells.
   cancel's record `canceled` stays; a stream records a state before saying it (`TaskMark`).
 - **The design choice** (each party promises only about itself): a send whose answer arrives once a cancel began
   waits for the cancel's decision (`CallSink::decide`/`decision`, a drop guard deciding `Undecided`), so it is never
-  told something the gateway's record contradicts. Cost: a send may wait for the cancel's durable write plus the
-  forward's answer (≤ 6 s). An unknown outcome is `-32603` to both parties, never a negative.
+  told something the gateway's record contradicts. Cost: a send may wait for the cancel's durable write (no timeout
+  of its own) and the forward's answer (5 s and a second). An unknown outcome is `-32603` to both parties, never a negative.
 - **D13.** `configuration.blocking: false` / `returnImmediately: true` refused `-32004` by name.
 - **Tests,** each seen failing first on main (1d718dcc) — three end to end in `call_cancel_tests.rs`, the send's
   answer in the disk-refuses test, two handler tests in `a2a_er26_tests.rs`; the `settle` test against a plant.
-- **Not built:** a unary task reads `submitted` until it ends; `pushNotificationConfig` not refused; the 1.0 spelling
-  `TASK_STATE_CANCELED` unchecked against the 1.0 enum.
+- **Not built:** a unary task reads `submitted` until it ends; `pushNotificationConfig` not refused.
+- **Review round 1 (same day).** The maintainer's rule: the send is answered exactly what the record says once the
+  cancel has finished deciding; an unknown outcome is the canceller's `-32603`, task kept, never a terminal state. The
+  one-shot decision became a count of deciding cancels (`CallSink::begin_deciding`/`decided`); each cancel answers from
+  the record (`answer_from_record`); a lost forward answer no longer records the stop's text as `completed` (#821's
+  confirm round did; its test changed in the open); a pre-0.2 re-send writes only over its own completed record; the
+  SDKs raise `TaskCanceledError` for a cancelled send. Spec checked: 1.0 spells `TASK_STATE_CANCELED`, and has
+  `returnImmediately`, not `blocking`. Not built: a second cancel after a lost forward answer reads the first
+  forward's class.

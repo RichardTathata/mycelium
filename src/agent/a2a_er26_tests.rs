@@ -93,3 +93,28 @@ fn a_non_blocking_send_is_refused_by_name() {
     }
     assert!(SendRequest::current(&state, &Some(json!(1)), &json!({ "message": message, "metadata": { "skillId": "depot/dispatch" } }), Generation::V10).is_ok());
 }
+
+/// **ER26's round 1, item 6: a pre-0.2 re-send writes only over the completed record it re-sends.** Alice's `t-x` is
+/// completed and she re-sends it (no reservation: the completed record is replaced when the re-send answers). Before
+/// it answers, the record is evicted (the sweep run with its clock past `A2A_TASK_TTL`), a new send claims `t-x`, and
+/// that task is cancelled. The old re-send then ends: its answer does not overwrite the newer `canceled` record, and it
+/// is answered `canceled`, as the record says. Seen failing first on f24de43d: the re-send inserted unconditionally,
+/// and `tasks/get` read `completed`.
+#[tokio::test]
+async fn a_resend_does_not_overwrite_a_newer_cancelled_record() {
+    let state = state();
+    let owner = task_owner(Some(&alice()));
+    let first = reserve_task(&state, "t-x", "t-x", Generation::Legacy, &owner).expect("claimed");
+    let _ = first.settle(Some(completed_task("t-x".into(), Bytes::from_static(b"one")))).await;
+    let resend = reserve_task(&state, "t-x", "t-x", Generation::Legacy, &owner).expect("a completed task is re-sent");
+    evict_stale_tasks(&state.tasks, Instant::now() + A2A_TASK_TTL + Duration::from_secs(1));
+    assert!(state.tasks.pin().get("t-x").is_none(), "evicted");
+    let newer = reserve_task(&state, "t-x", "t-x", Generation::Legacy, &owner).expect("a new task under the id");
+    let v = handle_tasks_cancel(&state, Some(&alice()), None, &json!({ "id": "t-x" }), None).await;
+    assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
+    drop(newer);
+    let settled = resend.settle(Some(completed_task("t-x".into(), Bytes::from_static(b"two")))).await;
+    assert!(matches!(settled, Settled::Canceled(_)), "the re-send reads the record: {settled:?}");
+    let v = handle_tasks_get(&state, Some(&alice()), None, &json!({ "id": "t-x" }), None);
+    assert_eq!(v["result"]["status"]["state"], "canceled", "the newer record stands: {v}");
+}

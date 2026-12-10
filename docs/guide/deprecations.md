@@ -158,7 +158,7 @@ the notice.
 | 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | 2.42.0 (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-2420-post-quantum-pq1)) |
 | 206 | a dashboard or alert on `control_lane_yielded` (or `gossip_control_lane_yielded_total`) tuned to its old reading, which could count one yield twice, or count as a yield a lane that stopped idle or on a failed write; code that builds `mycelium_core::writer::WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#944) | nothing for the counter (it reads at most the old figure: lanes closed beside an unconnected data writer, each once); add `yielded: Arc::default()` to a `WriterEntry` literal, and pass `Arc::default()` after `connected` to `run_peer_writer` | **Yes**, for a struct literal or a direct call; no for the counter, which reads lower by the over-counts ([§206](#206-a-control-lanes-yield-is-counted-once-unreleased-944)) |
 | 207 | a `flush` node's operator or code that relied on the connection reader holding each received record's sync before it read the next frame — or on a received record being on this node's disk before the node forwarded it; quorum evidence written at the store's live-entry cap | unreleased (identity-and-lifecycle §9 O11, PR 2) | nothing: every received record is still synced under `flush`, in the writer's batch, and the readers stay within a bounded lead of the disk; a forwarded record's durability was never claimed | **No** for the behaviour; **yes** for a `WalMsg::Append` literal or exhaustive match, which gains a `lead` field ([§207](#207-under-sync_mode--flush-the-connection-reader-queues-each-received-record-and-does-not-wait-for-its-sync-quorum-evidence-the-store-refuses-is-not-persisted-unreleased-identity-and-lifecycle-9-o11-pr-2)) |
-| 208 | an A2A client that, after `tasks/cancel` answered `canceled`, read the task's send or stream for the skill's result, or read `tasks/get` `-32001` as "cancelled"; a client whose send waited less than a cancel's durable write; a client that sent `configuration.blocking: false` or `configuration.returnImmediately: true` and was served a blocking send | unreleased (engineering review ER26, decision D13) | read `canceled` wherever the task is read: the send's result (`status.state` `canceled`, no artifact), the stream's terminal status (`final`), `tasks/get`; treat a send's `-32603` after a cancel as the cancel's own `-32603` (not recorded; cancel again); drop the non-blocking option, or stream | No — a behaviour change at `/a2a`; no public signature changes ([§208](#208-a-cancelled-a2a-task-reads-canceled-at-its-send-its-stream-and-tasksget-a-streams-working-is-what-a-poll-reads-a-non-blocking-send-is-refused-unreleased-engineering-review-er26)) |
+| 208 | an A2A client that, after `tasks/cancel` answered `canceled`, read the task's send or stream for the skill's result, or read `tasks/get` `-32001` as "cancelled"; a client whose send waited less than a cancel's durable write; a client that sent `configuration.blocking: false` or `configuration.returnImmediately: true` and was served a blocking send; a `mycelium-py` or `mycelium-ts` caller of `A2aClient.send` that read `""` for a cancelled task | unreleased (engineering review ER26, decision D13) | read `canceled` wherever the task is read: the send's result (`status.state` `canceled`, no artifact), the stream's terminal status (`final`), `tasks/get`; treat a send's `-32603` after a cancel as the cancel's own `-32603` (not recorded, or the outcome unknown; cancel again); catch `TaskCanceledError` from the SDKs' `send`; drop the non-blocking option, or stream | No — a behaviour change at `/a2a`; no public signature changes ([§208](#208-a-cancelled-a2a-task-reads-canceled-at-its-send-its-stream-and-tasksget-a-streams-working-is-what-a-poll-reads-a-non-blocking-send-is-refused-unreleased-engineering-review-er26)) |
 | 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway has dispatched cancellable calls to and not been idle toward for 30 s | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -8723,13 +8723,22 @@ gateway's one record of the task, and every answer is read from it after the wri
   is the status `canceled`, `final` (before 0.3 a `task_status_update` with `status.state` `canceled`) — whether the
   dispatch answered, failed or was refused. Its answer, if any, is discarded: the cancel said the task is cancelled
   here.
-- **A send whose answer arrives once its cancel has begun waits for the cancel's decision**, which is the cancel's own
-  wait: its durable write, and the provider's answer to the forward within 5 s and a second. The provider's
-  `not_running` makes the task `completed` with the call's result (the cancel answers *"task already completed"*, as
-  before); an answer to the forward that is not known records the call's answer as the result, as before, and the send
-  is given it. **A cancel that is not recorded** — the disk refused it, or its request ended first — keeps the task
-  for a second cancel, as before; its send is now answered the cancel's `-32603` (before 0.3 an event with `error`
-  `cancel_not_recorded` and no `status`; in 0.3 and 1.0 a JSON-RPC error event), not `completed`.
+- **A send whose answer arrives once its cancel has begun waits until no cancel of the task is deciding, then is
+  answered exactly what the record says.** The wait is the cancels' own: each one's durable write, which has no
+  timeout of its own, and the provider's answer to the forward within 5 s and a second. The provider's `not_running`
+  makes the task `completed` with the call's result (the cancel answers *"task already completed"*, as before). **Where
+  the cancel leaves the record pending, the send gets the cancel's unknown, never a terminal state:** a cancel not
+  recorded (the disk refused it, or its request ended first) keeps the task for a second cancel, as before; and an
+  answer to the forward that is not known **no longer records the call's answer as the task's result** (#821's
+  confirm round did, which read an unknown outcome as a result): the task is kept as it stood, the cancel answers
+  `-32603`, and so does the send (before 0.3 an event with `error` `cancel_not_recorded` and no `status`; in 0.3 and
+  1.0 a JSON-RPC error event). A later cancel that is recorded makes the record — and a send still waiting — read
+  `canceled`. Two cancels of one task answer the same: each cancel's answer is read from the record.
+- **A pre-0.2 re-send writes only over the completed record it re-sends** (or where there is none): it no longer
+  overwrites a newer task's record under the same id after the first was evicted.
+- **The SDKs report a cancelled task** (`mycelium-py`, `mycelium-ts`): `A2aClient.send` raises (rejects with)
+  `TaskCanceledError`, an `A2aError` with `code` `0` and the task's id, where it returned `""` — the same as a completed
+  task with no text. The TypeScript stream ends at the pre-0.2 event with no `status` (it skipped it and read on).
 - **A stream records a state before it says it:** `working`, and `input-required` while its agent waits for a grant,
   move the task's record first, so a `tasks/get` after the event reads the same state; a status that would follow the
   task's end is not sent. A unary send's task reads `submitted` until it ends, as before.
@@ -8745,7 +8754,13 @@ negative.
 **Will the compiler tell me?** No — a behaviour change at `/a2a`. Inside the crate, `TaskReservation::complete` is
 replaced by `settle`, which returns what the record says (`Settled`); nothing public changes.
 
-**What you do.** A client that read a cancelled task's send or stream for a result reads `canceled` there now, as
+**A2A's own names** (checked for the review's round 1): 1.0's `a2a.proto` (package `lf.a2a.v1`) spells the state
+`TASK_STATE_CANCELED = 5`, as `/a2a` answers; its `SendMessageConfiguration` has `return_immediately` (JSON
+`returnImmediately`) and no `blocking`, which 0.3's `MessageSendConfiguration` has — refusing `blocking: false` on a
+1.0 send refuses a field 1.0 does not define, which is harmless.
+
+**What you do.** A Python or TypeScript caller of `A2aClient.send` catches `TaskCanceledError` where it read `""` for a
+cancelled task. A client that read a cancelled task's send or stream for a result reads `canceled` there now, as
 `tasks/cancel` said; one that read `tasks/get`'s `-32001` as "cancelled" reads `canceled`. A send's HTTP timeout
 shorter than the gateway's durable write plus about six seconds can expire while the send waits for its cancel. Drop a
 non-blocking option, or stream the task.

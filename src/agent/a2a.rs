@@ -400,20 +400,6 @@ pub(crate) struct TaskReservation {
     call: Option<Arc<super::call_cancel::CallSink>>,
 }
 
-/// What a `/a2a` cancel decided the task's record says, for the send that waits on it (ER26).
-#[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(dead_code))] // decided by the cancel of a minted call
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CancelDecision {
-    /// The cancel won: the record says `canceled`.
-    Canceled,
-    /// The call's answer is recorded as the task's result (the provider answered `not_running`, or its answer to the
-    /// forward is not known): the record says `completed`.
-    Completed,
-    /// The cancel was not recorded (the disk refused it, or its request ended first): the task is kept for a second
-    /// cancel, and how it ended is not known here.
-    Undecided,
-}
-
 /// **What a send's end became in this gateway's record of its task** (ER26): the one reading its sender is given,
 /// which `tasks/get` and `tasks/cancel` give too. Each is the gateway's statement about its own record, never the
 /// provider's stop (that is the cancel receipt's).
@@ -423,16 +409,17 @@ pub(crate) enum Settled {
     Completed(Task),
     /// A cancel holds the record: the task is `canceled`, and its send is answered so.
     Canceled(Task),
-    /// A cancel began and was not recorded: the task is kept, and how it ended is not known here.
+    /// A cancel left the record pending — not recorded, or the call's outcome unknown: the task is kept, and how it
+    /// ended is not known here.
     Undecided,
     /// The send produced no answer (refused, failed) and no cancel holds the record: the send's own error stands.
     Failed,
 }
 
-/// The answer a send gives when a cancel of its task began and was not recorded: neither `completed` nor `canceled`
-/// is known (ER26). The same code the cancel itself answers.
-const UNDECIDED: &str = "a cancel of this task began and was not recorded; the task is kept, so it can be cancelled again, \
-                         and how its call ended is not known here";
+/// The answer a send gives when a cancel of its task left the record pending — not recorded, or the call's outcome
+/// not known: neither `completed` nor `canceled` is known (ER26). The same code the cancel itself answers.
+const UNDECIDED: &str = "a cancel of this task was not recorded, or how its call ended is not known here; the task is \
+                         kept, so it can be cancelled again";
 
 fn canceled_task(id: &str) -> Task {
     Task { id: id.to_string(), status: TaskStatus { state: "canceled".into() }, artifacts: vec![] }
@@ -444,27 +431,28 @@ impl TaskReservation {
     /// the task's record now says — which its sender is answered, so the send, `tasks/get` and `tasks/cancel` agree:
     ///
     /// - **A cancel that has begun** (the call's handle says so; §9 O10, #821's review, F1) owns the record: the answer
-    ///   is parked on the handle, and the send waits for the cancel's decision — `Canceled`, `Completed` (the parked
-    ///   answer, recorded) or `Undecided` (kept for a second cancel). The entry is left to the cancel.
-    /// - Otherwise the completion is written **only over this send's own reservation**, and a send without an answer
-    ///   removes only its own. A record that is not ours is read: a `canceled` record is the cancel's that won before
-    ///   this send ended, and the send is answered `canceled` too. A record that is gone (evicted) leaves the send's
-    ///   own answer.
+    ///   is parked on the handle for it, the send waits until no cancel of the call is deciding
+    ///   ([`CallSink::decided`](super::call_cancel::CallSink::decided)), and then answers **exactly what the record
+    ///   says**: `canceled`, or `completed` with the result the cancel recorded — and a record still pending (a cancel
+    ///   not recorded, or whose outcome is unknown) is `Undecided`, kept for a second cancel, never a terminal state.
+    /// - Otherwise the completion is written **only over this send's own reservation** (or, for a pre-0.2 re-send,
+    ///   only over the completed record it re-sends, or where there is none), and a send without an answer removes
+    ///   only its own. A record that is not ours is read: a `canceled` record is the cancel's that won before this
+    ///   send ended, and the send is answered `canceled` too. A record that is gone (evicted) leaves the send's own
+    ///   answer.
     pub(crate) async fn settle(mut self, answer: Option<Task>) -> Settled {
         #[cfg(all(feature = "gateway", feature = "tls"))]
         if let Some(call) = self.call.clone().filter(|c| c.cancel_asked()) {
-            if let Some(task) = answer.clone() {
+            if let Some(task) = answer {
                 call.park(task);
             }
             // Spent without touching the entry: the reservation's drop would remove it, and the cancel owns it now.
             self.token = None;
-            return match call.decision().await {
-                CancelDecision::Canceled => Settled::Canceled(canceled_task(&self.id)),
-                CancelDecision::Completed => match call.parked().cloned().or(answer) {
-                    Some(task) => Settled::Completed(task),
-                    None => Settled::Failed,
-                },
-                CancelDecision::Undecided => Settled::Undecided,
+            call.decided().await;
+            return match self.tasks.pin().get(&self.id) {
+                Some(t) if t.pending.is_none() && t.task.status.state == "canceled" => Settled::Canceled(canceled_task(&self.id)),
+                Some(t) if t.pending.is_none() && t.task.status.state == "completed" => Settled::Completed(t.task.clone()),
+                _ => Settled::Undecided,
             };
         }
         let token = self.token.take();
@@ -517,8 +505,23 @@ impl TaskReservation {
                     return Settled::Canceled(canceled_task(&self.id));
                 }
             }
+            // A pre-0.2 re-send of a completed task (no reservation): only over that completed record, or where there
+            // is none — never over a newer task's reservation or a cancel's record under the same id.
             None => {
-                self.tasks.pin().insert(self.id.clone(), done);
+                let mut done = Some(done);
+                let written = matches!(
+                    self.tasks.pin().compute(self.id.clone(), |existing| match existing {
+                        Some((_, t)) if t.pending.is_some() || t.task.status.state != "completed" => papaya::Operation::Abort(()),
+                        _ => match done.take() {
+                            Some(d) => papaya::Operation::Insert(d),
+                            None => papaya::Operation::Abort(()),
+                        },
+                    }),
+                    papaya::Compute::Updated { .. } | papaya::Compute::Inserted(..)
+                );
+                if !written && record_holds_cancel(&self.tasks, &self.id) {
+                    return Settled::Canceled(canceled_task(&self.id));
+                }
             }
         }
         Settled::Completed(task)
@@ -1318,19 +1321,21 @@ fn record_parked_completion(state: &A2aState, task_id: &str, parked: Task) {
 /// the same `-32603`.
 ///
 /// **One reading of the task** (engineering review ER26): the task's record becomes `canceled` and stays — `tasks/get`
-/// reads `canceled`, a second cancel answers `canceled` again, and `A2A_TASK_TTL` removes it like any other — and the
-/// task's send, unary or streamed, is answered what the record says: a send whose answer arrives once this cancel has
-/// begun waits for its decision ([`TaskReservation::settle`]), so it is answered `canceled` where this answers
-/// `canceled`, and is never told `completed` with the stop's text.
+/// reads `canceled`, a second cancel answers `canceled` again, and `A2A_TASK_TTL` removes it like any other — and every
+/// answer about the task is read from the record: this cancel's own (`answer_from_record`, so two concurrent cancels
+/// agree), and the task's send, unary or streamed, which waits until no cancel of its call is deciding
+/// ([`TaskReservation::settle`]) and is answered exactly what the record then says — `canceled`, `completed` with the
+/// recorded result, or, where the record is still pending, this cancel's `-32603`, never a terminal state.
 ///
 /// **A send that answers while the cancel is being recorded** (#821's review, F1, and its confirm round) is decided
 /// by what the provider answered the forward, three ways: `Stopped` — the answer was the stop's, and the task is
 /// cancelled (or kept, if the disk refused); `NotRunning` — the work ended with no stop of the provider's: the call
 /// completed, its result is recorded and readable, its send is answered it, and the cancel answers `-32002` *"task
-/// already completed"*; anything else, or no answer in the forward's 5 s and a second — **unknown**: the answer is
-/// recorded as the task's result and its send is given it, and the cancel answers `-32603`, neither *canceled* nor
-/// *completed*. An answer that arrives after the cancel recorded `canceled` is discarded: its send is answered
-/// `canceled`.
+/// already completed"*; anything else, or no answer in the forward's 5 s and a second — **unknown**: nothing is
+/// recorded, the task is kept as it stood for a second cancel, and the cancel and the send both answer `-32603`,
+/// neither *canceled* nor *completed* (ER26's round 1: #821's confirm round recorded the answer as the result, which
+/// read an unknown outcome as one). An answer that arrives after the cancel recorded `canceled` is discarded: its send
+/// is answered `canceled`.
 async fn handle_tasks_cancel(
     state:  &A2aState,
     caller: Option<&ResolvedPrincipal>,
@@ -1358,45 +1363,49 @@ async fn handle_tasks_cancel(
         None => return jsonrpc_error(id, -32001, "task not found"),
     };
     // Revoked before it is recorded `canceled`: the gateway records the cancel, then the task's record says so.
+    // ER26: while this cancel decides, a send that ends waits (`TaskReservation::settle`); the guard says it has decided
+    // on every exit below, and when this request ends first. Each answer below is read from the record.
     #[cfg(all(feature = "gateway", feature = "tls"))]
-    let mut decide: Option<DecideOnDrop> = None;
+    let mut _deciding: Option<super::call_cancel::DecidingGuard> = None;
     #[cfg(all(feature = "gateway", feature = "tls"))]
     {
         let call = state.tasks.pin().get(task_id).and_then(|e| e.call.clone());
         if let Some(call) = call {
-            // ER26: a send that ends once this cancel has begun waits for what it decides; every exit below decides,
-            // and the guard decides `Undecided` if this request ends first.
-            let guard = decide.insert(DecideOnDrop(Arc::clone(&call)));
+            _deciding = Some(call.begin_deciding());
             let recorded = super::call_cancel::cancel_at_door(&state.task_ctx, &call).await;
             // The send answered while the cancel was recorded (#821's review, F1, and its confirm round): the provider's
             // stop, or a call that completed on its own. The provider's answer to the forward decides, three ways, and an
-            // answer not seen is never read as a negative: `Stopped` — the stop's; `NotRunning` — the work ended with no
-            // stop of the provider's, so it completed; anything else — unknown.
+            // answer not seen is never read as a result: `Stopped` — the stop's; `NotRunning` — the work ended with no
+            // stop of the provider's, so it completed; anything else — unknown, and the task is kept as it stands.
             if let Some(parked) = call.parked().cloned() {
                 use super::call_cancel::CancelClass;
                 match call.forwarded_class(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
                     Some(CancelClass::Stopped) => {}
                     Some(CancelClass::NotRunning) => {
                         record_parked_completion(state, task_id, parked);
-                        guard.0.decide(CancelDecision::Completed);
-                        return jsonrpc_error(id, -32002, "task already completed");
+                        return answer_from_record(state, task_id, id, generation, "the call's cancel is undecided");
                     }
                     _ => {
-                        // Kept readable: its sender is given it. Neither canceled nor completed is known.
-                        record_parked_completion(state, task_id, parked);
-                        guard.0.decide(CancelDecision::Completed);
-                        return jsonrpc_error(
+                        return answer_from_record(
+                            state,
+                            task_id,
                             id,
-                            -32603,
-                            "the call answered while the cancel was recorded and the provider did not confirm a stop; its answer is the task's result",
+                            generation,
+                            "the call answered while the cancel was recorded and the provider did not confirm a stop: how \
+                             it ended is not known here; the task is kept, cancel it again",
                         );
                     }
                 }
             }
             if let Err(e) = recorded {
                 warn!("A2A tasks/cancel: the call's cancel was not recorded: {e}");
-                guard.0.decide(CancelDecision::Undecided);
-                return jsonrpc_error(id, -32603, &format!("the cancel could not be recorded; the task is kept, cancel it again: {e}"));
+                return answer_from_record(
+                    state,
+                    task_id,
+                    id,
+                    generation,
+                    &format!("the cancel could not be recorded; the task is kept, cancel it again: {e}"),
+                );
             }
         }
     }
@@ -1427,26 +1436,28 @@ async fn handle_tasks_cancel(
         _ => Ok(()),
     };
     drop(tasks);
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let Some(guard) = decide.as_ref() {
-        guard.0.decide(if outcome.is_ok() { CancelDecision::Canceled } else { CancelDecision::Completed });
-    }
     match outcome {
         Ok(()) => jsonrpc_ok(id, render(generation, &context_id)),
         Err(error) => error,
     }
 }
 
-/// `handle_tasks_cancel`'s promise to a waiting send (ER26): a cancel whose request ends before it decides — its client
-/// left during the durable write — decides `Undecided`, so the send is answered and the task kept.
+/// **A cancel's answer, read from the task's record once it has done what it does** (ER26; the review's round 1, item
+/// 2): `canceled` where the record says so — this cancel's or another's that won meanwhile — *"task already completed"*
+/// where it holds a completion, and `-32603` with `pending` where the task is still pending (kept for a second cancel).
 #[cfg(all(feature = "gateway", feature = "tls"))]
-struct DecideOnDrop(Arc<super::call_cancel::CallSink>);
-
-#[cfg(all(feature = "gateway", feature = "tls"))]
-impl Drop for DecideOnDrop {
-    fn drop(&mut self) {
-        // The first decision stands: after an explicit one this does nothing.
-        self.0.decide(CancelDecision::Undecided);
+fn answer_from_record(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation, pending: &str) -> Value {
+    match state.tasks.pin().get(task_id) {
+        Some(t) if t.pending.is_none() && t.task.status.state == "canceled" => {
+            let answer = match generation {
+                Generation::Legacy => json!({ "id": task_id, "status": { "state": "canceled" } }),
+                Generation::V03 | Generation::V10 => render_task(&canceled_task(task_id), &t.context_id, generation),
+            };
+            jsonrpc_ok(id, answer)
+        }
+        Some(t) if t.pending.is_none() && t.task.status.state == "completed" => jsonrpc_error(id, -32002, "task already completed"),
+        Some(_) => jsonrpc_error(id, -32603, pending),
+        None => jsonrpc_error(id, -32001, "task not found"),
     }
 }
 
@@ -1462,7 +1473,8 @@ enum Step<'a> {
     Completed(&'a Task),
     /// A cancel holds the task's record (ER26): the terminal `canceled`, which `tasks/get` and `tasks/cancel` read too.
     Canceled,
-    /// A cancel began and was not recorded (ER26): no state is claimed — before 0.3 an event with `error` and `detail`
+    /// A cancel left the record pending (ER26; not recorded, or the outcome unknown): no state is claimed — before 0.3
+    /// an event with `error` `cancel_not_recorded` and `detail`
     /// and no `status`; in 0.3 and 1.0 a JSON-RPC error, `-32603`, as the cancel itself answers.
     Undecided,
     /// `error` and `detail` are the pre-0.2 event's fields, each present where it always was; 0.3 and
