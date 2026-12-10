@@ -790,6 +790,13 @@ async fn soak(s: Soak) -> Report {
     mint_writes.sort();
     assert_eq!(mint_writes.len(), s.n, "one pair of durable writes a mint");
     let (forwards, drops) = (door_receipts(&g), transport_drops(&g, &p));
+    // §9 O11, PR 2's bounded inbound lead: how often a reader under `flush` reached it and waited for the
+    // writer's sync, at each node with a WAL; and the appends either node dropped.
+    for (who, n) in [("gateway", &g), ("provider", &p)] {
+        if let Some(wal) = n.ctx().wal.get() {
+            eprintln!("i4-pr4 soak: {who}'s WAL: inbound lead {} records, readers waited at it {} times, dropped appends {}", wal.inbound_lead_cap(), wal.inbound_lead_waits(), wal.dropped_appends());
+        }
+    }
     g.a.shutdown().await;
     p.a.shutdown().await;
     cancel_to_answer.values_mut().for_each(|v| v.sort());

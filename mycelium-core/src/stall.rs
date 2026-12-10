@@ -232,8 +232,9 @@ mod default_tests {
         assert_eq!(r.min_rate, 1024, "a 1 KiB/s read floor by default");
         assert!(r.stall >= Duration::from_secs(60), "{:?}", r.stall);
         let w = StallBound::write_from_config(&cfg);
-        // A `flush` receiver applies a chunk entry by entry, one fsync each: the worst measured is
-        // WORST_CHUNK_APPLY (round 5); the default is 1.5 × that.
+        // The default was derived when a `flush` receiver applied a chunk with one fsync per entry — the worst
+        // measured is WORST_CHUNK_APPLY (round 5) — and is 1.5 × that. Since §9 O11 such a receiver batches
+        // its syncs, so the bound is stale-high and kept until re-measured.
         assert!(w.stall >= WORST_CHUNK_APPLY.mul_f64(1.5), "the writer must outlast a flush receiver's worst chunk apply; got {:?}", w.stall);
 
     }

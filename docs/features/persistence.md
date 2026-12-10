@@ -72,9 +72,12 @@ what the store applied, `quorum_evidence_the_store_refuses_at_its_cap_is_not_app
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes));
   under `Flush` a node's connection reader queues each record it receives and does not wait for that record's sync
   before it reads the next frame (identity-and-lifecycle §9 O11, PR 2; `deprecations.md` §207): every received record
-  is still synced, by the writer's batch, and a full queue still holds the reader, but a `Flush` node can apply and
-  forward frames before the records ahead of them on that connection are on its disk — up to the writer's queue of
-  them.
+  is still synced, by the writer's batch, and the readers together run at most a **bounded lead** ahead of the disk
+  — half the writer's channel (`2 × snapshot_wal_threshold`, at least 512: 20 000 by default), each record holding
+  its share until its batch has synced, so the other half stays free for the node's own writes. Within that lead a
+  `Flush` node can apply and forward frames before the records ahead of them on that connection are on its disk; a
+  reader that reaches it waits for the writer's sync (counted, `WalHandle::inbound_lead_waits`,
+  `gossip_wal_inbound_lead_waits_total`).
 - **Evidence:** the ledger rows
   [persisted state is repaired before the first acknowledged append](../operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged)
   and [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged).

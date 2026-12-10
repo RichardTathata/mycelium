@@ -40,7 +40,7 @@ operator's working set.
 | `inbound_idle_timeout_secs` | `300` (must exceed `writer_idle_timeout_secs`; `0` = never) | `GOSSIP_INBOUND_IDLE_TIMEOUT_SECS` | s |
 | `handshake_timeout_ms` | `10_000` | `GOSSIP_HANDSHAKE_TIMEOUT_MS` | ms |
 | `peer_read_stall_timeout_ms` | `60_000` (no byte received within a frame) | `GOSSIP_PEER_READ_STALL_TIMEOUT_MS` | ms |
-| `peer_write_stall_timeout_ms` | `1_140_000` (outlasts a `flush` receiver's worst chunk apply, one fsync per entry) | `GOSSIP_PEER_WRITE_STALL_TIMEOUT_MS` | ms |
+| `peer_write_stall_timeout_ms` | `1_140_000` (outlasts a `flush` receiver's worst chunk apply as measured at one fsync per entry; stale-high since §9 O11 batches those syncs, to be re-measured) | `GOSSIP_PEER_WRITE_STALL_TIMEOUT_MS` | ms |
 | `peer_min_rate_bytes_per_sec` | `1024` (a per-connection read floor; a joiner needs senders × floor of link — 8 senders, 64 kbit/s; `0` = off) | `GOSSIP_PEER_MIN_RATE_BYTES_PER_SEC` | B/s |
 | `swim_failure_detector` | `true` | `GOSSIP_SWIM_FAILURE_DETECTOR` | bool |
 | `swim_udp_port` | same as `bind_port` | `GOSSIP_SWIM_UDP_PORT` | port |

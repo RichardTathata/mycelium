@@ -36,15 +36,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   queue still holds it, nothing is dropped — and goes on; the writer syncs the record in its batch, and a failure is
   counted and poisons the writer as before. Apply-then-WAL is unchanged, and no acknowledgement or receipt changes:
   nobody read the reader's wait. A `flush` node may now apply and forward frames before the records ahead of them on
-  that connection are on its disk, up to the writer's queue of them. **And quorum evidence the store refuses at its
+  that connection are on its disk, within a bounded lead shared by every reader — half the writer's channel, 20 000
+  records by default, each held until its batch has synced — so the node's own fire-and-forget writes always find
+  room (round 1 of the review: an unbounded lead let one reader fill the channel and drop them). **And quorum evidence the store refuses at its
   live-entry cap is no longer appended to the WAL or gossiped** (found while enumerating the reader's appends; the
   sibling of ER43's S1(b)). With the 10⁵ soak re-run under `flush`, **row I4 closes**. Pinned:
   `under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync` and
   `quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossiped` (`src/lib_tests.rs`),
   `under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
-  `under_flush_a_writer_held_at_its_sync_holds_the_reader_at_a_full_queue_and_drops_nothing` and
+  `under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends` and
   `the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`mycelium-core/src/connection.rs`), each seen failing
-  first. For a dependent crate's tests, `WalHandle::from_parts` is available under `test-support` (hidden).
+  first; and `the_inbound_lead_is_given_back_after_the_sync_and_when_the_writer_is_gone`. New: `WalHandle::inbound_lead_waits()`
+  and `inbound_lead_cap()`, and the counter `gossip_wal_inbound_lead_waits_total`. `WalMsg::Append` gains a `lead` field
+  (§207). For a dependent crate's tests, `WalHandle::from_parts` is available under `test-support` (hidden).
 
 ## [2.42.0] — 2026-12-09
 

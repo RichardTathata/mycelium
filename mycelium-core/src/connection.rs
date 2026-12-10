@@ -184,8 +184,8 @@ async fn apply_inbound_then_append(
     // 2026-10-31, F3; `mycelium::agent::replica_sync`). Without a WAL nothing is claimed.
     // The window closes once the record is on the WAL's channel (`WalHandle::append_inbound` says
     // why that is enough), not at a `flush` ack — and under `flush` the reader no longer waits for
-    // that ack at all: the record is queued with a blocking send (backpressure kept) and synced by the
-    // writer's batch, while the reader goes on to its next frame (§9 O11, PR 2).
+    // that ack at all: the record is queued within the bounded inbound lead (backpressure kept) and synced
+    // by the writer's batch, while the reader goes on to its next frame (§9 O11, PR 2).
     let window = wal.map(|w| w.begin_inbound());
     let outcome = apply_inbound(kv_state, update, origin, self_node, self_hash, counter, observer);
     // ER43's review, S1(b): the WAL logs what the store applied. A record this node's own cap refused is not appended
@@ -1099,8 +1099,8 @@ pub async fn handle_connection(
                                     tokio::spawn(async move { let _ = wal.append(entry).await; });
                                 } else {
                                     // Queued, not awaited (§9 O11, PR 2): under `flush` the reader does not pause
-                                    // for this record's sync — the writer's batch syncs it — and a full queue
-                                    // still holds the reader (backpressure kept, nothing dropped).
+                                    // for this record's sync — the writer's batch syncs it — and the bounded
+                                    // inbound lead still holds the reader (backpressure kept, nothing dropped).
                                     let _ = wal.append_queued(sync_entry_from(&upd)).await;
                                 }
                             }
@@ -1634,53 +1634,103 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// **Backpressure is kept: a writer held at its sync holds the reader at a full queue, and nothing is
-    /// dropped** (§9 O11, PR 2). The reader no longer waits for a record's sync, but its send still blocks
-    /// while the writer's channel is full. With the writer held, the reader takes exactly the channel's
-    /// 1 024 records plus the one it has applied and cannot yet queue (its window open: `inbound_in_flight`
-    /// is 1), and no more; released, it goes on, every record reaches the WAL and none is counted dropped.
+    /// Wait until the reader stops: what it has applied no longer moves across many turns of this one-thread
+    /// runtime, its window open (`inbound_in_flight` 1: a record applied and not yet queued). No sleep — the
+    /// reader runs only when this task yields, so a reader that can go on does within those turns.
+    async fn until_the_reader_stops(kv: &crate::store::KvState, wal: &crate::persistence::WalHandle, reader: &tokio::task::JoinHandle<()>, prefix: &str) -> bool {
+        for _ in 0..10_000 {
+            let before = held_keys(kv, prefix);
+            for _ in 0..200 { tokio::task::yield_now().await; }
+            if reader.is_finished() { return false; }
+            if held_keys(kv, prefix) == before && before > 0 && wal.inbound_in_flight() == 1 { return true; }
+        }
+        false
+    }
+
+    /// **Backpressure is kept, within a bounded lead that leaves the node room for its own writes** (§9 O11,
+    /// PR 2, and round 1 of its review). The reader no longer waits for a record's sync, but every reader
+    /// shares one inbound lead — half the writer's channel, 512 of its 1 024 here — and a record holds its
+    /// unit until its batch has synced. With the writer held at a sync, one reader takes exactly the lead and
+    /// the one record it has applied and cannot yet queue (its window open), and no more; a local
+    /// fire-and-forget append (`append_try`, what `kv_set`, the mailbox, consensus's ballots and many others
+    /// use) still finds room and is not dropped. Released, the batch syncs, the lead comes back, the reader
+    /// goes on, and every record reaches the disk with none counted dropped.
     ///
-    /// Seen failing first, with main's reader (dc3f3af0) planted back: held one record in, at that record's ack
-    /// (1 applied, the window closed) — the reader was held by the disk, not by the queue. And against a
-    /// plant that queues without blocking (`append_queued` under `flush` as `append_try`): the reader ran
-    /// through all 1 300 (its window never held) and 276 were dropped.
+    /// Seen failing first, with the lead planted out (the reader's send unbounded, as at #948's first head):
+    /// the reader filled the channel, 1 025 applied, and the local append was dropped (*"dropped_appends 1"*).
+    /// Before that, with main's reader (dc3f3af0) planted back: held one record in, at its ack. And against
+    /// a plant that queues without blocking (`append_queued` under `flush` as `append_try`): all 1 300 ran
+    /// through and 276 were dropped.
     #[tokio::test]
-    async fn under_flush_a_writer_held_at_its_sync_holds_the_reader_at_a_full_queue_and_drops_nothing() {
+    async fn under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends() {
         use std::sync::atomic::Ordering::SeqCst;
         const N: usize = 1_300;
-        const QUEUE: usize = 1_024;
-        let (dir, kv, wal, faults) = flush_writer("backpressure");
+        const LEAD: usize = 512;
+        let (dir, kv, wal, faults) = flush_writer("lead");
+        assert_eq!(wal.inbound_lead_cap(), LEAD, "half the writer's channel");
         let held = hold_at_sync(&wal, &faults).await;
 
         let reader = read_records(&wal, &kv, "o11/bp/", N);
-        // Wait (bounded) until the reader stops: the channel full, one record applied and not queued.
-        let mut stopped = false;
-        for _ in 0..10_000 {
-            if held_keys(&kv, "o11/bp/") > QUEUE && wal.inbound_in_flight() == 1 { stopped = true; break; }
-            if reader.is_finished() { break; }
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        let stopped = until_the_reader_stops(&kv, &wal, &reader, "o11/bp/").await;
         let applied = held_keys(&kv, "o11/bp/");
-        assert!(stopped, "the reader was not held at a full queue: {applied} of {N} applied, inbound_in_flight {}, finished {}, dropped {}", wal.inbound_in_flight(), reader.is_finished(), wal.dropped_appends());
-        // It stays held: the test runs on one thread, so the reader runs only when this task yields — give it many
-        // turns (no sleep: what holds it is the full channel, not time), then look again.
-        for _ in 0..1_000 { tokio::task::yield_now().await; }
-        assert_eq!(held_keys(&kv, "o11/bp/"), QUEUE + 1, "the queue's 1 024 and the one waiting to be queued, and no more");
+        assert!(stopped, "the reader was not held: {applied} of {N} applied, inbound_in_flight {}, finished {}, dropped {}", wal.inbound_in_flight(), reader.is_finished(), wal.dropped_appends());
+        // The reviewer's probe: a local write while the readers are held.
+        wal.append_try(crate::framing::SyncEntry { key: Arc::from("o11/local"), value: Bytes::from_static(b"l"), timestamp: 1, is_tombstone: false });
+        assert_eq!(wal.dropped_appends(), 0, "a local append was dropped behind the readers' un-synced records: {applied} applied, dropped_appends {}", wal.dropped_appends());
+        assert_eq!(applied, LEAD + 1, "the lead's 512 and the one waiting for a unit of it, and no more");
+        assert!(wal.inbound_lead_waits() >= 1, "the reader's wait at the lead is counted");
         assert!(!reader.is_finished(), "the reader is held while the writer is");
         assert_eq!(faults.syncs.load(SeqCst), 1, "only the held sync has run");
 
         faults.hold_sync.store(false, SeqCst);
         faults.release.notify_one();
         held.await.unwrap().expect("the held record is synced");
-        tokio::time::timeout(std::time::Duration::from_secs(60), reader).await.expect("released, the reader goes on").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(60), reader).await.expect("synced, the lead comes back and the reader goes on").unwrap();
         assert_eq!(held_keys(&kv, "o11/bp/"), N);
         wal.sync().await.expect("everything queued is synced");
-        assert_eq!(wal.dropped_appends(), 0, "a full queue held the reader; it dropped nothing");
+        assert_eq!(wal.dropped_appends(), 0, "the lead held the reader; nothing was dropped");
+        assert_eq!(wal.inbound_lead_cap(), LEAD);
         let mut on_disk = std::collections::HashSet::new();
         crate::persistence::replay(&dir, None, |e| { on_disk.insert(e.key.to_string()); }).await.unwrap();
         assert_eq!((0..N).filter(|i| on_disk.contains(&format!("o11/bp/{i}"))).count(), N, "every record reached the disk");
         drop(wal);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// **The lead comes back when a batch syncs, and only then** (§9 O11, PR 2's review, round 1). Held at its
+    /// lead behind a writer held at a sync, the reader stays held; the writer released, the reader's queued
+    /// records sync and the reader takes the rest — observed by structure (the reader finishes, every record
+    /// applied, nothing dropped), not by time. And a writer
+    /// that has gone gives the lead back too: its queued records' units are dropped with its channel, so a
+    /// reader waiting at the lead is answered (the writer gone), not left waiting.
+    #[tokio::test]
+    async fn the_inbound_lead_is_given_back_after_the_sync_and_when_the_writer_is_gone() {
+        use crate::persistence::{WalHandle, WalMsg};
+        use std::sync::atomic::Ordering::SeqCst;
+        let (dir, kv, wal, faults) = flush_writer("lead-back");
+        let held = hold_at_sync(&wal, &faults).await;
+        let reader = read_records(&wal, &kv, "o11/lb/", 600);
+        assert!(until_the_reader_stops(&kv, &wal, &reader, "o11/lb/").await, "held at the lead");
+        faults.hold_sync.store(false, SeqCst);
+        faults.release.notify_one();
+        held.await.unwrap().expect("the held record is synced");
+        tokio::time::timeout(std::time::Duration::from_secs(60), reader).await.expect("the reader goes on").unwrap();
+        wal.sync().await.expect("synced");
+        assert_eq!(held_keys(&kv, "o11/lb/"), 600);
+        assert_eq!(wal.dropped_appends(), 0);
+        drop(wal);
+        std::fs::remove_dir_all(&dir).ok();
+
+        // A writer that takes the records and then goes: the reader waiting at the lead is answered.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<WalMsg>(4); // a lead of 2
+        let gone = Arc::new(WalHandle::from_parts(tx, crate::config::SyncMode::Flush));
+        let kv = crate::store::KvState::new(0);
+        let reader = read_records(&gone, &kv, "o11/lg/", 5);
+        assert!(until_the_reader_stops(&kv, &gone, &reader, "o11/lg/").await, "held at a lead of 2");
+        assert_eq!(held_keys(&kv, "o11/lg/"), 3);
+        while rx.try_recv().is_ok() {} // taken, never synced: each unit is dropped with its message
+        drop(rx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), reader).await.expect("a gone writer does not leave the reader waiting").unwrap();
     }
 
     use super::{counts_as_foreign_write, names_self_owned_sys_key, Origin};

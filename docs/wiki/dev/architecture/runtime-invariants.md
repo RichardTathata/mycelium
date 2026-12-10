@@ -620,7 +620,7 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   per connection — a joiner needs senders × floor of link) after the read stall window. **Do not bound
   a whole frame by a fixed time** — a frame is up to 10 MB, and #602's review found the first version
   cutting a slow but healthy link mid-frame on every attempt. The write bound must outlast a `flush`
-  receiver's apply of a chunk, one fsync per entry: **760 s** for the worst chunk a sender can build (~145 000 tombstones; 2.5 s under `async`; 2026-10-11, debug build, `worst_case_chunk_apply_with_an_fsync_wal`) — the default is 1.5 × that.
+  receiver's apply of a chunk, measured when it took one fsync per entry: **760 s** for the worst chunk a sender can build (~145 000 tombstones; 2.5 s under `async`; 2026-10-11, debug build, `worst_case_chunk_apply_with_an_fsync_wal`) — the default is 1.5 × that. Since identity-and-lifecycle §9 O11 a `flush` receiver batches those syncs, so the default is stale-high and to be re-measured in its own change.
 - **Connection slots: the residual** — the accept path is bounded against *silent and slow* connections;
   a connection that **keeps talking** keeps its slot, so an attacker can hold the slots it got from free
   permits. Mitigations: mTLS (a non-member fails the handshake within `handshake_timeout_ms`) and the
@@ -908,14 +908,19 @@ window itself, and invariant 1, are unchanged.
 **The reader does not wait for a received record's sync** (identity-and-lifecycle §9 O11, PR 2, 2026-12-10; the
 maintainer's decision 3 of 2026-11-21; deprecations §207). Under `flush` the reader used to await each inbound record's
 ack — and the quorum-evidence record's (`sys/quorum/…`, written in the signal arm) — before its next frame, with the
-answer discarded: a serial producer that group commit cannot batch. Now both go through `WalHandle::append_queued`: a
-**blocking** send with no ack, so a full queue still holds the reader (backpressure, nothing dropped) while the writer
+answer discarded: a serial producer that group commit cannot batch. Now both go through `WalHandle::append_queued`:
+the reader takes a share of the **bounded inbound lead** — a `tokio::sync::Semaphore`, not a lock, shared by every reader
+and sized to half the writer's channel — then a blocking send with no ack; the share travels with the record and the
+writer drops it only after the record's batch has synced, failed or been refused (or with its channel, if the writer
+is gone), so the readers stay within the lead of the disk and the other half of the channel stays free for the node's
+own `append_try` writes, which would otherwise drop (round 1 of #948's review). The writer
 syncs the record in its batch (under `flush` a batch holding an append is synced before any member is answered), and
 counts and poisons on a failure as for any member. The evidence of a control kind or of `rpc.result` is not on this
 path: since B1's M4 its append is spawned off the reader (`append`, awaited by the spawned task), unchanged. Kept:
 apply-then-WAL, the window closing at enqueue, no receipt changed. **What changed:** a `flush` node may read, apply and
-forward frames before the records ahead of them on that connection are on its disk — up to the writer's queue
-(`4 × snapshot_wal_threshold`, at least 1 024: 40 000 by default), where it was one record per connection; a crash
+forward frames before the records ahead of them on that connection are on its disk — within the lead
+(`2 × snapshot_wal_threshold`, at least 512: 20 000 by default, across all readers), where it was one record per
+connection; a reader that reaches the lead waits, counted (`inbound_lead_waits`); a crash
 there loses those records from this disk — other nodes' writes, which anti-entropy re-sends, and this node's quorum
 evidence, which a later signal of the kind from that sender writes again. Nothing read the reader's pause as
 durability: the quorum evidence is read from the store (`quorum_persistent`, `warm_quorum_from_layer1` after a
@@ -923,7 +928,7 @@ restart), and a replica-sync claim is made only by `sync()` behind the record. P
 `under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync` (`src/lib_tests.rs`, a test
 standing in for the writer through `WalHandle::from_parts`, `test-support`),
 `under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
-`under_flush_a_writer_held_at_its_sync_holds_the_reader_at_a_full_queue_and_drops_nothing` and
+`under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends` and
 `the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`connection.rs`).
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every

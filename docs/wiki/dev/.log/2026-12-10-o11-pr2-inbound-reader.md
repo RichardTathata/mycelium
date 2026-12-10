@@ -19,15 +19,17 @@ closed on evidence*; O11 closed) and row I4 (closed, exit 14 met). Ledger rows `
 - **Kept:** apply, then WAL; the inbound window closing at enqueue (replica-sync unchanged); backpressure — a full
   queue holds the reader, nothing dropped.
 - **Changed:** a `flush` node may apply and forward frames before the records ahead of them on that connection are on
-  its disk, up to the writer's queue (40 000 by default), where it was one record per connection.
+  its disk, within a bounded lead shared by every reader (half the writer's channel, 20 000 by default), where it was
+  one record per connection; a reader at the lead waits for the writer's sync, counted (`inbound_lead_waits`).
 - **Found by the enumeration, fixed:** the evidence write appended and gossiped whatever the store answered, so
   evidence refused at the live-entry cap reached the WAL — the sibling of ER43's S1(b) at the reader's other append.
 - **Tests,** each seen failing first with main's reader (dc3f3af0) planted back: the reader over a real handler with
   a test standing in for the writer (`WalHandle::from_parts`, now under `test-support`), and two over a writer held
   at its sync (`WalFaults::hold_sync`) — the records share a sync and are on disk after it; the reader is held at a
-  full queue (1 024 + 1) and drops nothing (that one shown on a one-thread runtime by yielding, not by sleeping).
+  bounded lead (512 + 1 of a 1 024 channel), a local `append_try` still finds room, and nothing is dropped (that one shown on a one-thread runtime by yielding, not by sleeping).
 - **Evidence for I4's exit 14** (release, Apple M2 Max, one run each, other builds running): the 10⁵ soak under
-  `flush` on this tree, 32 min 11 s, bound 1 at 5 ms p50 / 24 ms max (2026-12-09); under the default, 27 min 55 s,
+  `flush` on this tree with the bounded lead, 32 min 45 s, bound 1 at 4 ms p50 / 16 ms max (the lead, 2 000 000 at the
+  soak's threshold, never reached); under the default, 27 min 55 s,
   bound 1 at 4 ms p50 / 16 ms max (2026-12-10); every forward `stopped` and nothing dropped in both; the 10³ shape under
   `flush`, `async` and no `[persistence]` passing; the row's three `#[ignore]`d measurements re-run and passing.
 - **Still open:** the journals (O12); `PEER_WRITE_STALL_DEFAULT_MS` to re-measure; best-effort signals behind the
