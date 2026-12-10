@@ -72,11 +72,24 @@ is a manual run with a real model.
   it, and a cancelled task stays cancelled; a pre-0.2 re-send of a pending task is answered the pending task and
   starts no second call. The answer says what the gateway did, never that the provider stopped —
   that is `GossipAgent::cancel_call`'s receipt and `GET /stats` `call_cancel_receipts`.
+- **A cancelled task has one reading** (engineering review ER26, [§208](../guide/deprecations.md)): the task's
+  record becomes `canceled` and stays until the task table's five-minute expiry, so `tasks/get` reads `canceled`, a
+  second cancel answers `canceled`, and the task's own send — unary or streamed — is answered what the record says
+  when it ends: `canceled` (a stream's terminal status, `final`) where the cancel won, never `completed` with the
+  stop's text. A send whose answer arrives while its cancel is being recorded waits for the cancel's decision: the
+  provider's `not_running` makes it `completed`, with the call's result, and the cancel answers *"task already
+  completed"*; a cancel that is not recorded (the disk refused it) answers its send `-32603` too, and the task is
+  kept for a second cancel. A stream records `working` and `input-required` before it says them, so a `tasks/get`
+  after the event reads the same state; a unary send's task reads `submitted` until it ends.
+- **A non-blocking send is refused by name** (decision D13): a task here is complete when its send returns, so
+  `configuration.blocking: false` and `configuration.returnImmediately: true` are refused `-32004`, before anything
+  runs; use `message/stream` or `SendStreamingMessage` to follow a task while it runs.
 - **Not built:** `/a2a` on the published stem — it is built without `a2a` by decision (2026-11-09), so it refuses
   `gateway_a2a` and `gateway_a2a_default_skill` at start; the card is public on a credentialed node; the pre-0.2
   methods and the old card path, announced in 2.35.0 for one release
   ([deprecations §46](../guide/deprecations.md#46-a-current-a2a-client-reaches-a2a-the-card-at-agent-cardjson-the-10-and-03-methods-a-skill-in-metadataskillid-2350-post-360-plan-row-n)),
-  are still served; push notifications are not served.
+  are still served; push notifications are not served (a send's `configuration.pushNotificationConfig` is not
+  read); a non-blocking send (refused, above).
 - **Evidence:** the ledger row
   [an unmodified A2A client reaches a node's skills](../operations/what-is-proven.md#unmodified-a2a-client-reaches-node-s).
 

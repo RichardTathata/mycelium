@@ -542,8 +542,9 @@ bearer needs only `grant:relay`; the addressed node is read from `GET /health` u
 the holder's principal as the pending list names it. A signed decision is refused 403 `not_the_decider`,
 `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409 `not_addressed_here`.
 `A2aClient.getTask(id)` and `cancel(id)` are `tasks/get` and `tasks/cancel`: the task as the node holds it, readable
-and cancellable by the identity that created it; a cancel ends the task's record and stops no work — a task runs
-inside its request — and a terminal task throws (adopter-surface X7, the adapter contract).
+and cancellable by the identity that created it; a cancel records the task `canceled`, which its send, its
+stream and `getTask` then read too, and stops the work only on a gateway that mints `call:` mandates and where the
+provider's agent promised to stop; a terminal task throws (adopter-surface X7, the adapter contract).
 
 ### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
 
@@ -820,8 +821,9 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 The SDK is a client of one gateway; it carries what the doors it calls carry, and nothing it does not send
 ([the adapter contract](../docs/reference/adapter-contract.md)):
 
-- **No cancellation of running work.** `A2aClient.cancel` reaches `tasks/cancel`, which ends a task's record and
-  stops nothing (a task runs inside its request); `tools/call` has no cancel; ending an `sseStream` generator closes
+- **No cancellation of running work, in general.** `A2aClient.cancel` reaches `tasks/cancel`, which records the task
+  `canceled` and stops its work only on a gateway that mints `call:` mandates, where the provider's agent promised to
+  stop; `tools/call` has no cancel; ending an `sseStream` generator closes
   the client's side only, and a dropped stream is not resumed.
 - **Presenting a grant.** A grant's holder is the agent's node, so this SDK's client — a bearer, not the node — cannot
   present one: the supervisor's verbs are carried, the presenting side is the node's own (adopter-surface X3).

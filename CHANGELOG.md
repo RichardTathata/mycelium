@@ -31,6 +31,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in `control_lane_tests`, `warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame`,
   `a_lane_stopped_in_its_warm_up_counts_nothing_dropped` and `no_warm_up_without_a_connected_data_writer`, each seen
   failing first against the PR's first head. New: `ControlLane::warm`.
+- **A cancelled A2A task has one reading** (engineering review ER26: R9-01's remainder and R9-02, with decision D13;
+  `deprecations.md` §208). A task cancelled while its skill ran was answered `canceled` by `tasks/cancel`, `-32001` by
+  `tasks/get` (the cancel removed its record), and `completed` — with the stop's own text as its artifact — on its
+  send, unary or streamed. Now the cancel records `canceled` and the record stays; the send is settled against the
+  record when it ends (`TaskReservation::settle`, which replaces `complete`, so a send knows when its write was
+  refused) and is answered `canceled` where the cancel won; a send whose answer arrives while its cancel is being
+  recorded waits for the cancel's decision; a cancel that is not recorded answers its send `-32603`, as it answers its
+  caller. A stream records `working` and `input-required` before it says them, so a poll after the event reads the
+  same state. A 0.3 or 1.0 send with `configuration.blocking: false` or `configuration.returnImmediately: true` is
+  refused `-32004` by name (it was served blocking). The adapter contract no longer says a task is done before a
+  cancel can arrive. Tests, each seen failing first on main: `call_cancel_tests::a_cancelled_unary_send_is_answered_canceled_as_its_cancel_and_its_poll_are`,
+  `a_cancelled_stream_ends_canceled_and_never_completed`, `a_streams_working_is_what_a_poll_reads`, the send's answer in
+  `a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_stops_the_skill`;
+  `a2a::er26_tests::a_cancelled_task_reads_canceled_at_tasks_get_and_at_a_second_cancel` and
+  `a_non_blocking_send_is_refused_by_name`; `a_send_that_ends_after_its_cancel_is_answered_canceled` (new API, seen
+  failing against a plant of main's rule).
 - **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
   `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control
   frame's `may_open`, which evicts a lane it finds beside an unconnected data writer, each counted it when they met the

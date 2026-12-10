@@ -680,6 +680,13 @@ pub(crate) struct CallSink {
     /// the cancel to decide (#821's review, F1).
     #[cfg(feature = "a2a")]
     parked: OnceLock<super::a2a::Task>,
+    /// What the `/a2a` door's cancel decided the task's record says (ER26): the send whose answer arrived once the
+    /// cancel had begun waits for it, so the sender, `tasks/get` and `tasks/cancel` give one reading. Set once, by the
+    /// cancel (or its drop guard, `Undecided`); a later cancel of a kept task changes the record, not this.
+    #[cfg(feature = "a2a")]
+    decided: OnceLock<super::a2a::CancelDecision>,
+    #[cfg(feature = "a2a")]
+    decided_note: tokio::sync::Notify,
 }
 
 impl CallSink {
@@ -704,6 +711,29 @@ impl CallSink {
     #[cfg(feature = "a2a")]
     pub(crate) fn parked(&self) -> Option<&super::a2a::Task> {
         self.parked.get()
+    }
+
+    /// Record what the cancel decided the task's record says; the first decision stands.
+    #[cfg(feature = "a2a")]
+    pub(crate) fn decide(&self, decision: super::a2a::CancelDecision) {
+        let _ = self.decided.set(decision);
+        self.decided_note.notify_waiters();
+    }
+
+    /// **The cancel's decision**, waited for. Not bounded here: every cancel that set the flag decides on each of its
+    /// exits, and its drop guard decides `Undecided` if its request ends first (`handle_tasks_cancel`), so the wait is
+    /// the cancel's own — its durable write, and the forward's answer within [`CANCEL_FORWARD_TIMEOUT_MS`] and a second.
+    #[cfg(feature = "a2a")]
+    pub(crate) async fn decision(&self) -> super::a2a::CancelDecision {
+        loop {
+            let noted = self.decided_note.notified();
+            tokio::pin!(noted);
+            noted.as_mut().enable();
+            if let Some(d) = self.decided.get() {
+                return *d;
+            }
+            noted.await;
+        }
     }
 
     /// **What the provider answered the door's forward**, waiting up to `within_ms` for it (the forward times itself
