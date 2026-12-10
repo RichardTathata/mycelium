@@ -633,11 +633,12 @@ async fn a_streams_working_is_what_a_poll_reads() {
 }
 
 /// **ER26's round 1, item 1: a send whose task's first cancel was not recorded and whose second was reads the second.**
-/// Alice's skill runs; the forward is held, so the provider is not told; her first `tasks/cancel`'s durable write is
-/// refused (`-32603`, kept); her second is recorded (`canceled`). Then the forward goes and the skill stops: its send,
-/// ending after both cancels, is answered what the record says — `canceled` — not the first cancel's `-32603`. Seen
-/// failing first on f24de43d: the first cancel's `Undecided` was a `OnceLock` the second could not change, and the send
-/// answered `-32603` "kept, cancel it again" while the record said `canceled`.
+/// Alice's skill runs, and her send's answer is held before it parks (`HOLD_PARK`, round 2: so neither cancel can find
+/// it parked, whenever the stop arrives). Her first `tasks/cancel`'s durable write is refused (`-32603`, kept); her
+/// second is recorded (`canceled`). Then the send's answer — the stop the first forward caused — is let through: the
+/// send, ending after both cancels, is answered what the record says, `canceled`, not the first cancel's `-32603`.
+/// Seen failing first on f24de43d: the first cancel's `Undecided` was a `OnceLock` the second could not change, and the
+/// send answered `-32603` "kept, cancel it again" while the record said `canceled`.
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_send_after_a_refused_then_a_recorded_cancel_reads_canceled() {
@@ -649,19 +650,19 @@ async fn a_send_after_a_refused_then_a_recorded_cancel_reads_canceled() {
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     let node = g.a.node_id().to_string();
-    let forward = Arc::new(tokio::sync::Semaphore::new(0));
-    call_cancel::test_hooks::HOLD_FORWARD.pin().insert(node.clone(), Arc::clone(&forward));
+    let park = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_PARK.pin().insert("t-rr".to_string(), Arc::clone(&park));
     call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().insert(node.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(1)));
     let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-rr"})).await;
     assert_eq!(v["error"]["code"], -32603, "the first cancel is not recorded: {v}");
     let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-rr"})).await;
     assert_eq!(v["result"]["status"]["state"], "canceled", "the second is: {v}");
-    forward.add_permits(4);
-    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
-    call_cancel::test_hooks::HOLD_FORWARD.pin().remove(&node);
     call_issuer::test_hooks::REFUSE_REVOKE_WRITES.pin().remove(&node);
-    forward.close();
     p.running(0).await;
+    assert!(until(|| call_cancel::test_hooks::AT_PARK_GATE.pin().contains("t-rr"), Duration::from_secs(10)).await, "the stop's answer reached the send");
+    park.add_permits(1);
+    let sent = tokio::time::timeout(Duration::from_secs(15), answered).await.expect("the send is answered").unwrap();
+    call_cancel::test_hooks::HOLD_PARK.pin().remove("t-rr");
     assert_eq!(sent["result"]["status"]["state"], "canceled", "the send reads the record the second cancel wrote: {sent}");
     let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-rr"})).await;
     assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
@@ -671,11 +672,12 @@ async fn a_send_after_a_refused_then_a_recorded_cancel_reads_canceled() {
 }
 
 /// **ER26's round 1, item 2: two concurrent cancels answer what the record says.** Alice's skill runs; the forward is
-/// not sent (so neither cancel learns the provider's answer), and both her cancels are held at their durable writes.
-/// One is let through: nothing is parked yet, so it records `canceled`. The revocation reaches the provider by the KV
-/// and the skill stops; its send's answer is parked. The other is let through: it finds the parked answer and no
-/// forward's answer — unknown — and answers from the record, which says `canceled`; the send reads `canceled` too.
-/// Seen failing first on f24de43d: the second cancel answered `-32603` "the provider did not confirm a stop" while the
+/// not sent (so neither cancel learns the provider's answer), both her cancels are held at their durable writes, and
+/// her send's answer is held before it parks (`HOLD_PARK`, round 2). One cancel is let through: nothing is parked, so
+/// it records `canceled`. The revocation reaches the provider by the KV and the skill stops; the send's answer reaches
+/// the gate and is let through to park. The other cancel is let through: it finds the parked answer and no answer to
+/// its forward — unknown — and answers from the record, which says `canceled`; the send reads `canceled` too. Seen
+/// failing first on f24de43d: the second cancel answered `-32603` "the provider did not confirm a stop" while the
 /// record said `canceled`.
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -684,10 +686,13 @@ async fn two_concurrent_cancels_answer_what_the_record_says() {
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
-    let send = serde_json::json!({"id": "t-two-cancels", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let id = "t-two-cancels";
+    let send = serde_json::json!({"id": id, "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
     let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
     p.running(1).await;
     let node = g.a.node_id().to_string();
+    let park = Arc::new(tokio::sync::Semaphore::new(0));
+    call_cancel::test_hooks::HOLD_PARK.pin().insert(id.to_string(), Arc::clone(&park));
     call_cancel::test_hooks::SUPPRESS_FORWARD.pin().insert(node.clone(), ());
     let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
     let cancel = || {
@@ -704,16 +709,58 @@ async fn two_concurrent_cancels_answer_what_the_record_says() {
     let v = first.await.unwrap();
     assert_eq!(v["result"]["status"]["state"], "canceled", "the first through recorded it: {v}");
     p.running(0).await;
-    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains("t-two-cancels"), Duration::from_secs(10)).await, "the stop's answer is parked");
+    assert!(until(|| call_cancel::test_hooks::AT_PARK_GATE.pin().contains(id), Duration::from_secs(10)).await, "the stop's answer reached the send");
+    park.add_permits(1);
+    assert!(until(|| call_cancel::test_hooks::PARKED_TASKS.pin().contains(id), Duration::from_secs(10)).await, "the stop's answer is parked");
     held.release(1);
     let v = tokio::time::timeout(Duration::from_secs(15), second).await.expect("the second cancel is answered").unwrap();
     call_cancel::test_hooks::SUPPRESS_FORWARD.pin().remove(&node);
+    call_cancel::test_hooks::HOLD_PARK.pin().remove(id);
     assert_eq!(v["result"]["status"]["state"], "canceled", "the second answers what the record says: {v}");
     let sent = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered").unwrap();
     assert_eq!(sent["result"]["status"]["state"], "canceled", "{sent}");
-    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-two-cancels"})).await;
+    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": id})).await;
     assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
     drop(held);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **ER26's round 2: a later cancel reads its own forward's answer, not an earlier forward's.** The lost-answer case:
+/// the first cancel's forward stops the skill but its answer is lost, so that cancel answers unknown (`-32603`) and the
+/// task is kept. The answer path recovers; Alice cancels again: her cancel forwards again, the provider answers from its
+/// stop record (`stopped`), and the cancel records `canceled` — which `tasks/get` reads. Seen failing first on 9c8c302a:
+/// the forward's answer was a `OnceLock` holding the first forward's `DeliveryUnknown`, so every later cancel answered
+/// `-32603` "cancel it again" until the task's TTL, though its own forward had been answered.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let send = serde_json::json!({"id": "t-again", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    let node = g.a.node_id().to_string();
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().insert(node.clone(), ());
+    let g2 = Arc::clone(&g);
+    let cancel = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-again"})).await });
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    p.running(0).await;
+    assert!(until(|| stat(&g, "receipts", "delivery_unknown") >= 1, Duration::from_secs(10)).await, "the forward's answer was lost");
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(15), cancel).await.expect("the cancel is answered").unwrap();
+    assert_eq!(v["error"]["code"], -32603, "outcome unknown: {v}");
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered");
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().remove(&node);
+    drop(held);
+    let v = tokio::time::timeout(Duration::from_secs(15), a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-again"}))).await.expect("the second cancel is answered");
+    assert_eq!(v["result"]["status"]["state"], "canceled", "the second cancel reads its own forward's answer: {v}");
+    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-again"})).await;
+    assert_eq!(v["result"]["status"]["state"], "canceled", "{v}");
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);

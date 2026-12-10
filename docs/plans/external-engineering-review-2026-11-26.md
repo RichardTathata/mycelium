@@ -823,8 +823,16 @@ the canceller's unknown answer, `-32603`, task kept, never a terminal state).**
 
 *Not built:* a unary send's task still reads `submitted` until it ends (only a stream says `working`); a send's
 `configuration.pushNotificationConfig` is still not read (push is listed under *Not built*, not refused); the adapter
-contract's A2A cancellation cell stays *not carried*; a second cancel after a forward whose answer was lost reads the
-first forward's class (`CallSink::forwarded` is set once), so it too answers unknown until the task's TTL.
+contract's A2A cancellation cell stays *not carried*.
+
+**Review round 2 (2026-12-10, the review confirmed round 1 at 9c8c302a).**
+
+| Finding | Delivered by |
+|---|---|
+| 1: `TaskStatusUpdate.status?` is a TypeScript source break | Named: §208's *Will the compiler tell me?* (yes, for `mycelium-ts` under `strictNullChecks`) and its summary row, the CHANGELOG companion entry, `mycelium-ts/README.md`. |
+| 2: after a lost forward answer, later cancels answered "cancel it again" until the TTL | Fixed, not reworded: `CallSink::forwarded` keeps each forward's answer (a `papaya` map keyed by the order noted, `forwards_noted`), and a cancel reads an answer noted after it began (`forwarded_class(after, …)`), so a later cancel forwards again and decides by its own forward's answer. Test `a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward`, seen failing on 9c8c302a: `-32603` where its own forward was answered `stopped`. |
+| 3: `settle`'s `compute` closures took their value out of an `Option`, so a retried closure inserted nothing | Both branches build the record afresh for each attempt. No fail-first test: a papaya retry cannot be forced from outside. |
+| 4: two round-1 tests depended on a KV round trip being slower than a few steps | `call_cancel::test_hooks::HOLD_PARK` (with `AT_PARK_GATE`) holds the send before it parks, so each test fixes the order it reads; ×10 green. |
 
 #### ER27 · The TypeScript SDK *(R22 Eve void result, R22 Eve partial unit; with R8-03, R8-05)*
 

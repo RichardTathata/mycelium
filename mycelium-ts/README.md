@@ -547,7 +547,8 @@ stream and `getTask` then read too, and stops the work only on a gateway that mi
 provider's agent promised to stop; a terminal task throws (adopter-surface X7, the adapter contract). A `send` whose
 task was cancelled rejects with `TaskCanceledError` (an `A2aError`, `code` `0`, `taskId`), never `""`; a send or
 stream whose cancel was not recorded, or whose outcome the gateway does not know, gets the cancel's `-32603`
-(`A2aError`) or a final event with no `status`, which ends the stream (engineering review ER26).
+(`A2aError`) or a final event with no `status`, which ends the stream (engineering review ER26). **Type change:**
+`TaskStatusUpdate.status` is optional for that event, so under `strictNullChecks` read `event.status?.state`.
 
 ### A service's own key: signed calls and its own grants (identity-and-lifecycle I1; 0.2.9)
 

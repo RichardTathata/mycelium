@@ -443,6 +443,8 @@ impl TaskReservation {
     pub(crate) async fn settle(mut self, answer: Option<Task>) -> Settled {
         #[cfg(all(feature = "gateway", feature = "tls"))]
         if let Some(call) = self.call.clone().filter(|c| c.cancel_asked()) {
+            #[cfg(test)]
+            super::call_cancel::test_hooks::park_gate(&self.id).await;
             if let Some(task) = answer {
                 call.park(task);
             }
@@ -477,11 +479,14 @@ impl TaskReservation {
                 Settled::Failed
             };
         };
-        let done = A2aTask {
+        // Built afresh for each attempt (ER26's round 2): papaya may run a `compute` closure more than once, and a value
+        // taken out of an `Option` on the first attempt would leave a retry nothing to insert.
+        let now = mycelium_core::sim_seam::mono_instant();
+        let done = || A2aTask {
             task: task.clone(),
             context_id: self.context_id.clone(),
             generation: self.generation,
-            created_at: mycelium_core::sim_seam::mono_instant(),
+            created_at: now,
             owner: self.owner.clone(),
             pending: None,
             #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -490,13 +495,9 @@ impl TaskReservation {
         match token {
             // Only over our own reservation: a cancelled task's record is the cancel's, and stays so.
             Some(token) => {
-                let mut done = Some(done);
                 let written = matches!(
                     self.tasks.pin().compute(self.id.clone(), |existing| match existing {
-                        Some((_, t)) if t.pending == Some(token) => match done.take() {
-                            Some(d) => papaya::Operation::Insert(d),
-                            None => papaya::Operation::Abort(()),
-                        },
+                        Some((_, t)) if t.pending == Some(token) => papaya::Operation::Insert(done()),
                         _ => papaya::Operation::Abort(()),
                     }),
                     papaya::Compute::Updated { .. } | papaya::Compute::Inserted(..)
@@ -508,14 +509,10 @@ impl TaskReservation {
             // A pre-0.2 re-send of a completed task (no reservation): only over that completed record, or where there
             // is none — never over a newer task's reservation or a cancel's record under the same id.
             None => {
-                let mut done = Some(done);
                 let written = matches!(
                     self.tasks.pin().compute(self.id.clone(), |existing| match existing {
                         Some((_, t)) if t.pending.is_some() || t.task.status.state != "completed" => papaya::Operation::Abort(()),
-                        _ => match done.take() {
-                            Some(d) => papaya::Operation::Insert(d),
-                            None => papaya::Operation::Abort(()),
-                        },
+                        _ => papaya::Operation::Insert(done()),
                     }),
                     papaya::Compute::Updated { .. } | papaya::Compute::Inserted(..)
                 );
@@ -1372,6 +1369,8 @@ async fn handle_tasks_cancel(
         let call = state.tasks.pin().get(task_id).and_then(|e| e.call.clone());
         if let Some(call) = call {
             _deciding = Some(call.begin_deciding());
+            // ER26's round 2: this cancel reads its own forward's answer, not one an earlier cancel's forward noted.
+            let forwards_before = call.forwards_noted();
             let recorded = super::call_cancel::cancel_at_door(&state.task_ctx, &call).await;
             // The send answered while the cancel was recorded (#821's review, F1, and its confirm round): the provider's
             // stop, or a call that completed on its own. The provider's answer to the forward decides, three ways, and an
@@ -1379,7 +1378,7 @@ async fn handle_tasks_cancel(
             // stop of the provider's, so it completed; anything else — unknown, and the task is kept as it stands.
             if let Some(parked) = call.parked().cloned() {
                 use super::call_cancel::CancelClass;
-                match call.forwarded_class(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
+                match call.forwarded_class(forwards_before, super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
                     Some(CancelClass::Stopped) => {}
                     Some(CancelClass::NotRunning) => {
                         record_parked_completion(state, task_id, parked);

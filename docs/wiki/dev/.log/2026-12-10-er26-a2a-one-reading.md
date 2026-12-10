@@ -26,5 +26,8 @@ cancellation cells.
   the record (`answer_from_record`); a lost forward answer no longer records the stop's text as `completed` (#821's
   confirm round did; its test changed in the open); a pre-0.2 re-send writes only over its own completed record; the
   SDKs raise `TaskCanceledError` for a cancelled send. Spec checked: 1.0 spells `TASK_STATE_CANCELED`, and has
-  `returnImmediately`, not `blocking`. Not built: a second cancel after a lost forward answer reads the first
-  forward's class.
+  `returnImmediately`, not `blocking`.
+- **Review round 2.** A later cancel reads its own forward's answer (`CallSink::forwarded` keeps each one, keyed by the
+  order noted), so a cancel after a lost forward answer can still decide; `settle`'s `compute` closures build their
+  value per attempt (papaya may retry); `TaskStatusUpdate.status?` named as a TypeScript source break; the two tests
+  that raced a KV round trip hold the send before it parks (`HOLD_PARK`).

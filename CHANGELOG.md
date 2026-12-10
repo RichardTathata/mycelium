@@ -54,10 +54,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed`, which pinned the old behaviour, changed in
   the open); a pre-0.2 re-send writes only over the completed record it re-sends
   (`a_resend_does_not_overwrite_a_newer_cancelled_record`). Each seen failing on the PR's first head, f24de43d.
+  **Review round 2:** a later cancel forwards again and reads its own forward's answer (each forward's answer is kept,
+  not only the first), so a cancel after a lost forward answer can still record `canceled`
+  (`a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward`, seen failing on 9c8c302a).
 - **`mycelium-py` and `mycelium-ts`: `A2aClient.send` reports a cancelled task** (ER26; `deprecations.md` §208).
   `send` raises (rejects with) `TaskCanceledError`, an `A2aError` with `code` `0` and the task's id, where it returned
   `""`, the same as a completed task with no text. The TypeScript `stream` ends at the pre-0.2 event that claims no
-  state (`error` `cancel_not_recorded`) instead of reading past it. Tests: `test_a_cancelled_send_raises_task_canceled_not_an_empty_answer`
+  state (`error` `cancel_not_recorded`) instead of reading past it. **A TypeScript source break, named by `tsc` under
+  `strictNullChecks`:** `TaskStatusUpdate.status` is now optional (`status?: TaskStatus`), so `event.status.state`
+  becomes `event.status?.state`. Tests: `test_a_cancelled_send_raises_task_canceled_not_an_empty_answer`
   (`mycelium-py/tests/test_a2a_tasks.py`); `mycelium-ts/tests/a2a_canceled.test.ts`.
 - **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
   `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control

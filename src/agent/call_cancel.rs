@@ -672,9 +672,15 @@ fn read_answer(bytes: &[u8]) -> CancelClass {
 pub(crate) struct CallSink {
     term: OnceLock<String>,
     cancelled: AtomicBool,
-    /// What the provider answered the door's forward, once it has (#821's review, F1): the `/a2a` door reads it to
-    /// tell the stop's own answer from a call that completed on its own.
-    forwarded: OnceLock<CancelClass>,
+    /// What the provider answered each of the door's forwards, by the order they were noted (#821's review, F1): the
+    /// `/a2a` door reads it to tell the stop's own answer from a call that completed on its own. Every forward's answer
+    /// is kept, not only the first (ER26's round 2): a later cancel forwards again and reads its own forward's answer,
+    /// so one forward whose answer was lost does not leave every later cancel reading `DeliveryUnknown`. One entry per
+    /// cancel of the call.
+    forwarded: papaya::HashMap<u64, CancelClass>,
+    /// How many forwards' answers have been noted: the key of the newest in `forwarded` (claimed just before it is
+    /// inserted).
+    forwards_noted: AtomicU64,
     forwarded_note: tokio::sync::Notify,
     /// The `/a2a` door's send answered while its cancel was being recorded: parked here, not in the task table, for
     /// the cancel to decide (#821's review, F1).
@@ -738,17 +744,28 @@ impl CallSink {
         }
     }
 
-    /// **What the provider answered the door's forward**, waiting up to `within_ms` for it (the forward times itself
-    /// out at [`CANCEL_FORWARD_TIMEOUT_MS`]). `None`: no answer was noted in time — read as no stop seen.
+    /// How many forwards' answers have been noted so far: a cancel reads this before it forwards, and asks
+    /// [`forwarded_class`](Self::forwarded_class) for an answer noted after it.
     #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
-    pub(crate) async fn forwarded_class(&self, within_ms: u64) -> Option<CancelClass> {
+    pub(crate) fn forwards_noted(&self) -> u64 {
+        self.forwards_noted.load(Ordering::SeqCst)
+    }
+
+    /// **What the provider answered a forward noted after `after`** (the newest such), waiting up to `within_ms` for it
+    /// (the forward times itself out at [`CANCEL_FORWARD_TIMEOUT_MS`]). `None`: no answer was noted in time — read as
+    /// no stop seen.
+    #[cfg_attr(not(feature = "a2a"), allow(dead_code))] // read by the `/a2a` door
+    pub(crate) async fn forwarded_class(&self, after: u64, within_ms: u64) -> Option<CancelClass> {
         let deadline = mycelium_core::sim_seam::mono_instant() + Duration::from_millis(within_ms);
         loop {
             let noted = self.forwarded_note.notified();
             tokio::pin!(noted);
             noted.as_mut().enable();
-            if let Some(class) = self.forwarded.get() {
-                return Some(class.clone());
+            let newest = self.forwards_noted.load(Ordering::SeqCst);
+            if newest > after
+                && let Some(class) = self.forwarded.pin().get(&newest).cloned()
+            {
+                return Some(class);
             }
             let left = deadline.saturating_duration_since(mycelium_core::sim_seam::mono_instant());
             if left.is_zero() {
@@ -762,7 +779,9 @@ impl CallSink {
     }
 
     fn note_forwarded(&self, class: &CancelClass) {
-        let _ = self.forwarded.set(class.clone());
+        // The key is claimed first; a reader that sees the count before the entry is in waits for the notify below.
+        let next = self.forwards_noted.fetch_add(1, Ordering::SeqCst) + 1;
+        self.forwarded.pin().insert(next, class.clone());
         self.forwarded_note.notify_waiters();
     }
 }
@@ -1282,6 +1301,28 @@ pub(crate) mod test_hooks {
 
     pub(super) async fn forward_gate(node: &crate::node_id::NodeId) {
         let gate = HOLD_FORWARD.pin().get(&node.to_string()).cloned();
+        if let Some(gate) = gate
+            && let Ok(permit) = gate.acquire().await
+        {
+            permit.forget();
+        }
+    }
+
+    /// Per `/a2a` task id: its send, ending once a cancel has begun, waits here for a permit before it parks its answer
+    /// (ER26's round 2: a test orders a cancel's read of the parked answer against the send's arrival). Closed, it lets
+    /// the send by.
+    #[cfg(feature = "a2a")]
+    pub(crate) static HOLD_PARK: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<tokio::sync::Semaphore>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+
+    /// The `/a2a` task ids whose send has reached [`park_gate`].
+    #[cfg(feature = "a2a")]
+    pub(crate) static AT_PARK_GATE: std::sync::LazyLock<papaya::HashSet<String>> = std::sync::LazyLock::new(papaya::HashSet::new);
+
+    #[cfg(feature = "a2a")]
+    pub(crate) async fn park_gate(task_id: &str) {
+        AT_PARK_GATE.pin().insert(task_id.to_string());
+        let gate = HOLD_PARK.pin().get(task_id).cloned();
         if let Some(gate) = gate
             && let Ok(permit) = gate.acquire().await
         {
