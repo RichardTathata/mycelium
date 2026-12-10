@@ -173,8 +173,8 @@ in the plan files. Every gap that is claimed but not gated, dated, is on `docs/o
 **In progress: identity and lifecycle** (`docs/plans/identity-and-lifecycle.md`, agreed 2026-11-07; its status line
 is the state of play).
 - **Wave 1a, released in v2.40.0:** I0, I1, I3, I5, each closed on evidence in the plan's §8.
-- **Wave 1b, in part released in v2.41.0:** I4 (cancellation under a `call:` mandate; PRs 1a–4 out, the row open on
-  the defect its soak found), I2 (CA succession; PRs 1, 2a, 2b-1 of seven) and I7 (the developer's identity; PRs 1, 2,
+- **Wave 1b, in part released in v2.41.0:** I4 (cancellation under a `call:` mandate) closed on evidence 2026-12-10
+  (#948, §9 O11 PR 2: the `flush` reader's bounded inbound lead, §207; unreleased), I2 (CA succession; PRs 1, 2a, 2b-1 of seven) and I7 (the developer's identity; PRs 1, 2,
   3a of four); I7-S (both PRs) closed. **Both certificate extensions are under the registered IANA PEN 67762**
   (released in v2.42.0; `deprecations.md` §196; the sub-arc registry `docs/reference/oid-arcs.md`): every build
   issues and reads them, and the retired documentation-PEN arcs (32473) are refused by name. `provisional-consent-grade`
