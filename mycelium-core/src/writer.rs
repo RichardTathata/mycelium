@@ -60,6 +60,24 @@ pub static TEST_CONNECT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<Wr
 static TEST_IDLE_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** record of a writer's idle decisions, keyed as [`TEST_WRITE_HOLD`] (#955's review, round 3): each time
+/// its idle deadline fires, whether it kept the lane open with a keepalive (a warm-up within the window) or closed.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_IDLE_DECISIONS: std::sync::LazyLock<papaya::HashMap<String, Arc<IdleDecisions>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only:** the counts behind [`TEST_IDLE_DECISIONS`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct IdleDecisions {
+    /// Idle deadlines that wrote a keepalive and re-armed.
+    pub keepalives: AtomicU64,
+    /// Idle deadlines that closed the writer.
+    pub closes: AtomicU64,
+}
+
 /// **Test-only** hold on a control lane's yield stop path — after its tick or its per-batch check chose to yield and
 /// counted it, and before it closes its queue — until released, keyed as [`TEST_WRITE_HOLD`]. The lane's entry is
 /// still in the map and live in the hold: the window in which a control frame's `may_open` met it (#944, window a).
@@ -255,8 +273,9 @@ fn jittered(backoff: Duration) -> Duration {
 /// [`yield_tick_ms`](crate::control_lane::yield_tick_ms) tick, counted
 /// `yielded`); a failed connect starts the lane's refused backoff and ends the task; a failed write ends
 /// the task; and every frame it takes and does not write — a batch of unknown fate included — is counted in the
-/// lane's `dropped` only, once. It never sits in a reconnect backoff: the next control frame opens a new lane, if
-/// the rules allow.
+/// lane's `dropped` only, once. It never sits in a reconnect backoff: the next control frame — or a gateway's
+/// warm-up at a cancellable call's dispatch (`ControlLane::warm`, #952) — opens a new lane, if the rules allow. A lane
+/// a warm-up spawned connects at once with no frame in hand and writes an empty `StateResponse` as its first frame.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_peer_writer(
     peer: NodeId,
@@ -335,6 +354,14 @@ pub async fn run_peer_writer(
     // The one place the deadline is armed: at the start, when a batch's first frame is taken, and after its write.
     let idle_from_now = || (!idle_timeout.is_zero()).then(|| ttime::Instant::now() + idle_timeout);
     let mut idle_deadline: Option<ttime::Instant> = idle_from_now();
+    // A lane spawned by a warm-up (`ControlLane::warm`, #952) connects at once, with no frame in hand, and writes an
+    // empty `StateResponse` as its first frame. A flag, never a queued frame: it takes no slot of the lane's channel.
+    let mut warm_start = lane.as_ref().is_some_and(|l| l.take_warm_up(&peer));
+    // A lane whose peer was warmed within the last idle window (`ControlLane::warm`, #955's review round 2): its idle
+    // arm writes an empty `StateResponse` and re-arms instead of closing — a keepalive that also resets the receiver's
+    // `inbound_idle_timeout_secs`, so a lane held open by warm-ups is never closed under the gateway at the far end.
+    let warmed_within_idle = || lane.as_ref().is_some_and(|l| l.warmed_within(&peer, idle_timeout));
+    let mut keepalive = false;
 
     // What the task holds as it stops: the frames in hand that never left, the frames of a batch whose write was
     // interrupted (fate unknown), and the guard that keeps them in the outbound count until they are counted here.
@@ -344,7 +371,8 @@ pub async fn run_peer_writer(
         // `held` keeps the frame (and the batch `write` adds to it) counted until the end of this
         // iteration — written, or dropped by any `continue`/`break` below.
         // `None`: the yield tick fired.
-        let taken: Option<(Bytes, crate::outbound::Held)> = tokio::select! { biased;
+        let mut warm_up = std::mem::take(&mut warm_start);
+        let taken: Option<(Bytes, crate::outbound::Held)> = if warm_up { Some((Bytes::new(), rx.held_none())) } else { tokio::select! { biased;
             msg = rx.recv() => match msg {
                 Some(d) => Some(d),
                 None => break Stop::default(), // all senders dropped: the queue is closed and empty
@@ -356,7 +384,18 @@ pub async fn run_peer_writer(
                     Some(d) => ttime::sleep_until(d).await,
                     None    => std::future::pending().await,
                 }
-            } => break Stop { idle: true, ..Stop::default() },
+            } => {
+                let keep = warmed_within_idle();
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(d) = TEST_IDLE_DECISIONS.pin().get(&hook) {
+                    if keep { d.keepalives.fetch_add(1, Ordering::SeqCst) } else { d.closes.fetch_add(1, Ordering::SeqCst) };
+                }
+                if keep { keepalive = true; None } else {
+                    // Closing idle: a lane drops what its warm-ups left for `peer` (#955's review, round 3).
+                    if let Some(l) = lane.as_ref() { l.forget_warm_ups(&peer); }
+                    break Stop { idle: true, ..Stop::default() }
+                }
+            },
             // A control lane's yield tick (M1): an idle lane still closes within the tick of the data
             // writer losing its socket. A data writer never takes this arm. A ticker made once per lane, not
             // a sleep armed per iteration: a frame's arrival does not cancel and re-arm it, and the seam's
@@ -367,6 +406,13 @@ pub async fn run_peer_writer(
                     None => std::future::pending().await,
                 }
             } => None,
+        } };
+        // The idle arm's keepalive: written as a warm-up's first frame is, nothing in hand, nothing counted.
+        let taken = if std::mem::take(&mut keepalive) {
+            warm_up = true;
+            Some((Bytes::new(), rx.held_none()))
+        } else {
+            taken
         };
         let Some((data, mut held)) = taken else {
             // The tick fired. Checked after the `select!`, which has ended, so a test hold here is past it.
@@ -575,6 +621,11 @@ pub async fn run_peer_writer(
             }
         }
 
+        // Connected. A warm-up writes the lane's first frame — a receiver closes an inbound connection whose first frame
+        // has not begun within `handshake_timeout_ms` — as an empty `StateResponse`, which changes nothing at the
+        // receiver but its anti-entropy round counter (#952).
+        let data = if warm_up { crate::codec::wire_to_bytes(&WireMessage::StateResponse { entries: Vec::new() }) } else { data };
+
         // Write this frame and any others already queued, then flush once.
         //
         // `FrameTooLarge` is a *frame* problem, not a *connection* problem: `write_frame`
@@ -656,7 +707,7 @@ pub async fn run_peer_writer(
             }
             if lane.is_some() {
                 // The batch in hand was lost with the socket; a lane does not back off and retry, it
-                // closes, and the next control frame opens a new one if the rules allow.
+                // closes, and the next control frame (or a dispatch's warm-up, #952) opens a new one if the rules allow.
                 warn!("Write to control lane {} failed; the lane closes", peer);
                 break Stop::fate_unknown(held, unknown);
             }

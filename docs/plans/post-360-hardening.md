@@ -2441,6 +2441,58 @@ an answer and returns the voters. `a_member_that_hears_the_proposal_after_the_de
 failed first on the old wait: *"node 0 did not admit both vote forms from each of [1, 2]"*, with only node 1's two admitted. The relay test now holds B, so A's relayed vote is the one the quorum
 needs. Without the hold, A was the member most likely to refuse, which would have left its scope check vacuous.
 
+**Known flake, closed (#952, 2026-12-10): the control lane's connect ran inside bound 1, a product defect.**
+`agent::call_cancel_tests::under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`
+(§9 O13's flood test, B1's T1b) — *"the provider's stop came 2.47 s after `cancel_call` began, outside bound 1 (F =
+2000 ms), behind 6630 Mints (the cancel's task first ran 1.60 s after its spawn, not counted; …)"* on PR #950's CI (run
+48509291704, the strict `compliance,a2a` line); on main 46968426836 (2.03 s), 46951604858 (2.32 s), 46795887362
+(2.20 s), 46431141753 — about 4 of the 58 main CI runs from 2026-11-30 to 2026-12-10. (fix-917's 47720830057, 12.8 s,
+was #868's SWIM `Dead`, closed by §9 O15.) **The counted interval, attributed:** the gateway's lane to the provider
+opened with the cancel's own frame, so its TCP dial and mTLS handshake ran inside bound 1 on a runtime saturated by
+the gateway's own mints, each await of the handshake waiting its turn behind thousands of ready tasks. The test's own
+`B1 T1b` line on run 48509291704: `lanes open 0` at the round's call, `connect 2317 ms` in a 2 467 ms stop. Probed
+locally (stamps at the revoke, the forward task's and the attempt's first polls, the emit, the lane writer's spawn,
+dial, handshake and frame, the provider's receipt and sweep; debug, Apple M2 Max, load average up to 129 with the
+full compliance suite beside it; 165 asserted rounds, none failing, the longest stop 1 729 ms): the forward task, its
+attempt and the lane writer each ran within 1 ms of the revoke (a task spawned from a worker takes its LIFO slot), and
+in every round that opened the lane the stop came 18 ms p50, 117 ms max after the lane's handshake completed — the
+1 729 ms stop had a 1 713 ms connect. One round that found the lane open stopped in 32.6 ms behind 5 808 mints, its
+cancel's task first polled 644 ms late. So the spawns, the revoke write and the provider's side were not the cost; the
+lane's connect was, and nothing requires it to happen at the cancel. **Fixed in the product:** the gateway opens the
+lane when it dispatches a cancellable (minted) call (`ControlLane::warm`, called in `gateway_caller.rs` after
+`cancelled_before_sent`). As revised by #955's review round 1 (the maintainer's decision: *a warm-up never occupies
+the lane's queue and never races the call it precedes*): only beside a connected data writer to the provider, and only
+where no lane writer is live, it spawns the lane writer flagged to connect at once — nothing queued, nothing counted —
+and the lane's first frame is an empty `StateResponse` (`deprecations.md` §209). Test: `a_cancel_does_not_wait_for_its_lanes_connect`
+(`call_cancel_lane_tests.rs`; the lane's connect held unless it began before the cancel, the data writer held, the
+stop asserted inside *F* of `cancel_call`'s entry), seen failing first with the dispatch's `warm` removed — *"LATE: the
+call still ran 5.009s after `cancel_call` began … (the dispatch opened the lane: false)"*; and
+`a_lanes_warm_up_counts_nothing`. **Found by the after-fix load run, fixed in the same PR:** a lane that only
+connected was closed by the provider at its first-frame bound (`handshake_timeout_ms`, 10 s; counted
+`inbound_connections_timed_out`), and a cancel asked after that met the closed lane at its write — `dropped 1`, the
+first attempt lost, a 1.93 s stop after a reconnect on the retry. The warm-up now writes a first frame
+(`a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound`, seen failing first with it removed) —
+first the gateway's `Ping`, which the review found hit the provider's TCP ping arm (a write to the SWIM-owned peers
+table, and for an unknown sender a ping-back and `request_state`), so now an empty `StateResponse`, which changes
+nothing at the provider but its anti-entropy round counter. **Found by #955's review, fixed:** warm-ups were queued
+empty frames, so 64 of them filled the lane ahead of a cancel (`Full`) and a lane stopped in its connect counted them
+`dropped`; and under a per-source cap of 1 a warm-up's connect, made with no data writer yet, could take the slot the
+call's own data connection needed (`warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame`,
+`a_lane_stopped_in_its_warm_up_counts_nothing_dropped`, `no_warm_up_without_a_connected_data_writer`, each seen failing
+first against the first head). **Rule 1:** `git grep -n "frame_minting(\|forward_once(\|emit_signal_control(\|rpc_call_framed_control(\|rpc_respond_control(" -- src mycelium-core/src ':!*tests*'`
+— one mint site, so one dispatch, opens the lane for every cancellable call through `/mcp`, `/a2a` and the gateway's
+dispatch; the three cancel doors (`cancel` for `cancel_call`; `cancel_at_door` for `/mcp` `notifications/cancelled`
+and `/a2a` `tasks/cancel`) reach the lane only through `forward_once` → `attempt` → `rpc_call_framed_control`; the one
+control kind is `sys.call-cancel.v1`. **Not fixed, stated:** a cancel's frame still meets the lane's connect inside
+bound 1 where the lane closed for want of a cancellable dispatch to its provider (since round 2 of #955's review a warm-up on a
+live lane holds it open, with a keepalive, while calls keep coming; it closes between 30 and 60 s after the last warm-up),
+where the gateway had no connected data writer to the provider at the dispatch, or where the cancel is asked before the
+warm-up's own connect completes; the provider's answer lane back to the gateway still opens with its first answer (the
+receipt's latency, not the stop). **Rates:** before the
+fix, 0 of 165 asserted rounds failed locally (the longest stop 1 729 ms; the CI runner is slower, about 4 failures in 58
+main runs); after it, under the same load, 56 runs of 56 passed (57 asserted rounds), the stop 29 ms p50, 167 ms p90,
+498 ms max, no lane frame dropped; with the warm-up as revised by #955's review, 32 of 32, 18 ms p50, 161 ms max ([what-is-proven](../operations/what-is-proven.md#call-cancel-behind-collector)).
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's

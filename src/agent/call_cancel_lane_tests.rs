@@ -46,6 +46,13 @@ async fn hold_data_writer(g: &super::call_mint_tests::N, to: &NodeId, tag: &str)
     hold
 }
 
+/// `g`'s data writer to `p` is live and connected: the precondition of a dispatch's warm-up (#952's review, finding
+/// 3 — no warm-up beside an unconnected data writer), awaited before a test's call so the warm-up is not skipped.
+async fn data_writer_connected(g: &super::call_mint_tests::N, p: &super::call_mint_tests::N) {
+    let connected = || g.a.peer_writers.pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+    assert!(until(connected, Duration::from_secs(30)).await, "the gateway's data writer to the provider connected");
+}
+
 /// A running client call through `g` to `p`, and its term.
 async fn running_call(g: &Arc<super::call_mint_tests::N>, p: &super::call_mint_tests::N) -> (tokio::task::JoinHandle<serde_json::Value>, String) {
     let g2 = Arc::clone(g);
@@ -76,6 +83,147 @@ async fn a_cancel_forward_reaches_the_provider_while_the_gateways_data_writer_is
     assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
     drop(hold);
     let _ = tokio::time::timeout(Duration::from_secs(10), answered).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// A hold on a lane's connect in `TEST_CONNECT_HOLD`, released and removed when dropped.
+struct ConnectHold(String, Arc<WriteHold>);
+
+impl Drop for ConnectHold {
+    fn drop(&mut self) {
+        if let Some(h) = mycelium_core::writer::TEST_CONNECT_HOLD.pin().remove(&self.0) {
+            h.release();
+        }
+    }
+}
+
+/// **#952: a cancel does not wait for its lane's connect.** The gateway's lane connect to `p` is held — the shape
+/// of a TCP and mTLS handshake whose every await waits its turn on a gateway runtime full of its own work (the mints
+/// test on CI: a lane connect of 2 317 ms in a stop 2 467 ms after `cancel_call` began, run 48509291704). The hold is
+/// released only for a connect that reached it before the cancel, as a handshake done ahead of the cancel completes. A
+/// client's call runs at `p`, then `g`'s data writer to `p` is held, so only the lane can carry the cancel. Asserted:
+/// the call stops at `p` inside *F* of `cancel_call`'s entry (bound 1, counted as the plan counts it). The lane opens
+/// with the call's dispatch (`ControlLane::warm`), so its connect is done before the cancel. Seen failing first with
+/// the dispatch's `warm` removed: the lane opened with the cancel's own frame, whose connect stayed held, and the call
+/// ran on past *F*.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_does_not_wait_for_its_lanes_connect() {
+    const F_MS: u64 = super::call_mint_tests::F_MS;
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let connect = ConnectHold(format!("control/{}", p.a.node_id()), WriteHold::new());
+    mycelium_core::writer::TEST_CONNECT_HOLD.pin().insert(connect.0.clone(), Arc::clone(&connect.1));
+    data_writer_connected(&g, &p).await;
+    let (answered, term) = running_call(&g, &p).await;
+    // A connect begun before the cancel completes; one not begun stays held, as a handshake on a starved runtime does.
+    let opened_early = until(|| connect.1.reached.load(Ordering::SeqCst) >= 1, Duration::from_secs(10)).await;
+    if opened_early {
+        connect.1.release();
+        let lane_connected = || g.ctx().control_lane.writers().pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+        assert!(until(lane_connected, Duration::from_secs(10)).await, "the lane the dispatch opened connected once its connect was released");
+    }
+    let hold = hold_data_writer(&g, p.a.node_id(), "warm").await;
+    let (g2, t2) = (Arc::clone(&g), term.clone());
+    let cancel = tokio::spawn(async move {
+        let asked = std::time::Instant::now();
+        (g2.a.cancel_call(&t2).await, asked)
+    });
+    let stopped = until(|| p.authority.running_count() == 0, Duration::from_millis(F_MS + 3_000)).await;
+    let seen = std::time::Instant::now();
+    assert!(TEST_WRITE_HOLD.pin().contains_key(&p.a.node_id().to_string()), "the data writer was still held: only the lane could carry the cancel");
+    // Released only now, so a test that fails below leaves no hold behind; the cancel is answered once both are.
+    drop(hold);
+    drop(connect);
+    let (receipt, asked) = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let took = seen.saturating_duration_since(asked);
+    assert!(
+        stopped && took < Duration::from_millis(F_MS),
+        "LATE: the call {} {took:?} after `cancel_call` began, outside bound 1 (F = {F_MS} ms): the cancel waited for its lane's \
+         connect (the dispatch opened the lane: {opened_early})",
+        if stopped { "stopped" } else { "still ran" }
+    );
+    assert!(matches!(receipt.expect("recorded").class, CancelClass::Stopped | CancelClass::DeliveryUnknown));
+    assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#952: a lane a warm-up opened outlives the provider's first-frame bound.** A provider closes an inbound
+/// connection whose first frame has not begun within its `handshake_timeout_ms` (1 s here). A client's call opens the
+/// gateway's lane to `p` at its dispatch; once that bound has passed twice over, `g`'s data writer to `p` is held and the
+/// call cancelled. Asserted: the provider closed no inbound connection on that bound, the lane dropped nothing, and the
+/// call stopped inside *F* of `cancel_call`'s entry, carried by the lane. Seen failing first with the warm-up's first
+/// frame removed (a lane connected and writing nothing): *"CLOSED: the provider closed an inbound connection on its
+/// first-frame bound (0 → 1)"*. Under load the same closure lost a cancel's first attempt at its write (`dropped 1`)
+/// and its retry reconnected inside bound 1: a 1.93 s stop.
+///
+/// **Why a bounded wait** (#952's review): what is asserted is an absence — the provider did *not* close the lane at
+/// its bound. Nothing marks a first frame read on an inbound connection, so the only evidence is the bound passing
+/// without the closure, which the wait ends at once if it comes: it lasts twice the bound and half a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound() {
+    const F_MS: u64 = super::call_mint_tests::F_MS;
+    const FIRST_FRAME_MS: u64 = 1_000;
+    let (g, p, cert_dir) = pair(Opts { mint: true, provider_handshake_ms: Some(FIRST_FRAME_MS), ..Opts::default() }).await;
+    let g = Arc::new(g);
+    data_writer_connected(&g, &p).await;
+    let (answered, term) = running_call(&g, &p).await;
+    let lane_connected = || g.ctx().control_lane.writers().pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+    assert!(until(lane_connected, Duration::from_secs(30)).await, "the dispatch opened the lane to the provider");
+    let timed_out = || p.a.system_stats().inbound_connections_timed_out;
+    let before = timed_out();
+    // The bound passes twice over unless the provider closes the lane first, which ends the wait at once.
+    let closed = until(|| timed_out() > before, Duration::from_millis(2 * FIRST_FRAME_MS + 500)).await;
+    let hold = hold_data_writer(&g, p.a.node_id(), "first-frame").await;
+    let (g2, t2) = (Arc::clone(&g), term.clone());
+    let cancel = tokio::spawn(async move {
+        let asked = std::time::Instant::now();
+        (g2.a.cancel_call(&t2).await, asked)
+    });
+    let stopped = until(|| p.authority.running_count() == 0, Duration::from_millis(F_MS + 3_000)).await;
+    let seen = std::time::Instant::now();
+    drop(hold);
+    let (receipt, asked) = tokio::time::timeout(Duration::from_secs(20), cancel).await.expect("the cancel is answered").unwrap();
+    let took = seen.saturating_duration_since(asked);
+    let gs = g.a.system_stats();
+    assert!(!closed, "CLOSED: the provider closed an inbound connection on its first-frame bound ({} → {})", before, timed_out());
+    assert_eq!(gs.control_lane_dropped, 0, "DROPPED: the cancel's frame met a lane the provider had closed");
+    assert!(stopped && took < Duration::from_millis(F_MS), "LATE: the call {} {took:?} after `cancel_call` began (F = {F_MS} ms)", if stopped { "stopped" } else { "still ran" });
+    assert!(receipt.is_ok(), "{receipt:?}");
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await;
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **A lane's warm-up counts nothing** (#952). A client's call dispatched through `g` to `p` opens `g`'s lane to
+/// `p` and connects it (its one frame an empty `StateResponse`); nothing was offered to it but the warm-up, so its counters stay at 0 —
+/// `sent`, `full`, `dropped` — the outbound count was never released below zero, and `p` received no control frame on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lanes_warm_up_counts_nothing() {
+    let (g, p, cert_dir) = pair(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let served = test_hooks::served(p.a.node_id());
+    data_writer_connected(&g, &p).await;
+    let (answered, _term) = running_call(&g, &p).await;
+    let lane_connected = || g.ctx().control_lane.writers().pin().get(p.a.node_id()).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+    assert!(until(lane_connected, Duration::from_secs(30)).await, "the dispatch opened the lane to the provider");
+    let s = g.a.system_stats();
+    assert_eq!((s.control_lane_sent, s.control_lane_full, s.control_lane_dropped, s.control_lanes_open), (0, 0, 0, 1), "the warm-up is no frame");
+    assert_eq!(test_hooks::served(p.a.node_id()), served, "nothing reached the provider's cancel receiver");
+    assert_eq!(g.ctx().gossip_txs.unsent().underflows(), 0, "the warm-up released nothing it did not hold");
+    // A second call keeps the lane open and still counts nothing.
+    let g2 = Arc::clone(&g);
+    let quick = tokio::spawn(async move { g2.client_call("quick").await });
+    let _ = tokio::time::timeout(Duration::from_secs(20), quick).await.expect("the quick call is answered");
+    let s = g.a.system_stats();
+    assert_eq!((s.control_lane_sent, s.control_lane_full, s.control_lane_dropped), (0, 0, 0), "a second warm-up is no frame either");
+    assert_eq!(g.ctx().gossip_txs.unsent().underflows(), 0, "nor did the second");
+    answered.abort();
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);

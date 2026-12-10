@@ -11,6 +11,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A cancel no longer waits for its control lane's connect** (#952; `deprecations.md` §209). The gateway's control
+  lane to a provider (B1) opened with the cancel's own frame, so the lane's TCP dial and mTLS handshake ran inside
+  bound 1 (identity-and-lifecycle I4, exit 4: the provider's stop within *F* of `cancel_call`'s or `cancel_at_door`'s
+  entry). On a gateway saturated by its own work each await of the handshake waited behind the ready tasks: the mints
+  test failed bound 1 on CI about 4 runs in 58 (a 2 317 ms connect in a 2 467 ms stop), and locally, over 165 rounds,
+  the stop came 18 ms p50 and at most 117 ms after the handshake completed. The gateway now opens the lane when it
+  dispatches a cancellable call (`ControlLane::warm`, called after the mint's records are on disk). A warm-up never
+  occupies the lane's queue and never races the call it precedes: only beside a connected data writer to the provider,
+  and only where no lane writer is live, it spawns the lane writer flagged to connect at once — nothing queued, nothing
+  counted `sent`, `full` or `dropped` — and the lane's first frame is an empty `StateResponse` (a provider closes a
+  connection whose first frame has not begun within `handshake_timeout_ms`; this frame changes nothing there but its
+  anti-entropy round counter). A lane is therefore open toward a provider from a cancellable call's dispatch, not only
+  while a cancel is forwarded. Not covered, stated: a lane closed for want of a cancellable dispatch to its provider (warm-ups hold it open while calls keep coming; it closes between 30 and 60 s after the last warm-up), no connected data
+  writer at the dispatch, a cancel asked before the warm-up's connect completes. Tests: `call_cancel_lane_tests::a_cancel_does_not_wait_for_its_lanes_connect`, seen failing first with the
+  dispatch's warm-up removed (the call still ran 5.0 s after the cancel);
+  `a_lane_opened_ahead_of_its_cancel_outlives_the_providers_first_frame_bound`, seen failing first with the warm-up's
+  first frame removed (the provider closed the lane at its first-frame bound); `a_lanes_warm_up_counts_nothing`; and
+  in `control_lane_tests`, `warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame`,
+  `a_lane_stopped_in_its_warm_up_counts_nothing_dropped` and `no_warm_up_without_a_connected_data_writer`, each seen
+  failing first against the PR's first head. New: `ControlLane::warm`.
 - **A control lane's yield is counted once** (#944; `deprecations.md` §206). `control_lane_yielded` (and
   `gossip_control_lane_yielded_total`) could count one yield twice: the lane's own tick or per-batch check and a control
   frame's `may_open`, which evicts a lane it finds beside an unconnected data writer, each counted it when they met the

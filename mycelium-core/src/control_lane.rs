@@ -221,6 +221,14 @@ pub struct ControlLane {
     data:    Arc<papaya::HashMap<NodeId, WriterEntry>>,
     /// Per peer, the monotonic instant (`sim_seam::mono_now_ns`) before which no lane opens to it.
     refused_until: papaya::HashMap<NodeId, u64>,
+    /// The peers whose next lane writer starts with a warm-up (#952): set by [`warm`](Self::warm) before it spawns the
+    /// writer, taken by the writer as it starts. A flag, never a queued frame: a warm-up takes no slot of the lane's
+    /// [`CONTROL_LANE_DEPTH`].
+    warm_pending: papaya::HashSet<NodeId>,
+    /// Per peer, when a warm-up last found a live lane to it or opened one (`sim_seam::mono_now_ns`; #955's review,
+    /// round 2): the lane's idle arm reads it, and keeps the lane open while warm-ups keep coming. One atomic per
+    /// peer, stored on each warm-up; nothing queued, nothing counted.
+    warm_stamps: papaya::HashMap<NodeId, Arc<std::sync::atomic::AtomicU64>>,
     /// The counters.
     pub stats: ControlLaneStats,
 }
@@ -233,8 +241,50 @@ impl ControlLane {
             writers: papaya::HashMap::new(),
             data,
             refused_until: papaya::HashMap::new(),
+            warm_pending: papaya::HashSet::new(),
+            warm_stamps: papaya::HashMap::new(),
             stats: ControlLaneStats::default(),
         }
+    }
+
+    /// Whether a warm-up toward `peer` came within the last `window` (the lane's idle timeout): its idle arm then keeps
+    /// the lane open, with a keepalive frame, instead of closing it.
+    pub(crate) fn warmed_within(&self, peer: &NodeId, window: std::time::Duration) -> bool {
+        let Some(at) = self.warm_stamps.pin().get(peer).map(|s| s.load(Ordering::Acquire)) else { return false };
+        crate::sim_seam::mono_now_ns().saturating_sub(at) < window.as_nanos() as u64
+    }
+
+    /// Drop what warm-ups left for `peer` — its stamp and any start-up flag — when its lane is evicted, reaped or
+    /// closes idle, so neither map outlives the lanes it is for (#955's review, round 3). A flag removed here by a race
+    /// with a warm-up spawning a new writer costs that writer its warm start: it connects on its first frame, as a lane
+    /// did before #952.
+    pub(crate) fn forget_warm_ups(&self, peer: &NodeId) {
+        self.warm_stamps.pin().remove(peer);
+        self.warm_pending.pin().remove(peer);
+    }
+
+    /// **Test-only:** whether a warm-up stamp or start-up flag is held for `peer`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn warm_entries_for_test(&self, peer: &NodeId) -> (bool, bool) {
+        (self.warm_stamps.pin().contains_key(peer), self.warm_pending.pin().contains(peer))
+    }
+
+    /// Stamp a warm-up toward `peer` now.
+    fn stamp_warm(&self, peer: &NodeId) {
+        let now = crate::sim_seam::mono_now_ns();
+        let stamps = self.warm_stamps.pin();
+        match stamps.get(peer) {
+            Some(s) => s.store(now, Ordering::Release),
+            None => {
+                let _ = stamps.get_or_insert_with(peer.clone(), || Arc::new(std::sync::atomic::AtomicU64::new(now)));
+            }
+        }
+    }
+
+    /// Whether the lane writer to `peer` that is starting now is to connect at once (a warm-up), taking the flag.
+    pub(crate) fn take_warm_up(&self, peer: &NodeId) -> bool {
+        self.warm_pending.pin().remove(peer)
     }
 
     /// Whether lanes are on (`GossipConfig::control_lane`).
@@ -346,25 +396,7 @@ impl ControlLane {
         if let Err(v) = self.may_open(target) {
             return v;
         }
-        let timing = crate::writer::WriterTiming {
-            idle:    std::time::Duration::from_secs(ctx.config.writer_idle_timeout_secs),
-            connect: std::time::Duration::from_millis(ctx.config.handshake_timeout_ms),
-            stall:   crate::stall::StallBound {
-                stall:    std::time::Duration::from_millis(CONTROL_LANE_WRITE_BOUND_MS),
-                min_rate: 0,
-            },
-            stalls:  Some(Arc::clone(&ctx.transport_bounds.outbound_stalls)),
-            // A lane counts what it does not write in its own `dropped` (#867).
-            fate_unknown: None,
-            dropped_on_evict: None,
-            // A lane's dial is a dial like the data writer's: a self-connect is refused and counted on the node (#895).
-            self_connects: Some(Arc::clone(&ctx.transport_bounds.outbound_self_connects_refused)),
-        };
-        let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
-        let tls = ctx.tls.get().cloned();
-        let spawn = || crate::writer::get_or_spawn_lane(
-            target, self, backoff, &timing, &ctx.shutdown_tx, tls.clone(), ctx.gossip_txs.unsent(),
-        );
+        let spawn = || self.lane_tx(ctx, target);
         let stream = format!("writer/control/{target}");
         let Some(tx) = spawn() else { return LaneVerdict::Unavailable };
         // A test stands in for the lane closing between the claim and the send (#875's review, N1).
@@ -402,9 +434,87 @@ impl ControlLane {
         }
     }
 
+    /// The lane writer to `target`'s channel, spawning the writer if none is live.
+    fn lane_tx(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> Option<crate::outbound::WriterTx> {
+        let timing = crate::writer::WriterTiming {
+            idle:    std::time::Duration::from_secs(ctx.config.writer_idle_timeout_secs),
+            connect: std::time::Duration::from_millis(ctx.config.handshake_timeout_ms),
+            stall:   crate::stall::StallBound {
+                stall:    std::time::Duration::from_millis(CONTROL_LANE_WRITE_BOUND_MS),
+                min_rate: 0,
+            },
+            stalls:  Some(Arc::clone(&ctx.transport_bounds.outbound_stalls)),
+            // A lane counts what it does not write in its own `dropped` (#867).
+            fate_unknown: None,
+            dropped_on_evict: None,
+            // A lane's dial is a dial like the data writer's: a self-connect is refused and counted on the node (#895).
+            self_connects: Some(Arc::clone(&ctx.transport_bounds.outbound_self_connects_refused)),
+        };
+        let backoff = lane_backoff(ctx.hot.reconnect_backoff_secs(ctx.config.reconnect_backoff_secs), ctx.config.reconnect_backoff_secs);
+        let tls = ctx.tls.get().cloned();
+        crate::writer::get_or_spawn_lane(target, self, backoff, &timing, &ctx.shutdown_tx, tls, ctx.gossip_txs.unsent())
+    }
+
+    /// **Open the lane toward `target` now, ahead of any control frame** (#952): the lane's connect — TCP and the mTLS
+    /// handshake — is done when a gateway dispatches a cancellable call, not when the call's cancel is forwarded. On a
+    /// gateway whose runtime is saturated by its own work each await of that handshake waits its turn behind the ready
+    /// tasks, and a lane opened by the cancel's own frame put that wait inside bound 1 (CI: a connect of 2 317 ms in a
+    /// stop 2 467 ms after the cancel).
+    ///
+    /// **A warm-up never occupies the lane's queue and never races the call it precedes:**
+    /// - it opens a lane only where **this node's data writer to `target` is live and connected** — so under a
+    ///   per-source cap of 1 the lane's connect cannot take the slot the call's own data connection needs, and a lane
+    ///   is never opened beside an unconnected data writer (M1); otherwise it does nothing, and the cancel opens the
+    ///   lane as before;
+    /// - where a live lane writer to `target` exists, connected or still connecting, it does nothing;
+    /// - otherwise, under the same rules as a frame's (off, a removed member, a refused backoff), it spawns the lane
+    ///   writer **flagged** to connect at once ([`take_warm_up`](Self::take_warm_up)), and enqueues nothing: no slot
+    ///   of the lane's [`CONTROL_LANE_DEPTH`] is taken, nothing is counted `sent`, `full` or `dropped`.
+    ///
+    /// The writer, so flagged, connects and writes an empty `StateResponse` as the lane's first frame — a receiver
+    /// closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`, and an empty
+    /// `StateResponse` (a v12 frame, the answer to an anti-entropy probe whose digests match) changes nothing there
+    /// but its `gossip_anti_entropy_rounds_total`. **A warm-up on a live lane stamps it** (#955's review, round 2): the
+    /// lane's idle arm, finding a warm-up within its last idle window, writes another empty `StateResponse` and re-arms
+    /// instead of closing — so the lane stays open while cancellable calls keep coming to `target`, and the keepalive
+    /// also resets the receiver's `inbound_idle_timeout_secs`. Once warm-ups stop the lane closes between one and two
+    /// idle windows (30–60 s by default) after the last: a keepalive at the first idle deadline after it, a close at the
+    /// next. Evict, reap and the idle close drop the peer's stamp and flag ([`forget_warm_ups`](Self::forget_warm_ups)).
+    pub fn warm(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> LaneVerdict {
+        if !self.enabled {
+            return LaneVerdict::Off;
+        }
+        if ctx.removed.is_node_removed(target) {
+            return LaneVerdict::Removed;
+        }
+        if !self.data.pin().get(target).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire)) {
+            return LaneVerdict::DataUnconnected;
+        }
+        if self.writers.pin().get(target).is_some_and(|e| e.is_live()) {
+            // A live lane is held open while warm-ups keep coming (#955's review, round 2): its idle arm reads this.
+            self.stamp_warm(target);
+            return LaneVerdict::Sent;
+        }
+        if let Err(v) = self.may_open(target) {
+            return v;
+        }
+        // Flagged before the spawn, so the writer reads it as it starts. A flag left by a spawn that lost a race to
+        // another writer is taken by the next writer to `target`, which then connects at once: harmless.
+        self.warm_pending.pin().insert(target.clone());
+        self.stamp_warm(target);
+        match self.lane_tx(ctx, target) {
+            Some(_) => LaneVerdict::Sent,
+            None => {
+                self.warm_pending.pin().remove(target);
+                LaneVerdict::Unavailable
+            }
+        }
+    }
+
     /// Close the lane to `peer`, if one is open (the eviction sites of design §4.3).
     pub fn evict(&self, peer: &NodeId) {
         crate::writer::evict_peer_writer(&self.writers, peer);
+        self.forget_warm_ups(peer);
         publish_lane_gauge(&self.writers);
     }
 
@@ -414,6 +524,9 @@ impl ControlLane {
             .filter(|(_, e)| !e.is_live())
             .map(|(k, _)| k.clone())
             .collect();
+        for peer in &finished {
+            self.forget_warm_ups(peer);
+        }
         crate::writer::reap_writers_only(&self.writers, finished);
         publish_lane_gauge(&self.writers);
     }

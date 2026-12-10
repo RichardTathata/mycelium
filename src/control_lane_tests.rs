@@ -962,3 +962,166 @@ async fn a_lane_whose_handshake_times_out_waits_only_the_reconnect_backoff() {
     b.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A's warm-up toward `to` (`ControlLane::warm`, #952).
+fn warm(a: &GossipAgent, to: &NodeId) -> LaneVerdict {
+    a.task_ctx.control_lane.warm(&a.task_ctx, to)
+}
+
+/// **#952's review, finding 1: warm-ups take no slot of the lane's queue.** A's lane to B is opened by a warm-up and
+/// held in its connect; 64 more warm-ups follow, as a gateway dispatching calls to B would offer. Then the lane still
+/// takes [`CONTROL_LANE_DEPTH`] control frames, each `sent`, none `full`. Seen failing first with the warm-up a queued
+/// empty frame (PR #955's first head): the warm-ups filled the lane, and the first control frame was `Full`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_ups_take_no_slot_of_the_lane_ahead_of_a_control_frame() {
+    let (a, b, _na, nb) = pair(|_| {}, |_| {}).await;
+    let _rx = b.mesh().signal_rx_with_capacity(TEST_CONTROL_KIND, 1_024);
+    let mut hooks = Hooks(Vec::new());
+    let connect_hold = hooks.hold(&TEST_CONNECT_HOLD, format!("control/{nb}"));
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent, "the warm-up opened the lane");
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 1).await, "the warm-up's lane reached its connect");
+    for _ in 0..CONTROL_LANE_DEPTH {
+        let _ = warm(&a, &nb);
+    }
+    let stats = &a.task_ctx.control_lane.stats;
+    for n in 0..CONTROL_LANE_DEPTH as u64 {
+        assert_eq!(emit(&a, &nb, n).lane, LaneVerdict::Sent, "FULL: control frame {n} was refused behind the warm-ups");
+    }
+    assert_eq!(stats.full.load(Ordering::Relaxed), 0, "FULL: a control frame was refused behind the warm-ups");
+    assert_eq!(stats.sent.load(Ordering::Relaxed), CONTROL_LANE_DEPTH as u64, "the warm-ups are not counted sent");
+    drop(hooks);
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#952's review, finding 2: a lane that stops in a warm-up's connect counts nothing dropped** — evicted, or the node
+/// shut down. A's lane to B is opened by a warm-up and held in its connect, more warm-ups offered behind it; the lane
+/// is evicted, and `dropped` stays 0; opened again the same way, the node shuts down, and `dropped` stays 0. Seen
+/// failing first with the warm-up a queued empty frame (PR #955's first head): each warm-up in hand or queued was
+/// counted `dropped`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lane_stopped_in_its_warm_up_counts_nothing_dropped() {
+    let (a, b, _na, nb) = pair(|_| {}, |_| {}).await;
+    let mut hooks = Hooks(Vec::new());
+    let connect_hold = hooks.hold(&TEST_CONNECT_HOLD, format!("control/{nb}"));
+    let stats = &a.task_ctx.control_lane.stats;
+    // Evicted.
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 1).await, "the warm-up's lane reached its connect");
+    for _ in 0..5 {
+        let _ = warm(&a, &nb);
+    }
+    a.task_ctx.control_lane.evict(&nb);
+    assert!(until(Duration::from_secs(10), || !a.task_ctx.control_lane.writers().pin().get(&nb).is_some_and(|e| e.is_live())).await, "the lane stopped");
+    assert_eq!(stats.dropped.load(Ordering::Relaxed), 0, "DROPPED: the evicted lane counted its warm-ups");
+    // Shut down.
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || connect_hold.reached.load(Ordering::SeqCst) == 2).await, "the second warm-up's lane reached its connect");
+    for _ in 0..5 {
+        let _ = warm(&a, &nb);
+    }
+    a.shutdown().await;
+    assert_eq!(stats.dropped.load(Ordering::Relaxed), 0, "DROPPED: the lane stopped at shutdown counted its warm-ups");
+    assert_eq!(a.task_ctx.gossip_txs.unsent().underflows(), 0, "nothing released that was not held");
+    drop(hooks);
+    b.shutdown().await;
+}
+
+/// **#952's review, finding 3: no warm-up without a connected data writer.** A has no data writer to C (it has never
+/// sent C anything). A warm-up toward C opens nothing — `DataUnconnected` — so under a per-source cap of 1 the lane's
+/// connect cannot take the slot the call's own data connection to C needs; the cancel opens the lane, as before the
+/// warm-up. Seen failing first with the warm-up's rules those of a frame (PR #955's first head): the lane to C opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_warm_up_without_a_connected_data_writer() {
+    let (a, b, _na, _nb) = pair(|_| {}, |_| {}).await;
+    let pc = alloc_port();
+    let nc = id(pc);
+    let mut cc = GossipConfig::default();
+    cc.bind_port = pc;
+    let c = GossipAgent::new(nc.clone(), cc);
+    c.start().await.unwrap();
+    assert!(a.peer_writers.pin().get(&nc).is_none(), "A has no data writer to C");
+    assert_eq!(warm(&a, &nc), LaneVerdict::DataUnconnected, "no warm-up beside no connected data writer");
+    assert!(!lane_present(&a, &nc), "RACED: a warm-up opened a lane to C with no data connection to it");
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+}
+
+/// **#955's review, round 2: warm-ups hold a live lane open while they keep coming, and only then.** The lane's idle
+/// timeout is 3 s here (`writer_idle_timeout_secs`, the clock its idle arm runs on). A's lane to B is opened by a
+/// warm-up. Then, three times, A warms B — and writes to its KV, which keeps its data writer, the warm-up's
+/// precondition, busy — on every poll **until the lane's idle arm records a keepalive** (`TEST_IDLE_DECISIONS`, round 3):
+/// the decision, not a pace, is awaited, so a stalled test task delays the test and never fails it, unless it stalls past
+/// a whole idle window. The lane is the same writer throughout, still connected, and counts nothing. Once the warm-ups
+/// stop, the arm records a close. Seen failing first with the round-1 behaviour planted (the idle arm never keeping a
+/// warmed lane, as on f5607033): no keepalive decision — the lane closed at its first idle deadline instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn warm_ups_hold_a_live_lane_open_past_its_idle_window() {
+    let (a, b, _na, nb) = pair(|c| c.writer_idle_timeout_secs = 3, |_| {}).await;
+    let decisions = Arc::new(mycelium_core::writer::IdleDecisions::default());
+    let key = format!("control/{nb}");
+    mycelium_core::writer::TEST_IDLE_DECISIONS.pin().insert(key.clone(), Arc::clone(&decisions));
+    struct Forget(String);
+    impl Drop for Forget {
+        fn drop(&mut self) { mycelium_core::writer::TEST_IDLE_DECISIONS.pin().remove(&self.0); }
+    }
+    let _forget = Forget(key);
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the warm-up's lane connected");
+    let lane_flag = |a: &GossipAgent| a.task_ctx.control_lane.writers().pin().get(&nb).filter(|e| e.is_live()).map(|e| Arc::clone(&e.connected));
+    let first = lane_flag(&a).expect("a live lane");
+    let mut i = 0u64;
+    for n in 1..=3u64 {
+        let kept = until(Duration::from_secs(20), || {
+            i += 1;
+            let _ = a.kv().set(format!("hold/{i}"), b"x".to_vec());
+            let _ = warm(&a, &nb);
+            decisions.keepalives.load(Ordering::SeqCst) >= n || decisions.closes.load(Ordering::SeqCst) > 0
+        }).await;
+        assert!(
+            kept && decisions.closes.load(Ordering::SeqCst) == 0,
+            "IDLED: the lane warm-ups kept coming to closed at its idle deadline (keepalives {}, closes {}), wanted keepalive {n}",
+            decisions.keepalives.load(Ordering::SeqCst), decisions.closes.load(Ordering::SeqCst),
+        );
+        let now = lane_flag(&a);
+        assert!(now.as_ref().is_some_and(|c| Arc::ptr_eq(c, &first) && c.load(Ordering::Acquire)), "REPLACED: the lane is not the one the first warm-up opened");
+    }
+    let stats = &a.task_ctx.control_lane.stats;
+    assert_eq!((stats.sent.load(Ordering::Relaxed), stats.full.load(Ordering::Relaxed), stats.dropped.load(Ordering::Relaxed)), (0, 0, 0), "the keepalives count nothing");
+    // The warm-ups stop: the arm records a close, and the lane ends.
+    assert!(until(Duration::from_secs(20), || decisions.closes.load(Ordering::SeqCst) >= 1).await, "HELD: the lane stayed open with no warm-up");
+    assert!(until(Duration::from_secs(10), || lane_flag(&a).is_none()).await, "the lane ended after its close decision");
+    assert_eq!(a.task_ctx.control_lane.warm_entries_for_test(&nb), (false, false), "the idle close dropped the warm-up's entries");
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// **#955's review, round 3: a lane evicted or reaped leaves no warm-up entry behind.** A warm-up toward B stamps B
+/// (and its start-up flag is taken by the lane's writer); `evict` drops the stamp and any flag. Opened again and its
+/// writer stopped, the GC's `reap` drops them too — as does the idle close (the test above). Seen failing first with
+/// neither pruned: the stamp outlived the lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_evicted_or_reaped_lane_leaves_no_warm_up_entry() {
+    let (a, b, _na, nb) = pair(|_| {}, |_| {}).await;
+    let lane = &a.task_ctx.control_lane;
+    // Evicted.
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the warm-up's lane connected");
+    assert!(lane.warm_entries_for_test(&nb).0, "the warm-up stamped B");
+    lane.evict(&nb);
+    assert_eq!(lane.warm_entries_for_test(&nb), (false, false), "LEFT: the evicted lane's warm-up entries remain");
+    // Reaped: a warm-up's stamp, its lane's writer then stopped without the map being told (as a writer that ends on its
+    // own is), and the GC's sweep.
+    assert!(until(Duration::from_secs(10), || !a.task_ctx.control_lane.writers().pin().get(&nb).is_some_and(|e| e.is_live())).await);
+    assert_eq!(warm(&a, &nb), LaneVerdict::Sent);
+    assert!(until(Duration::from_secs(10), || lane_connected(&a, &nb)).await, "the second warm-up's lane connected");
+    let handle = lane.writers().pin().get(&nb).map(|e| Arc::clone(&e.peer_shutdown)).expect("a lane");
+    let _ = handle.send(true);
+    assert!(until(Duration::from_secs(10), || !lane.writers().pin().get(&nb).is_some_and(|e| e.is_live())).await, "the lane's writer stopped");
+    assert!(lane.warm_entries_for_test(&nb).0, "precondition: the stopped lane's stamp is still held");
+    lane.reap();
+    assert_eq!(lane.warm_entries_for_test(&nb), (false, false), "LEFT: the reaped lane's warm-up entries remain");
+    a.shutdown().await;
+    b.shutdown().await;
+}

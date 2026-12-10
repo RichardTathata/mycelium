@@ -1035,6 +1035,10 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
                     refused("cancelled_before_sent");
                     return Err(GatewayDispatchError::CancelledBeforeSent);
                 }
+                // #952: the control lane its cancel would ride opens with the call, so a cancel does not wait for the
+                // lane's connect — on a runtime saturated by the gateway's own work, seconds inside bound 1. Only beside
+                // a connected data writer to `target`, so it never races the call's own connection; it queues nothing.
+                let _ = ctx.control_lane.warm(ctx, &target);
             }
             let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
             // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before

@@ -1034,7 +1034,11 @@ async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_whi
 /// other under any mode. Seen failing first on main at 7e9486f7. **Since the WAL's group commit (§9 O11, #824) it is
 /// §9 O13's test, B1's T1b**: a mint drains in about 0.4 ms, so the calibration queues 10⁴ or more of them, and their
 /// gossip floods the gateway's own outbound queues; the cancel-forward keeps bound 1 behind that flood on the control
-/// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes.
+/// lane (#838). That the forward does not wait for the disk is the gated test above, in both modes. **#952**: the
+/// lane opened with the cancel's own frame until then, so its TCP and mTLS connect, each await waiting behind the mints'
+/// tasks, sat inside bound 1 — in every local round the stop came 6–117 ms after the lane's connect completed, and on CI
+/// a 2 317 ms connect made a 2 467 ms stop (run 48509291704). The lane now opens with the call's dispatch
+/// (`a_cancel_does_not_wait_for_its_lanes_connect`, in `call_cancel_lane_tests`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints() {
     the_stop_beats_the_acknowledgement_behind(crate::config::SyncMode::default(), Burst::Mints, true, Duration::ZERO).await;

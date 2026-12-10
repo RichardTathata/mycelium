@@ -124,8 +124,14 @@ work.
   forged sender cannot make a provider dial an address of its choosing. **A cancel can now overtake its call** (M6):
   the provider holds the revocation of a term it has not registered, answers `NotRegistered`, and refuses the call
   `revoked` when it arrives. Behind the gateway's own concurrent mints (on main, without #824's group commit: bursts of 460 to 726 mints) the stop came inside *F* in every run that reached the cancel — 10.8 to 35 ms after it, 28 of 30 debug runs and 10 of 10 release runs passing, the two failures in the test's setup before any cancel; behind #824's 12 000-mint flood it is still to be run
-  ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)). It costs one more connection per provider a
-  gateway cancels at, idle-evicted, against the provider's `max_connections_per_source` (allow 2 per node). Tests:
+  ([ledger](../operations/what-is-proven.md#call-cancel-forward-resent)). **The lane opens with the call's dispatch**, not
+  with its cancel (#952, [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
+  the lane's TCP and mTLS handshake, run by the cancel's own frame on a gateway saturated by its own mints, had put
+  seconds inside bound 1 (a 2 317 ms connect in a 2 467 ms stop on CI). The warm-up queues nothing and opens a lane only
+  beside a connected data writer to the provider. A cancel still meets the connect where the lane was evicted after 30 s
+  with no cancellable dispatch to the provider and no frame (warm-ups hold it open while calls keep coming), where there was no connected data writer at the dispatch, or where it is asked before the
+  warm-up's connect completes. It costs one more connection per provider a
+  gateway sends cancellable calls to, idle-evicted, against the provider's `max_connections_per_source` (allow 2 per node). Tests:
   [`src/agent/call_cancel_lane_tests.rs`](../../src/agent/call_cancel_lane_tests.rs).
 - **Not built, for the `call:` mandate:** a receipt on the A2A or MCP wire (by decision, Q2: the doors answer what
   the gateway did); after a gateway restart, the gateway re-asserts nothing and forwards nothing for the calls it

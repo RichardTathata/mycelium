@@ -187,6 +187,11 @@ impl<T> CountedRx<T> {
         Some(item)
     }
 
+    /// A guard holding no frame (a lane's warm-up, which has none in hand, #952).
+    pub(crate) fn held_none(&self) -> Held {
+        self.unsent.held(0)
+    }
+
     /// Close the queue without dropping it: a send from now on is refused (`Closed`), and what is queued stays
     /// for [`recv`](Self::recv), which returns `None` once it is empty and no sender holds a permit (#867).
     pub fn close(&mut self) {

@@ -1345,8 +1345,9 @@ pub struct GossipConfig {
     /// Env: `GOSSIP_MAX_CONNECTIONS_PER_SOURCE`.
     ///
     /// **With the control lane** ([`control_lane`](Self::control_lane), on by default since 2.41) a peer
-    /// may hold **two** connections to this node while control traffic flows — its data connection and
-    /// its lane. A cap here must allow 2 per node behind one source address, or those peers set
+    /// may hold **two** connections to this node while its lane is open — its data connection and its lane:
+    /// from a control frame, or (a gateway minting `call:` mandates) from the dispatch of a cancellable call to
+    /// this node, until 30 s after the lane's last frame, or 30–60 s after the last such dispatch (#952). A cap here must allow 2 per node behind one source address, or those peers set
     /// `control_lane = false`: the cap is on the receiver and the switch on the sender. Under a cap that
     /// is too low a peer's lane is refused in its handshake (and not tried again for 300 s) and its control
     /// frames go by the shared path only. **The bound on a data reconnect:** a lane opens only while the
@@ -1362,7 +1363,9 @@ pub struct GossipConfig {
     /// so a control frame never waits behind gossip in this node's writer or the peer's connection reader.
     /// The copy is additive — every frame also goes by the shared path — so `false` loses only the
     /// speed-up. `true` (the default) costs one more inbound connection at a peer, against its
-    /// `max_connections` and `max_connections_per_source`, while control traffic flows. A switch on the
+    /// `max_connections` and `max_connections_per_source`, while the lane is open — from a control frame, or from
+    /// a gateway's dispatch of a cancellable call to that peer (#952), until 30 s after its last frame, or 30–60 s after the
+    /// last such dispatch. A switch on the
     /// **sender**; a receiver serves a lane like any connection. Env: `GOSSIP_CONTROL_LANE`
     /// (`true`/`false`/`1`/`0`).
     pub control_lane: bool,
@@ -2778,7 +2781,8 @@ impl GossipConfig {
     /// Call manually after mutating fields directly to catch errors early.
     ///
     /// **Not checked here, across nodes:** `max_connections_per_source` must allow **2 per node** behind
-    /// one source address while those nodes run with `control_lane = true` (the default) — the cap is
+    /// one source address while those nodes run with `control_lane = true` (the default; a gateway minting `call:`
+    /// mandates opens its lane to a provider at a cancellable call's dispatch, #952) — the cap is
     /// read on the receiver, the switch on the sender, so no single node's configuration can refuse the
     /// pair. A cap of 1 (or N for N nodes behind one NAT) refuses their lanes: their control frames go by
     /// the shared path only, counted in `control_lane_connect_failed`.
