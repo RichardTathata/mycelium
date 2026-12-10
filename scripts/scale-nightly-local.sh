@@ -29,6 +29,19 @@ cd "${REPO}"
 
 log() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*"; }
 
+# Operator post-run hook. The Colima restarts below stop EVERY container on this machine, not only
+# the scale clusters, so an operator with other local stacks can have them brought back when the run
+# ends. Set MYCELIUM_NIGHTLY_POST_HOOK to an executable, or install one at the default path; absent,
+# nothing runs. It runs on every exit (an abort included), after the teardown, and its failure is
+# logged, never fatal. It is the operator's script: this runner passes it nothing and reads nothing back.
+POST_HOOK="${MYCELIUM_NIGHTLY_POST_HOOK:-${HOME}/.config/mycelium/nightly-post-hook}"
+run_post_hook() {
+  [ -x "${POST_HOOK}" ] || return 0
+  log "Running the post-run hook ${POST_HOOK}…"
+  "${POST_HOOK}" || log "post-run hook failed (rc=$?): ${POST_HOOK}"
+}
+trap run_post_hook EXIT
+
 # Keep this runner checkout current with the committed state (best-effort — if the box is offline
 # or git auth isn't available to the background session, just run whatever is checked out).
 # Say WHY a pull didn't happen: a dirty checkout aborts `--ff-only` silently, and for 17 days
@@ -46,7 +59,8 @@ fi
 # between rounds (docs/wiki/dev/testing/scale-tests.md) — otherwise the daemon can go unreachable and
 # the *next* suite fails to even start ("Cannot connect to the Docker daemon", make Error 1). So we
 # bring Colima up once, then hand each SUBSEQUENT suite a freshly-restarted VM.
-COLIMA_ARGS="--cpu 8 --memory 16 --disk 60"
+# --disk applies only when Colima creates its VM (a disk can grow, never shrink); 120 matches this box's VM.
+COLIMA_ARGS="--cpu 8 --memory 16 --disk 120"
 DOCKER_UP=0
 wait_docker() { local i; for i in $(seq 1 45); do docker info >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
 ensure_docker() {   # arg "fresh" ⇒ restart the VM to clear between-round fatigue
