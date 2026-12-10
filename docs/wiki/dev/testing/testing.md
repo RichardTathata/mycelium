@@ -420,6 +420,22 @@ toolchain at build time. Bump all of these in their own PR, after running the fu
 passes only via accidental single-node quorum. Pattern (and the peer-ready poll) in
 `src/lib_tests.rs::consensus_pair`.
 
+### A member can answer after the decision, with a refusal (#951, 2026-12-10)
+
+A proposer counts itself (`voters.insert(self…)`), commits on `⌊g/2⌋` remote votes, and records the decided floor
+(`record_decided`) before `group_propose` returns. Every member, the proposer's own listener included, answers the
+`PROPOSE` from its listener's queue, so it can hear it after the floor reached its node. That happens through the
+proposer's own store, the gossiped `consensus/decided/` key or the commit. Then `claim` (`ballot > floor`) refuses it:
+a `PromiseTerm` and a `Nack` to the proposer, no vote. A test that waits for a member's votes after the commit waits
+for an answer that may never be a vote. Wait for **an answer**, either both vote forms or the `Nack`, and assert on the
+votes that came. Only the quorum the proposer needed is sure to have voted. `TEST_HOLD_PROPOSALS`
+(`src/consensus.rs`, test-only) holds a node's listener before its claim and forces the order. Under load,
+`vote_sends_in_a_full_mesh_are_the_models` missed its proposer's own two vote frames in 6 of 58 runs. Its settle now
+waits for the proposer's own answer, which is counted on the proposer's node (`consensus_vote_cost_tests.rs`,
+`answers`), and the result was 199 of 200 runs passing. Waiting for every member's late answer was tried and dropped:
+a remote frame lost under load then never settles (#953). Wait for what is counted locally, not for what has to cross
+the wire. `Nodes::proposer_heard` in `consensus_votes_to_proposer_tests.rs` had the same wait.
+
 ## A local emit is not a delivery (2026-10-08, #568)
 
 `mesh().emit(…, SignalScope::Cluster | Group, …)` delivers to this node's own handlers through the same probabilistic

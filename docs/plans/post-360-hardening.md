@@ -2381,6 +2381,58 @@ read (`a_value_written_at_a_collected_key_during_the_pass_is_left_alone`). A kno
 `ExecutionAuthority::sweep`'s synchronous reclaim, about 89 ms at the caps, which `begin_revoke` and the provider's
 `answer` also run inline.
 
+**Known flake, closed (#951, 2026-12-10): a model expectation wrong in one interleaving, not a product defect.**
+`consensus_vote_cost_tests::vote_sends_in_a_full_mesh_are_the_models` (#916, #874 PR 2) failed at
+*"the proposer's own listener votes both forms"* with `own_votes` short by exactly one ballot's two frames:
+- on `main` 1d718dcc (run 48491484013, the `tls,metrics,a2a,llm,…` lib line), g=7 individual, 12 of 14;
+- run 48392206376 (branch design-platform-sketch), g=3 individual, 4 of 6;
+- PR #950's run 48509291704 (the strict compliance line, which failed the job), g=3 individual, 4 of 6.
+
+Each retry passed. Reproduced locally (debug, Apple M2 Max, four `cargo test` loops at once with three CPU burners each,
+other work keeping the load average at 40–170): **6 failures in 58 runs**. Five were in the `group` arm, g=3 and g=7,
+and one at g=7 individual.
+
+The cause: the proposer counts itself (`voters.insert(self…)`), commits on `⌊g/2⌋` remote votes and records the
+decided floor (`record_decided`) before `group_propose` returns. Its own listener answers the same `PROPOSE` from its
+queue. When the queue runs behind the remote votes, `claim` refuses (`ballot > floor`), and the listener sends a
+`PromiseTerm` and a `Nack` to itself, no vote. A refusal at the decided ballot is the floor's rule. The decision is not
+affected, so nothing in the product changes. The test's settle also never waited for the proposer's own answer, so a
+late own vote could fall outside the snapshot.
+
+Fixed in the test. The settle waits for the proposer's own answer, both vote forms or the `Nack`, and for every
+answer already begun to be whole (`answers`, `answer`). The own answer is counted on the proposer's node, so no
+transport loss can withhold it. The model pins that the proposer's own listener votes both forms unless it refused.
+The remote-vote floor is the old `votes ≥ 2(⌊g/2⌋ + 1)` less the own two frames, so it is not loosened.
+
+A first version also waited for every member's answer and pinned `votes / 2 + refusals = g`. In 200 runs it failed 5
+times, all *"the votes never settled"* during a load spike (load average about 200). Each time a frame had been sent and
+was never delivered, or delivered without being relayed. Waiting for late remote answers let those losses into the
+snapshot, so that version was dropped.
+
+Fail-first: a test-only hook, `consensus::TEST_HOLD_PROPOSALS`, holds a listener before its claim until the proposal
+ends. `a_proposers_own_listener_that_hears_its_proposal_after_the_decision_refuses_it` failed on the old assertions
+with CI's message: *"g=3 group: the proposer's own listener votes both forms … own_votes: 1.33"*, left 1.33, right 2.0. It passes on the fix.
+
+After the fix, the same loop (four loops of 50, three burners each; load average 11–174, median 91) gave **199 of 200
+passing and no own-vote failure**. The one failure is the residual below.
+
+**Residual, open (#953): a vote frame lost on the way under load.** The one failure was *"the votes never settled"* at
+g=7 `group`, with no frame dropped by a writer (`dropped_frames`, `frames_fate_unknown` both 0). The proposer's own
+`bound` and `legacy` frames for one ballot were delivered at all six other members, but one of them did not relay
+them: 6 shard entries of 7, 31 sends of 36. The likely door is a relay refused by a full gossip shard
+(`SignalDropDoor::ForwardFull`, `relay_signal`). It is best effort by design and outside the model's exact counts.
+The settle's message now names the frames lost on each door. A diagnostic loop (six burners a loop) then caught the
+`individual` form: one voter's two frames were handed to its writer and never delivered, with 14 frames dropped by
+writers over the case (`dropped_frames`: reconnect backoff, failed connect or eviction, #867/#868). The original
+settle has the same exposure for every frame emitted before its snapshot; it was not seen in the 58 baseline runs.
+
+**Rule 1:** `grep -rn "proposer_heard\|own listener\|own_votes" src/*_tests.rs`. `Nodes::proposer_heard`
+(`consensus_votes_to_proposer_tests.rs`, four tests) waited for both vote forms from members the quorum did not need.
+Those members can refuse the same way, once the gossiped `consensus/decided/` key reaches them first. It now waits for
+an answer and returns the voters. `a_member_that_hears_the_proposal_after_the_decision_refuses_it_and_is_not_waited_for`
+failed first on the old wait: *"node 0 did not admit both vote forms from each of [1, 2]"*, with only node 1's two admitted. The relay test now holds B, so A's relayed vote is the one the quorum
+needs. Without the hold, A was the member most likely to refuse, which would have left its scope check vacuous.
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's

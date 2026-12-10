@@ -5365,6 +5365,24 @@ fn test_refuse_own_claim(node: &NodeId, slot: &str) -> bool {
     })
 }
 
+/// Test hook, per node: a slot prefix whose proposals this node's listener holds, unanswered, until the test adds a
+/// permit — as when the listener runs late while remote votes decide the slot — so it answers them only after its
+/// node has decided (#951; `consensus_vote_cost_tests`, `consensus_votes_to_proposer_tests`).
+#[cfg(test)]
+pub(crate) static TEST_HOLD_PROPOSALS: std::sync::LazyLock<
+    papaya::HashMap<String, (String, Arc<tokio::sync::Semaphore>)>,
+> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+#[cfg(test)]
+async fn test_hold_proposal(node: &NodeId, slot: &str) {
+    let hook = TEST_HOLD_PROPOSALS.pin().get(&node.to_string()).cloned();
+    if let Some((prefix, gate)) = hook
+        && slot.starts_with(prefix.as_str())
+        && let Ok(permit) = gate.acquire().await {
+            permit.forget();
+        }
+}
+
 /// Answers a [`Prepare`](ConsensusMsg::Prepare): promise and report, or refuse and say what was
 /// promised. The promise is **on stable storage before the answer leaves** — applied to the store,
 /// then handed to the WAL and fsynced (`persist_acceptor`), the same rung a vote's record and a
@@ -5697,6 +5715,8 @@ pub(crate) async fn run_consensus_listener(
                     }
                     _ => continue,
                 };
+                #[cfg(test)]
+                test_hold_proposal(&ctx.task_ctx.node_id, &slot).await;
                 // A slot whose forgotten promise was detected is not voted until the next start (`acceptor_guard`).
                 if crate::agent::acceptor_guard::withheld(&ctx.task_ctx, &slot) { continue; }
                 // Claim this node's single vote at this ballot. Refuses a stale ballot OR an

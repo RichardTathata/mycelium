@@ -381,7 +381,12 @@ measurement is `#[ignore]`d and listed in `scripts/test-coverage-exceptions.txt`
 proposer's own listener answers its own `PROPOSE` and emits both vote forms over the wire like any member. The
 proposer counts itself without them (`voters.insert(self…)`, `src/consensus.rs`). Under `Group` those two frames cost
 `(g − 1)²` sends each, so a ballot costs `2g(g − 1)²`, not `2(g − 1)³`. Under `Individual` they are addressed to the
-node itself and end in its own shard with no send. Votes from one ballot can arrive while the next ballot's proposal is
+node itself and end in its own shard with no send. **The figures assume every member's answer is a vote, and not every
+one is** (#951, 2026-12-10). The proposer counts itself, so `⌊g/2⌋` remote votes decide, and it records the decided
+floor before it returns. A member that hears the proposal only after that floor reached its node refuses it (`claim`
+needs `ballot > floor`): a `Nack` to the proposer, no vote. The proposer's own listener is such a member whenever its
+queue runs behind the remote votes. A ballot's vote frames are then `2g` less two per refusal. The test pins
+the proposer's own answer, and the sends and admissions per vote frame above are unchanged. Votes from one ballot can arrive while the next ballot's proposal is
 in flight, even with one ballot at a time. Under `Group` that proposal then decodes them: up to 1.7 decodes a ballot.
 Under `Individual` it is 0.
 
