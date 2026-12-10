@@ -31,3 +31,10 @@ counted, no Mutex; the keepalive also resets the provider's inbound idle bound. 
 `control_lane_tests::warm_ups_hold_a_live_lane_open_past_its_idle_window`. `docs/operations/metrics.md` and the Grafana
 panel note that a provider's `gossip_anti_entropy_rounds_total` counts each warm-up and keepalive, which can mask an
 anti-entropy stall while cancellable calls flow.
+
+**#955's review, round 3.** The hold-open test paced warm-ups with a real 200 ms sleep against a 1 s idle timeout, so
+a stalled test task could fail it; it now awaits the lane's idle decisions through a test hook
+(`writer::TEST_IDLE_DECISIONS`, keepalive or close) with a 3 s idle timeout. `warm_stamps` and `warm_pending` are pruned
+at evict, reap and the idle close (`forget_warm_ups`). The close after the last warm-up is 30–60 s, not 30 s; the pages
+say so.
+

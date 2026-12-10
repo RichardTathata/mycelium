@@ -130,7 +130,7 @@ does not depend on membership).
   empty `StateResponse` (a receiver closes a connection whose first frame has not begun within `handshake_timeout_ms`;
   this frame changes nothing there but its anti-entropy round counter). So the cancel's frame does not wait for the
   lane's TCP and mTLS handshake, which on a runtime saturated by the gateway's own work took seconds inside bound 1.
-  Not covered: a lane evicted after 30 s with no cancellable dispatch to its provider and no frame (warm-ups hold it open while calls keep coming), no connected data writer at the dispatch, or a cancel
+  Not covered: a lane closed for want of a cancellable dispatch to its provider (warm-ups hold it open while calls keep coming; it closes between 30 and 60 s after the last warm-up), no connected data writer at the dispatch, or a cancel
   asked before the warm-up's connect completes — then the cancel's frame meets the connect, as before.
 - **Evidence:** the ledger rows
   [one stalled subscriber does not veto its kind, and the signal log is bounded](../operations/what-is-proven.md#silent-slow-stalled-peers-closed-stalled)

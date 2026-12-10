@@ -254,6 +254,22 @@ impl ControlLane {
         crate::sim_seam::mono_now_ns().saturating_sub(at) < window.as_nanos() as u64
     }
 
+    /// Drop what warm-ups left for `peer` — its stamp and any start-up flag — when its lane is evicted, reaped or
+    /// closes idle, so neither map outlives the lanes it is for (#955's review, round 3). A flag removed here by a race
+    /// with a warm-up spawning a new writer costs that writer its warm start: it connects on its first frame, as a lane
+    /// did before #952.
+    pub(crate) fn forget_warm_ups(&self, peer: &NodeId) {
+        self.warm_stamps.pin().remove(peer);
+        self.warm_pending.pin().remove(peer);
+    }
+
+    /// **Test-only:** whether a warm-up stamp or start-up flag is held for `peer`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn warm_entries_for_test(&self, peer: &NodeId) -> (bool, bool) {
+        (self.warm_stamps.pin().contains_key(peer), self.warm_pending.pin().contains(peer))
+    }
+
     /// Stamp a warm-up toward `peer` now.
     fn stamp_warm(&self, peer: &NodeId) {
         let now = crate::sim_seam::mono_now_ns();
@@ -461,8 +477,9 @@ impl ControlLane {
     /// but its `gossip_anti_entropy_rounds_total`. **A warm-up on a live lane stamps it** (#955's review, round 2): the
     /// lane's idle arm, finding a warm-up within its last idle window, writes another empty `StateResponse` and re-arms
     /// instead of closing — so the lane stays open while cancellable calls keep coming to `target`, and the keepalive
-    /// also resets the receiver's `inbound_idle_timeout_secs`. With no warm-up for an idle window, and no frame, the
-    /// lane closes as before.
+    /// also resets the receiver's `inbound_idle_timeout_secs`. Once warm-ups stop the lane closes between one and two
+    /// idle windows (30–60 s by default) after the last: a keepalive at the first idle deadline after it, a close at the
+    /// next. Evict, reap and the idle close drop the peer's stamp and flag ([`forget_warm_ups`](Self::forget_warm_ups)).
     pub fn warm(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> LaneVerdict {
         if !self.enabled {
             return LaneVerdict::Off;
@@ -497,6 +514,7 @@ impl ControlLane {
     /// Close the lane to `peer`, if one is open (the eviction sites of design §4.3).
     pub fn evict(&self, peer: &NodeId) {
         crate::writer::evict_peer_writer(&self.writers, peer);
+        self.forget_warm_ups(peer);
         publish_lane_gauge(&self.writers);
     }
 
@@ -506,6 +524,9 @@ impl ControlLane {
             .filter(|(_, e)| !e.is_live())
             .map(|(k, _)| k.clone())
             .collect();
+        for peer in &finished {
+            self.forget_warm_ups(peer);
+        }
         crate::writer::reap_writers_only(&self.writers, finished);
         publish_lane_gauge(&self.writers);
     }

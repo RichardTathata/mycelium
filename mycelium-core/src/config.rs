@@ -1347,7 +1347,7 @@ pub struct GossipConfig {
     /// **With the control lane** ([`control_lane`](Self::control_lane), on by default since 2.41) a peer
     /// may hold **two** connections to this node while its lane is open — its data connection and its lane:
     /// from a control frame, or (a gateway minting `call:` mandates) from the dispatch of a cancellable call to
-    /// this node, until 30 s after the lane's last frame (#952). A cap here must allow 2 per node behind one source address, or those peers set
+    /// this node, until 30 s after the lane's last frame, or 30–60 s after the last such dispatch (#952). A cap here must allow 2 per node behind one source address, or those peers set
     /// `control_lane = false`: the cap is on the receiver and the switch on the sender. Under a cap that
     /// is too low a peer's lane is refused in its handshake (and not tried again for 300 s) and its control
     /// frames go by the shared path only. **The bound on a data reconnect:** a lane opens only while the
@@ -1364,7 +1364,8 @@ pub struct GossipConfig {
     /// The copy is additive — every frame also goes by the shared path — so `false` loses only the
     /// speed-up. `true` (the default) costs one more inbound connection at a peer, against its
     /// `max_connections` and `max_connections_per_source`, while the lane is open — from a control frame, or from
-    /// a gateway's dispatch of a cancellable call to that peer (#952), until 30 s after its last frame. A switch on the
+    /// a gateway's dispatch of a cancellable call to that peer (#952), until 30 s after its last frame, or 30–60 s after the
+    /// last such dispatch. A switch on the
     /// **sender**; a receiver serves a lane like any connection. Env: `GOSSIP_CONTROL_LANE`
     /// (`true`/`false`/`1`/`0`).
     pub control_lane: bool,

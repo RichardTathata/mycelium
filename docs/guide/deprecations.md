@@ -8728,8 +8728,8 @@ counted per lane opened, and per keepalive below) — so while cancellable calls
 counter rising, which can mask an anti-entropy stall there (`docs/operations/metrics.md`). **A warm-up on a live lane
 stamps it** (#955's review, round 2): the lane's idle arm, finding a warm-up within its last idle window, writes another
 empty `StateResponse` and re-arms instead of closing, so **a warm-up holds the lane open while cancellable calls keep
-coming** (the keepalive also resets the provider's `inbound_idle_timeout_secs`). With no warm-up and no control frame for
-30 s, the lane closes as before.
+coming** (the keepalive also resets the provider's `inbound_idle_timeout_secs`). Once warm-ups stop it closes between 30 and 60 s
+after the last one; with no warm-up at all, 30 s after its last frame, as before.
 
 What holds as before: the rules that decide whether a lane opens (`control_lane = false`, a removed member, a refused
 connect's 300 s backoff, never beside an unconnected data writer), the lane's depth of 64, its yield, its counters.
@@ -8741,8 +8741,10 @@ it is now met routinely rather than at a cancel. A per-source refusal is met at 
 300 s, as at a cancel.
 
 **Not changed, stated** — a cancel's frame still meets an unopened lane, and its connect is inside bound 1, when:
-- no cancellable call has been dispatched to that provider for 30 s and the lane carried nothing, so it was evicted
-  (a warm-up now holds the lane open while cancellable calls keep coming), until the next dispatch opens it again;
+- no cancellable call has been dispatched to that provider for a while and the lane carried nothing, so it closed — a
+  warm-up holds the lane open while cancellable calls keep coming, and once they stop it closes **between 30 and 60 s
+  after the last warm-up** (`writer_idle_timeout_secs`, 30 s: the first idle deadline after the last warm-up writes a
+  keepalive and re-arms, the next closes) — until the next dispatch opens it again;
 - the gateway had no connected data writer to the provider at the call's dispatch;
 - the cancel is asked before the warm-up's own connect completes — it waits for the rest of that connect.
 

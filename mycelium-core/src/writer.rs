@@ -60,6 +60,24 @@ pub static TEST_CONNECT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<Wr
 static TEST_IDLE_EXIT_HOLD: std::sync::LazyLock<papaya::HashMap<String, Arc<WriteHold>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** record of a writer's idle decisions, keyed as [`TEST_WRITE_HOLD`] (#955's review, round 3): each time
+/// its idle deadline fires, whether it kept the lane open with a keepalive (a warm-up within the window) or closed.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_IDLE_DECISIONS: std::sync::LazyLock<papaya::HashMap<String, Arc<IdleDecisions>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only:** the counts behind [`TEST_IDLE_DECISIONS`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct IdleDecisions {
+    /// Idle deadlines that wrote a keepalive and re-armed.
+    pub keepalives: AtomicU64,
+    /// Idle deadlines that closed the writer.
+    pub closes: AtomicU64,
+}
+
 /// **Test-only** hold on a control lane's yield stop path — after its tick or its per-batch check chose to yield and
 /// counted it, and before it closes its queue — until released, keyed as [`TEST_WRITE_HOLD`]. The lane's entry is
 /// still in the map and live in the hold: the window in which a control frame's `may_open` met it (#944, window a).
@@ -366,7 +384,18 @@ pub async fn run_peer_writer(
                     Some(d) => ttime::sleep_until(d).await,
                     None    => std::future::pending().await,
                 }
-            } => if warmed_within_idle() { keepalive = true; None } else { break Stop { idle: true, ..Stop::default() } },
+            } => {
+                let keep = warmed_within_idle();
+                #[cfg(any(test, feature = "test-support"))]
+                if let Some(d) = TEST_IDLE_DECISIONS.pin().get(&hook) {
+                    if keep { d.keepalives.fetch_add(1, Ordering::SeqCst) } else { d.closes.fetch_add(1, Ordering::SeqCst) };
+                }
+                if keep { keepalive = true; None } else {
+                    // Closing idle: a lane drops what its warm-ups left for `peer` (#955's review, round 3).
+                    if let Some(l) = lane.as_ref() { l.forget_warm_ups(&peer); }
+                    break Stop { idle: true, ..Stop::default() }
+                }
+            },
             // A control lane's yield tick (M1): an idle lane still closes within the tick of the data
             // writer losing its socket. A data writer never takes this arm. A ticker made once per lane, not
             // a sleep armed per iteration: a frame's arrival does not cancel and re-arm it, and the seam's
