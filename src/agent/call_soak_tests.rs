@@ -794,7 +794,7 @@ async fn soak(s: Soak) -> Report {
     // writer's sync, at each node with a WAL; and the appends either node dropped.
     for (who, n) in [("gateway", &g), ("provider", &p)] {
         if let Some(wal) = n.ctx().wal.get() {
-            eprintln!("i4-pr4 soak: {who}'s WAL: inbound lead {} records, readers waited at it {} times, dropped appends {}", wal.inbound_lead_cap(), wal.inbound_lead_waits(), wal.dropped_appends());
+            eprintln!("i4-pr4 soak: {who}'s WAL: inbound lead {} records, peak in use {}, readers waited at it {} times, dropped appends {}", wal.inbound_lead_cap(), wal.inbound_lead_peak(), wal.inbound_lead_waits(), wal.dropped_appends());
         }
     }
     g.a.shutdown().await;

@@ -198,6 +198,9 @@ pub struct WalHandle {
     /// How many times a reader found the inbound lead taken and waited for the writer's sync
     /// ([`WalHandle::inbound_lead_waits`]).
     inbound_lead_waits: Arc<std::sync::atomic::AtomicU64>,
+    /// The most units of the inbound lead in use at once, as seen at each acquire
+    /// ([`WalHandle::inbound_lead_peak`]).
+    inbound_lead_peak: Arc<std::sync::atomic::AtomicU64>,
     /// A test's pause point between an inbound record's apply and its append (see
     /// [`WalHandle::pause_inbound_after_apply`]). Test builds only; set once.
     #[cfg(any(test, feature = "test-support"))]
@@ -349,6 +352,7 @@ impl WalHandle {
                         Arc::clone(&self.inbound_lead).acquire_owned().await.map_err(|_| writer_gone())?
                     }
                 };
+                self.inbound_lead_peak.fetch_max(self.inbound_lead_in_use() as u64, std::sync::atomic::Ordering::Relaxed);
                 self.tx
                     .send(WalMsg::Append { entry, ack: None, force_sync: false, lead: Some(InboundLead(lead)) })
                     .await
@@ -363,6 +367,18 @@ impl WalHandle {
     /// limit; it grows when the disk falls behind what the readers receive.
     pub fn inbound_lead_waits(&self) -> u64 {
         self.inbound_lead_waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Units of the inbound lead in use now: received records the readers have queued (or are about to)
+    /// and the writer has not yet synced, failed or refused.
+    pub fn inbound_lead_in_use(&self) -> usize {
+        self.inbound_lead_cap().saturating_sub(self.inbound_lead.available_permits())
+    }
+
+    /// The most units of the inbound lead in use at once since this handle was made, as each reader saw it
+    /// when it took its unit — how close the readers came to [`inbound_lead_cap`](Self::inbound_lead_cap).
+    pub fn inbound_lead_peak(&self) -> u64 {
+        self.inbound_lead_peak.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The bound on the inbound lead: how many received records the readers may have queued and not yet
@@ -685,6 +701,7 @@ impl WalHandle {
             inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             inbound_lead: Arc::new(tokio::sync::Semaphore::new(lead)),
             inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            inbound_lead_peak: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             inbound_pause: std::sync::OnceLock::new(),
             answer_pause: std::sync::OnceLock::new(),
             append_hold: std::sync::OnceLock::new(),
@@ -1197,6 +1214,7 @@ fn spawn_wal_writer_inner(
         inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         inbound_lead: Arc::new(tokio::sync::Semaphore::new(inbound_lead_cap(channel_depth))),
         inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        inbound_lead_peak: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(any(test, feature = "test-support"))]
         inbound_pause: std::sync::OnceLock::new(),
         #[cfg(any(test, feature = "test-support"))]

@@ -1733,6 +1733,37 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(10), reader).await.expect("a gone writer does not leave the reader waiting").unwrap();
     }
 
+    /// **The lead is given back when a batch's sync fails and when a poisoned writer refuses the batch** (§9
+    /// O11, PR 2's review, round 2). A unit kept past either would shrink the lead for good, and in time hold
+    /// every reader. First a failed sync (`WalFaults::fail_sync`): the reader's records are members of a
+    /// failed batch; then a writer poisoned (`poison_for_test`, which no repairing snapshot follows, since the
+    /// refused batch wrote nothing): its records are refused. After each, once a `sync` behind the records
+    /// has been answered, no unit of the lead is in use. Counted, not timed.
+    ///
+    /// Seen failing first with each unit kept past `commit_batch` (`std::mem::forget` of the member's lead, on
+    /// the failed path and on the refused path, one plant each).
+    #[tokio::test]
+    async fn the_inbound_lead_is_given_back_after_a_failed_sync_and_a_poisoned_refusal() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (dir, kv, wal, faults) = flush_writer("lead-failed");
+        faults.fail_sync.store(true, SeqCst);
+        let reader = read_records(&wal, &kv, "o11/lf/", 50);
+        tokio::time::timeout(std::time::Duration::from_secs(10), reader).await.expect("the reader is not held").unwrap();
+        let _ = wal.sync().await; // answered behind every record the reader queued
+        assert!(wal.dropped_appends() > 0, "the failed sync failed the reader's records");
+        assert_eq!(wal.inbound_lead_in_use(), 0, "a failed batch kept {} units of the lead", wal.inbound_lead_in_use());
+
+        wal.poison_for_test("o11 round 2").await.expect("poisoned");
+        let before = wal.dropped_appends();
+        let reader = read_records(&wal, &kv, "o11/lp/", 50);
+        tokio::time::timeout(std::time::Duration::from_secs(10), reader).await.expect("the reader is not held").unwrap();
+        assert!(wal.sync().await.is_err(), "the writer is still poisoned");
+        assert_eq!(wal.dropped_appends() - before, 50, "every record refused");
+        assert_eq!(wal.inbound_lead_in_use(), 0, "a refused batch kept {} units of the lead", wal.inbound_lead_in_use());
+        drop(wal);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::{counts_as_foreign_write, names_self_owned_sys_key, Origin};
     use crate::framing::GossipUpdate;
     use crate::receipt::LocalApplication::{self, AlreadyCurrent, Applied, Superseded};
