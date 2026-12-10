@@ -15,6 +15,11 @@
 //!   direct route floods and relays carry it without admitting it — beside
 //!   `lib_tests::test_individual_consumers_over_random_partial_meshes`, which runs the same meshes with the switch off.
 //!
+//! A member the quorum did not need may answer only after the decision reached its node, with a refusal and no vote
+//! (#951): the proposer's wait for its voters ([`Nodes::proposer_heard`]) takes either answer, and
+//! [`a_member_that_hears_the_proposal_after_the_decision_refuses_it_and_is_not_waited_for`] forces that order. It failed
+//! first on the wait for both vote forms.
+//!
 //! Listeners run on every node before any proposal, readiness is a structural poll, and no test sleeps a fixed time
 //! (`docs/wiki/dev/testing/testing.md`). In a partial mesh the poll is a marker every node re-emits each second until
 //! every other node has admitted it ([`Nodes::markers`]): the first version polled only "every node has a peer", and
@@ -50,10 +55,12 @@ fn scope_label(scope: &SignalScope) -> &'static str {
     }
 }
 
-/// The phase-2 votes each node admitted from another node, counted by `(receiver, sender, form, scope, slot)`.
+/// The phase-2 votes each node admitted from another node, counted by `(receiver, sender, form, scope, slot)`; and the
+/// refusals of a proposal (`Nack`), by `(receiver, sender, slot, seen_ballot)`.
 #[derive(Default)]
 struct Tap {
-    counts: papaya::HashMap<(usize, usize, &'static str, &'static str, String), u64>,
+    counts:  papaya::HashMap<(usize, usize, &'static str, &'static str, String), u64>,
+    refusals: papaya::HashMap<(usize, usize, String, u64), u64>,
 }
 
 impl Tap {
@@ -66,6 +73,14 @@ impl Tap {
         self.snapshot().into_keys()
             .filter(|(r, s, _, _, sl)| *r == receiver && *s == sender && sl == slot)
             .map(|(_, _, form, scope, _)| (form, scope))
+            .collect()
+    }
+
+    /// The ballots `sender`'s refusals of the proposal for `slot` named (`seen_ballot`), as `receiver` admitted them.
+    fn refusals_at(&self, receiver: usize, sender: usize, slot: &str) -> Vec<u64> {
+        self.refusals.pin().keys()
+            .filter(|(r, s, sl, _)| *r == receiver && *s == sender && sl == slot)
+            .map(|(.., b)| *b)
             .collect()
     }
 
@@ -101,11 +116,12 @@ impl Nodes {
         let listeners = agents.iter().map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
         let tap = Arc::new(Tap::default());
         let index: Arc<std::collections::HashMap<NodeId, usize>> = Arc::new(ids.iter().cloned().enumerate().map(|(i, id)| (id, i)).collect());
-        let tasks = agents.iter().enumerate().map(|(me, a)| {
+        let tasks = agents.iter().enumerate().flat_map(|(me, a)| {
             // A tap never counts toward the kind's fill, and sees every admitted delivery.
             let mut rx = a.task_ctx.signal_handlers.register_tap(Arc::from(consensus_kind::VOTE), 65_536);
-            let (tap, index) = (Arc::clone(&tap), Arc::clone(&index));
-            tokio::spawn(async move {
+            let (tap_v, index_v) = (Arc::clone(&tap), Arc::clone(&index));
+            let votes = tokio::spawn(async move {
+                let (tap, index) = (tap_v, index_v);
                 while let Some(sig) = rx.recv().await {
                     let Some(&from) = index.get(&sig.sender) else { continue };
                     if from == me { continue; }
@@ -116,7 +132,20 @@ impl Nodes {
                     };
                     tap.counts.pin().update_or_insert((me, from, form, scope_label(&sig.scope), slot.to_string()), |c| c + 1, 1);
                 }
-            })
+            });
+            // A member's refusal of a proposal: the `Nack` only a refused proposal carries (`emit_refusal`).
+            let mut rx = a.task_ctx.signal_handlers.register_tap(Arc::from(consensus_kind::NACK), 65_536);
+            let (tap, index) = (Arc::clone(&tap), Arc::clone(&index));
+            let refusals = tokio::spawn(async move {
+                while let Some(sig) = rx.recv().await {
+                    let Some(&from) = index.get(&sig.sender) else { continue };
+                    if from == me { continue; }
+                    if let Some(ConsensusMsg::Nack { slot, seen_ballot }) = decode_consensus_msg(&sig.payload) {
+                        tap.refusals.pin().update_or_insert((me, from, slot.to_string(), seen_ballot), |c| c + 1, 1);
+                    }
+                }
+            });
+            [votes, refusals]
         }).collect();
         for &m in group { agents[m].mesh().join_group(GROUP); }
         Nodes { agents, tap, _listeners: listeners, tasks }
@@ -133,10 +162,31 @@ impl Nodes {
             group.iter().map(|&m| self.agents[m].mesh().group_members(GROUP).len()).collect::<Vec<_>>());
     }
 
-    /// Waits until `proposer` has admitted both vote forms from every node in `voters` for `slot`.
-    async fn proposer_heard(&self, proposer: usize, voters: &[usize], slot: &str) {
-        let ok = until(Duration::from_secs(10), || voters.iter().all(|&v| self.tap.seen(proposer, v, slot).len() >= 2)).await;
-        assert!(ok, "{slot}: node {proposer} did not admit both vote forms from each of {voters:?}: {:?}", self.tap.snapshot());
+    /// Whether `sender` answered the proposal for `slot`, decided at `decided`, with a refusal `receiver` admitted that
+    /// is #951's case: at the decided ballot, which the refuser's floor names when it heard the proposal after the
+    /// decision. A refusal at any other ballot says something else refused, and is no answer, even from a node that has
+    /// since learned the decision (#954's review, rounds 1 and 2).
+    fn refused_after_decision(&self, receiver: usize, sender: usize, slot: &str, decided: u64) -> bool {
+        self.tap.refusals_at(receiver, sender, slot).contains(&decided)
+    }
+
+    /// Waits until every node in `voters` has answered `proposer`'s proposal for `slot` there: both vote forms admitted,
+    /// or its refusal after the decision ([`Self::refused_after_decision`]). A member the quorum did not need can hear
+    /// the proposal only after the decision has reached its node, and then refuses it at the decided floor (#951; until
+    /// then this waited for its two vote forms, and timed out). Returns the voters whose votes `proposer` admitted:
+    /// never none, the commit counted one.
+    async fn proposer_heard(&self, proposer: usize, voters: &[usize], slot: &str, res: &ConsensusResult) -> Vec<usize> {
+        let ConsensusResult::Committed { ballot: decided, .. } = res else { panic!("{slot}: not committed: {res:?}") };
+        let decided = *decided;
+        let ok = until(Duration::from_secs(10), || voters.iter().all(|&v| {
+            self.tap.seen(proposer, v, slot).len() >= 2 || self.refused_after_decision(proposer, v, slot, decided)
+        })).await;
+        assert!(ok, "{slot}: node {proposer} did not hear an answer — both vote forms or a refusal at the decided \
+            ballot {decided} — from each of {voters:?}: votes {:?}, refusals {:?}", self.tap.snapshot(),
+            self.tap.refusals.pin().iter().map(|(k, v)| (k.clone(), *v)).collect::<Vec<_>>());
+        let voted: Vec<usize> = voters.iter().copied().filter(|&v| !self.tap.seen(proposer, v, slot).is_empty()).collect();
+        assert!(!voted.is_empty(), "{slot}: node {proposer} committed with no vote from {voters:?}");
+        voted
     }
 
     /// Each node in `from` emits a marker at `scope`, again each second until every node in `to` (other than the
@@ -195,9 +245,9 @@ async fn a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_wit
         let slot = format!("votes2p/third/{on}");
         let res = nodes.agents[0].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
         assert!(committed(&res), "switch {on}: {res:?}");
-        nodes.proposer_heard(0, &[1, 2], &slot).await;
+        let voted = nodes.proposer_heard(0, &[1, 2], &slot, &res).await;
         let want = if on { "individual" } else { "group" };
-        for v in [1, 2] {
+        for &v in &voted {
             assert!(nodes.tap.seen(0, v, &slot).iter().all(|(_, s)| *s == want), "switch {on}: node {v}'s votes at node 0: {:?}", nodes.tap.snapshot());
         }
         if on {
@@ -205,13 +255,42 @@ async fn a_third_member_admits_no_phase_two_vote_with_the_switch_on_and_does_wit
             assert_eq!(nodes.tap.at_others(0), vec![],
                 "with the switch on, a member other than the proposer admitted a phase-2 vote");
         } else {
+            // Each voter's votes reach the other member (one that refused cast none).
             let ok = until(Duration::from_secs(10), || {
-                nodes.tap.seen(1, 2, &slot).len() >= 2 && nodes.tap.seen(2, 1, &slot).len() >= 2
+                voted.iter().all(|&v| nodes.tap.seen(3 - v, v, &slot).len() >= 2)
             }).await;
             assert!(ok, "with the switch off, each member admits the other's votes: {:?}", nodes.tap.snapshot());
         }
         nodes.stop().await;
     }
+}
+
+/// **A member that hears the proposal after the decision refuses it, and is not waited for** (#951). Three members,
+/// the switch on; node 2's listener is held (`consensus::hold_proposals`) until node 0's proposal has committed on
+/// node 1's vote and the decision has reached node 2's store (`consensus/decided/…`). Released, node 2 reads the
+/// decided floor and refuses (`claim`'s `ballot > floor`): a `Nack` to node 0, no vote. A busy runtime does this now and
+/// then to any member the quorum did not need, and every test here that waits for the proposer to hear its voters
+/// ([`Nodes::proposer_heard`]) waited for that member's two vote forms until its bound ran out.
+#[tokio::test]
+async fn a_member_that_hears_the_proposal_after_the_decision_refuses_it_and_is_not_waited_for() {
+    let group = [0, 1, 2];
+    let nodes = Nodes::start(3, &group, |i, c, ids| { star(i, c, ids); c.consensus_votes_to_proposer = true; }).await;
+    nodes.full_mesh_ready(&group).await;
+    let slot = "votes2p/after-decision";
+    let held = crate::consensus::hold_proposals(nodes.agents[2].node_id(), slot);
+    let res = nodes.agents[0].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    assert!(committed(&res), "{res:?}");
+    let decided = format!("{}{slot}", crate::consensus::consensus_ns::DECIDED);
+    let reached = until(Duration::from_secs(10), || nodes.agents[2].kv().get(&decided).is_some()).await;
+    assert!(reached, "the decision never reached node 2");
+    let engaged = until(Duration::from_secs(10), || held.reached() >= 1).await;
+    assert!(engaged, "node 2's listener never reached the held proposal");
+    drop(held);
+    assert_eq!(nodes.proposer_heard(0, &[1, 2], slot, &res).await, vec![1], "node 2 refused, and cast no vote");
+    let ConsensusResult::Committed { ballot, .. } = res else { unreachable!() };
+    assert_eq!(nodes.tap.refusals_at(0, 2, slot), vec![ballot], "node 2's refusal, at the decided ballot, reached node 0");
+    assert!(nodes.tap.seen(0, 1, slot).iter().all(|(_, s)| *s == "individual"), "{:?}", nodes.tap.snapshot());
+    nodes.stop().await;
 }
 
 /// **A mixed pair commits both ways.** Node 0 has the switch on, node 1 off; both are the group, so each proposal
@@ -227,7 +306,8 @@ async fn a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope()
         let slot = format!("votes2p/mixed/{proposer}");
         let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
         assert!(committed(&res), "node {proposer} proposing, node {voter} voting: {res:?}");
-        nodes.proposer_heard(proposer, &[voter], &slot).await;
+        // Both members are the quorum: the voter voted before the commit.
+        assert_eq!(nodes.proposer_heard(proposer, &[voter], &slot, &res).await, vec![voter]);
         let seen = nodes.tap.seen(proposer, voter, &slot);
         assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");
     }
@@ -261,8 +341,7 @@ async fn a_cross_group_proposal_commits_with_votes_to_the_proposer() {
         let res = nodes.agents[proposer].consensus().cross_group_propose(&slot, Bytes::from_static(b"v"), groups(), cfg.clone()).await;
         assert!(committed(&res), "node {proposer}'s cross-group proposal: {res:?}; votes admitted {:?}", nodes.tap.snapshot());
         let voters: Vec<usize> = (0..4).filter(|&v| v != proposer).collect();
-        nodes.proposer_heard(proposer, &voters, &slot).await;
-        for v in voters {
+        for v in nodes.proposer_heard(proposer, &voters, &slot, &res).await {
             let seen = nodes.tap.seen(proposer, v, &slot);
             assert!(seen.iter().all(|(_, s)| *s == "individual"), "node {v}'s votes at node {proposer}: {seen:?}");
         }
@@ -301,9 +380,18 @@ async fn a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit
     assert!(!nodes.agents[0].peer_list_tx.borrow().contains(&c_id), "A must have no direct route to C");
     let fallbacks_before = nodes.agents[0].system_stats().individual_flood_fallbacks;
     let slot = "votes2p/relay";
+    // B's listener is held until the proposal ends, so the quorum C needs is A's vote: A votes, through the relay,
+    // before the commit. Without it A — the slower route — was the member the quorum did not need, and could hear the
+    // proposal only after the decision and refuse it (#951), leaving nothing to check here.
+    let held = crate::consensus::hold_proposals(nodes.agents[1].node_id(), slot);
     let res = nodes.agents[2].consensus().cluster_propose(slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+    // The hold engaged: B's listener reached the proposal and was kept from answering it.
+    let engaged = until(Duration::from_secs(10), || held.reached() >= 1).await;
+    drop(held);
+    assert!(engaged, "B's listener never reached the held proposal");
     assert!(committed(&res), "{res:?}");
-    nodes.proposer_heard(2, &[0, 1], slot).await;
+    let voted = nodes.proposer_heard(2, &[0, 1], slot, &res).await;
+    assert!(voted.contains(&0), "A's votes decided the ballot: {voted:?}");
     assert!(nodes.tap.seen(2, 0, slot).iter().all(|(_, s)| *s == "individual"), "{:?}", nodes.tap.snapshot());
     assert!(!nodes.agents[0].peer_list_tx.borrow().contains(&c_id), "A gained a route to C during the ballot");
     assert!(nodes.agents[0].system_stats().individual_flood_fallbacks > fallbacks_before, "A has no route to C: its promise and votes flood, counted");
@@ -345,8 +433,7 @@ async fn ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer() 
         let res = nodes.agents[src].consensus().cluster_propose(&slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
         assert!(committed(&res), "graph_seed={graph_seed}: {res:?}");
         let voters: Vec<usize> = (0..n).filter(|&v| v != src).collect();
-        nodes.proposer_heard(src, &voters, &slot).await;
-        for v in &voters {
+        for v in &nodes.proposer_heard(src, &voters, &slot, &res).await {
             assert!(nodes.tap.seen(src, *v, &slot).iter().all(|(_, s)| *s == "individual"), "graph_seed={graph_seed}: {:?}", nodes.tap.snapshot());
         }
         nodes.markers(&voters, &voters, SignalScope::Cluster).await;

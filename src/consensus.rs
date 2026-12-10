@@ -5365,6 +5365,73 @@ fn test_refuse_own_claim(node: &NodeId, slot: &str) -> bool {
     })
 }
 
+/// Test hook, per node: a slot prefix whose proposals this node's listener holds, unanswered, until the hold is
+/// released — as when the listener runs late while remote votes decide the slot — so it answers them only after its
+/// node has decided (#951; `consensus_vote_cost_tests`, `consensus_votes_to_proposer_tests`). Installed through
+/// [`hold_proposals`], whose guard removes and releases it on drop.
+#[cfg(test)]
+static TEST_HOLD_PROPOSALS: std::sync::LazyLock<papaya::HashMap<String, Arc<ProposalHold>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only:** one node's hold on the proposals for a slot prefix ([`hold_proposals`]).
+#[cfg(test)]
+pub(crate) struct ProposalHold {
+    prefix:   String,
+    released: tokio::sync::watch::Sender<bool>,
+    /// How many proposals have reached the hold.
+    reached:  std::sync::atomic::AtomicU64,
+}
+
+/// **Test-only:** removes the node's hold and releases every proposal waiting in it, on drop — a test that panics
+/// first leaves no listener held.
+#[cfg(test)]
+pub(crate) struct ProposalHoldGuard {
+    node: String,
+    hold: Arc<ProposalHold>,
+}
+
+#[cfg(test)]
+impl ProposalHoldGuard {
+    /// How many proposals have reached the hold so far.
+    pub(crate) fn reached(&self) -> u64 {
+        self.hold.reached.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ProposalHoldGuard {
+    fn drop(&mut self) {
+        let pinned = TEST_HOLD_PROPOSALS.pin();
+        if pinned.get(&self.node).is_some_and(|h| Arc::ptr_eq(h, &self.hold)) {
+            pinned.remove(&self.node);
+        }
+        self.hold.released.send_replace(true);
+    }
+}
+
+/// **Test-only:** holds `node`'s listener on every proposal for a slot starting with `prefix`, before its claim,
+/// until the returned guard is dropped.
+#[cfg(test)]
+pub(crate) fn hold_proposals(node: &NodeId, prefix: &str) -> ProposalHoldGuard {
+    let hold = Arc::new(ProposalHold {
+        prefix:   prefix.to_string(),
+        released: tokio::sync::watch::channel(false).0,
+        reached:  std::sync::atomic::AtomicU64::new(0),
+    });
+    TEST_HOLD_PROPOSALS.pin().insert(node.to_string(), Arc::clone(&hold));
+    ProposalHoldGuard { node: node.to_string(), hold }
+}
+
+#[cfg(test)]
+async fn test_hold_proposal(node: &NodeId, slot: &str) {
+    let hook = TEST_HOLD_PROPOSALS.pin().get(&node.to_string()).cloned();
+    if let Some(hold) = hook && slot.starts_with(hold.prefix.as_str()) {
+        hold.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut rx = hold.released.subscribe();
+        let _ = rx.wait_for(|v| *v).await;
+    }
+}
+
 /// Answers a [`Prepare`](ConsensusMsg::Prepare): promise and report, or refuse and say what was
 /// promised. The promise is **on stable storage before the answer leaves** — applied to the store,
 /// then handed to the WAL and fsynced (`persist_acceptor`), the same rung a vote's record and a
@@ -5697,6 +5764,8 @@ pub(crate) async fn run_consensus_listener(
                     }
                     _ => continue,
                 };
+                #[cfg(test)]
+                test_hold_proposal(&ctx.task_ctx.node_id, &slot).await;
                 // A slot whose forgotten promise was detected is not voted until the next start (`acceptor_guard`).
                 if crate::agent::acceptor_guard::withheld(&ctx.task_ctx, &slot) { continue; }
                 // Claim this node's single vote at this ballot. Refuses a stale ballot OR an

@@ -66,6 +66,13 @@ fn classify_frame(_me: &NodeId, buf: &[u8]) -> Option<String> {
         return None;
     };
     if !kind.starts_with("consensus.") { return None; }
+    // A member's refusal of a proposal: the `Nack` that only a refused proposal carries (`emit_refusal`, beside its
+    // `PromiseTerm`), counted as `refuse|slot|seen_ballot|scope|origin` — the answer of a member that heard the
+    // proposal after its node had decided, when `seen_ballot` is the decided ballot (`answers`).
+    if &*kind == consensus_kind::NACK
+        && let Some(ConsensusMsg::Nack { slot, seen_ballot }) = decode_consensus_msg(&payload) {
+            return Some(format!("refuse|{slot}|{seen_ballot}|{}|{sender}", scope_label(&scope)));
+        }
     match phase2(&payload) {
         Some((form, slot)) => Some(format!("send|{slot}|{form}|{}|{sender}", scope_label(&scope))),
         // Any other consensus message, by kind and variant, for the dump.
@@ -201,6 +208,53 @@ async fn settle(mesh: &Mesh, done: impl Fn(&Snapshot) -> bool) -> Option<Snapsho
     found
 }
 
+/// Each node's answer to one slot's proposal, decided at `decided`, read where it was emitted (a frame entering its
+/// origin's shard): its `(bound, legacy, refusal at the decided ballot, refusal at any other)` frames. Only nodes that
+/// emitted one appear.
+fn answers(per_node: &Snapshot, slot: &str, decided: u64) -> BTreeMap<String, (u64, u64, u64, u64)> {
+    let mut out: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
+    for (node, snap) in per_node {
+        for (key, cnt) in snap {
+            match key.split('|').collect::<Vec<_>>().as_slice() {
+                ["frame", "send", sl, form, _, origin] if *sl == slot && origin == node => {
+                    let e = out.entry(node.clone()).or_default();
+                    if *form == "bound" { e.0 += cnt; } else { e.1 += cnt; }
+                }
+                ["frame", "refuse", sl, seen, _, origin] if *sl == slot && origin == node => {
+                    let e = out.entry(node.clone()).or_default();
+                    if seen.parse::<u64>().ok() == Some(decided) { e.2 += cnt; } else { e.3 += cnt; }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A whole answer: both vote forms (`voted`), or one refusal at the decided ballot (`refused`) — #951's case: the
+/// listener heard the proposal after its node had recorded the decided floor at that ballot, and `claim` refused it.
+/// `None` for anything else: half emitted, which the settle waits out, or a shape the model has no place for — a
+/// refusal at another ballot among them, which says something else refused — which it never settles on.
+fn answer((bound, legacy, refusal, other): (u64, u64, u64, u64)) -> Option<&'static str> {
+    match (bound, legacy, refusal, other) {
+        (1, 1, 0, 0) => Some("voted"),
+        (0, 0, 1, 0) => Some("refused"),
+        _ => None,
+    }
+}
+
+/// **A refusal counts as an answer only at the decided ballot** (#954's review). A node's `Nack` for the slot at
+/// another ballot is not #951's case — the floor refuses at the ballot it records — and is no whole answer, so the
+/// settle never takes it. Seen failing first with `answers` reading every refusal as one at the decided ballot.
+#[test]
+fn a_refusal_at_another_ballot_is_not_an_answer() {
+    let snap = |label: &str| -> Snapshot { vec![("p".into(), vec![(label.to_string(), 1)])] };
+    let at = |label: &str| answers(&snap(label), "s", 3).get("p").copied().and_then(answer);
+    assert_eq!(at("frame|refuse|s|3|individual|p"), Some("refused"), "a refusal at the decided ballot is an answer");
+    assert_eq!(at("frame|refuse|s|9|individual|p"), None, "a refusal at a later ballot is not");
+    assert_eq!(at("frame|refuse|s|2|individual|p"), None, "a refusal at an earlier ballot is not");
+}
+
 /// One case's result, per ballot unless named otherwise.
 #[derive(Debug, Clone)]
 struct Cost {
@@ -219,6 +273,12 @@ struct Cost {
     votes:       f64,
     /// Of which the proposer's own listener emitted.
     own_votes:   f64,
+    /// Refusals of the proposal (a node that heard it after the decision reached it), in the settled snapshot.
+    refusals:    f64,
+    /// Of which the proposer's own listener's.
+    own_refused: f64,
+    /// The ballots (by index) whose proposer's own listener refused.
+    own_refused_at: Vec<usize>,
     /// Link sends of phase-2 vote frames, every node.
     sends:       f64,
     /// Of which carried the proposer's own votes.
@@ -245,7 +305,10 @@ impl Cost {
 /// Runs `ballots` group proposals in a mesh of `n` with an electorate of `g`, the proposer rotating over the
 /// electorate — one at a time, or (`concurrent`) in rounds where every member proposes its own slot at once — and
 /// counts every phase-2 vote frame they cost.
-async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize) -> Cost {
+///
+/// `hold`: a ballot whose proposer's own listener is held (`consensus::hold_proposals`) until the proposal has
+/// ended, so it hears its own proposal only after its node decided.
+async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize, hold: Option<usize>) -> Cost {
     let mesh = Mesh::start(n, g, to_proposer, late).await;
     // How many nodes hold each member as a forwarding target: in a freshly formed mesh the first nodes to start are
     // over-represented (each node's active set fills from the peers it learned first, and drifts by one swap a tick).
@@ -255,13 +318,32 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     }).sum::<usize>() as f64 / g as f64;
     let k = mycelium_core::config::resolved_fanout(0, 0, n - 1);
     let fallbacks_before: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
+    // Frames lost on the way, every node: a peer writer's accepted and dropped (`dropped_frames`) or of unknown fate
+    // (`frames_fate_unknown`), and a relay refused by a full gossip shard (`SignalDropDoor::ForwardFull`). The model's
+    // counts assume none. A settle that never comes names them, so a frame lost under starvation — a writer SWIM
+    // evicted (#868), a shard the load filled — is told apart from a count the model gets wrong.
+    let lost = || -> (u64, u64, u64) {
+        mesh.agents.iter().fold((0, 0, 0), |(d, f, r), a| {
+            let s = a.system_stats();
+            (d + s.dropped_frames, f + s.frames_fate_unknown,
+             r + a.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull))
+        })
+    };
+    let lost_before = lost();
     let tag = format!("{}{}{}", if to_proposer { "ind" } else { "grp" }, if concurrent { "c" } else { "s" }, if late { "l" } else { "e" });
-    let mut slots: Vec<(String, String)> = Vec::new();
+    // Each ballot's slot, proposer and decided ballot.
+    let mut slots: Vec<(String, String, u64)> = Vec::new();
     let round = if concurrent { g } else { 1 };
     let mut b = 0;
     while b < ballots {
         let this_round: Vec<(usize, String)> = (b..(b + round).min(ballots))
             .map(|i| (mesh.members[i % g], format!("votecost/{tag}/{n}/{g}/{i}")))
+            .collect();
+        // The held ballot's proposer listens for nothing until its proposal ends (committed on the remote votes and
+        // its own claim): then its listener hears the proposal with the decision already recorded on its node.
+        let held: Vec<crate::consensus::ProposalHoldGuard> = this_round.iter().enumerate()
+            .filter(|(j, _)| hold == Some(b + j))
+            .map(|(_, (proposer, slot))| crate::consensus::hold_proposals(mesh.agents[*proposer].node_id(), slot))
             .collect();
         let handles: Vec<_> = this_round.iter().map(|(proposer, slot)| {
             let (a, slot) = (Arc::clone(&mesh.agents[*proposer]), slot.clone());
@@ -271,19 +353,29 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         }).collect();
         let mut results = Vec::new();
         for h in handles { results.push(h.await.expect("the proposal task")); }
-        for ((proposer, slot), res) in this_round.into_iter().zip(results) {
-            if !matches!(res, ConsensusResult::Committed { .. }) {
-            let mut c: Vec<_> = mesh.counts().into_iter().filter(|(k, _)| k.contains("other|")).collect();
-            c.sort();
-            panic!("N={n} g={g} {tag} {slot}: {res:?}; other consensus traffic: {c:#?}");
+        // The hold engaged (its listener reached the proposal) before it is released.
+        for guard in held {
+            let engaged = until(Duration::from_secs(10), || guard.reached() >= 1).await;
+            assert!(engaged, "N={n} g={g} {tag}: the held listener never reached its proposal");
         }
-            slots.push((slot, mesh.agents[proposer].node_id().to_string()));
+        for ((proposer, slot), res) in this_round.into_iter().zip(results) {
+            let ConsensusResult::Committed { ballot, .. } = res else {
+                let mut c: Vec<_> = mesh.counts().into_iter().filter(|(k, _)| k.contains("other|")).collect();
+                c.sort();
+                panic!("N={n} g={g} {tag} {slot}: {res:?}; other consensus traffic: {c:#?}");
+            };
+            slots.push((slot, mesh.agents[proposer].node_id().to_string(), ballot));
         }
         b += round;
     }
     // Structural end, per slot:
-    // - every vote frame a node other than the proposer emitted was admitted at the proposer (a member that does not
-    //   vote — it heard the commit first, say — emits nothing, and is not waited for);
+    // - every node that answered the proposal has answered whole: both vote forms, or a refusal (`answer`);
+    // - the proposer's own listener has answered — it hears every proposal of its node, and answers after the
+    //   decision too, with a refusal (#951: the settle read the tally before it, and missed its two votes). Its answer
+    //   is counted where it is emitted, on the proposer's node, so no frame lost in transit can withhold it. Another
+    //   member's late answer is not waited for (the quorum's are in, at the proposer): a frame lost on the wire
+    //   under starvation would leave the conditions below unmet for good (#951's after-loop, at a load average of 200);
+    // - every vote frame a node other than the proposer emitted was admitted at the proposer;
     // - under `Group`, every frame was admitted at every other member: admissions = emitted × (g − 1);
     // - every frame that entered a shard has left it (`done|` = `frame|`: its sends are all counted);
     // - in a full mesh, every frame entered the shard of every node that handles it: all `n` under `Group`; the
@@ -292,7 +384,10 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     // admissions and the shard totals are not required, and the tally is then read once it stops moving.
     let full_mesh = n == g;
     let settled = |per_node: &Snapshot, require_group: bool| {
-        slots.iter().all(|(slot, p)| {
+        slots.iter().all(|(slot, p, decided)| {
+            let answered = answers(per_node, slot, *decided);
+            let whole = answered.values().all(|a| answer(*a).is_some()) && answered.contains_key(p);
+            if !whole { return false; }
             let (mut emitted, mut emitted_remote, mut at_p, mut admitted, mut entered, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
             for (node, snap) in per_node {
                 for (key, cnt) in snap {
@@ -320,12 +415,13 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         })
     };
     // Every condition is read on a snapshot that is the tally's state at one instant (`consistent_snapshot`), and the
-    // figures below are computed from that same snapshot, never from a later read. A vote a member emits late — the
-    // listener still votes after a commit of the same value — is then either wholly in it, with every consequence the
-    // conditions demand, or wholly outside it.
+    // figures below are computed from that same snapshot, never from a later read. A member that answers after the
+    // commit — votes, if the decision has not reached its node yet, or refuses, if it has — is then either wholly in it,
+    // with every consequence the conditions demand, or wholly outside it; the proposer's own answer is always in it.
     let mut settled_on = settle(&mesh, |snap| settled(snap, true)).await;
     if full_mesh {
-        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled: {:?}", mesh.counts());
+        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
+            refused by a full shard: {:?} before the ballots, {:?} now): {:?}", lost_before, lost(), mesh.counts());
     } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
         settled_on = settle(&mesh, |snap| settled(snap, false)).await;
@@ -350,7 +446,14 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     let mut t = [0u64; 8]; // votes, own_votes, sends, own_sends, deliveries, at_proposer, decodes_own, decodes_other
     let mut per_ballot = Vec::new();
     let mut scope_seen = std::collections::BTreeSet::new();
-    for (slot, p) in &slots {
+    let (mut refusals, mut own_refused_at) = (0u64, Vec::new());
+    for (i, (slot, p, decided)) in slots.iter().enumerate() {
+        for (node, a) in answers(&per_node, slot, *decided) {
+            if answer(a) == Some("refused") {
+                refusals += 1;
+                if &node == p { own_refused_at.push(i); }
+            }
+        }
         let (mut v, mut s) = (0u64, 0u64);
         for (node, snap) in &per_node {
             for (key, cnt) in snap {
@@ -395,7 +498,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     let f = |x: u64| x as f64 / b;
     Cost {
         n, g, k, scope, concurrent, late, in_degree, ballots,
-        votes: f(t[0]), own_votes: f(t[1]), sends: f(t[2]), own_sends: f(t[3]),
+        votes: f(t[0]), own_votes: f(t[1]), refusals: f(refusals), own_refused: f(own_refused_at.len() as u64), own_refused_at,
+        sends: f(t[2]), own_sends: f(t[3]),
         deliveries: f(t[4]), at_proposer: f(t[5]), decodes_own: f(t[6]), decodes_other: f(t[7]),
         fallbacks: f(fallbacks_after - fallbacks_before),
         per_vote: (
@@ -413,52 +517,105 @@ fn assert_close(left: f64, right: f64, what: impl std::fmt::Display) {
 
 fn print_table(rows: &[Cost]) {
     eprintln!("| N | k | g | electorate (in-degree) | scope | ballots | in flight | vote frames | sends | sends/frame (by ballot) | \
-               sends/remote frame | deliveries (at proposer) | decodes own + other | flood fallbacks |");
-    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+               sends/remote frame | deliveries (at proposer) | decodes own + other | flood fallbacks | refusals (own) |");
+    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for c in rows {
-        eprintln!("| {} | {} | {} | {} ({:.1}) | {} | {} | {} | {:.1} | {:.1} | {:.2} ({:.2}–{:.2}) | {:.2} | {:.1} ({:.1}) | {:.1} + {:.1} | {:.1} |",
+        eprintln!("| {} | {} | {} | {} ({:.1}) | {} | {} | {} | {:.1} | {:.1} | {:.2} ({:.2}–{:.2}) | {:.2} | {:.1} ({:.1}) | {:.1} + {:.1} | {:.1} | {:.2} ({:.2}) |",
             c.n, c.k, c.g, if c.late { "last" } else { "first" }, c.in_degree, c.scope, c.ballots, if c.concurrent { c.g } else { 1 }, c.votes, c.sends,
             c.sends_per_vote(), c.per_vote.0, c.per_vote.1, c.sends_per_remote_vote(),
-            c.deliveries, c.at_proposer, c.decodes_own, c.decodes_other, c.fallbacks);
+            c.deliveries, c.at_proposer, c.decodes_own, c.decodes_other, c.fallbacks, c.refusals, c.own_refused);
     }
 }
 
 /// **Full mesh, `N = g`: the counts are the model's.** Under `Group`, each vote frame costs `(g − 1)²` link sends
 /// (the voter to the `g − 1` others, each of them on to the `g − 2` it is not the origin of), and every other member
 /// admits it. Under `Individual(proposer)` a remote voter's frame costs one send, the proposer's own costs none, and
-/// only the proposer admits. A ballot here has `g` voters — the proposer's own listener votes too, over the wire —
-/// so its vote frames number `2g`, not the note's `2(g − 1)`. The decodes the proposer makes are not pinned: it
-/// stops reading at quorum.
+/// only the proposer admits. Every member answers each proposal once — the proposer's own listener too, over the wire
+/// — so a ballot's vote frames number up to `2g`, not the note's `2(g − 1)`: a member that hears the proposal only
+/// after the decision reached its node refuses it instead (`assert_the_model`; #951). That is the exception: across
+/// the run's 30 ballots the proposer's own listener votes on all but at most 5 of them (`assert_own_votes_carried`), so
+/// the figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn vote_sends_in_a_full_mesh_are_the_models() {
     let mut rows = Vec::new();
     for g in [3usize, 5, 7] {
         for to_proposer in [false, true] {
-            let c = measure(g, g, to_proposer, false, false, g).await;
-            let gf = g as f64;
-            assert_eq!(c.own_votes, 2.0, "g={g} {}: the proposer's own listener votes both forms: {c:?}", c.scope);
-            assert!(c.votes >= 2.0 * ((gf / 2.0).floor() + 1.0), "g={g} {}: a quorum's votes at least: {c:?}", c.scope);
-            let remote = c.votes - c.own_votes;
-            if to_proposer {
-                assert_close(c.sends, remote, format!("g={g} individual: one send per remote vote frame: {c:?}"));
-                assert_eq!(c.own_sends, 0.0, "g={g} individual: the proposer's own vote stays on its node: {c:?}");
-                assert_close(c.deliveries, remote, format!("g={g} individual: only the proposer admits: {c:?}"));
-                assert_close(c.at_proposer, remote, format!("g={g} individual: only the proposer admits: {c:?}"));
-                assert_eq!(c.fallbacks, 0.0, "g={g} individual: a full mesh has a direct route: {c:?}");
-            } else {
-                assert_close(c.sends, c.votes * (gf - 1.0).powi(2), format!("g={g} group: (g − 1)² sends per vote frame: {c:?}"));
-                assert_close(c.deliveries, c.votes * (gf - 1.0), format!("g={g} group: every other member admits every frame: {c:?}"));
-            }
-            if to_proposer {
-                // Under `Group` a late vote for the last ballot can reach the next ballot's proposer while its
-                // proposal is in flight, and is decoded there (measured: up to 1.4 a ballot at g = 7); under
-                // `Individual` it reaches only its own proposer, whose proposal has ended.
-                assert_eq!(c.decodes_other, 0.0, "g={g} individual: no other proposal decodes a vote: {c:?}");
-            }
+            let c = measure(g, g, to_proposer, false, false, g, None).await;
+            assert_the_model(&c);
             rows.push(c);
         }
     }
     print_table(&rows);
+    assert_own_votes_carried(&rows);
+}
+
+/// The most ballots of a run's 30 on which the proposer's own listener may refuse instead of voting.
+///
+/// Measured under heavy load (#954's review: 156 runs, four parallel loops with CPU burners, load average 61–144): no
+/// own refusal in 129 runs, one in 25, two in 2. That is 29 refusals in 4 680 ballots, a rate p ≈ 0.0062 per ballot.
+/// With 30 independent ballots, P(≥ 6 refusals) = Σ_{k≥6} C(30,k) p^k (1−p)^(30−k) ≈ 3e-8, so this bound does not
+/// flake. A listener late on a quarter of its ballots (p = 0.25) passes only with P(≤ 5) ≈ 0.20. One held on every
+/// ballot refuses on all 30.
+const OWN_REFUSALS_MAX: usize = 5;
+
+/// **The proposer's own listener votes on most ballots.** `assert_the_model` lets it refuse on any one ballot (#951's
+/// interleaving, a listener that ran late); this bounds how often, over the whole run, so that a listener that never
+/// votes — the note's `2(g − 1)` the measurement exists to refute — fails here (seen failing first with every ballot
+/// held: 30 of 30 refused).
+#[track_caller]
+fn assert_own_votes_carried(rows: &[Cost]) {
+    let ballots: usize = rows.iter().map(|c| c.ballots).sum();
+    let refused: usize = rows.iter().map(|c| c.own_refused_at.len()).sum();
+    eprintln!("own refusals: {refused} of {ballots} ballots");
+    assert!(refused <= OWN_REFUSALS_MAX,
+        "the proposer's own listener refused on {refused} of {ballots} ballots, more than {OWN_REFUSALS_MAX}: {:?}",
+        rows.iter().map(|c| (c.g, c.scope, c.own_refused_at.clone())).collect::<Vec<_>>());
+}
+
+/// **The proposer's own listener hears its proposal after its node decided.** The proposer counts itself and needs
+/// only `⌊g/2⌋` remote votes; its own listener answers the proposal from its queue, like any member's. Hold that
+/// listener (ballot 1 of 3, `g` = 3, both scopes) until the proposal has committed on one remote vote, as a busy
+/// runtime does now and then (`vote_sends_in_a_full_mesh_are_the_models`' flake, #951): the listener then reads the
+/// decided floor its node recorded at the same ballot, and refuses (`claim`'s `ballot > floor`) — a `Nack` to itself,
+/// no vote. The model holds with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proposers_own_listener_that_hears_its_proposal_after_the_decision_refuses_it() {
+    for to_proposer in [false, true] {
+        let c = measure(3, 3, to_proposer, false, false, 3, Some(1)).await;
+        assert!(c.own_refused_at.contains(&1), "{}: the held listener refused ballot 1: {c:?}", c.scope);
+        assert_the_model(&c);
+    }
+}
+
+/// The full mesh's model, for one case.
+#[track_caller]
+fn assert_the_model(c: &Cost) {
+    let (g, to_proposer) = (c.g, c.scope == "individual");
+    let gf = g as f64;
+    // The proposer's own listener answers its proposal once (the settle waits for it): both vote forms, or a refusal
+    // when its node decided first. It hears the proposal from its queue, and the proposer counts itself, so `⌊g/2⌋`
+    // remote votes can decide before it — then `claim` refuses at the decided floor (#951; until then this pinned
+    // `own_votes == 2`).
+    assert_close(c.own_votes, 2.0 * (1.0 - c.own_refused),
+        format!("g={g} {}: the proposer's own listener votes both forms unless it refused: {c:?}", c.scope));
+    let remote = c.votes - c.own_votes;
+    assert!(remote >= 2.0 * (gf / 2.0).floor(), "g={g} {}: a quorum's remote votes at least: {c:?}", c.scope);
+    if to_proposer {
+        assert_close(c.sends, remote, format!("g={g} individual: one send per remote vote frame: {c:?}"));
+        assert_eq!(c.own_sends, 0.0, "g={g} individual: the proposer's own vote stays on its node: {c:?}");
+        assert_close(c.deliveries, remote, format!("g={g} individual: only the proposer admits: {c:?}"));
+        assert_close(c.at_proposer, remote, format!("g={g} individual: only the proposer admits: {c:?}"));
+        assert_eq!(c.fallbacks, 0.0, "g={g} individual: a full mesh has a direct route: {c:?}");
+    } else {
+        assert_close(c.sends, c.votes * (gf - 1.0).powi(2), format!("g={g} group: (g − 1)² sends per vote frame: {c:?}"));
+        assert_close(c.deliveries, c.votes * (gf - 1.0), format!("g={g} group: every other member admits every frame: {c:?}"));
+    }
+    if to_proposer {
+        // Under `Group` a late vote for the last ballot can reach the next ballot's proposer while its
+        // proposal is in flight, and is decoded there (measured: up to 1.4 a ballot at g = 7); under
+        // `Individual` it reaches only its own proposer, whose proposal has ended.
+        assert_eq!(c.decodes_other, 0.0, "g={g} individual: no other proposal decodes a vote: {c:?}");
+    }
 }
 
 /// **The measurement** (`#[ignore]`: run by hand; its figures are in the design note's § Measured). A full mesh of
@@ -474,7 +631,7 @@ async fn measure_vote_cost_in_a_partial_mesh() {
     for concurrent in [false, true].into_iter().filter(|_| full) {
         for g in [3usize, 5, 7] {
             for to_proposer in [false, true] {
-                rows.push(measure(g, g, to_proposer, concurrent, false, 2 * g).await);
+                rows.push(measure(g, g, to_proposer, concurrent, false, 2 * g, None).await);
             }
         }
     }
@@ -484,7 +641,7 @@ async fn measure_vote_cost_in_a_partial_mesh() {
         for concurrent in [false, true] {
             for &g in &gs {
                 for to_proposer in [false, true] {
-                    let c = measure(n, g, to_proposer, concurrent, late, ballots).await;
+                    let c = measure(n, g, to_proposer, concurrent, late, ballots, None).await;
                     eprintln!("{c:?}");
                     rows.push(c);
                 }
