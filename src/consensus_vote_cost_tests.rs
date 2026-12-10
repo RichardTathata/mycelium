@@ -533,8 +533,8 @@ fn print_table(rows: &[Cost]) {
 /// only the proposer admits. Every member answers each proposal once — the proposer's own listener too, over the wire
 /// — so a ballot's vote frames number up to `2g`, not the note's `2(g − 1)`: a member that hears the proposal only
 /// after the decision reached its node refuses it instead (`assert_the_model`; #951). That is the exception: across
-/// the run's 30 ballots the proposer's own listener votes on all but at most a third of them (`assert_own_votes_carried`), so the
-/// figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
+/// the run's 30 ballots the proposer's own listener votes on all but at most 5 of them (`assert_own_votes_carried`), so
+/// the figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn vote_sends_in_a_full_mesh_are_the_models() {
     let mut rows = Vec::new();
@@ -549,11 +549,14 @@ async fn vote_sends_in_a_full_mesh_are_the_models() {
     assert_own_votes_carried(&rows);
 }
 
-/// The share of a run's ballots on which the proposer's own listener may refuse instead of voting: a third.
+/// The most ballots of a run's 30 on which the proposer's own listener may refuse instead of voting.
+///
 /// Measured under heavy load (#954's review: 156 runs, four parallel loops with CPU burners, load average 61–144): no
-/// own refusal in 129 runs, one in 25, two in 2 — never more than 2 of 30. A listener held on every ballot refuses on all
-/// 30.
-const OWN_REFUSALS_MAX_THIRD: usize = 3;
+/// own refusal in 129 runs, one in 25, two in 2. That is 29 refusals in 4 680 ballots, a rate p ≈ 0.0062 per ballot.
+/// With 30 independent ballots, P(≥ 6 refusals) = Σ_{k≥6} C(30,k) p^k (1−p)^(30−k) ≈ 3e-8, so this bound does not
+/// flake. A listener late on a quarter of its ballots (p = 0.25) passes only with P(≤ 5) ≈ 0.20. One held on every
+/// ballot refuses on all 30.
+const OWN_REFUSALS_MAX: usize = 5;
 
 /// **The proposer's own listener votes on most ballots.** `assert_the_model` lets it refuse on any one ballot (#951's
 /// interleaving, a listener that ran late); this bounds how often, over the whole run, so that a listener that never
@@ -564,8 +567,8 @@ fn assert_own_votes_carried(rows: &[Cost]) {
     let ballots: usize = rows.iter().map(|c| c.ballots).sum();
     let refused: usize = rows.iter().map(|c| c.own_refused_at.len()).sum();
     eprintln!("own refusals: {refused} of {ballots} ballots");
-    assert!(refused * OWN_REFUSALS_MAX_THIRD <= ballots,
-        "the proposer's own listener refused on {refused} of {ballots} ballots, more than a third: {:?}",
+    assert!(refused <= OWN_REFUSALS_MAX,
+        "the proposer's own listener refused on {refused} of {ballots} ballots, more than {OWN_REFUSALS_MAX}: {:?}",
         rows.iter().map(|c| (c.g, c.scope, c.own_refused_at.clone())).collect::<Vec<_>>());
 }
 

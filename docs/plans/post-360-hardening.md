@@ -2403,7 +2403,7 @@ Fixed in the test. The settle waits for the proposer's own answer, both vote for
 answer already begun to be whole (`answers`, `answer`). The own answer is counted on the proposer's node, so no
 transport loss can withhold it. The model pins that the proposer's own listener votes both forms unless it refused at the
 decided ballot. A refusal at any other ballot is no answer (#954's review). Across the run's 30 ballots the own listener
-may refuse on at most a third (`assert_own_votes_carried`). Under heavy load (156 runs, load average 61–144) the
+may refuse on at most 5 (`assert_own_votes_carried`; p ≈ 0.0062 a ballot under load gives P(≥ 6) ≈ 3e-8). Under heavy load (156 runs, load average 61–144) the
 measured maximum was 2 of 30, and 129 runs had none. A listener held on every ballot (the review's mutation) refuses on all 30 and fails here. The remote-vote floor is
 the old `votes ≥ 2(⌊g/2⌋ + 1)` less the own two frames, so it is not loosened.
 
@@ -2435,7 +2435,7 @@ writers over the case (`dropped_frames`: reconnect backoff, failed connect or ev
 settle has the same exposure for every frame emitted before its snapshot; it was not seen in the 58 baseline runs.
 
 **Rule 1:** `grep -rn "proposer_heard\|own listener\|own_votes" src/*_tests.rs`. `Nodes::proposer_heard`
-(`consensus_votes_to_proposer_tests.rs`, five callers in four tests, and the new test's sixth) waited for both vote forms from members the quorum did not need.
+(`consensus_votes_to_proposer_tests.rs`: five tests each call it once, plus the new sixth) waited for both vote forms from members the quorum did not need.
 Those members can refuse the same way, once the gossiped `consensus/decided/` key reaches them first. It now waits for
 an answer and returns the voters. `a_member_that_hears_the_proposal_after_the_decision_refuses_it_and_is_not_waited_for`
 failed first on the old wait: *"node 0 did not admit both vote forms from each of [1, 2]"*, with only node 1's two admitted. The relay test now holds B, so A's relayed vote is the one the quorum

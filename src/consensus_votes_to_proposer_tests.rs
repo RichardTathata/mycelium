@@ -163,13 +163,11 @@ impl Nodes {
     }
 
     /// Whether `sender` answered the proposal for `slot`, decided at `decided`, with a refusal `receiver` admitted that
-    /// is #951's case: at the decided ballot, or from a node whose own decided floor is at or above it — a refusal at
-    /// any other ballot says something else refused, and is no answer (#954's review).
+    /// is #951's case: at the decided ballot, which the refuser's floor names when it heard the proposal after the
+    /// decision. A refusal at any other ballot says something else refused, and is no answer, even from a node that has
+    /// since learned the decision (#954's review, rounds 1 and 2).
     fn refused_after_decision(&self, receiver: usize, sender: usize, slot: &str, decided: u64) -> bool {
-        let floor = self.agents[sender].kv().get(&format!("{}{slot}", crate::consensus::consensus_ns::DECIDED))
-            .map_or(0, |b| crate::consensus::decode_ballot(&b));
-        let seen = self.tap.refusals_at(receiver, sender, slot);
-        seen.contains(&decided) || (!seen.is_empty() && floor >= decided)
+        self.tap.refusals_at(receiver, sender, slot).contains(&decided)
     }
 
     /// Waits until every node in `voters` has answered `proposer`'s proposal for `slot` there: both vote forms admitted,

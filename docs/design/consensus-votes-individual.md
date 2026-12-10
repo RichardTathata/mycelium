@@ -387,7 +387,7 @@ floor before it returns. A member that hears the proposal only after that floor 
 needs `ballot > floor`): a refusal to the proposer, `PromiseTerm` + `Nack` (`emit_refusal`), no vote. The proposer's own listener is such a member whenever its
 queue runs behind the remote votes. A ballot's vote frames are then `2g` less two per refusal. What CI pins: the sends and admissions per vote frame
 above, exactly; each ballot's own answer, two vote frames or a refusal at the decided ballot; and that the proposer's
-own listener votes on all but at most a third of a run's 30 ballots (measured under heavy load: at most two refusals
+own listener votes on all but at most 5 of a run's 30 ballots (measured under heavy load: at most two refusals
 in a run's 30), so the `2g` figure is the run's, not `2(g − 1)`. Votes from one ballot can arrive while the next ballot's proposal is
 in flight, even with one ballot at a time. Under `Group` that proposal then decodes them: up to 1.7 decodes a ballot.
 Under `Individual` it is 0.
