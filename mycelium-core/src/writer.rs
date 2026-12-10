@@ -389,6 +389,13 @@ pub async fn run_peer_writer(
             }
             continue;
         };
+        // A lane's warm-up (`ControlLane::warm`, #952): an empty frame that opens the connection below, on which the
+        // lane writes only its first ping. Not a frame in flight, so not counted as one that never left if the lane stops
+        // with it in hand.
+        let warm_up = lane.is_some() && data.is_empty();
+        if warm_up {
+            held.release();
+        }
         // Told to stop while frames were queued (#875's review, M1/M2): the biased `select!` takes a frame before it
         // sees the signal, so without this check a stopping writer wrote a batch the write `select!` then abandoned
         // (counted fate-unknown though it never left), or, in its backoff, burned its queue through the backoff drop
@@ -440,6 +447,8 @@ pub async fn run_peer_writer(
             }
         }
 
+        // A warm-up writes its lane's first frame only on a connect it opened.
+        let fresh = conn.is_none();
         // Lazily establish (or re-establish) the connection. The connect and the TLS handshake are
         // bounded together by `timing.connect`, and shutdown or eviction interrupts them (row B):
         // a peer that accepts TCP and never answers the handshake used to park this task.
@@ -575,6 +584,17 @@ pub async fn run_peer_writer(
             }
         }
 
+        // Connected. A warm-up that opened the connection writes the lane's first frame (a receiver closes a connection
+        // whose first frame has not begun within `handshake_timeout_ms`); on a lane connected already it writes nothing.
+        let data = if warm_up {
+            match (fresh, lane.as_ref().and_then(|l| l.warm_up_ping())) {
+                (true, Some(ping)) => ping,
+                _ => continue,
+            }
+        } else {
+            data
+        };
+
         // Write this frame and any others already queued, then flush once.
         //
         // `FrameTooLarge` is a *frame* problem, not a *connection* problem: `write_frame`
@@ -611,6 +631,11 @@ pub async fn run_peer_writer(
             let mut wrote_any = false;
             wrote_any |= frame_fits(&peer, write_frame(c, &data).await)?;
             while let Some(more) = rx.try_recv_into(&mut held) {
+                // A lane's warm-up taken into the batch: the lane is connected already, nothing to write.
+                if more.is_empty() && lane.is_some() {
+                    held.release_one();
+                    continue;
+                }
                 wrote_any |= frame_fits(&peer, write_frame(c, &more).await)?;
             }
             // The test pause sits after the queue is drained into the buffer and before the flush: the

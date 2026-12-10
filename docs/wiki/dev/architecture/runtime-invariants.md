@@ -292,6 +292,8 @@ frame on a lane** (D7): the receive path forwards through the shard only. Do not
 taking a frame *off* the shared path — that would be a carve-out, and it is the one thing the design refused
 (`docs/design/control-lane.md` D3).
 
+**A lane is opened before the frame whose delay is the promise (#952, 2026-12-10).** A lane's writer connects lazily, on the first frame it takes; that connect — a TCP dial and an mTLS handshake, several awaits — waits its turn behind every ready task on a saturated runtime, a hop each, while a frame handed to a connected lane's channel wakes its writer from the sender's worker (the LIFO slot) and costs no such wait. So a gateway opens the lane to a provider when it dispatches a cancellable call (`ControlLane::warm`: an empty frame the writer takes as a warm-up and connects on, writing the node's `Ping` as the lane's first frame — a receiver closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`, so a connection opened ahead must speak; counted as no frame), not with the cancel's own frame. Do not move a connect back onto the path a bound is counted on; a new control kind whose delay is a promise opens its lane where the obligation begins.
+
 **A node's own RPC request waits for room at a connected writer to its target; it is never dropped on that writer's
 full queue (#864, 2026-12-01).** The shard's
 hand-off to a peer writer is `try_send` and drops a frame on a full queue — right for gossip (anti-entropy repairs it)

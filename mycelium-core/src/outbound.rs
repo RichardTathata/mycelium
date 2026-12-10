@@ -147,6 +147,14 @@ impl Held {
         self.n == 0
     }
 
+    /// Release one frame held now (a lane's warm-up, which is not a frame in flight).
+    pub fn release_one(&mut self) {
+        if self.n > 0 {
+            self.n -= 1;
+            self.unsent.sub(1);
+        }
+    }
+
     /// Release every frame held now.
     pub fn release(&mut self) {
         self.unsent.sub(std::mem::take(&mut self.n));

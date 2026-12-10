@@ -63,6 +63,10 @@ pub(super) struct Opts {
     pub(super) provider_no_lane: bool,
     /// `max_store_entries`, when set (ER43's review).
     pub(super) cap: usize,
+    /// `handshake_timeout_ms` (the TLS handshake's and an inbound connection's first frame's bound), when set (#952).
+    pub(super) handshake_ms: Option<u64>,
+    /// In `pair`: the provider's `handshake_ms`.
+    pub(super) provider_handshake_ms: Option<u64>,
 }
 
 pub(super) struct N {
@@ -121,6 +125,9 @@ pub(super) async fn node(opts: Opts) -> N {
     cfg.gateway_mint_call_mandates = opts.mint;
     cfg.max_store_entries = opts.cap;
     cfg.control_lane = !opts.no_lane;
+    if let Some(ms) = opts.handshake_ms {
+        cfg.handshake_timeout_ms = ms;
+    }
     cfg.collect_expired_records = opts.collect;
     if let Some(r) = opts.retention_secs {
         cfg.grant_retention_secs = r;
@@ -300,11 +307,11 @@ pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathB
 
 async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
     let (plain, more_doors, no_enforce) = (gopts.plain, gopts.more_doors, gopts.no_enforce);
-    let (persist, no_lane) = (gopts.provider_persist, gopts.provider_no_lane);
+    let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = std::env::temp_dir().join(format!("i4-mint-ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, persist, no_lane, ..Opts::default() };
+    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");

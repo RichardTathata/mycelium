@@ -221,6 +221,10 @@ pub struct ControlLane {
     data:    Arc<papaya::HashMap<NodeId, WriterEntry>>,
     /// Per peer, the monotonic instant (`sim_seam::mono_now_ns`) before which no lane opens to it.
     refused_until: papaya::HashMap<NodeId, u64>,
+    /// The frame a lane opened by a warm-up writes first (#952): this node's `Ping` with no peers. A receiver
+    /// closes an inbound connection whose first frame has not begun within `handshake_timeout_ms`, so a lane that
+    /// connected and wrote nothing would be closed under it, and the cancel's frame would find that at its write.
+    warm_up_ping: std::sync::OnceLock<Bytes>,
     /// The counters.
     pub stats: ControlLaneStats,
 }
@@ -233,8 +237,14 @@ impl ControlLane {
             writers: papaya::HashMap::new(),
             data,
             refused_until: papaya::HashMap::new(),
+            warm_up_ping: std::sync::OnceLock::new(),
             stats: ControlLaneStats::default(),
         }
+    }
+
+    /// The first frame of a lane a warm-up opened, once [`warm`](Self::warm) has been called.
+    pub(crate) fn warm_up_ping(&self) -> Option<Bytes> {
+        self.warm_up_ping.get().cloned()
     }
 
     /// Whether lanes are on (`GossipConfig::control_lane`).
@@ -334,6 +344,30 @@ impl ControlLane {
     /// Offer `frame`, already encoded, to the lane toward `target`, opening it if the rules allow. Called
     /// only by [`crate::ops::emit_signal_control`], after the shared copy was offered.
     pub(crate) fn send(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId, frame: Bytes, reply: bool) -> LaneVerdict {
+        self.offer(ctx, target, frame, reply)
+    }
+
+    /// **Open the lane toward `target` now, ahead of any control frame** (#952): the lane's connect — TCP and the mTLS
+    /// handshake — is done when a gateway dispatches a cancellable call, not when the call's cancel is forwarded. On a
+    /// gateway whose runtime is saturated by its own work each await of that handshake waits its turn behind the ready
+    /// tasks, and a lane opened by the cancel's own frame put that wait inside bound 1 (CI: a connect of 2 317 ms in a
+    /// stop 2 467 ms after the cancel). The same rules as a frame's (D4, M1, C5): a removed member, a lane switched off,
+    /// one in its refused backoff or beside an unconnected data writer is not opened.
+    ///
+    /// It offers the lane an empty frame, which its writer takes as a warm-up: it connects if it has no socket and then
+    /// writes this node's `Ping` with no peers — a receiver closes a connection whose first frame has not begun within
+    /// `handshake_timeout_ms`, and a ping from a known peer only refreshes its liveness there — and on a lane already
+    /// connected writes nothing. Offered on every dispatch, it keeps an open lane from its idle eviction while calls are sent to
+    /// `target`. Neither counted as `sent` nor as `full`: a full lane is busy, which is what the warm-up is for.
+    pub fn warm(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId) -> LaneVerdict {
+        self.warm_up_ping.get_or_init(|| {
+            crate::codec::wire_to_bytes(&crate::framing::WireMessage::Ping { sender: ctx.node_id.clone(), known_peers: Vec::new() })
+        });
+        self.offer(ctx, target, Bytes::new(), false)
+    }
+
+    fn offer(self: &Arc<Self>, ctx: &crate::CoreCtx, target: &NodeId, frame: Bytes, reply: bool) -> LaneVerdict {
+        let warm_up = frame.is_empty();
         // Closure plan C5: never a connection of our own to a removed member. The data path has none either:
         // a removed member is not in `peers`, so it is no forwarding target (#832's review, F1).
         if ctx.removed.is_node_removed(target) {
@@ -383,6 +417,8 @@ impl ControlLane {
             verdict = tx.try_send_counted(&stream, frame);
         }
         match verdict {
+            crate::sim_seam::ChanVerdict::Sent if warm_up => LaneVerdict::Sent,
+            crate::sim_seam::ChanVerdict::Full if warm_up => LaneVerdict::Full,
             crate::sim_seam::ChanVerdict::Sent => {
                 self.stats.sent.fetch_add(1, Ordering::Relaxed);
                 #[cfg(feature = "metrics")]

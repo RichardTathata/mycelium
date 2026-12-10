@@ -122,7 +122,13 @@ does not depend on membership).
   `SystemStats::control_lane_*` and `control_late_duplicates`; never in `cached_connections` or
   `gossip_peers_connected`. Tests: [`src/control_lane_tests.rs`](../../src/control_lane_tests.rs). **What rides it:** the
   cancel-forward and its answer ([mandates](mandates.md), [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)); the
-  answer only for a request that passed the receive boundary signed as its own sender.
+  answer only for a request that passed the receive boundary signed as its own sender. **A gateway opens the lane when
+  it dispatches a cancellable call** ([`ControlLane::warm`](../../mycelium-core/src/control_lane.rs), #952,
+  [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
+  an empty frame the writer takes as a warm-up — it connects and writes this node's `Ping` as the lane's first frame (a
+  receiver closes a connection whose first frame has not begun within `handshake_timeout_ms`), counted as no frame — so the cancel's
+  frame does not wait for the lane's TCP and mTLS handshake, which on a runtime saturated by the gateway's own work
+  took seconds inside bound 1.
 - **Evidence:** the ledger rows
   [one stalled subscriber does not veto its kind, and the signal log is bounded](../operations/what-is-proven.md#silent-slow-stalled-peers-closed-stalled)
   and the [hot-path costs](../operations/what-is-proven.md#hot-path-cost), which give the signal fan-out.
