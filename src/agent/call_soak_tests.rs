@@ -21,12 +21,13 @@
 //!
 //! **The gateway's `[persistence]`** (`Soak::persist`, its `sync_mode`). Since §9 O10's fix (2026-11-21) a cancel's
 //! forward no longer waits for the disk, and the 10⁵ soak passes over a durable gateway under the default `async`.
-//! Under `SyncMode::Flush` it still **failed**, at the collector's minute pass, on what §9 O11 owns: the mints waited
-//! their turn at the WAL, and the gateway's connection reader waits on it for each inbound record, so a batch outlives
-//! its windows (bound 1 holds). The WAL's half is pinned at the end of this file
+//! Under `SyncMode::Flush` it **failed**, at the collector's minute pass, on what §9 O11 owned: the mints waited their
+//! turn at the WAL, and the gateway's connection reader waited on it for each inbound record, so a batch outlived its
+//! windows (bound 1 held). The WAL's half is pinned at the end of this file
 //! (`a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog`), which passes since the WAL's group
-//! commit (§9 O11, PR 1); the `flush` soak waits for O11's PR 2 too, under which the inbound reader stops awaiting a
-//! sync a record. The CI run and the dated run are therefore of a gateway with no `[persistence]`, and say so.
+//! commit (§9 O11, PR 1); the reader's half was O11's PR 2, under which the reader queues each received record without
+//! awaiting its sync, and the `flush` soak passes since (2026-12-09, `docs/operations/what-is-proven.md#call-soak`).
+//! The CI run is of a gateway with no `[persistence]`, as it was written, and says so; the dated runs cover all three.
 //!
 //! **What it does not drive** (each has its own tests, none at this count): the SDK serve stream (`rpc/serve`), the
 //! bridged MCP loop, the built-in `llm.invoke` door, a hosted capability, a member's own unframed call (not
@@ -789,6 +790,13 @@ async fn soak(s: Soak) -> Report {
     mint_writes.sort();
     assert_eq!(mint_writes.len(), s.n, "one pair of durable writes a mint");
     let (forwards, drops) = (door_receipts(&g), transport_drops(&g, &p));
+    // §9 O11, PR 2's bounded inbound lead: how often a reader under `flush` reached it and waited for the
+    // writer's sync, at each node with a WAL; and the appends either node dropped.
+    for (who, n) in [("gateway", &g), ("provider", &p)] {
+        if let Some(wal) = n.ctx().wal.get() {
+            eprintln!("i4-pr4 soak: {who}'s WAL: inbound lead {} records, peak in use {}, readers waited at it {} times, dropped appends {}", wal.inbound_lead_cap(), wal.inbound_lead_peak(), wal.inbound_lead_waits(), wal.dropped_appends());
+        }
+    }
     g.a.shutdown().await;
     p.a.shutdown().await;
     cancel_to_answer.values_mut().for_each(|v| v.sort());
@@ -837,9 +845,10 @@ async fn a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile
 /// two hours, and each batch has its own deadlines.
 ///
 /// **The first dated run is of a gateway with no `[persistence]`.** After §9 O10's fix (2026-11-21) it was re-run over a
-/// durable gateway: with `I4_SOAK_PERSIST=async` (the default `sync_mode`) it **passes**; with `I4_SOAK_PERSIST=flush`
-/// it **fails** at batch 4 000, the batch outliving its windows behind the WAL (§9 O11's, not the cancel's: bound 1
-/// held). Exit 14 is therefore met under the default and not under `flush` (`docs/operations/what-is-proven.md#call-soak`).
+/// durable gateway: with `I4_SOAK_PERSIST=async` (the default `sync_mode`) it **passed**; with `I4_SOAK_PERSIST=flush`
+/// it **failed** at batch 4 000, the batch outliving its windows behind the WAL (§9 O11's, not the cancel's: bound 1
+/// held). After §9 O11's two PRs it passes under `flush` and under the default (2026-12-09 and -10), so exit 14 is met
+/// (`docs/operations/what-is-proven.md#call-soak`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 #[ignore = "the 10^5 soak, run once and dated: cargo test --release --lib --features compliance,a2a a_hundred_thousand_cancellable_calls -- --ignored --nocapture"]
 async fn a_hundred_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile() {

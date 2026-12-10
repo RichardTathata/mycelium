@@ -157,6 +157,7 @@ the notice.
 | 204 | code that builds `SystemStats` with a struct literal; an operator who wants to see a removed member that keeps sending or redialling | 2.42.0 (closure plan C5, the follow-up to #936) | add `removed_member_frames_refused`, `mesh_handshakes_refused` and `sessions_closed_by_removal` to a struct literal; read them (and `_by_frame`, `_by_reason`) on `/stats` or in metrics; expect a removed member's live TLS session to close on its next frame | **Yes**, for the struct literal; no, for the session close — a behaviour change at run time ([§204](#204-a-removed-members-refused-frames-and-every-refused-mesh-handshake-are-counted-and-a-removal-closes-the-members-live-tls-session-2420-c5-the-follow-up-to-936)) |
 | 205 | an embedder that installs its own rustls process-default provider and expected the mesh or gateway to use it; an embedder whose own `ClientConfig::builder()` relied on Mycelium installing `ring` as the process default; a build that must not compile aws-lc-rs; an operator who pins TLS key-exchange groups or reads them in a packet capture | 2.42.0 (post-quantum plan PQ1) | nothing for a fleet: the mesh, gateway, bulk fetch and federation edge now offer `X25519MLKEM768` first and still accept X25519; to build your own configs to the same floor use `mycelium_core::tls::crypto_provider()`; a FIPS build enables rustls's `fips` feature (the hybrid group stays) | No — a behaviour change at the handshake; no public signature changes ([§205](#205-every-tls-config-is-built-on-an-explicit-aws-lc-rs-provider-that-offers-x25519mlkem768-first-and-mycelium-installs-it-as-the-process-default-instead-of-ring-2420-post-quantum-pq1)) |
 | 206 | a dashboard or alert on `control_lane_yielded` (or `gossip_control_lane_yielded_total`) tuned to its old reading, which could count one yield twice, or count as a yield a lane that stopped idle or on a failed write; code that builds `mycelium_core::writer::WriterEntry` with a struct literal, or calls `mycelium_core::writer::run_peer_writer` | unreleased (#944) | nothing for the counter (it reads at most the old figure: lanes closed beside an unconnected data writer, each once); add `yielded: Arc::default()` to a `WriterEntry` literal, and pass `Arc::default()` after `connected` to `run_peer_writer` | **Yes**, for a struct literal or a direct call; no for the counter, which reads lower by the over-counts ([§206](#206-a-control-lanes-yield-is-counted-once-unreleased-944)) |
+| 207 | a `flush` node's operator or code that relied on the connection reader holding each received record's sync before it read the next frame — or on a received record being on this node's disk before the node forwarded it; quorum evidence written at the store's live-entry cap | unreleased (identity-and-lifecycle §9 O11, PR 2) | nothing: every received record is still synced under `flush`, in the writer's batch, and the readers stay within a bounded lead of the disk; a forwarded record's durability was never claimed | **No** for the behaviour; **yes** for a `WalMsg::Append` literal or exhaustive match, which gains a `lead` field ([§207](#207-under-sync_mode--flush-the-connection-reader-queues-each-received-record-and-does-not-wait-for-its-sync-quorum-evidence-the-store-refuses-is-not-persisted-unreleased-identity-and-lifecycle-9-o11-pr-2)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -7211,7 +7212,7 @@ What is different for a caller:
   codec's fields or a cipher's expansion), and the record that reaches 4 MiB is included — so a batch is under 4 MiB of
   keys and values plus one whole record, and a record over the cap is a batch of one.
 
-The inbound reader under `flush` still awaits a sync for each record it receives; that is O11's PR 2.
+The inbound reader under `flush` still awaits a sync for each record it receives; that is O11's PR 2 (*changed by §207: it queues the record and does not wait*).
 
 **What you do.** Nothing to change. A dashboard that alerted on `gossip_wal_append_failures_total` still fires on its
 first increase, and one that summed it with `gossip_wal_appends_refused_total` as "appends with no WAL record" still
@@ -8638,3 +8639,67 @@ No, for the counter: it reads lower, by the yields it counted twice.
   read 1 before the stop path claimed the flag, 0 after.
 - **Code:** `mycelium-core/src/writer.rs` (`WriterEntry::yielded`, `run_peer_writer`'s two yield sites and its stop path,
   `claim_or_spawn`); `mycelium-core/src/control_lane.rs` (`ControlLane::may_open`). Tests: `src/control_lane_tests.rs`.
+
+## 207. Under `sync_mode = "flush"` the connection reader queues each received record and does not wait for its sync; quorum evidence the store refuses is not persisted (unreleased, identity-and-lifecycle §9 O11, PR 2)
+
+**What changes.** Under `sync_mode = "flush"` a node's connection reader — the task that reads one peer connection's
+frames — applied each received record (a `Data` or `SignedData` frame, an anti-entropy entry), handed it to the WAL
+writer and then **waited for that record's sync** before it read the next frame; the quorum-evidence record it writes
+for a signal (`sys/quorum/{kind}/{sender}`) did the same. Nobody read the answer (it was discarded), but the wait was
+real: with §170's group commit a serial reader still paid one sync per record, so every frame behind a burst on one
+connection — a provider's reply behind its gossip, among them — waited for the burst's syncs one by one, and a
+worst-case anti-entropy chunk took a sync per entry. The reader now **queues** the record with a blocking send and goes
+on to its next frame; it does not await the record's acknowledgement (`WalHandle::append_inbound` and the new
+crate-internal `append_queued`, `mycelium-core/src/persistence.rs`; `connection.rs`). The evidence of a control kind or
+of `rpc.result` is unchanged: since §126's M4 (and §169 for `rpc.result`) its append runs on a task of its own, off
+the reader.
+
+What holds as before:
+- **Every applied inbound record is still synced under `flush`:** the writer syncs each batch that holds an append
+  before it answers any member, and the reader's records are members like any other — they now share a sync with what
+  is queued beside them instead of each taking one.
+- **Apply, then hand to the WAL**, in that order; the apply-to-append window still closes at the enqueue, so a
+  replica-sync answer (`sync()` on the same channel, behind the record) is unchanged.
+- **Backpressure is kept, within a bounded lead:** every reader takes a share of one **inbound lead** before it
+  queues a record — half the writer's channel (`2 × snapshot_wal_threshold`, at least 512: 20 000 records by
+  default) — and the record gives it back only after its batch has synced (or failed, or been refused). So a slow
+  disk still slows the receive path, the readers together are never more than the lead ahead of the disk, and the
+  other half of the channel stays free for the node's own fire-and-forget writes (`kv_set`, the mailbox,
+  consensus's ballots), which would otherwise be dropped and stop the node claiming the replica-sync rung. A reader
+  that reaches the lead waits, counted: `WalHandle::inbound_lead_waits` and, with `metrics`,
+  `gossip_wal_inbound_lead_waits_total`.
+- **A failed write or sync** of those records is counted in `dropped_appends` and poisons the writer, as for any member
+  of a failed batch (§170); a node that has lost one stops claiming the replica-sync rung, as before.
+- **No acknowledgement and no receipt changes:** the reader's wait was never an answer to anyone.
+
+What is different: a `flush` node may read, apply and forward its next frames **before** the records ahead of them on
+that connection are on its disk — within the bounded lead, where it used to be one record per connection. A
+crash in that interval loses those records from this node's disk, as a crash in the one-record interval did before;
+they are other nodes' writes, which anti-entropy re-sends, and this node's quorum evidence, which the next signal of
+that kind from that sender writes again. What `flush` promises a **write** — `kv_set_async`, `append_acked`'s
+`OnDisk`, `kv_set_requiring_sync` — is unchanged ([deployment § Persistence modes](../operations/deployment.md#persistence-modes)).
+
+**And, found while enumerating the reader's appends:** the quorum-evidence write applied its record with no regard for
+the store's answer, so at the live-entry cap (`max_store_entries`) evidence the store refused was still appended to the
+WAL — a restart replayed what the node never held (the sibling of ER43's review, S1(b), which the `Data` arms already
+kept) — and gossiped as this node's write. Now evidence the store refuses is neither appended nor gossiped; the store's
+rate-limited cap warning reports the refusal, as for every other.
+
+**Will the compiler tell me?** For behaviour, no — a change under `sync_mode = "flush"` (and, for the evidence, only at
+the cap). For one shape, yes: `mycelium_core::persistence::WalMsg::Append` gains a field, `lead: Option<InboundLead>`, so
+code that builds or exhaustively matches it (only a test standing in for the writer does) adds `lead: None` or `..`.
+New: `WalHandle::inbound_lead_waits()` and `inbound_lead_cap()`; for a dependent crate's tests, `WalHandle::from_parts`
+is now public under `test-support` (hidden).
+
+**What you do.** Nothing. A `flush` node receiving bursts takes them in far fewer syncs. `peer_write_stall_timeout_ms`
+(1 140 s by default) is still derived from the per-record figure; it is to be re-measured in its own change, and a
+fleet may keep it as it is.
+
+- ***Check:*** under a received burst on a `flush` node, `curl -s $NODE/metrics | grep -E 'gossip_wal_(syncs|batch_appends)_total'`
+  — `batch_appends_total` grows by many records for each `syncs_total`, where the reader alone used to add one sync per
+  record; `gossip_wal_inbound_in_flight` returns to zero between frames unless the readers are at the lead, and
+  `gossip_wal_inbound_lead_waits_total` counts each time a reader reached it. In the tree:
+  `cargo test -p mycelium-core --lib -- connection::tests::under_flush connection::tests::the_inbound_lead` and `cargo test --lib --features test-frame-filter --
+  under_flush_the_reader_takes quorum_evidence_the_store_refuses`.
+- **Code:** `mycelium-core/src/persistence.rs` (`WalHandle::append_inbound`, `append_queued`, `from_parts`);
+  `mycelium-core/src/connection.rs` (`apply_inbound_then_append`, the signal arm's quorum-evidence write).

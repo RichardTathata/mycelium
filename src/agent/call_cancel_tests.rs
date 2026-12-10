@@ -895,9 +895,10 @@ async fn the_stop_beats_the_acknowledgement_behind(mode: crate::config::SyncMode
         if receipt.class == CancelClass::Stopped {
             assert_eq!(running_at_ack, 0, "cancel_call answered Stopped ({ack_took:?}) while the provider still ran the call");
         }
-        // The provider answers `stopped`; under `flush` the answer can reach the gateway's caller too late for the
-        // forward's 5 s — the gateway's connection reader awaits the WAL for each inbound record (`append_inbound`), so
-        // the answer's frame waits behind the same burst — and is then `DeliveryUnknown`: never a negative (§9 O11's family).
+        // The provider answers `stopped`; behind the mints' gossip the answer can reach the gateway's caller too late for
+        // the forward's 5 s — its frame travels the connection in order behind that flood (§9 O13's family; the gateway's
+        // reader does not wait on the WAL for it, under any mode since §9 O11's PR 2) — and is then `DeliveryUnknown`:
+        // never a negative.
         assert!(matches!(receipt.class, CancelClass::Stopped | CancelClass::DeliveryUnknown), "the provider's stop, or no answer in time: {receipt:?}");
         assert_eq!(seq_of(&term), Some(2), "acknowledged with the revoking checkpoint in the gateway's own record");
         // The client's answer: 10 s more, after the cancel was acknowledged and the burst drained. A wait that lapses is
@@ -1002,8 +1003,9 @@ async fn the_stop_beats_the_acknowledgement_while_the_revoke_write_is_held(mode:
     held.release(1);
     let receipt = tokio::time::timeout(Duration::from_secs(30), cancel).await.expect("answered once on disk").unwrap().expect("on disk");
     eprintln!("§9 O10, {mode:?}, the gateway's revoke write held: the provider's stop seen {stop_took:?} after the cancel; receipt {receipt:?}");
-    // Under `flush` the provider's answer can wait at the gateway's connection reader (O11's PR 2), so the receipt may
-    // be `DeliveryUnknown` — never a negative.
+    // The provider's answer is not held by the gateway's disk: since §9 O11's PR 2 the gateway's connection reader under
+    // `flush` queues each inbound record without awaiting its sync. The receipt may still be `DeliveryUnknown` if the
+    // answer misses the forward's window on a loaded machine — never a negative.
     assert!(matches!(receipt.class, CancelClass::Stopped | CancelClass::DeliveryUnknown), "{receipt:?}");
     assert_eq!(checkpoint_seq(&term), 2, "the revoking checkpoint is the gateway's record once acknowledged");
     let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered").unwrap();

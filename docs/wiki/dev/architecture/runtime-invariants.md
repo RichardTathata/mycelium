@@ -620,7 +620,7 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   per connection — a joiner needs senders × floor of link) after the read stall window. **Do not bound
   a whole frame by a fixed time** — a frame is up to 10 MB, and #602's review found the first version
   cutting a slow but healthy link mid-frame on every attempt. The write bound must outlast a `flush`
-  receiver's apply of a chunk, one fsync per entry: **760 s** for the worst chunk a sender can build (~145 000 tombstones; 2.5 s under `async`; 2026-10-11, debug build, `worst_case_chunk_apply_with_an_fsync_wal`) — the default is 1.5 × that.
+  receiver's apply of a chunk, measured when it took one fsync per entry: **760 s** for the worst chunk a sender can build (~145 000 tombstones; 2.5 s under `async`; 2026-10-11, debug build, `worst_case_chunk_apply_with_an_fsync_wal`) — the default is 1.5 × that. Since identity-and-lifecycle §9 O11 a `flush` receiver batches those syncs, so the default is stale-high and to be re-measured in its own change.
 - **Connection slots: the residual** — the accept path is bounded against *silent and slow* connections;
   a connection that **keeps talking** keeps its slot, so an attacker can hold the slots it got from free
   permits. Mitigations: mTLS (a non-member fails the handshake within `handshake_timeout_ms`) and the
@@ -886,9 +886,11 @@ a runtime admission rule; replay restores what the store applied (LWW per key co
 a substrate writer below appended though refused loads at restart (its peers hold it anyway), and a cap lowered between
 runs is loaded over, new keys refused until the store falls below it. The cap can be exceeded by the overwrites in
 flight whose key is deleted before their apply (`reserve_slot`'s doc). The fire-and-forget substrate writers that answer nothing
-(mailbox, overlay, capability, opacity, consensus, emergent groups, the quorum evidence write) are not yet held to it.
+(mailbox, overlay, capability, opacity, consensus, emergent groups) are not yet held to it. The connection reader's
+quorum evidence write is, since §9 O11's PR 2 (2026-12-10): evidence the store refuses at the cap is neither appended
+nor gossiped (`quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossiped`, `src/lib_tests.rs`).
 **The apply-then-append window** (stated in #602's round 5, not changed): both the anti-entropy and the
-inbound `Data` paths apply a record to the store and then await its WAL append, so between the two the
+inbound `Data` paths apply a record to the store and then hand it to the WAL, so between the two the
 store holds a record its WAL does not yet — the window invariant 1 accepts; a crash inside it loses the
 record from disk and anti-entropy re-sends it. Group-committing anti-entropy was tried in round 3 and
 removed in round 5. **That was caller-side batching** — the path collected applied records and appended them
@@ -903,6 +905,31 @@ the WAL's channel (`WalHandle::begin_inbound` / `append_inbound`), and `replica_
 count is non-zero — loading it **before** `dropped_appends`, because an abandoned window counts its drop and then
 releases the count. Enqueue is enough because the answer's `sync()` rides the same channel behind the record. The
 window itself, and invariant 1, are unchanged.
+**The reader does not wait for a received record's sync** (identity-and-lifecycle §9 O11, PR 2, 2026-12-10; the
+maintainer's decision 3 of 2026-11-21; deprecations §207). Under `flush` the reader used to await each inbound record's
+ack — and the quorum-evidence record's (`sys/quorum/…`, written in the signal arm) — before its next frame, with the
+answer discarded: a serial producer that group commit cannot batch. Now both go through `WalHandle::append_queued`:
+the reader takes a share of the **bounded inbound lead** — a `tokio::sync::Semaphore`, not a lock, shared by every reader
+and sized to half the writer's channel — then a blocking send with no ack; the share travels with the record and the
+writer drops it only after the record's batch has synced, failed or been refused (or with its channel, if the writer
+is gone), so the readers stay within the lead of the disk and the other half of the channel stays free for the node's
+own `append_try` writes, which would otherwise drop (round 1 of #948's review). The writer
+syncs the record in its batch (under `flush` a batch holding an append is synced before any member is answered), and
+counts and poisons on a failure as for any member. The evidence of a control kind or of `rpc.result` is not on this
+path: since B1's M4 its append is spawned off the reader (`append`, awaited by the spawned task), unchanged. Kept:
+apply-then-WAL, the window closing at enqueue, no receipt changed. **What changed:** a `flush` node may read, apply and
+forward frames before the records ahead of them on that connection are on its disk — within the lead
+(`2 × snapshot_wal_threshold`, at least 512: 20 000 by default, across all readers), where it was one record per
+connection; a reader that reaches the lead waits, counted (`inbound_lead_waits`); a crash
+there loses those records from this disk — other nodes' writes, which anti-entropy re-sends, and this node's quorum
+evidence, which a later signal of the kind from that sender writes again. Nothing read the reader's pause as
+durability: the quorum evidence is read from the store (`quorum_persistent`, `warm_quorum_from_layer1` after a
+restart), and a replica-sync claim is made only by `sync()` behind the record. Pins:
+`under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync` (`src/lib_tests.rs`, a test
+standing in for the writer through `WalHandle::from_parts`, `test-support`),
+`under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`,
+`under_flush_a_writer_held_at_its_sync_holds_the_reader_at_its_bounded_lead_and_leaves_room_for_local_appends` and
+`the_inbound_window_closes_at_enqueue_not_at_the_flush_ack` (`connection.rs`).
 
 **2. The snapshot merges the WAL tail before truncating.** `do_snapshot` reads `wal.bin` (every
 record since the last truncation) and folds it into the store scan under the store's own
@@ -1011,9 +1038,10 @@ drain is a recorded choice** (`chan wal/drain`, recorded only when it took somet
 whose refusal records no file effect to separate it from the next drain (#824's review, M1) — so a lone append's trace is
 what it was; `a_poisoned_batch_that_drained_nothing_replays_without_a_later_batchs_drain`; `a_drain_is_a_recorded_choice_and_a_lone_append_records_none`, `a_replay_that_drains_a_different_batch_diverges`;
 the replay inventory §2.3). The tests' faults (`WalFaults`: a tear inside a batch, a failed or held sync, the sync and
-batch counts) are `#[cfg(test)]` and absent from a shipped writer. **Not changed by it:** the connection reader under
-`flush` still awaits each record's ack (O11's PR 2), the evidence and identity journals still sync a record at a time
-(§9 O12), and `PEER_WRITE_STALL_DEFAULT_MS` is still derived from the per-record figure.
+batch counts) are `#[cfg(test)]` and absent from a shipped writer. **Not changed by it:** the evidence and identity
+journals still sync a record at a time (§9 O12), and `PEER_WRITE_STALL_DEFAULT_MS` is still derived from the
+per-record figure. The connection reader under `flush`, which still awaited each record's ack after PR 1, queues
+without waiting since PR 2 (the apply-then-append paragraph above).
 
 **The contract above the invariants (contracts axis item 1, ADR 2026-09-13).** What each public
 acknowledgement proves — and does not — is inventoried site by site in

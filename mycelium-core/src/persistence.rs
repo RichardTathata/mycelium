@@ -127,6 +127,10 @@ pub enum WalMsg {
         /// `true` → `fdatasync` this record regardless of the writer's `SyncMode`
         /// (`append_sync`: consensus committed slots + leases).
         force_sync: bool,
+        /// A connection reader's share of the bounded inbound lead (§9 O11, PR 2's review): held by
+        /// the queued record and released by the writer only after the record's batch has synced (or
+        /// failed, or been refused). `None` for every other append.
+        lead: Option<InboundLead>,
     },
     TriggerSnapshot {
         ack: oneshot::Sender<io::Result<()>>,
@@ -151,6 +155,12 @@ pub enum WalMsg {
 }
 
 // ── Public handle ────────────────────────────────────────────────────────────
+
+/// One unit of the **inbound lead**: an inbound record a connection reader queued under `Flush` and the
+/// writer has not yet synced (identity-and-lifecycle §9 O11, PR 2, round 1 of its review). Dropped by the
+/// writer after the record's batch is synced, failed or refused — or with the message, if the writer is
+/// gone — so the lead never stays taken.
+pub struct InboundLead(#[allow(dead_code)] tokio::sync::OwnedSemaphorePermit);
 
 pub struct WalHandle {
     tx:        mpsc::Sender<WalMsg>,
@@ -178,6 +188,19 @@ pub struct WalHandle {
     /// one not yet queued, and a WAL sync covers only what is already queued. Counted by
     /// [`InboundApply`], so every exit — a cancelled task, a panic — drops it.
     inbound_in_flight: Arc<std::sync::atomic::AtomicU64>,
+    /// **The bounded inbound lead** (§9 O11, PR 2's review, round 1): under `Flush` every connection reader
+    /// takes a permit here before it queues a record, and the writer releases it only after that record's
+    /// batch has synced. Sized to half the writer's channel, shared by every reader, so the readers'
+    /// un-synced records can never fill the channel: the other half stays free for the node's own
+    /// fire-and-forget appends (`append_try`), which would otherwise drop and count a dropped append —
+    /// and a node with one cannot claim the replica-sync rung again. A `Semaphore`, not a lock.
+    inbound_lead: Arc<tokio::sync::Semaphore>,
+    /// How many times a reader found the inbound lead taken and waited for the writer's sync
+    /// ([`WalHandle::inbound_lead_waits`]).
+    inbound_lead_waits: Arc<std::sync::atomic::AtomicU64>,
+    /// The most units of the inbound lead in use at once, as seen at each acquire
+    /// ([`WalHandle::inbound_lead_peak`]).
+    inbound_lead_peak: Arc<std::sync::atomic::AtomicU64>,
     /// A test's pause point between an inbound record's apply and its append (see
     /// [`WalHandle::pause_inbound_after_apply`]). Test builds only; set once.
     #[cfg(any(test, feature = "test-support"))]
@@ -282,25 +305,86 @@ impl WalHandle {
     /// the `Sync` is queued behind the record and its `fdatasync` covers it. Holding the window until
     /// a `flush`-mode ack added nothing but a node with a slow disk answering `Failed` (R8's review).
     ///
-    /// `Flush`: awaits the writer's ack after closing the window; `Err` if the writer is gone or the
-    /// write failed. `Async`/`Os`: a `try_send`, its drop counted; always `Ok`. A task cancelled
-    /// while the `Flush` send waits on a full queue drops the window unclosed, which counts a dropped
-    /// append.
+    /// The record is handed over by [`append_queued`](Self::append_queued): under `Flush` it waits while
+    /// the bounded inbound lead is taken, then sends, and **does not await the record's sync** (§9 O11,
+    /// PR 2); `Err` only if the writer is gone. `Async`/`Os`: a `try_send`, its drop counted; always
+    /// `Ok`. A task cancelled while the `Flush` append waits drops the window unclosed, which counts a
+    /// dropped append.
     pub async fn append_inbound(&self, entry: SyncEntry, window: InboundApply<'_>) -> io::Result<()> {
+        let r = self.append_queued(entry).await;
+        window.appended();
+        r
+    }
+
+    /// Hand a record to the writer **without awaiting its acknowledgement**, within a bounded lead — the
+    /// connection reader's append (an inbound record, a quorum-evidence record), whose result nobody
+    /// reads. The maintainer's decision 3 of 2026-11-21 is that the reader *stops awaiting a per-record
+    /// sync* under `Flush` (identity-and-lifecycle §9 O11); the mechanism below, and its bound, are
+    /// O11's PR 2's.
+    ///
+    /// `Flush`: the caller first takes one unit of the **inbound lead**, a count shared by every reader
+    /// and sized to half the writer's channel; the unit travels with the record and the writer gives it
+    /// back only after the record's batch has synced (or failed, or been refused). When the lead is all
+    /// taken the caller waits — counted in [`inbound_lead_waits`](Self::inbound_lead_waits) — so the
+    /// readers are never more than the lead ahead of the disk, and the other half of the channel stays
+    /// free for the node's own `append_try` writes. Then a blocking send with no ack. The writer still syncs the
+    /// record: under `Flush` every batch that holds an append is synced before any of its members is
+    /// answered (`commit_batch`), and a failed write or sync is counted in
+    /// [`dropped_appends`](Self::dropped_appends) and poisons the writer, as for any member. What
+    /// changes is only that the caller does not pause for that sync before its next record, so a
+    /// `flush` node's reader may read its next frame before this record is on disk. Nothing is
+    /// claimed to anyone by this call: it is not an acknowledgement and makes no durability claim.
+    /// `Err` only if the writer is gone (the channel closed).
+    ///
+    /// `Async`/`Os`: exactly [`append`](Self::append) — a `try_send`, its drop counted; always `Ok`.
+    pub(crate) async fn append_queued(&self, entry: SyncEntry) -> io::Result<()> {
         match self.sync_mode {
             SyncMode::Flush => {
-                let (tx, rx) = oneshot::channel();
-                let sent = self.tx.send(WalMsg::Append { entry, ack: Some(tx), force_sync: false }).await;
-                window.appended();
-                sent.map_err(|_| writer_gone())?;
-                rx.await.unwrap_or_else(|_| Err(writer_gone()))
+                #[cfg(any(test, feature = "test-support"))]
+                self.append_hold_point(&entry.key).await;
+                let lead = match Arc::clone(&self.inbound_lead).try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        // The lead is taken: wait for the writer's sync to give some back.
+                        self.inbound_lead_waits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        #[cfg(feature = "metrics")]
+                        metrics::counter!("gossip_wal_inbound_lead_waits_total").increment(1);
+                        Arc::clone(&self.inbound_lead).acquire_owned().await.map_err(|_| writer_gone())?
+                    }
+                };
+                self.inbound_lead_peak.fetch_max(self.inbound_lead_in_use() as u64, std::sync::atomic::Ordering::Relaxed);
+                self.tx
+                    .send(WalMsg::Append { entry, ack: None, force_sync: false, lead: Some(InboundLead(lead)) })
+                    .await
+                    .map_err(|_| writer_gone())
             }
-            SyncMode::Async | SyncMode::Os => {
-                let r = self.append(entry).await;
-                window.appended();
-                r
-            }
+            SyncMode::Async | SyncMode::Os => self.append(entry).await,
         }
+    }
+
+    /// How many times a connection reader under `Flush` found the bounded inbound lead taken and waited for
+    /// the writer's sync before it could queue its record (§9 O11, PR 2). Zero means the lead was never the
+    /// limit; it grows when the disk falls behind what the readers receive.
+    pub fn inbound_lead_waits(&self) -> u64 {
+        self.inbound_lead_waits.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Units of the inbound lead in use now: received records the readers have queued (or are about to)
+    /// and the writer has not yet synced, failed or refused.
+    pub fn inbound_lead_in_use(&self) -> usize {
+        self.inbound_lead_cap().saturating_sub(self.inbound_lead.available_permits())
+    }
+
+    /// The most units of the inbound lead in use at once since this handle was made, as each reader saw it
+    /// when it took its unit — how close the readers came to [`inbound_lead_cap`](Self::inbound_lead_cap).
+    pub fn inbound_lead_peak(&self) -> u64 {
+        self.inbound_lead_peak.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The bound on the inbound lead: how many received records the readers may have queued and not yet
+    /// synced, together (half the writer's channel).
+    pub fn inbound_lead_cap(&self) -> usize {
+        inbound_lead_cap(self.tx.max_capacity())
     }
 
     /// Inbound records applied and not yet handed to the writer. Non-zero means a replica-sync
@@ -413,6 +497,20 @@ impl WalHandle {
         }
     }
 
+    /// The point [`hold_appends_under`](Self::hold_appends_under) holds: every [`append`](Self::append), and
+    /// under `Flush` every queued append of a connection reader (`append_queued`), so a held WAL
+    /// acknowledgement still holds the reader as the disk would. Test builds only.
+    #[cfg(any(test, feature = "test-support"))]
+    async fn append_hold_point(&self, key: &str) {
+        if let Some(h) = self.append_hold.get()
+            && key.starts_with(h.prefix.as_str())
+        {
+            h.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut rx = h.released.subscribe();
+            let _ = rx.wait_for(|v| *v).await;
+        }
+    }
+
     /// The pause point itself, called by the inbound path between apply and append.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn inbound_pause_point(&self, key: &str) {
@@ -465,6 +563,11 @@ impl WalHandle {
 /// The writer task has exited (channel closed) — nothing awaited on it can be a
 /// durability claim. Surfaced as `BrokenPipe` so callers can distinguish it from a
 /// disk error (durability invariant 3, module doc).
+/// The inbound lead for a writer channel of `channel_depth` messages: half of it, at least one.
+fn inbound_lead_cap(channel_depth: usize) -> usize {
+    (channel_depth / 2).max(1)
+}
+
 fn writer_gone() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "WAL writer task has stopped")
 }
@@ -476,13 +579,7 @@ impl WalHandle {
     /// `Async`/`Os`: fire-and-forget (`try_send`); always `Ok`.
     pub async fn append(&self, entry: SyncEntry) -> io::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(h) = self.append_hold.get()
-            && entry.key.starts_with(h.prefix.as_str())
-        {
-            h.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let mut rx = h.released.subscribe();
-            let _ = rx.wait_for(|v| *v).await;
-        }
+        self.append_hold_point(&entry.key).await;
         match self.sync_mode {
             SyncMode::Flush => self.send_and_await(entry, false).await,
             SyncMode::Async | SyncMode::Os => {
@@ -491,7 +588,7 @@ impl WalHandle {
                 self.note_verdict(crate::sim_seam::chan_try_send(
                     WAL_CHAN,
                     &self.tx,
-                    WalMsg::Append { entry, ack: None, force_sync: false },
+                    WalMsg::Append { entry, ack: None, force_sync: false, lead: None },
                 ));
                 Ok(())
             }
@@ -506,7 +603,7 @@ impl WalHandle {
         self.note_verdict(crate::sim_seam::chan_try_send(
             WAL_CHAN,
             &self.tx,
-            WalMsg::Append { entry, ack: None, force_sync: false },
+            WalMsg::Append { entry, ack: None, force_sync: false, lead: None },
         ));
     }
 
@@ -584,20 +681,27 @@ impl WalHandle {
     async fn send_and_await(&self, entry: SyncEntry, force_sync: bool) -> io::Result<()> {
         let (tx, rx) = oneshot::channel();
         self.tx
-            .send(WalMsg::Append { entry, ack: Some(tx), force_sync })
+            .send(WalMsg::Append { entry, ack: Some(tx), force_sync, lead: None })
             .await
             .map_err(|_| writer_gone())?;
         // A dropped ack sender means the writer exited mid-request — not `Ok`.
         rx.await.unwrap_or_else(|_| Err(writer_gone()))
     }
 
-    /// Test-only constructor over a raw channel (writer-death probes).
-    #[cfg(test)]
-    pub(crate) fn from_parts(tx: mpsc::Sender<WalMsg>, sync_mode: SyncMode) -> Self {
+    /// Test-only constructor over a raw channel (writer-death probes; and, for a dependent crate's
+    /// tests under `test-support`, a test standing in for the writer — one that takes the records and
+    /// answers nothing, as a writer held at its sync would).
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn from_parts(tx: mpsc::Sender<WalMsg>, sync_mode: SyncMode) -> Self {
         let (_keep, refusing) = tokio::sync::watch::channel(None);
+        let lead = inbound_lead_cap(tx.max_capacity());
         Self {
             tx, sync_mode, dropped_appends: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)), refusing,
             inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            inbound_lead: Arc::new(tokio::sync::Semaphore::new(lead)),
+            inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            inbound_lead_peak: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             inbound_pause: std::sync::OnceLock::new(),
             answer_pause: std::sync::OnceLock::new(),
             append_hold: std::sync::OnceLock::new(),
@@ -1108,6 +1212,9 @@ fn spawn_wal_writer_inner(
     let handle = WalHandle {
         tx, sync_mode, dropped_appends: std::sync::Arc::clone(&dropped_appends), refusing,
         inbound_in_flight: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        inbound_lead: Arc::new(tokio::sync::Semaphore::new(inbound_lead_cap(channel_depth))),
+        inbound_lead_waits: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        inbound_lead_peak: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(any(test, feature = "test-support"))]
         inbound_pause: std::sync::OnceLock::new(),
         #[cfg(any(test, feature = "test-support"))]
@@ -1325,7 +1432,7 @@ async fn wal_writer_task(
                     Some(WalMsg::PoisonForTest { reason, ack }) => boundary = Some(Boundary::PoisonForTest { reason, ack }),
                     Some(WalMsg::TriggerSnapshot { ack }) => boundary = Some(Boundary::TriggerSnapshot(ack)),
                     Some(WalMsg::Sync { ack }) => boundary = Some(Boundary::Sync(ack)),
-                    Some(WalMsg::Append { entry, ack, force_sync }) => members.push(Member { entry, ack, force_sync }),
+                    Some(WalMsg::Append { entry, ack, force_sync, lead }) => members.push(Member { entry, ack, force_sync, _lead: lead }),
                 }
                 if let Some(first) = members.first() {
                     let mut records = 1usize;
@@ -1349,7 +1456,7 @@ async fn wal_writer_task(
                         }).await;
                         for m in drained {
                             match m {
-                                WalMsg::Append { entry, ack, force_sync } => members.push(Member { entry, ack, force_sync }),
+                                WalMsg::Append { entry, ack, force_sync, lead } => members.push(Member { entry, ack, force_sync, _lead: lead }),
                                 WalMsg::HoldOwnership(lock) => _ownership = Some(lock),
                                 WalMsg::Sync { ack } => boundary = Some(Boundary::Sync(ack)),
                                 WalMsg::TriggerSnapshot { ack } => boundary = Some(Boundary::TriggerSnapshot(ack)),
@@ -1432,6 +1539,9 @@ struct Member {
     entry:      SyncEntry,
     ack:        Option<oneshot::Sender<io::Result<()>>>,
     force_sync: bool,
+    /// The inbound lead the record holds, released when the member is dropped — after its batch's sync
+    /// (`commit_batch` answers and drops every member only then, on every path).
+    _lead:      Option<InboundLead>,
 }
 
 /// A message that ends a batch: it is handled after the appends queued before it are committed, and
@@ -2946,7 +3056,7 @@ mod durability_tests {
         let mut answers = Vec::new();
         for i in 0..appends {
             let (atx, arx) = oneshot::channel();
-            tx.try_send(WalMsg::Append { entry: entry(&format!("d/{i}"), b"v", 10 + i as u64, false), ack: Some(atx), force_sync: true }).unwrap();
+            tx.try_send(WalMsg::Append { entry: entry(&format!("d/{i}"), b"v", 10 + i as u64, false), ack: Some(atx), force_sync: true, lead: None }).unwrap();
             answers.push(arx);
         }
         let (refusing_tx, _refusing) = tokio::sync::watch::channel(None);
@@ -3053,12 +3163,12 @@ mod durability_tests {
             tx.send(WalMsg::PoisonForTest { reason: "the disk is gone".into(), ack: ptx }).await.unwrap();
             prx.await.unwrap();
             let (atx, arx) = oneshot::channel();
-            tx.send(WalMsg::Append { entry: entry("p/a", b"v", 10, false), ack: Some(atx), force_sync: true }).await.unwrap();
+            tx.send(WalMsg::Append { entry: entry("p/a", b"v", 10, false), ack: Some(atx), force_sync: true, lead: None }).await.unwrap();
             out.push(arx.await.unwrap_or_else(|_| Err(writer_gone())));
             let mut answers = Vec::new();
             for i in 0..3 {
                 let (btx, brx) = oneshot::channel();
-                tx.try_send(WalMsg::Append { entry: entry(&format!("p/b{i}"), b"v", 20 + i as u64, false), ack: Some(btx), force_sync: true }).unwrap();
+                tx.try_send(WalMsg::Append { entry: entry(&format!("p/b{i}"), b"v", 20 + i as u64, false), ack: Some(btx), force_sync: true, lead: None }).unwrap();
                 answers.push(brx);
             }
             tx.try_send(WalMsg::Shutdown).unwrap();

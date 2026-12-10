@@ -1254,9 +1254,12 @@ pub const DEFAULT_MEMBERSHIP_COOLDOWN_TICKS: u64 = 3;
 ///
 /// A receiver does not read while it applies an anti-entropy chunk, and a sender cannot know the
 /// receiver's `sync_mode`, so the one default covers the worst receiver: a `flush` node appending the
-/// worst chunk a sender can build — ~145 000 tombstones — one fsync per entry. Measured 2026-10-11 on a
-/// developer Mac (debug build, `worst_case_chunk_apply_with_an_fsync_wal`): **760 s** (2.5 s under
-/// `async`); earlier, 329 s for 70 000 × 64 B and 41.8 s for 9 000 × 1 KiB. 1.5 × 760 s = 1 140 s.
+/// worst chunk a sender can build — ~145 000 tombstones. **Derived when that receiver synced one entry at
+/// a time**, measured 2026-10-11 on a developer Mac (debug build, `worst_case_chunk_apply_with_an_fsync_wal`):
+/// **760 s** (2.5 s under `async`); earlier, 329 s for 70 000 × 64 B and 41.8 s for 9 000 × 1 KiB. 1.5 × 760 s
+/// = 1 140 s. Since identity-and-lifecycle §9 O11 a `flush` receiver no longer does (PR 1 batches the writer's
+/// syncs; PR 2's reader queues within a bounded lead rather than awaiting each sync), so this default is
+/// stale-high; it is to be re-measured and decided in its own change, and kept until then.
 /// The cost: a peer that accepts and never reads parks only its own writer and its one anti-entropy
 /// reply that long; shutdown and eviction interrupt it at once.
 pub const PEER_WRITE_STALL_DEFAULT_MS: u64 = 1_140_000;

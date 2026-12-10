@@ -14,7 +14,8 @@ is handed (at most 4 096, or about 4 MiB), writes them in one write, syncs once 
 acknowledges each. So a write that must be synced waits for the batch in progress and its own, not for one sync per
 record ahead of it. No acknowledgement means anything different, the files are byte for byte what one-at-a-time
 writing produced, and a failure fails every record in its batch. There is no setting: the writer never waits for more
-records to arrive.
+records to arrive. Records the node receives from peers join those batches too: under `Flush` the connection reader
+queues each one and goes on to its next frame instead of waiting for that record's sync.
 
 ## When to use it, and when not
 
@@ -42,7 +43,11 @@ No runnable example exists: the [example index](../../examples/README.md#the-cap
 [`receipt_ladder`](../../examples/README.md#the-capability-matrix) shows what each sync rung means to a write. The
 end-to-end run is a test in [`mycelium-core/src/persistence.rs`](../../mycelium-core/src/persistence.rs):
 `a_failed_append_poisons_the_writer_until_a_snapshot_truncates_the_torn_tail`; group commit's are beside it, among
-them `concurrent_append_syncs_share_one_sync_and_none_is_acknowledged_before_it`.
+them `concurrent_append_syncs_share_one_sync_and_none_is_acknowledged_before_it`; the receive path's are in
+[`mycelium-core/src/connection.rs`](../../mycelium-core/src/connection.rs)
+(`under_flush_every_record_the_reader_applied_is_on_disk_after_its_batchs_sync`) and [`src/lib_tests.rs`](../../src/lib_tests.rs)
+(`under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync`; and, for the log holding only
+what the store applied, `quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossiped`).
 
 ## What it guarantees, and what it does not
 
@@ -65,8 +70,14 @@ them `concurrent_append_syncs_share_one_sync_and_none_is_acknowledged_before_it`
 - **Not built:** directory fsync is assumed honoured (ext4, XFS, btrfs); on macOS `fsync` does not force the drive's
   write cache, so a laptop is development only; a plain `set` under `Flush` logs a writer failure rather than
   returning it, and a receipt is the way to ask ([deployment § Persistence modes](../operations/deployment.md#persistence-modes));
-  under `Flush` a node's inbound reader still waits for each received record's own sync before it reads the next
-  frame (identity-and-lifecycle §9 O11, PR 2), so a burst of gossip is not yet batched on the receive path.
+  under `Flush` a node's connection reader queues each record it receives and does not wait for that record's sync
+  before it reads the next frame (identity-and-lifecycle §9 O11, PR 2; `deprecations.md` §207): every received record
+  is still synced, by the writer's batch, and the readers together run at most a **bounded lead** ahead of the disk
+  — half the writer's channel (`2 × snapshot_wal_threshold`, at least 512: 20 000 by default), each record holding
+  its share until its batch has synced, so the other half stays free for the node's own writes. Within that lead a
+  `Flush` node can apply and forward frames before the records ahead of them on that connection are on its disk; a
+  reader that reaches it waits for the writer's sync (counted, `WalHandle::inbound_lead_waits`,
+  `gossip_wal_inbound_lead_waits_total`).
 - **Evidence:** the ledger rows
   [persisted state is repaired before the first acknowledged append](../operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged)
   and [a failed WAL append is never followed by an acknowledged one](../operations/what-is-proven.md#failed-wal-append-never-followed-acknowledged).

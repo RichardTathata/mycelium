@@ -104,6 +104,12 @@ struct HandlerOpts {
     swim_health: Arc<mycelium_core::swim_health::SwimHealth>,
     /// The handler's peer writers, shared so a test can see whom the node opened a writer to.
     peer_writers: Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
+    /// The node's WAL, when the test gives it one (§9 O11, PR 2: a test standing in for the writer).
+    wal:       Option<Arc<mycelium_core::persistence::WalHandle>>,
+    /// The node's signal handlers, shared so a test can pin a kind (and so have its quorum evidence written).
+    signal_handlers: Option<Arc<crate::signal::SignalHandlers>>,
+    /// The store's live-entry cap (`max_store_entries`); 0, the default, is no cap.
+    max_store_entries: usize,
 }
 
 fn spawn_handler_with(
@@ -155,7 +161,7 @@ fn spawn_handler_on(
             hash_acc:          Arc::new(AtomicU64::new(initial_hash)),
             dropped_frames:    Arc::new(AtomicU64::new(0)),
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
-            max_store_entries: 0,
+            max_store_entries: opts.max_store_entries,
             live_count:        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             reserved_slots:    Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             grp_generation:    Arc::new(AtomicU64::new(0)),
@@ -176,11 +182,15 @@ fn spawn_handler_on(
         signal_boundary: Arc::new(RwLock::new(Boundary::new(node_id))),
         decision_sink: std::sync::OnceLock::new(),
         inbound_observer: std::sync::OnceLock::new(),
-        signal_handlers: Arc::new(SignalHandlers::new(Duration::from_secs(600))),
+        signal_handlers: opts.signal_handlers.unwrap_or_else(|| Arc::new(SignalHandlers::new(Duration::from_secs(600)))),
         gossip_txs,
         default_ttl: max_ttl,
         kv_state,
-        wal: std::sync::OnceLock::new(),
+        wal: {
+            let cell = std::sync::OnceLock::new();
+            if let Some(w) = opts.wal { let _ = cell.set(w); }
+            cell
+        },
         sys_namespace_violations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         transport_bounds: Arc::clone(&opts.bounds),
         tls: {
@@ -5559,6 +5569,120 @@ fn test_subscribe_multiple_receivers_same_key() {
 }
 
 // ── Peer-list piggybacking ────────────────────────────────────────────────
+
+/// **§9 O11, PR 2: under `sync_mode = "flush"` the connection reader takes the next frame — another origin's — while
+/// the records ahead of it on the same connection wait for their sync.** The provider's reply behind its gossip on one
+/// connection is the case (#821's `flush` run, where the gateway's reader waited on the WAL for each received record
+/// and the reply came too late). The test stands in for the WAL writer: it takes every record and answers nothing, as
+/// a writer held at its sync would. On one connection: a signal of a kind this node keeps quorum evidence for (the
+/// reader writes `sys/quorum/…`), a burst of 64 records from one origin, then a record from another. Asserted by
+/// structure, with no ack ever given: the last record is applied, every record reached the writer in the order it was
+/// applied, none of them carries an ack for the reader to wait on, and nothing was dropped.
+///
+/// Seen failing first, with main's reader (dc3f3af0) planted back: *"poll_until timed out after 10000ms"* — the reader
+/// waited at the quorum-evidence write's ack. Each half planted back alone fails the same way: the quorum-evidence
+/// write awaited (`append`), or the inbound append awaiting its ack (it then waits at the burst's first record).
+#[tokio::test]
+async fn under_flush_the_reader_takes_another_origins_frame_while_a_burst_waits_for_its_sync() {
+    use mycelium_core::persistence::{WalHandle, WalMsg};
+    const BURST: usize = 64;
+    let (wal_tx, mut wal_rx) = mpsc::channel::<WalMsg>(1_024);
+    let wal = Arc::new(WalHandle::from_parts(wal_tx, crate::config::SyncMode::Flush));
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    handlers.pin_kind("o11.probe");
+    let store = Arc::new(papaya::HashMap::new());
+    let (mut writer, reader) = loopback_pair().await;
+    // Room for every forward, so a full gossip shard never sheds the signal.
+    let (gossip_tx, _gossip_rx) = mpsc::channel(1 << 16);
+    let (_shutdown, _handle) = spawn_handler_with(
+        reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), gossip_tx,
+        Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl,
+        HandlerOpts { wal: Some(Arc::clone(&wal)), signal_handlers: Some(handlers), ..Default::default() },
+    );
+
+    let signaller = NodeId::new("127.0.0.1", 9101).unwrap();
+    send_wire(&mut writer, &WireMessage::Signal {
+        ttl: 3, nonce: 7_000, sender: signaller.clone(), scope: SignalScope::Cluster,
+        kind: Arc::from("o11.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }).await;
+    for i in 0..BURST {
+        send_wire(&mut writer, &WireMessage::Data(data_update(&format!("o11/burst/{i}"), b"v", 8_000 + i as u64, false))).await;
+    }
+    let other = GossipUpdate { sender: NodeId::new("127.0.0.1", 9102).unwrap().id_hash(), ..data_update("o11/other", b"reply", 9_000, false) };
+    send_wire(&mut writer, &WireMessage::Data(other)).await;
+
+    // Nothing has been acknowledged, and the other origin's record is taken all the same.
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().get("o11/other").is_some(), 10_000).await;
+
+    let mut at_writer = Vec::new();
+    while let Ok(m) = wal_rx.try_recv() {
+        match m {
+            WalMsg::Append { entry, ack, .. } => at_writer.push((entry.key.to_string(), ack.is_some())),
+            _ => panic!("only appends reach the writer here"),
+        }
+    }
+    let keys: Vec<&str> = at_writer.iter().map(|(k, _)| k.as_str()).collect();
+    let evidence = format!("sys/quorum/o11.probe/{signaller}");
+    let mut expected = vec![evidence.clone()];
+    expected.extend((0..BURST).map(|i| format!("o11/burst/{i}")));
+    expected.push("o11/other".to_string());
+    assert_eq!(keys, expected.iter().map(String::as_str).collect::<Vec<_>>(), "every record reached the writer, in the order the reader applied it");
+    assert!(at_writer.iter().all(|(_, ack)| !ack), "no record the reader queued carries an ack for it to wait on");
+    assert!(store.pin().get(evidence.as_str()).is_some(), "the quorum evidence was applied before it was queued");
+    assert_eq!(wal.dropped_appends(), 0, "nothing dropped");
+    assert_eq!(wal.inbound_in_flight(), 0, "every applied record is on the writer's channel");
+}
+
+/// **Quorum evidence this node's own store refuses is neither appended to its WAL nor gossiped** (§9 O11, PR 2's
+/// enumeration: the sibling of ER43's review, S1(b), at the reader's other append). The store is capped at one live
+/// entry; a record fills it; then a signal of a kind this node keeps quorum evidence for arrives. The store refuses the
+/// evidence record at the cap, so a restart must not replay it and no peer is told of it as this node's write. A test
+/// stands in for the WAL writer, as above; the gossip channel is read after the reader has taken a later record.
+///
+/// Seen failing first, the evidence write as it was (`apply_and_notify`, then the append and the gossip whatever the
+/// store answered): `sys/quorum/o11.capped/…` reached the writer.
+#[tokio::test]
+async fn quorum_evidence_the_store_refuses_at_its_cap_is_not_appended_or_gossiped() {
+    use mycelium_core::persistence::{WalHandle, WalMsg};
+    let (wal_tx, mut wal_rx) = mpsc::channel::<WalMsg>(1_024);
+    let wal = Arc::new(WalHandle::from_parts(wal_tx, crate::config::SyncMode::Flush));
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    handlers.pin_kind("o11.capped");
+    let store = Arc::new(papaya::HashMap::new());
+    let (mut writer, reader) = loopback_pair().await;
+    let (gossip_tx, mut gossip_rx) = mpsc::channel(1 << 16);
+    let (_shutdown, _handle) = spawn_handler_with(
+        reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), gossip_tx,
+        Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl,
+        HandlerOpts { wal: Some(Arc::clone(&wal)), signal_handlers: Some(handlers), max_store_entries: 1, ..Default::default() },
+    );
+
+    send_wire(&mut writer, &WireMessage::Data(data_update("o11/fill", b"v", 8_000, false))).await;
+    let signaller = NodeId::new("127.0.0.1", 9103).unwrap();
+    send_wire(&mut writer, &WireMessage::Signal {
+        ttl: 3, nonce: 7_100, sender: signaller.clone(), scope: SignalScope::Cluster,
+        kind: Arc::from("o11.capped"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }).await;
+    // An overwrite of the live key passes the cap: once it is applied, the reader is past the signal.
+    send_wire(&mut writer, &WireMessage::Data(GossipUpdate { timestamp: 2, ..data_update("o11/fill", b"w", 8_001, false) })).await;
+    let s = Arc::clone(&store);
+    poll_until(move || s.pin().get("o11/fill").is_some_and(|e| e.data.as_deref() == Some(&b"w"[..])), 10_000).await;
+
+    let evidence = format!("sys/quorum/o11.capped/{signaller}");
+    assert!(store.pin().get(evidence.as_str()).is_none(), "the store refused the evidence at its cap");
+    let mut at_writer = Vec::new();
+    while let Ok(m) = wal_rx.try_recv() {
+        if let WalMsg::Append { entry, .. } = m { at_writer.push(entry.key.to_string()); }
+    }
+    assert!(!at_writer.contains(&evidence), "evidence the store refused reached the WAL: {at_writer:?}");
+    assert_eq!(at_writer, ["o11/fill", "o11/fill"], "the two applied records, and nothing else");
+    let mut gossiped = 0;
+    while let Ok((frame, _, _)) = gossip_rx.try_recv() {
+        if frame.windows(evidence.len()).any(|w| w == evidence.as_bytes()) { gossiped += 1; }
+    }
+    assert_eq!(gossiped, 0, "evidence the store refused was gossiped as this node's write");
+}
 
 #[tokio::test]
 async fn test_piggybacked_peers_added_to_table() {
