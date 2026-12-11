@@ -8780,7 +8780,7 @@ non-blocking option, or stream the task.
   answered the same. In the tree: `cargo test --lib --features compliance,a2a -- a2a::er26_tests
   call_cancel_tests::a_cancelled_unary_send call_cancel_tests::a_cancelled_stream call_cancel_tests::a_streams_working`.
 - **Code:** `src/agent/a2a.rs` (`TaskReservation::settle`, `TaskMark`, `handle_tasks_cancel`, `tasks_send_subscribe`,
-  `SendRequest::current`); `src/agent/call_cancel.rs` (`CallSink::decide`, `decision`).
+  `SendRequest::current`); `src/agent/call_cancel.rs` (`CallSink::begin_deciding`, `decided`, `forwarded_class`, `decisive`).
 
 ## 209. A gateway opens its control lane to a provider when it dispatches a cancellable call, not at the call's cancel (unreleased, #952)
 
