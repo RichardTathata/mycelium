@@ -33,7 +33,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_received_writes_forward_refused_by_its_shard_is_counted_in_dropped_frames`,
   `a_received_signals_relay_refused_by_a_stopped_shard_is_counted`, `a_received_signal_with_its_hop_budget_spent_is_counted`
   (`lib_tests.rs`, through the reader); `a_forward_refused_by_a_shard_the_stop_closed_is_not_counted`,
-  `a_clean_shutdown_under_traffic_raises_no_drop_counter` (`lib_tests.rs`);
+  `a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes` (`lib_tests.rs`);
   `a_local_write_refused_by_a_dead_shard_is_counted_and_by_a_stopping_node_is_not` (`framing.rs`); and in
   `tasks.rs`'s `shard_drop_tests` the three shard doors and `a_copy_dropped_because_the_node_is_stopping_is_not_counted`
   — each seen failing first. Not counted, stated: receive-boundary refusals before delivery (the opt-in inbound rate

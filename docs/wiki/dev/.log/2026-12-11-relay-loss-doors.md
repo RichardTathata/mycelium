@@ -18,7 +18,7 @@ never-settled message. Whether the `group` mode is this or a lost relay is for t
 **Review round 1.** A local write refused by a dead shard now counts as a forwarded one does. A clean shutdown counts
 nothing: `GossipTxs::mark_stopping` is set before the shutdown signal, and the shard worker reads the stop. Without
 that gate, a node shut down while a peer streamed writes at it counted 86 623 forwards in one run
-(`a_clean_shutdown_under_traffic_raises_no_drop_counter`). `deprecations.md` §210.
+(`a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes`). `deprecations.md` §210.
 
 **CI after round 2.** The shutdown test failed on slow runners (194 and 573). These were real `Full` refusals
 during the stream, counted as they should be, but the test had read them as the shutdown's. Reproduced at

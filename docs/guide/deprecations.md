@@ -8788,7 +8788,8 @@ unconditional.
 (`GossipTxs::mark_stopping`) before its shards are signalled, and the shard worker reads the node's stop: a shard closed,
 a writer missing or closed because the node is stopping is not a loss. Traced: before this gate, a node shut down while
 a peer streamed writes at it raised `dropped_frames` by 86 623 in one run (its readers took buffered frames after its shards
-stopped); with it, by none (`a_clean_shutdown_under_traffic_raises_no_drop_counter`). A shard that died while the node
+stopped); with it, none of the stop's closes is counted, while `Full` refusals during the stream still are, as
+backpressure (`a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes`). A shard that died while the node
 runs is still counted, as before it was read in `dead_shards`.
 
 **What is different for you.** `dropped_frames` can read higher at the same load: a node whose gossip shards fill under

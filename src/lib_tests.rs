@@ -1590,9 +1590,10 @@ async fn a_forward_refused_by_a_shard_the_stop_closed_is_not_counted() {
     assert_eq!(handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted");
 }
 
-/// **A clean shutdown under traffic raises no drop counter for a shard the stop closed** (#953's review). A peer
+/// **A clean shutdown under traffic counts none of the stop's closes** (#953's review). A peer
 /// streams writes at a running node with no peers of its own. The node's reader is held at one frame (a test-only
-/// frame filter that blocks until released) while the node shuts down; once every shard task has exited, the reader is
+/// frame filter that blocks until released) while the node shuts down; once every shard has flagged itself stopped
+/// (`shard_alive` false — it flips just before the shard's receiver drops), the reader is
 /// released, and the held frame's forward — and any it reads after — is refused `Closed`: the stop's doing, not a loss.
 /// The hold is `block_in_place`, so the held thread's queued tasks (a shard it just woke among them) run elsewhere.
 /// Holding the reader makes that order structural; left to timing, a loaded host often closed the connection before
@@ -1607,7 +1608,7 @@ async fn a_forward_refused_by_a_shard_the_stop_closed_is_not_counted() {
 /// removed from `shutdown`, the closes were a running node's.
 #[cfg(feature = "test-frame-filter")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_clean_shutdown_under_traffic_raises_no_drop_counter() {
+async fn a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes() {
     use crate::signal::SignalDropDoor;
     use crate::store::FrameView;
     use std::sync::atomic::AtomicBool;
@@ -1652,8 +1653,17 @@ async fn a_clean_shutdown_under_traffic_raises_no_drop_counter() {
     let txs = a.task_ctx.gossip_txs.clone();
     poll_until(|| { let (_, running, stopping) = txs.test_refusals(); running + stopping >= 1 }, 30_000).await;
     stream.abort();
-    let dropped = a.system_stats().dropped_frames;
-    let (full, closed_running, closed_stopping) = a.task_ctx.gossip_txs.test_refusals();
+    // One consistent reading of the trio: the refusals read before and after `dropped_frames` agree, and a `Full`
+    // whose refusal is tallied has also reached `dropped_frames` (the shard tallies the refusal before its caller
+    // counts it). Retried while either is in flight, bounded; a real extra count still fails below.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let (dropped, (full, closed_running, closed_stopping)) = loop {
+        let first = txs.test_refusals();
+        let dropped = a.system_stats().dropped_frames;
+        let second = txs.test_refusals();
+        if (first == second && dropped == second.0) || tokio::time::Instant::now() >= deadline { break (dropped, second); }
+        tokio::task::yield_now().await;
+    };
     let tally = format!("dropped_frames {dropped}, refusals: full {full}, closed while running {closed_running}, \
         closed while stopping {closed_stopping}");
     assert_eq!(closed_running, 0, "every close was seen as the stop's (`mark_stopping` before the signal): {tally}");
