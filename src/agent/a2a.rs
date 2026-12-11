@@ -21,9 +21,16 @@
 //! | A2A 1.0                | A2A 0.3        | pre-0.2 (one release)  | Behaviour                                   |
 //! |------------------------|----------------|------------------------|---------------------------------------------|
 //! | `SendMessage`          | `message/send` | `tasks/send`           | resolve the skill, call it, return the task |
-//! | `SendStreamingMessage` | `message/stream` | `tasks/sendSubscribe` | SSE: submitted → working → completed/failed |
+//! | `SendStreamingMessage` | `message/stream` | `tasks/sendSubscribe` | SSE: submitted → working → completed/failed/canceled |
 //! | `GetTask`              | `tasks/get`    | `tasks/get`            | the task, to the identity that created it   |
 //! | `CancelTask`           | `tasks/cancel` | `tasks/cancel`         | cancel a pending task; completed is refused |
+//!
+//! **One reading of a task** (engineering review ER26). The task table is this gateway's record, and every answer
+//! about a task is read from it after the write that decides it: a stream records `working` (and `input-required`)
+//! before it says so; a cancel records `canceled`, which stays; and a send — unary or streamed — is answered what the
+//! record says when it ends, so a send whose task was cancelled is answered `canceled`, as `tasks/get` and
+//! `tasks/cancel` are. A send cannot ask to return before its task is done (D13): `configuration.blocking: false` and
+//! `configuration.returnImmediately: true` are refused `-32004` by name.
 //!
 //! **Which skill.** The pre-0.2 methods take Mycelium's own `skillId` parameter. The 0.3 and 1.0 methods
 //! read `metadata.skillId` — the message's, or the request's — and a message that names none reaches the
@@ -279,6 +286,21 @@ impl SendRequest {
                  send without taskId (name an earlier task in referenceTaskIds)",
             ));
         }
+        // D13 (R9-08): for the same reason a send cannot ask to return before its task is done — 0.3's
+        // `configuration.blocking: false`, or `configuration.returnImmediately: true`. Refused by name rather than
+        // accepted and not honoured; either field absent, or asking to block, is the send it always was.
+        let configuration = params.get("configuration");
+        let non_blocking = configuration.and_then(|c| c.get("blocking")).and_then(Value::as_bool) == Some(false)
+            || configuration.and_then(|c| c.get("returnImmediately")).and_then(Value::as_bool) == Some(true);
+        if non_blocking {
+            return Err(jsonrpc_error(
+                id.clone(),
+                -32004,
+                "a non-blocking send (configuration.blocking false, or configuration.returnImmediately true) is not \
+                 served: each task here is complete when its send returns; use message/stream or SendStreamingMessage \
+                 to see it while it runs",
+            ));
+        }
         let named = |holder: Option<&Value>| -> Result<Option<String>, Value> {
             match holder.and_then(|m| m.get("metadata")).and_then(|m| m.get("skillId")) {
                 None | Some(Value::Null) => Ok(None),
@@ -351,8 +373,8 @@ pub(crate) struct A2aTask {
     pub owner:      Option<String>,
     /// `Some(token)` while the task is a **reservation** — its id claimed before the dispatch, so a
     /// second sender under the same id is refused rather than racing it (#587 F5). The completed
-    /// task replaces it with `None`; a reservation whose send ends without one is removed by
-    /// [`TaskReservation`]'s `Drop`, only if the token is still its own.
+    /// task replaces it with `None`, as does a cancel's `canceled` record (ER26); a reservation whose send ends
+    /// without one is removed by [`TaskReservation::settle`] (or its `Drop`), only if the token is still its own.
     pub pending:    Option<u64>,
     /// Identity-and-lifecycle I4, PR 3: the handle of the call this task's send dispatches — its `call:` term once
     /// the gateway mints one — which `tasks/cancel` revokes before it removes the task. `None` on a completed task.
@@ -363,8 +385,8 @@ pub(crate) struct A2aTask {
 /// Reservation tokens: process-unique, never reused (not a draw — the replay seam holds no RNG here).
 static RESERVATION_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// A task id claimed for one send. Dropped without [`complete`](Self::complete) — a refusal, a
-/// failed dispatch, an unwind — it removes the pending entry if that entry is still this one.
+/// A task id claimed for one send. Dropped without [`settle`](Self::settle) — an unwind, a stream whose task
+/// was dropped — it removes the pending entry if that entry is still this one.
 pub(crate) struct TaskReservation {
     tasks: Arc<papaya::HashMap<String, A2aTask>>,
     id:    String,
@@ -378,57 +400,172 @@ pub(crate) struct TaskReservation {
     call: Option<Arc<super::call_cancel::CallSink>>,
 }
 
+/// **What a send's end became in this gateway's record of its task** (ER26): the one reading its sender is given,
+/// which `tasks/get` and `tasks/cancel` give too. Each is the gateway's statement about its own record, never the
+/// provider's stop (that is the cancel receipt's).
+#[derive(Debug)]
+pub(crate) enum Settled {
+    /// The send's answer is the task's result, as recorded.
+    Completed(Task),
+    /// A cancel holds the record: the task is `canceled`, and its send is answered so.
+    Canceled(Task),
+    /// A cancel left the record pending — not recorded, or the call's outcome unknown: the task is kept, and how it
+    /// ended is not known here.
+    Undecided,
+    /// The send produced no answer (refused, failed) and no cancel holds the record: the send's own error stands.
+    Failed,
+}
+
+/// The answer a send gives when a cancel of its task left the record pending — not recorded, or the call's outcome
+/// not known: neither `completed` nor `canceled` is known (ER26). The same code the cancel itself answers.
+const UNDECIDED: &str = "a cancel of this task was not recorded, or how its call ended is not known here; the task is \
+                         kept, so it can be cancelled again";
+
+fn canceled_task(id: &str) -> Task {
+    Task { id: id.to_string(), status: TaskStatus { state: "canceled".into() }, artifacts: vec![] }
+}
+
 impl TaskReservation {
-    /// Store the completed task under the reserved id; the reservation is spent. A reservation a `tasks/cancel`
-    /// removed stays removed (I4, PR 3): the task was cancelled, and its send's late answer does not bring it back.
-    /// **One a `tasks/cancel` has begun is not decided here** (§9 O10; #821's review, F1): the cancel forwards the
-    /// revocation before its durable write returns, so the send's answer can arrive while the task is still in the
-    /// table — the provider's stop, or a call that completed on its own. This method cannot tell which, so the answer
-    /// is **parked** on the call's handle and the task stays as it is; the cancel decides by what the provider answered
-    /// its forward (`handle_tasks_cancel`): `Stopped` — the answer was the stop's, and the task is cancelled;
-    /// `NotRunning` — recorded as completed, the cancel *"task already completed"*; anything else — recorded, the
-    /// cancel's outcome unknown.
-    fn complete(mut self, task: Task) {
+    /// **Settle the send** (ER26): `answer` is the completed task its dispatch produced, or `None` for a send that
+    /// ended without one (a refusal, a failed or timed-out dispatch). The reservation is spent, and the result is what
+    /// the task's record now says — which its sender is answered, so the send, `tasks/get` and `tasks/cancel` agree:
+    ///
+    /// - **A cancel that has begun** (the call's handle says so; §9 O10, #821's review, F1) owns the record: the answer
+    ///   is parked on the handle for it, the send waits until no cancel of the call is deciding
+    ///   ([`CallSink::decided`](super::call_cancel::CallSink::decided)), and then answers **exactly what the record
+    ///   says**: `canceled`, or `completed` with the result the cancel recorded — and a record still pending (a cancel
+    ///   not recorded, or whose outcome is unknown) is `Undecided`, kept for a second cancel, never a terminal state.
+    /// - Otherwise the completion is written **only over this send's own reservation** (or, for a pre-0.2 re-send,
+    ///   only over the completed record it re-sends, or where there is none), and a send without an answer removes
+    ///   only its own. A record that is not ours is read: a `canceled` record is the cancel's that won before this
+    ///   send ended, and the send is answered `canceled` too. A record that is gone (evicted) leaves the send's own
+    ///   answer.
+    pub(crate) async fn settle(mut self, answer: Option<Task>) -> Settled {
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        if let Some(call) = self.call.as_ref().filter(|c| c.cancel_asked()) {
-            call.park(task);
+        if let Some(call) = self.call.clone().filter(|c| c.cancel_asked()) {
+            #[cfg(test)]
+            super::call_cancel::test_hooks::park_gate(&self.id).await;
+            if let Some(task) = answer {
+                call.park(task);
+            }
             // Spent without touching the entry: the reservation's drop would remove it, and the cancel owns it now.
             self.token = None;
-            return;
+            call.decided().await;
+            return match self.tasks.pin().get(&self.id) {
+                Some(t) if t.pending.is_none() && t.task.status.state == "canceled" => Settled::Canceled(canceled_task(&self.id)),
+                Some(t) if t.pending.is_none() && t.task.status.state == "completed" => Settled::Completed(t.task.clone()),
+                _ => Settled::Undecided,
+            };
         }
         let token = self.token.take();
-        let done = A2aTask {
-            task,
+        let record_holds_cancel = |tasks: &papaya::HashMap<String, A2aTask>, id: &str| {
+            tasks.pin().get(id).is_some_and(|t| t.pending.is_none() && t.task.status.state == "canceled")
+        };
+        let Some(task) = answer else {
+            // Removed only if still ours (the reservation's drop, done here so its outcome is read).
+            let removed = match token {
+                Some(token) => matches!(
+                    self.tasks.pin().compute(self.id.clone(), |existing| match existing {
+                        Some((_, t)) if t.pending == Some(token) => papaya::Operation::Remove,
+                        _ => papaya::Operation::Abort(()),
+                    }),
+                    papaya::Compute::Removed(..)
+                ),
+                None => true,
+            };
+            return if !removed && record_holds_cancel(&self.tasks, &self.id) {
+                Settled::Canceled(canceled_task(&self.id))
+            } else {
+                Settled::Failed
+            };
+        };
+        // Built afresh for each attempt (ER26's round 2): papaya may run a `compute` closure more than once, and a value
+        // taken out of an `Option` on the first attempt would leave a retry nothing to insert.
+        let now = mycelium_core::sim_seam::mono_instant();
+        let done = || A2aTask {
+            task: task.clone(),
             context_id: self.context_id.clone(),
             generation: self.generation,
-            created_at: mycelium_core::sim_seam::mono_instant(),
+            created_at: now,
             owner: self.owner.clone(),
             pending: None,
             #[cfg(all(feature = "gateway", feature = "tls"))]
             call: None,
         };
         match token {
-            // Only over our own reservation: a cancelled task's entry is gone, and stays gone.
+            // Only over our own reservation: a cancelled task's record is the cancel's, and stays so.
             Some(token) => {
-                let mut done = Some(done);
-                self.tasks.pin().compute(self.id.clone(), |existing| match existing {
-                    Some((_, t)) if t.pending == Some(token) => match done.take() {
-                        Some(d) => papaya::Operation::Insert(d),
-                        None => papaya::Operation::Abort(()),
-                    },
-                    _ => papaya::Operation::Abort(()),
-                });
+                let written = matches!(
+                    self.tasks.pin().compute(self.id.clone(), |existing| match existing {
+                        Some((_, t)) if t.pending == Some(token) => papaya::Operation::Insert(done()),
+                        _ => papaya::Operation::Abort(()),
+                    }),
+                    papaya::Compute::Updated { .. } | papaya::Compute::Inserted(..)
+                );
+                if !written && record_holds_cancel(&self.tasks, &self.id) {
+                    return Settled::Canceled(canceled_task(&self.id));
+                }
             }
+            // A pre-0.2 re-send of a completed task (no reservation): only over that completed record, or where there
+            // is none — never over a newer task's reservation or a cancel's record under the same id.
             None => {
-                self.tasks.pin().insert(self.id.clone(), done);
+                let written = matches!(
+                    self.tasks.pin().compute(self.id.clone(), |existing| match existing {
+                        Some((_, t)) if t.pending.is_some() || t.task.status.state != "completed" => papaya::Operation::Abort(()),
+                        _ => papaya::Operation::Insert(done()),
+                    }),
+                    papaya::Compute::Updated { .. } | papaya::Compute::Inserted(..)
+                );
+                if !written && record_holds_cancel(&self.tasks, &self.id) {
+                    return Settled::Canceled(canceled_task(&self.id));
+                }
             }
         }
+        Settled::Completed(task)
     }
 
     /// The handle to scope this reservation's dispatch with, if it has one.
     #[cfg(all(feature = "gateway", feature = "tls"))]
     fn call(&self) -> Option<Arc<super::call_cancel::CallSink>> {
         self.call.clone()
+    }
+
+    /// What a stream uses to move this task's record through `working` and `input-required` before it says so.
+    fn marker(&self) -> TaskMark {
+        TaskMark { tasks: Arc::clone(&self.tasks), id: self.id.clone(), token: self.token }
+    }
+}
+
+/// **A stream's status, recorded before it is said** (R9-02): the record of a task still pending under its own
+/// reservation is moved to `state`, and only then does the stream emit it, so a `tasks/get` after the event reads the
+/// same state. `false` once the record is no longer this send's (completed, cancelled): nothing is emitted.
+#[derive(Clone)]
+struct TaskMark {
+    tasks: Arc<papaya::HashMap<String, A2aTask>>,
+    id:    String,
+    /// `None` on a pre-0.2 re-send of a completed task, which has no pending record of its own to move.
+    token: Option<u64>,
+}
+
+impl TaskMark {
+    fn set(&self, state: &str) -> bool {
+        let Some(token) = self.token else { return true };
+        // Retry-safe: each attempt builds its value from its own input.
+        let tasks = self.tasks.pin();
+        let moved = tasks.compute(self.id.clone(), |existing| match existing {
+            Some((_, t)) if t.pending == Some(token) => papaya::Operation::Insert(A2aTask {
+                task: Task { id: t.task.id.clone(), status: TaskStatus { state: state.to_string() }, artifacts: vec![] },
+                context_id: t.context_id.clone(),
+                generation: t.generation,
+                created_at: t.created_at,
+                owner: t.owner.clone(),
+                pending: t.pending,
+                #[cfg(all(feature = "gateway", feature = "tls"))]
+                call: t.call.clone(),
+            }),
+            _ => papaya::Operation::Abort(()),
+        });
+        matches!(moved, papaya::Compute::Updated { .. })
     }
 }
 
@@ -468,8 +605,10 @@ fn reserve_task(
         // A re-send of a task still in flight starts no second call (#799's review, M2): its cancel would reach only
         // the first, and the second's answer would write the cancelled task back. It is answered the pending task.
         Some((_, t)) if t.pending.is_some() => papaya::Operation::Abort(Err(Unclaimable::InFlight)),
-        Some(_) => papaya::Operation::Abort(Ok(())),
-        None => papaya::Operation::Insert(A2aTask {
+        // A cancelled task's record (ER26) is re-sent as a new task under its id, with a reservation of its own — so
+        // the re-send can be cancelled in its turn, as it could when the cancel removed the record.
+        Some((_, t)) if t.task.status.state != "canceled" => papaya::Operation::Abort(Ok(())),
+        _ => papaya::Operation::Insert(A2aTask {
             task: Task { id: task_id.to_string(), status: TaskStatus { state: "submitted".into() }, artifacts: vec![] },
             context_id: context_id.to_string(),
             generation,
@@ -481,7 +620,8 @@ fn reserve_task(
         }),
     });
     let token = match claimed {
-        papaya::Compute::Inserted(..) => Some(token),
+        // `Updated`: a cancelled record replaced by the re-send's reservation.
+        papaya::Compute::Inserted(..) | papaya::Compute::Updated { .. } => Some(token),
         papaya::Compute::Aborted(Ok(())) => None,
         papaya::Compute::Aborted(Err(why)) => return Err(why),
         _ => return Err(Unclaimable::Foreign),
@@ -928,130 +1068,145 @@ async fn dispatch_send(
         }
         Err(why) => return Err(why.refusal(id)),
     };
-    let text = req.text.clone();
+    // Every way the send ends from here is settled against the task's record (ER26), so its sender is answered what
+    // `tasks/get` and `tasks/cancel` say: a cancel that won makes it `canceled`, whatever the dispatch answered.
+    let outcome: Result<Task, Value> = async {
+        let id = id.clone();
+        let text = req.text.clone();
 
-    let target = match resolve_skill(&state.task_ctx, skill_id) {
-        Ok(target) => target,
-        Err(u) => {
-            let code = unresolved_skill_code(req.generation);
-            return Err(match u.data() {
-                Some(data) => jsonrpc_error_with_data(id, code, &u.why, data),
-                None => jsonrpc_error(id, code, &u.why),
-            });
-        }
-    };
+        let target = match resolve_skill(&state.task_ctx, skill_id) {
+            Ok(target) => target,
+            Err(u) => {
+                let code = unresolved_skill_code(req.generation);
+                return Err(match u.data() {
+                    Some(data) => jsonrpc_error_with_data(id, code, &u.why, data),
+                    None => jsonrpc_error(id, code, &u.why),
+                });
+            }
+        };
 
-    // Generous: A2A skills are frequently multi-step LLM pipelines
-    // (orchestrator → researcher → writer takes ~90 s on local Ollama);
-    // a 30 s cap made every such composition fail with -32603 while the
-    // pipeline was still working. Clients enforce their own HTTP timeouts.
-    let timeout = Duration::from_secs(120);
-    // Identity-and-lifecycle I1: the client's own signature, carried to the provider, which checks it.
-    let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.map(|c| c.principal()), params, "skill.invoke") {
-        super::client_sig::AtDoor::Proceed(signed) => signed,
-        super::client_sig::AtDoor::Refuse { reason, message } => {
-            return Err(jsonrpc_error_with_data(id, -32602, &message, json!({ "reason": reason })));
+        // Generous: A2A skills are frequently multi-step LLM pipelines
+        // (orchestrator → researcher → writer takes ~90 s on local Ollama);
+        // a 30 s cap made every such composition fail with -32603 while the
+        // pipeline was still working. Clients enforce their own HTTP timeouts.
+        let timeout = Duration::from_secs(120);
+        // Identity-and-lifecycle I1: the client's own signature, carried to the provider, which checks it.
+        let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.map(|c| c.principal()), params, "skill.invoke") {
+            super::client_sig::AtDoor::Proceed(signed) => signed,
+            super::client_sig::AtDoor::Refuse { reason, message } => {
+                return Err(jsonrpc_error_with_data(id, -32602, &message, json!({ "reason": reason })));
+            }
+        };
+        // Checked before the preflight claims a grant's use, as at `/mcp` (#744's review); `cn` stays the provider's.
+        #[cfg(feature = "tls")]
+        if let Some(signed) = &client_signed
+            && let Err(r) = super::client_sig::check_at_door(&state.task_ctx, caller.map(|c| c.principal()), Ok(super::client_sig::door_binding_a2a(skill_id, &req.text)), signed)
+        {
+            return Err(jsonrpc_error_with_data(id, -32602, &format!("the client's signature on this call was refused: {}", r.code()), json!({ "reason": r.code() })));
         }
-    };
-    // Checked before the preflight claims a grant's use, as at `/mcp` (#744's review); `cn` stays the provider's.
-    #[cfg(feature = "tls")]
-    if let Some(signed) = &client_signed
-        && let Err(r) = super::client_sig::check_at_door(&state.task_ctx, caller.map(|c| c.principal()), Ok(super::client_sig::door_binding_a2a(skill_id, &req.text)), signed)
-    {
-        return Err(jsonrpc_error_with_data(id, -32602, &format!("the client's signature on this call was refused: {}", r.code()), json!({ "reason": r.code() })));
+        // AE slice: the same evaluator preflight the MCP edge runs. `/a2a` is the *other* route a
+        // foreign agent acts through, so leaving it unguarded would mean the enforcement point could be
+        // walked around by choosing a different door — and the evidence would still have said
+        // `coverage.complete: false`, truthfully, while the remit went unenforced.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        let preflight = super::http::ae_preflight(
+            &state.task_ctx,
+            caller,
+            "skill.invoke",
+            &format!("skill:{skill_id}@{target}"),
+            &json!({ "text": text }),
+            params,
+            super::http::ENFORCEMENT_POINT_A2A,
+        )
+        .await;
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        if let super::http::Preflight::Refuse(refusal) = &preflight {
+            // The same body `/mcp` sends. A partner domain calling across the federation edge gets the
+            // machine-readable reason and the policy revision, not only a number and a sentence.
+            return Err(jsonrpc_error_with_data(
+                id,
+                refusal.json_rpc_code(),
+                &refusal.to_string(),
+                refusal.error_data(),
+            ));
+        }
+
+        // Item 7: the skill provider is told who called (the resolved bearer principal, or
+        // `anonymous`), never just "the gateway node".
+        // Closure plan C2/C3: the presented mandate, and the resource it is presented for, travel to the
+        // provider, which verifies them itself.
+        let resource_claim = format!("skill:{skill_id}@{target}");
+        // Dispatched from here on: the credential stays served whatever the provider answers.
+        #[cfg(feature = "tls")]
+        if let Some(claim) = _claim.take() {
+            claim.spend();
+        }
+        let dispatch = gateway_caller::gateway_rpc_call_with_mandate(
+            &state.task_ctx, caller, target,
+            "skill.invoke".into(), Bytes::from(text.into_bytes()), timeout, gateway_caller::presented_mandate(params),
+            Some(&resource_claim),
+            client_signed.as_ref(),
+        );
+        // I4, PR 3: scoped with the task's call handle, so `tasks/cancel` can revoke the term this dispatch mints.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        let dispatched = match reservation.call() {
+            Some(sink) => super::call_cancel::CALL_SINK.scope(sink, dispatch).await,
+            None => dispatch.await,
+        };
+        #[cfg(not(all(feature = "gateway", feature = "tls")))]
+        let dispatched = dispatch.await;
+        // The gateway's own refusal before it sent anything (a failed exchange, an envelope too large, a provider without
+        // the caller context) ran nothing: a grant's use claimed above is given back (#760's confirm round). A reply is the
+        // skill's raw bytes, which the node did not author, so only an `Err` releases here.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        if dispatched.is_err()
+            && let Some(reason) = super::http::release_grant_claim_after(&state.task_ctx, &preflight, &dispatched).await
+        {
+            tracing::debug!(skill = %skill_id, reason, "refused before sending: the grant's use at this door is released");
+        }
+
+        // A timeout is *unknown*, never a negative — a long-running skill may well have completed.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        {
+            // The mapping the MCP edge uses, with the provider's refusal read as `failed` (#745's review, O4): a reply that
+            // arrived is a completed RPC, and a refusal inside it is no effect that ran. A skill reply is otherwise raw
+            // output, with no error envelope to inspect.
+            let mut observed = super::http::observed_execution(&dispatched);
+            if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
+                observed = super::action_evaluator::Execution::Failed;
+            }
+            super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
+        }
+
+        match dispatched {
+            Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
+                warn!("A2A send refused by the provider for skill {}: {message}", skill_id);
+                Err(jsonrpc_error_with_data(id, -32003, &format!("the provider refused the call: {message}"), json!({ "reason": reason })))
+            }
+            Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
+            Err(GatewayDispatchError::Rpc(e)) => {
+                warn!("A2A send rpc_call failed for skill {}: {:?}", skill_id, e);
+                Err(jsonrpc_error(id, -32603, "rpc call failed"))
+            }
+            Err(e) => {
+                warn!("A2A send refused for skill {}: {e}", skill_id);
+                Err(jsonrpc_error(id, e.json_rpc_code(), &e.to_string()))
+            }
+        }
     }
-    // AE slice: the same evaluator preflight the MCP edge runs. `/a2a` is the *other* route a
-    // foreign agent acts through, so leaving it unguarded would mean the enforcement point could be
-    // walked around by choosing a different door — and the evidence would still have said
-    // `coverage.complete: false`, truthfully, while the remit went unenforced.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    let preflight = super::http::ae_preflight(
-        &state.task_ctx,
-        caller,
-        "skill.invoke",
-        &format!("skill:{skill_id}@{target}"),
-        &json!({ "text": text }),
-        params,
-        super::http::ENFORCEMENT_POINT_A2A,
-    )
     .await;
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    if let super::http::Preflight::Refuse(refusal) = &preflight {
-        // The same body `/mcp` sends. A partner domain calling across the federation edge gets the
-        // machine-readable reason and the policy revision, not only a number and a sentence.
-        return Err(jsonrpc_error_with_data(
-            id,
-            refusal.json_rpc_code(),
-            &refusal.to_string(),
-            refusal.error_data(),
-        ));
-    }
-
-    // Item 7: the skill provider is told who called (the resolved bearer principal, or
-    // `anonymous`), never just "the gateway node".
-    // Closure plan C2/C3: the presented mandate, and the resource it is presented for, travel to the
-    // provider, which verifies them itself.
-    let resource_claim = format!("skill:{skill_id}@{target}");
-    // Dispatched from here on: the credential stays served whatever the provider answers.
-    #[cfg(feature = "tls")]
-    if let Some(claim) = _claim.take() {
-        claim.spend();
-    }
-    let dispatch = gateway_caller::gateway_rpc_call_with_mandate(
-        &state.task_ctx, caller, target,
-        "skill.invoke".into(), Bytes::from(text.into_bytes()), timeout, gateway_caller::presented_mandate(params),
-        Some(&resource_claim),
-        client_signed.as_ref(),
-    );
-    // I4, PR 3: scoped with the task's call handle, so `tasks/cancel` can revoke the term this dispatch mints.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    let dispatched = match reservation.call() {
-        Some(sink) => super::call_cancel::CALL_SINK.scope(sink, dispatch).await,
-        None => dispatch.await,
-    };
-    #[cfg(not(all(feature = "gateway", feature = "tls")))]
-    let dispatched = dispatch.await;
-    // The gateway's own refusal before it sent anything (a failed exchange, an envelope too large, a provider without
-    // the caller context) ran nothing: a grant's use claimed above is given back (#760's confirm round). A reply is the
-    // skill's raw bytes, which the node did not author, so only an `Err` releases here.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    if dispatched.is_err()
-        && let Some(reason) = super::http::release_grant_claim_after(&state.task_ctx, &preflight, &dispatched).await
-    {
-        tracing::debug!(skill = %skill_id, reason, "refused before sending: the grant's use at this door is released");
-    }
-
-    // A timeout is *unknown*, never a negative — a long-running skill may well have completed.
-    #[cfg(all(feature = "gateway", feature = "tls"))]
-    {
-        // The mapping the MCP edge uses, with the provider's refusal read as `failed` (#745's review, O4): a reply that
-        // arrived is a completed RPC, and a refusal inside it is no effect that ran. A skill reply is otherwise raw
-        // output, with no error envelope to inspect.
-        let mut observed = super::http::observed_execution(&dispatched);
-        if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
-            observed = super::action_evaluator::Execution::Failed;
-        }
-        super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
-    }
-
-    match dispatched {
-        Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
-            warn!("A2A send refused by the provider for skill {}: {message}", skill_id);
-            Err(jsonrpc_error_with_data(id, -32003, &format!("the provider refused the call: {message}"), json!({ "reason": reason })))
-        }
-        Ok(reply) => {
-            let task = completed_task(req.task_id.clone(), reply);
-            reservation.complete(task.clone());
-            Ok(task)
-        }
-        Err(GatewayDispatchError::Rpc(e)) => {
-            warn!("A2A send rpc_call failed for skill {}: {:?}", skill_id, e);
-            Err(jsonrpc_error(id, -32603, "rpc call failed"))
-        }
-        Err(e) => {
-            warn!("A2A send refused for skill {}: {e}", skill_id);
-            Err(jsonrpc_error(id, e.json_rpc_code(), &e.to_string()))
-        }
+    match outcome {
+        Ok(task) => match reservation.settle(Some(task)).await {
+            Settled::Completed(task) | Settled::Canceled(task) => Ok(task),
+            Settled::Undecided => Err(jsonrpc_error(id, -32603, UNDECIDED)),
+            // Not produced for an answer; kept total.
+            Settled::Failed => Err(jsonrpc_error(id, -32603, "rpc call failed")),
+        },
+        Err(error) => match reservation.settle(None).await {
+            Settled::Canceled(task) => Ok(task),
+            Settled::Undecided => Err(jsonrpc_error(id, -32603, UNDECIDED)),
+            Settled::Completed(_) | Settled::Failed => Err(error),
+        },
     }
 }
 
@@ -1151,23 +1306,33 @@ fn record_parked_completion(state: &A2aState, task_id: &str, parked: Task) {
 /// `tasks/cancel` / `CancelTask`: the same owner rule as `tasks/get`, checked before the task's state,
 /// and the same `asked`.
 ///
-/// **It revokes before it removes** (identity-and-lifecycle I4, PR 3). A pending task whose send this gateway minted
-/// a `call:` mandate for has that term revoked: the revocation is forwarded to the provider on a task of its own at
-/// once (§9 O10) and recorded on disk — awaited, so `canceled` is answered only once the gateway has recorded it; a
-/// cancel that arrives before the mint is caught by the dispatch, which sends nothing. The answer says what this
-/// gateway did (the task is `canceled` here, its call revoked) and never that the provider stopped: that is the
-/// provider's to say, in the cancel receipt (`GET /stats` `call_cancel_receipts`). A revoke the disk refuses is
+/// **It revokes before it records `canceled`** (identity-and-lifecycle I4, PR 3). A pending task whose send this
+/// gateway minted a `call:` mandate for has that term revoked: the revocation is forwarded to the provider on a task of
+/// its own at once (§9 O10) and recorded on disk — awaited, so `canceled` is answered only once the gateway has
+/// recorded it; a cancel that arrives before the mint is caught by the dispatch, which sends nothing. The answer says
+/// what this gateway did (the task is `canceled` here, its call revoked) and never that the provider stopped: that is
+/// the provider's to say, in the cancel receipt (`GET /stats` `call_cancel_receipts`). A revoke the disk refuses is
 /// answered `-32603` and the task is kept, so the caller can cancel again — **the forward was sent all the same**,
-/// so the call may already have stopped; the error says the cancel is held in memory only. Kept, it reads as working
-/// in `tasks/get` until `A2A_TASK_TTL` (300 s) removes it, its send having answered.
+/// so the call may already have stopped; the error says the cancel is held in memory only. Kept, it reads as it last
+/// stood (`submitted` or `working`) in `tasks/get` until `A2A_TASK_TTL` (300 s) removes it, and its send is answered
+/// the same `-32603`.
+///
+/// **One reading of the task** (engineering review ER26): the task's record becomes `canceled` and stays — `tasks/get`
+/// reads `canceled`, a second cancel answers `canceled` again, and `A2A_TASK_TTL` removes it like any other — and every
+/// answer about the task is read from the record: this cancel's own (`answer_from_record`, so two concurrent cancels
+/// agree), and the task's send, unary or streamed, which waits until no cancel of its call is deciding
+/// ([`TaskReservation::settle`]) and is answered exactly what the record then says — `canceled`, `completed` with the
+/// recorded result, or, where the record is still pending, this cancel's `-32603`, never a terminal state.
 ///
 /// **A send that answers while the cancel is being recorded** (#821's review, F1, and its confirm round) is decided
 /// by what the provider answered the forward, three ways: `Stopped` — the answer was the stop's, and the task is
 /// cancelled (or kept, if the disk refused); `NotRunning` — the work ended with no stop of the provider's: the call
-/// completed, its result is recorded and readable, and the cancel answers `-32002` *"task already completed"*;
-/// anything else, or no answer in the forward's 5 s and a second — **unknown**: the answer is recorded as the task's
-/// result (its sender was given it) and the cancel answers `-32603`, neither *canceled* nor *completed*. An answer that arrives after
-/// the cancel removed the task reaches its sender only, as before.
+/// completed, its result is recorded and readable, its send is answered it, and the cancel answers `-32002` *"task
+/// already completed"*; anything else, or no answer in the forward's 5 s and a second — **unknown**: nothing is
+/// recorded, the task is kept as it stood for a second cancel, and the cancel and the send both answer `-32603`,
+/// neither *canceled* nor *completed* (ER26's round 1: #821's confirm round recorded the answer as the result, which
+/// read an unknown outcome as one). An answer that arrives after the cancel recorded `canceled` is discarded: its send
+/// is answered `canceled`.
 async fn handle_tasks_cancel(
     state:  &A2aState,
     caller: Option<&ResolvedPrincipal>,
@@ -1177,66 +1342,127 @@ async fn handle_tasks_cancel(
 ) -> Value {
     let task_id = params.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let owner = task_owner(caller);
+    let render = |generation: Generation, context_id: &str| {
+        let canceled = canceled_task(task_id);
+        match generation {
+            Generation::Legacy => json!({ "id": task_id, "status": { "state": "canceled" } }),
+            Generation::V03 | Generation::V10 => render_task(&canceled, context_id, generation),
+        }
+    };
     let (generation, context_id) = match state.tasks.pin().get(task_id) {
         Some(entry) if owner.is_none() || entry.owner != owner => return not_the_creator(id),
         Some(entry) if entry.task.status.state == "completed" => return jsonrpc_error(id, -32002, "task already completed"),
+        // ER26: a cancelled task stays readable as `canceled`, and cancelling it again answers the same.
+        Some(entry) if entry.pending.is_none() && entry.task.status.state == "canceled" => {
+            return jsonrpc_ok(id, render(asked.unwrap_or(entry.generation), &entry.context_id));
+        }
         Some(entry) => (asked.unwrap_or(entry.generation), entry.context_id.clone()),
         None => return jsonrpc_error(id, -32001, "task not found"),
     };
-    // Revoked before it is removed: the gateway records the cancel, then the task goes.
+    // Revoked before it is recorded `canceled`: the gateway records the cancel, then the task's record says so.
+    // ER26: while this cancel decides, a send that ends waits (`TaskReservation::settle`); the guard says it has decided
+    // on every exit below, and when this request ends first. Each answer below is read from the record.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    let mut _deciding: Option<super::call_cancel::DecidingGuard> = None;
     #[cfg(all(feature = "gateway", feature = "tls"))]
     {
         let call = state.tasks.pin().get(task_id).and_then(|e| e.call.clone());
         if let Some(call) = call {
+            _deciding = Some(call.begin_deciding());
+            // ER26's round 2: this cancel reads its own forward's answer, not one an earlier cancel's forward noted.
+            // ER26's round 3: where the provider has already answered decisively, no forward is sent again
+            // (`cancel_at_door`), and that answer is read.
+            // The count is read before the decisive check: a concurrent cancel's decisive answer noted between the two
+            // reads then still lies after `noted`, so it is found at once rather than after the forward's 6 s wait.
+            let noted = call.forwards_noted();
+            let forwards_before = if call.decisive().is_some() { 0 } else { noted };
             let recorded = super::call_cancel::cancel_at_door(&state.task_ctx, &call).await;
             // The send answered while the cancel was recorded (#821's review, F1, and its confirm round): the provider's
             // stop, or a call that completed on its own. The provider's answer to the forward decides, three ways, and an
-            // answer not seen is never read as a negative: `Stopped` — the stop's; `NotRunning` — the work ended with no
-            // stop of the provider's, so it completed; anything else — unknown.
+            // answer not seen is never read as a result: `Stopped` — the stop's; `NotRunning` — the work ended with no
+            // stop of the provider's, so it completed; anything else — unknown, and the task is kept as it stands.
             if let Some(parked) = call.parked().cloned() {
                 use super::call_cancel::CancelClass;
-                match call.forwarded_class(super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
+                match call.forwarded_class(forwards_before, super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
                     Some(CancelClass::Stopped) => {}
                     Some(CancelClass::NotRunning) => {
                         record_parked_completion(state, task_id, parked);
-                        return jsonrpc_error(id, -32002, "task already completed");
+                        return answer_from_record(state, task_id, id, generation, "the call's cancel is undecided");
                     }
                     _ => {
-                        // Kept readable: its sender was given it. Neither canceled nor completed is known.
-                        record_parked_completion(state, task_id, parked);
-                        return jsonrpc_error(
+                        return answer_from_record(
+                            state,
+                            task_id,
                             id,
-                            -32603,
-                            "the call answered while the cancel was recorded and the provider did not confirm a stop; its answer is the task's result",
+                            generation,
+                            "the call answered while the cancel was recorded and the provider did not confirm a stop: how \
+                             it ended is not known here; the task is kept, cancel it again",
                         );
                     }
                 }
             }
             if let Err(e) = recorded {
                 warn!("A2A tasks/cancel: the call's cancel was not recorded: {e}");
-                return jsonrpc_error(id, -32603, &format!("the cancel could not be recorded; the task is kept, cancel it again: {e}"));
+                return answer_from_record(
+                    state,
+                    task_id,
+                    id,
+                    generation,
+                    &format!("the cancel could not be recorded; the task is kept, cancel it again: {e}"),
+                );
             }
         }
     }
-    // Removed unless its send completed meanwhile: a completed task is not cancelled.
-    let completed_meanwhile = {
-        let tasks = state.tasks.pin();
-        let removed = tasks.compute(task_id.to_string(), |existing| match existing {
-            Some((_, t)) if t.task.status.state == "completed" => papaya::Operation::Abort(true),
-            Some(_) => papaya::Operation::Remove,
-            None => papaya::Operation::Abort(false),
-        });
-        matches!(removed, papaya::Compute::Aborted(true))
+    // Recorded `canceled` unless its send completed meanwhile: a completed task is not cancelled. The record stays
+    // (ER26), so `tasks/get` and the send read what this answers; `A2A_TASK_TTL` removes it like any other.
+    let now = mycelium_core::sim_seam::mono_instant();
+    let tasks = state.tasks.pin();
+    let recorded = tasks.compute(task_id.to_string(), |existing| match existing {
+        Some((_, t)) if t.task.status.state == "completed" => papaya::Operation::Abort(Some(false)),
+        Some((_, t)) if t.pending.is_none() && t.task.status.state == "canceled" => papaya::Operation::Abort(Some(true)),
+        // Retry-safe: each attempt builds its value from its own input.
+        Some((_, t)) => papaya::Operation::Insert(A2aTask {
+            task: canceled_task(task_id),
+            context_id: t.context_id.clone(),
+            generation: t.generation,
+            created_at: now,
+            owner: t.owner.clone(),
+            pending: None,
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            call: None,
+        }),
+        None => papaya::Operation::Abort(None),
+    });
+    let outcome = match recorded {
+        papaya::Compute::Aborted(Some(false)) => Err(jsonrpc_error(id.clone(), -32002, "task already completed")),
+        // Its send ended without an answer and removed its record before this cancel reached it: there is no task.
+        papaya::Compute::Aborted(None) => Err(jsonrpc_error(id.clone(), -32001, "task not found")),
+        _ => Ok(()),
     };
-    if completed_meanwhile {
-        return jsonrpc_error(id, -32002, "task already completed");
+    drop(tasks);
+    match outcome {
+        Ok(()) => jsonrpc_ok(id, render(generation, &context_id)),
+        Err(error) => error,
     }
-    let canceled = Task { id: task_id.to_string(), status: TaskStatus { state: "canceled".into() }, artifacts: vec![] };
-    let answer = match generation {
-        Generation::Legacy => json!({ "id": task_id, "status": { "state": "canceled" } }),
-        Generation::V03 | Generation::V10 => render_task(&canceled, &context_id, generation),
-    };
-    jsonrpc_ok(id, answer)
+}
+
+/// **A cancel's answer, read from the task's record once it has done what it does** (ER26; the review's round 1, item
+/// 2): `canceled` where the record says so — this cancel's or another's that won meanwhile — *"task already completed"*
+/// where it holds a completion, and `-32603` with `pending` where the task is still pending (kept for a second cancel).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+fn answer_from_record(state: &A2aState, task_id: &str, id: Option<Value>, generation: Generation, pending: &str) -> Value {
+    match state.tasks.pin().get(task_id) {
+        Some(t) if t.pending.is_none() && t.task.status.state == "canceled" => {
+            let answer = match generation {
+                Generation::Legacy => json!({ "id": task_id, "status": { "state": "canceled" } }),
+                Generation::V03 | Generation::V10 => render_task(&canceled_task(task_id), &t.context_id, generation),
+            };
+            jsonrpc_ok(id, answer)
+        }
+        Some(t) if t.pending.is_none() && t.task.status.state == "completed" => jsonrpc_error(id, -32002, "task already completed"),
+        Some(_) => jsonrpc_error(id, -32603, pending),
+        None => jsonrpc_error(id, -32001, "task not found"),
+    }
 }
 
 // ── tasks/sendSubscribe SSE ───────────────────────────────────────────────────
@@ -1249,6 +1475,12 @@ enum Step<'a> {
     /// pending request's id and nothing else, so an A2A client can be the supervisor's surface.
     InputRequired(&'a str),
     Completed(&'a Task),
+    /// A cancel holds the task's record (ER26): the terminal `canceled`, which `tasks/get` and `tasks/cancel` read too.
+    Canceled,
+    /// A cancel left the record pending (ER26; not recorded, or the outcome unknown): no state is claimed — before 0.3
+    /// an event with `error` `cancel_not_recorded` and `detail`
+    /// and no `status`; in 0.3 and 1.0 a JSON-RPC error, `-32603`, as the cancel itself answers.
+    Undecided,
     /// `error` and `detail` are the pre-0.2 event's fields, each present where it always was; 0.3 and
     /// 1.0 carry the same text as the failed status's message.
     Failed { error: Option<String>, detail: Option<String> },
@@ -1266,6 +1498,8 @@ fn stream_events(id: &Option<Value>, req: &SendRequest, step: Step<'_>) -> Vec<E
             Step::Working => json!({ "id": task_id, "status": { "state": "working" } }),
             Step::InputRequired(request) => json!({ "id": task_id, "status": { "state": "input-required", "message": { "role": "agent", "parts": [{ "type": "text", "text": format!("grant request {request}") }] } } }),
             Step::Completed(task) => serde_json::to_value(task).unwrap_or(Value::Null),
+            Step::Canceled => json!({ "id": task_id, "status": { "state": "canceled" } }),
+            Step::Undecided => json!({ "id": task_id, "error": "cancel_not_recorded", "detail": UNDECIDED }),
             Step::Failed { error, detail } => {
                 let mut v = json!({ "id": task_id, "status": { "state": "failed" } });
                 if let Some(error) = error { v["error"] = json!(error); }
@@ -1320,6 +1554,8 @@ fn stream_events(id: &Option<Value>, req: &SendRequest, step: Step<'_>) -> Vec<E
             events.push(event(status_update("completed", None, true)));
             events
         }
+        Step::Canceled => vec![event(status_update("canceled", None, true))],
+        Step::Undecided => vec![Event::default().data(jsonrpc_error(id.clone(), -32603, UNDECIDED).to_string())],
         Step::Failed { error, detail } => {
             let text = detail.or(error).unwrap_or_else(|| "the skill call failed".into());
             vec![event(status_update("failed", Some(&text), true))]
@@ -1356,182 +1592,200 @@ pub(crate) async fn tasks_send_subscribe(
             }
         };
         let skill_id = req.skill_id.clone();
-        let target = match resolve_skill(&state.task_ctx, &skill_id) {
-            Ok(target) => target,
-            Err(u) => {
-                // #802's review, M2: the stream's `detail` names the transient case.
-                let detail = (u.passed_over > 0).then(|| gateway_caller::PROVIDER_NOT_PROMISED.to_string());
-                send_all(stream_events(&id, &req, Step::Failed { error: Some(u.why), detail })).await;
-                return;
-            }
-        };
+        // The tasks that may emit a non-terminal status while the skill runs; aborted, and awaited, before the terminal
+        // event, so nothing follows it.
+        let mut running: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+        let mark = reservation.marker();
+        // Every way the stream ends is settled against the task's record (ER26), as on the unary send: `Err` is a
+        // failed step's `error` and `detail`.
+        let outcome: Result<Task, (Option<String>, Option<String>)> = async {
+            let target = match resolve_skill(&state.task_ctx, &skill_id) {
+                Ok(target) => target,
+                Err(u) => {
+                    // #802's review, M2: the stream's `detail` names the transient case.
+                    let detail = (u.passed_over > 0).then(|| gateway_caller::PROVIDER_NOT_PROMISED.to_string());
+                    return Err((Some(u.why), detail));
+                }
+            };
 
-        // Emit "working" after a short delay while the RPC runs.
-        //
-        // The handle is kept and **aborted before every terminal event**, because this task
-        // outlives the outcome it was announcing. It sleeps a fixed 100 ms, and an AE refusal
-        // resolves in about one, so a refused subscriber used to receive
-        // `submitted → failed → working`: a terminal state followed by a non-terminal one, which
-        // reads as a task that recovered from failing. The same held for any dispatch that
-        // completed inside 100 ms — `completed → working` — so this predates the AE seam and is
-        // not confined to refusals. Found by `examples/a2a_skill_authority`'s first CI run.
-        let tx2     = tx.clone();
-        let working_events = stream_events(&id, &req, Step::Working);
-        let working = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            for e in working_events {
-                let _ = tx2.try_send(Ok(e));
-            }
-        });
-        // Adopter-surface X3 (third PR): while the skill runs, a grant request the serving node's agent writes is
-        // reported as `input-required` with the request's id, and `working` again once it is answered — the records
-        // gossip, so the gateway sees them wherever the agent is. Aborted with `working` before every terminal event.
-        let grants = {
-            let (tx3, tc, id3, req3) = (tx.clone(), Arc::clone(&state.task_ctx), id.clone(), req.clone());
-            let prefix = format!("grant/{}/", gateway_caller::node_principal(&target));
-            tokio::spawn(async move {
-                let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix(prefix.clone());
-                // The requests standing on the serving node: unanswered, unconsumed and unexpired — the same reading
-                // as the supervisor's list. The record carries no task id, so this is the node's open requests, not
-                // this task's: stated on the feature page (#679's review, finding 4).
-                let open = |tc: &TaskCtx| -> std::collections::BTreeSet<String> {
-                    let now_ms = tc.hlc.decision_now_ms();
-                    let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
-                    let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
-                    entries.iter()
-                        .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
-                            && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms))
-                        .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
-                        .collect()
-                };
-                let before = open(&tc);
-                // Every new request is reported once; `working` returns when none this task reported still stands.
-                let mut reported: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-                let mut waiting = false;
-                loop {
-                    if rx.changed().await.is_err() { return; }
-                    let now = open(&tc);
-                    for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
-                        for e in stream_events(&id3, &req3, Step::InputRequired(&r)) { let _ = tx3.send(Ok(e)).await; }
-                        reported.insert(r);
-                        waiting = true;
-                    }
-                    if waiting && reported.iter().all(|r| !now.contains(r)) {
-                        for e in stream_events(&id3, &req3, Step::Working) { let _ = tx3.send(Ok(e)).await; }
-                        waiting = false;
+            // Emit "working" after a short delay while the RPC runs.
+            //
+            // The handle is kept and **aborted before every terminal event**, because this task
+            // outlives the outcome it was announcing. It sleeps a fixed 100 ms, and an AE refusal
+            // resolves in about one, so a refused subscriber used to receive
+            // `submitted → failed → working`: a terminal state followed by a non-terminal one, which
+            // reads as a task that recovered from failing. The same held for any dispatch that
+            // completed inside 100 ms — `completed → working` — so this predates the AE seam and is
+            // not confined to refusals. Found by `examples/a2a_skill_authority`'s first CI run.
+            // R9-02: `working` is recorded before it is said, so a `tasks/get` after the event reads `working`; a record no
+            // longer this send's (completed, cancelled) is not moved, and nothing is said.
+            let tx2     = tx.clone();
+            let working_events = stream_events(&id, &req, Step::Working);
+            let mark2 = mark.clone();
+            running.push(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if mark2.set("working") {
+                    for e in working_events {
+                        let _ = tx2.try_send(Ok(e));
                     }
                 }
-            })
-        };
+            }));
+            // Adopter-surface X3 (third PR): while the skill runs, a grant request the serving node's agent writes is
+            // reported as `input-required` with the request's id, and `working` again once it is answered — the records
+            // gossip, so the gateway sees them wherever the agent is. Aborted with `working` before every terminal event.
+            running.push({
+                let (tx3, tc, id3, req3, mark3) = (tx.clone(), Arc::clone(&state.task_ctx), id.clone(), req.clone(), mark.clone());
+                let prefix = format!("grant/{}/", gateway_caller::node_principal(&target));
+                tokio::spawn(async move {
+                    let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix(prefix.clone());
+                    // The requests standing on the serving node: unanswered, unconsumed and unexpired — the same reading
+                    // as the supervisor's list. The record carries no task id, so this is the node's open requests, not
+                    // this task's: stated on the feature page (#679's review, finding 4).
+                    let open = |tc: &TaskCtx| -> std::collections::BTreeSet<String> {
+                        let now_ms = tc.hlc.decision_now_ms();
+                        let entries = crate::store::scan_kv_prefix(&tc.kv_state, &prefix);
+                        let answered: std::collections::HashSet<String> = entries.iter().filter_map(|(k, _)| k.strip_suffix("/issued").or_else(|| k.strip_suffix("/refused")).or_else(|| k.strip_suffix("/consumed")).map(str::to_string)).collect();
+                        entries.iter()
+                            .filter(|(k, v)| k.matches('/').count() == 2 && !answered.contains(k.as_ref())
+                                && serde_json::from_slice::<Value>(v).ok().and_then(|r| r["expires_at_ms"].as_u64()).is_some_and(|e| e > now_ms))
+                            .filter_map(|(k, _)| k.rsplit('/').next().map(str::to_string))
+                            .collect()
+                    };
+                    let before = open(&tc);
+                    // Every new request is reported once; `working` returns when none this task reported still stands.
+                    let mut reported: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                    let mut waiting = false;
+                    loop {
+                        if rx.changed().await.is_err() { return; }
+                        let now = open(&tc);
+                        for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
+                            // Recorded before it is said, as `working` is (R9-02).
+                            if !mark3.set("input-required") { return; }
+                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) { let _ = tx3.send(Ok(e)).await; }
+                            reported.insert(r);
+                            waiting = true;
+                        }
+                        if waiting && reported.iter().all(|r| !now.contains(r)) {
+                            if !mark3.set("working") { return; }
+                            for e in stream_events(&id3, &req3, Step::Working) { let _ = tx3.send(Ok(e)).await; }
+                            waiting = false;
+                        }
+                    }
+                })
+            });
 
-        // Identity-and-lifecycle I1: as on the unary send.
-        let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), &req.meta, "skill.invoke") {
-            super::client_sig::AtDoor::Proceed(signed) => signed,
-            super::client_sig::AtDoor::Refuse { message, .. } => {
-                working.abort();
-                grants.abort();
-                send_all(stream_events(&id, &req, Step::Failed { error: Some(message), detail: None })).await;
-                return;
+            // Identity-and-lifecycle I1: as on the unary send.
+            let client_signed = match super::client_sig::at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), &req.meta, "skill.invoke") {
+                super::client_sig::AtDoor::Proceed(signed) => signed,
+                super::client_sig::AtDoor::Refuse { message, .. } => return Err((Some(message), None)),
+            };
+            // Before the preflight claims a grant's use, as at `/mcp` and on the unary send (#744's review).
+            #[cfg(feature = "tls")]
+            if let Some(signed) = &client_signed
+                && let Err(r) = super::client_sig::check_at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), Ok(super::client_sig::door_binding_a2a(&skill_id, &req.text)), signed)
+            {
+                return Err((Some(format!("the client's signature on this call was refused: {}", r.code())), None));
             }
-        };
-        // Before the preflight claims a grant's use, as at `/mcp` and on the unary send (#744's review).
-        #[cfg(feature = "tls")]
-        if let Some(signed) = &client_signed
-            && let Err(r) = super::client_sig::check_at_door(&state.task_ctx, caller.as_ref().map(|c| c.principal()), Ok(super::client_sig::door_binding_a2a(&skill_id, &req.text)), signed)
-        {
-            working.abort();
-            grants.abort();
-            send_all(stream_events(&id, &req, Step::Failed { error: Some(format!("the client's signature on this call was refused: {}", r.code())), detail: None })).await;
-            return;
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            let preflight = super::http::ae_preflight(
+                &state.task_ctx,
+                caller.as_ref(),
+                "skill.invoke",
+                &format!("skill:{skill_id}@{target}"),
+                &json!({ "text": &req.text }),
+                // The request's own `_meta`, so a presented mandate is assessed here exactly as on a
+                // unary send. This passed `Null` until 2026-09-25 (closure plan C2), so a stream call's
+                // mandate was never read and a mandate-requiring rule refused every stream.
+                &req.meta,
+                super::http::ENFORCEMENT_POINT_A2A,
+            )
+            .await;
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            if let super::http::Preflight::Refuse(refusal) = &preflight {
+                return Err((Some(refusal.to_string()), None));
+            }
+
+            // The unary path's bound (its comment says why 30 s was too short for a multi-step skill); a streamed task
+            // whose agent is waiting for a grant needs it too — a supervisor who answers after the dispatch times out
+            // answers a task already reported failed (#679's review, finding 3). Stated on the feature page: the grant
+            // window an A2A task can wait is bounded by this, not by `grant_window`.
+            let timeout = Duration::from_secs(120);
+            // Closure plan C2: the presented mandate travels to the provider, which verifies it itself.
+            let mandate = gateway_caller::presented_mandate(&req.meta);
+            let resource_claim = format!("skill:{skill_id}@{target}");
+            let dispatch = gateway_caller::gateway_rpc_call_with_mandate(
+                &state.task_ctx, caller.as_ref(), target,
+                "skill.invoke".into(), Bytes::from(req.text.clone().into_bytes()), timeout, mandate,
+                Some(&resource_claim),
+                client_signed.as_ref(),
+            );
+            // I4, PR 3: as on the unary send, scoped with the task's call handle.
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            let dispatched = match reservation.call() {
+                Some(sink) => super::call_cancel::CALL_SINK.scope(sink, dispatch).await,
+                None => dispatch.await,
+            };
+            #[cfg(not(all(feature = "gateway", feature = "tls")))]
+            let dispatched = dispatch.await;
+            // As on the unary send: the gateway's own refusal before sending gives a claimed grant use back.
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            if dispatched.is_err()
+                && let Some(reason) = super::http::release_grant_claim_after(&state.task_ctx, &preflight, &dispatched).await
+            {
+                tracing::debug!(skill = %skill_id, reason, "refused before sending: the grant's use at this door is released");
+            }
+
+            #[cfg(all(feature = "gateway", feature = "tls"))]
+            {
+                // As on the unary send: the provider's refusal is no effect that ran (#745's review, O4).
+                let mut observed = super::http::observed_execution(&dispatched);
+                if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
+                    observed = super::action_evaluator::Execution::Failed;
+                }
+                super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
+            }
+
+            match dispatched {
+                Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
+                    warn!("A2A streamed send refused by the provider for skill {}: {message}", skill_id);
+                    Err((Some(reason), Some(message)))
+                }
+                Ok(reply) => Ok(completed_task(req.task_id.clone(), reply)),
+                Err(GatewayDispatchError::Rpc(e)) => {
+                    warn!("A2A streamed send rpc_call failed for skill {}: {:?}", skill_id, e);
+                    Err((None, None))
+                }
+                Err(e) => {
+                    warn!("A2A streamed send refused for skill {}: {e}", skill_id);
+                    Err((Some(e.reason().to_string()), Some(e.to_string())))
+                }
+            }
         }
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        let preflight = super::http::ae_preflight(
-            &state.task_ctx,
-            caller.as_ref(),
-            "skill.invoke",
-            &format!("skill:{skill_id}@{target}"),
-            &json!({ "text": &req.text }),
-            // The request's own `_meta`, so a presented mandate is assessed here exactly as on a
-            // unary send. This passed `Null` until 2026-09-25 (closure plan C2), so a stream call's
-            // mandate was never read and a mandate-requiring rule refused every stream.
-            &req.meta,
-            super::http::ENFORCEMENT_POINT_A2A,
-        )
         .await;
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        if let super::http::Preflight::Refuse(refusal) = &preflight {
-            working.abort();
-            grants.abort();
-            send_all(stream_events(&id, &req, Step::Failed { error: Some(refusal.to_string()), detail: None })).await;
-            return;
-        }
 
-        // The unary path's bound (its comment says why 30 s was too short for a multi-step skill); a streamed task
-        // whose agent is waiting for a grant needs it too — a supervisor who answers after the dispatch times out
-        // answers a task already reported failed (#679's review, finding 3). Stated on the feature page: the grant
-        // window an A2A task can wait is bounded by this, not by `grant_window`.
-        let timeout = Duration::from_secs(120);
-        // Closure plan C2: the presented mandate travels to the provider, which verifies it itself.
-        let mandate = gateway_caller::presented_mandate(&req.meta);
-        let resource_claim = format!("skill:{skill_id}@{target}");
-        let dispatch = gateway_caller::gateway_rpc_call_with_mandate(
-            &state.task_ctx, caller.as_ref(), target,
-            "skill.invoke".into(), Bytes::from(req.text.clone().into_bytes()), timeout, mandate,
-            Some(&resource_claim),
-            client_signed.as_ref(),
-        );
-        // I4, PR 3: as on the unary send, scoped with the task's call handle.
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        let dispatched = match reservation.call() {
-            Some(sink) => super::call_cancel::CALL_SINK.scope(sink, dispatch).await,
-            None => dispatch.await,
+        // Whatever the outcome, it is terminal: no "working" or "input-required" may follow it. Awaited once aborted,
+        // so one caught between its record and its event has finished before the terminal event is sent.
+        for task in &running {
+            task.abort();
+        }
+        for task in running {
+            let _ = task.await;
+        }
+        let step_failed = |(error, detail): (Option<String>, Option<String>)| Step::Failed { error, detail };
+        let events = match outcome {
+            Ok(task) => match reservation.settle(Some(task)).await {
+                Settled::Completed(task) => stream_events(&id, &req, Step::Completed(&task)),
+                Settled::Canceled(_) => stream_events(&id, &req, Step::Canceled),
+                Settled::Undecided => stream_events(&id, &req, Step::Undecided),
+                Settled::Failed => stream_events(&id, &req, step_failed((None, None))),
+            },
+            Err(failed) => match reservation.settle(None).await {
+                Settled::Canceled(_) => stream_events(&id, &req, Step::Canceled),
+                Settled::Undecided => stream_events(&id, &req, Step::Undecided),
+                Settled::Completed(_) | Settled::Failed => stream_events(&id, &req, step_failed(failed)),
+            },
         };
-        #[cfg(not(all(feature = "gateway", feature = "tls")))]
-        let dispatched = dispatch.await;
-        // As on the unary send: the gateway's own refusal before sending gives a claimed grant use back.
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        if dispatched.is_err()
-            && let Some(reason) = super::http::release_grant_claim_after(&state.task_ctx, &preflight, &dispatched).await
-        {
-            tracing::debug!(skill = %skill_id, reason, "refused before sending: the grant's use at this door is released");
-        }
-
-        #[cfg(all(feature = "gateway", feature = "tls"))]
-        {
-            // As on the unary send: the provider's refusal is no effect that ran (#745's review, O4).
-            let mut observed = super::http::observed_execution(&dispatched);
-            if observed == super::action_evaluator::Execution::Completed && dispatched.as_ref().is_ok_and(|r| provider_refusal(r).is_some()) {
-                observed = super::action_evaluator::Execution::Failed;
-            }
-            super::http::ae_record_execution(&state.task_ctx, &preflight, observed).await;
-        }
-
-        // Whatever the outcome, it is terminal: no "working" or "input-required" may follow it.
-        working.abort();
-        grants.abort();
-
-        match dispatched {
-            Ok(reply) if let Some((reason, message)) = provider_refusal(&reply) => {
-                warn!("A2A streamed send refused by the provider for skill {}: {message}", skill_id);
-                send_all(stream_events(&id, &req, Step::Failed { error: Some(reason), detail: Some(message) })).await;
-            }
-            Ok(reply) => {
-                let task = completed_task(req.task_id.clone(), reply);
-                reservation.complete(task.clone());
-                send_all(stream_events(&id, &req, Step::Completed(&task))).await;
-            }
-            Err(GatewayDispatchError::Rpc(e)) => {
-                warn!("A2A streamed send rpc_call failed for skill {}: {:?}", skill_id, e);
-                send_all(stream_events(&id, &req, Step::Failed { error: None, detail: None })).await;
-            }
-            Err(e) => {
-                warn!("A2A streamed send refused for skill {}: {e}", skill_id);
-                send_all(stream_events(&id, &req, Step::Failed {
-                    error: Some(e.reason().to_string()),
-                    detail: Some(e.to_string()),
-                })).await;
-            }
-        }
+        send_all(events).await;
     });
 
     let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
@@ -1672,6 +1926,11 @@ pub(crate) fn a2a_router_full(
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────
+
+/// ER26: one reading of a cancelled task, and D13's refusal of a non-blocking send.
+#[cfg(test)]
+#[path = "a2a_er26_tests.rs"]
+mod er26_tests;
 
 #[cfg(test)]
 mod tests {

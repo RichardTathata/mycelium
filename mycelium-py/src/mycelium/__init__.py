@@ -23,7 +23,7 @@ from .agent import (
     ProtectedStreamError,
     SupersededError,
 )
-from .a2a import A2aClient, arguments_digest, mandate_request_bytes
+from .a2a import A2aClient, TaskCanceledError, arguments_digest, mandate_request_bytes
 from .client_sig import ClientSigner, a2a_binding, canonical_json, client_arguments_digest, client_signature_message, grant_decision_message, holds_unsafe_integer, mandate_canonical_bytes, mandate_digest, mcp_binding, possession_message, shown_from_record
 from .mcp import GrantNotIssuedError, McpClient, McpError
 from .artifacts import Artifacts, ArtifactError
@@ -42,6 +42,7 @@ from ._pool import SCHEMES, TOKEN_ENV, auth_headers, base_url, resolve_token
 
 __all__ = [
     "MyceliumAgent",
+    "TaskCanceledError",
     "ProtectedKindError",
     "ServeEvictedError",
     "CancelNotReceivedError",

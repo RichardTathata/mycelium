@@ -428,6 +428,24 @@ different code default), else `-32602`. The default is a name, not a grant — i
 a node in CI (`a2a-sdk` job, `tests/a2a-sdk/`). Not moved yet: the SDKs' `A2aClient`.
 [`.log/2026-10-17-a2a-current-spec.md`](.log/2026-10-17-a2a-current-spec.md).
 
+**One reading of an A2A task (engineering review ER26, unreleased; `deprecations.md` §208).** The task table
+(`A2aState::tasks`) is the gateway's one record of a task, and every answer about it is read from the record after the
+write that decides it. Its writers: `reserve_task` (the pending entry), `TaskReservation::settle` (a send's end,
+unary and streamed — it replaced `complete`, which returned nothing, so a send could not know its write was refused),
+`TaskMark::set` (a stream's `working`/`input-required`, recorded before the event), `handle_tasks_cancel` (a
+`canceled` record that stays, and `record_parked_completion`), `evict_stale_tasks` (TTL) and the reservation's
+`Drop`. Its readers: `handle_tasks_get`, `handle_tasks_cancel` (whose answer is read from the record,
+`answer_from_record`, so two concurrent cancels agree), the in-flight re-send, and `settle`'s answer to the sender.
+**A cancel that has begun owns the record:** a send whose answer arrives then parks it on the call's `CallSink` and
+waits until no cancel of the call is deciding (`CallSink::begin_deciding`/`decided`, a guard dropped on every exit of
+the cancel and when its request ends first), then answers exactly what the record says — `canceled`, `completed` with
+the recorded result, or, where the record is still pending (a cancel not recorded, or a forward whose answer is not
+known), the cancel's `-32603`, never a terminal state. A pre-0.2 re-send writes only over the completed record it
+re-sends. The cost is stated as §208 states it: a send can wait for its cancels' durable writes, which have no timeout
+of their own (`finish_revoke`), and for the forward's answer, within 5 s and a second. Push notifications and
+persistence have no reader or writer (not served; in memory). A non-blocking send is refused `-32004` by name (D13).
+[`.log/2026-12-10-er26-a2a-one-reading.md`](.log/2026-12-10-er26-a2a-one-reading.md).
+
 ## Threat model revision 3 draft — Boundary H (2026-09-23)
 
 `docs/threat-model.md` §5 adds **H**, a colluding population of admitted members: the plural of §4's "trusted member

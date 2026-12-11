@@ -500,6 +500,10 @@ pub(crate) async fn finish_revoke(ctx: &TaskCtx, pending: &PendingRevoke) -> Res
     }
     #[cfg(test)]
     test_hooks::before_revoke_write(&ctx.node_id).await;
+    #[cfg(test)]
+    if test_hooks::refuse_revoke_write(&ctx.node_id) {
+        return Err(RevokeRefusal::NotDurable("refused by a test hook".into()));
+    }
     let bytes = serde_json::to_vec(&pending.checkpoint).map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
     let cp_key = call_checkpoint_key(&node_principal(&ctx.node_id), &pending.term);
     write_durable(ctx, cp_key, bytes).await.map_err(|e| RevokeRefusal::NotDurable(e.to_string()))?;
@@ -882,6 +886,14 @@ pub(crate) mod test_hooks {
                 permit.forget();
             }
         }
+    }
+    /// Per gateway node: how many of its next revoke writes are refused as not durable, as a disk that refuses one
+    /// write and takes the next (ER26: a cancel the disk refused, then one it recorded).
+    pub(crate) static REFUSE_REVOKE_WRITES: std::sync::LazyLock<papaya::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicUsize>>> =
+        std::sync::LazyLock::new(papaya::HashMap::new);
+    pub(super) fn refuse_revoke_write(node: &crate::node_id::NodeId) -> bool {
+        let Some(left) = REFUSE_REVOKE_WRITES.pin().get(&node.to_string()).cloned() else { return false };
+        left.fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     }
     /// Per node: how long each mint's two durable writes took.
     pub(crate) static RECORD_LATENCIES: Mutex<Vec<(String, std::time::Duration)>> = Mutex::new(Vec::new());

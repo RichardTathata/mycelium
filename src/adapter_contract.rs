@@ -146,7 +146,7 @@ pub const ADAPTERS: &[Adapter] = &[
         what: "the Python SDK: a gateway client over HTTP and SSE (the Python scaffold, `declare_from`)",
         cells: [
             Cell::NotApplicable { why: "the SDK keeps no session; the checkpointer and the Strands store are the session adapters" },
-            Cell::NotCarried { why: "`A2aClient.cancel` reaches `tasks/cancel`, which ends a task's record and stops no work (a task runs inside its request); `tools/call` has no cancel; a stream's end closes the client's side only" },
+            Cell::NotCarried { why: "`A2aClient.cancel` reaches `tasks/cancel`, which records the task `canceled` — and the send, a stream and `tasks/get` then read the same — and stops the work only where the A2A door's row says; `tools/call` has no cancel; a stream's end closes the client's side only" },
             Cell::Carried { test: "test_set_carries_the_causal_fields_and_the_receipt_echoes_them", file: "mycelium-py/tests/test_kv_receipt.py", note: "`correlation` and `parent` on `set`; the prompt-skill and federation calls have their own tests in `test_causal_fields.py`" },
             Cell::Carried { test: "test_agent_sync_calls_send_bearer", file: "mycelium-py/tests/test_gateway_token.py", note: "the bearer names the principal the gateway resolves" },
             Cell::Carried { test: "test_grants_stream_yields_the_requests_and_answers_it_is_sent", file: "mycelium-py/tests/test_grants.py", note: "the supervisor's verbs — `grants_pending`, `grant_decide`, `grant_revoke`, `grants_stream`; a client presenting a grant is not carried: a grant's holder is the agent's node, and a bearer client is not it" },
@@ -162,7 +162,7 @@ pub const ADAPTERS: &[Adapter] = &[
         what: "the TypeScript SDK: a gateway client over HTTP and SSE (`declareUnits`)",
         cells: [
             Cell::NotApplicable { why: "the SDK keeps no session" },
-            Cell::NotCarried { why: "`A2aClient.cancel` reaches `tasks/cancel`, which ends a task's record and stops no work; `tools/call` has no cancel; ending a stream's generator closes the client's side only" },
+            Cell::NotCarried { why: "`A2aClient.cancel` reaches `tasks/cancel`, which records the task `canceled` — and the send, a stream and `tasks/get` then read the same — and stops the work only where the A2A door's row says; `tools/call` has no cancel; ending a stream's generator closes the client's side only" },
             Cell::Carried { test: "set carries the causal fields and the receipt echoes them", file: "mycelium-ts/tests/causal.test.ts", note: "`correlation` and `parent` on `set`; the prompt-skill and federation calls have their own tests in the same file" },
             Cell::Carried { test: "MyceliumAgent GET / POST / DELETE", file: "mycelium-ts/tests/auth.test.ts", note: "the bearer on every request" },
             Cell::Carried { test: "grantsStream yields the requests and answers it is sent, naming each", file: "mycelium-ts/tests/grants.test.ts", note: "the supervisor's verbs — `grantsPending`, `grantDecide`, `grantRevoke`, `grantsStream`; a client presenting a grant is not carried: a grant's holder is the agent's node, and a bearer client is not it" },
@@ -226,7 +226,7 @@ pub const ADAPTERS: &[Adapter] = &[
         what: "`/a2a`: an unmodified A2A client's tasks, owned by the identity that created them",
         cells: [
             Cell::NotCarried { why: "by design: a task lives in the node that accepted it, and the work it tracks is not durable either — a restart loses both, a peer serves neither; durable work is the tuple space's and the commitment net's" },
-            Cell::NotCarried { why: "`tasks/cancel` ends a task's record (the owner's only) and stops no work: a task runs inside its request and is done before a cancel can arrive" },
+            Cell::NotCarried { why: "`tasks/cancel` (the owner's only) can arrive from a second connection while the task runs; it records the task `canceled`, and the task's send, its stream and `tasks/get` read the same (engineering review ER26). On a gateway that mints `call:` mandates it revokes the task's call and forwards the revocation, and the provider stops work whose agent promised to stop; elsewhere it ends the record and the work runs on — so the node does not stop every task's work" },
             Cell::Carried { test: "the_a2a_door_carries_the_fields_on_its_own_record_and_forwards_none", file: "src/agent/http/causal_door_tests.rs", note: "on the door's own record; a skill call's payload is text, so the provider's record is a root" },
             Cell::Carried { test: "a_task_is_readable_and_cancellable_only_by_the_identity_that_created_it", file: "src/agent/a2a.rs", note: "the caller's principal owns the task" },
             Cell::Carried { test: "a_streamed_a2a_task_waiting_for_a_grant_reports_input_required_with_the_request_id", file: "src/agent/http/grant_tests.rs", note: "a streamed send whose serving agent waits for a grant reports `input-required` with the request's id (A2A 1.0: `TASK_STATE_INPUT_REQUIRED`), then `working`; a unary send answers at the end and `tasks/get` says `submitted`; the serving node's requests, not this task's" },

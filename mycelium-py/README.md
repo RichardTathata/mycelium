@@ -281,8 +281,12 @@ is read from `GET /health` unless `node=` is given, and `agent` is the holder's 
 A signed decision is refused 403 `not_the_decider`, `decision_retargeted`, `decider_lacks_scope` or `stale`, and 409
 `not_addressed_here`. `A2aClient.get_task(id)` and `cancel(id)` are `tasks/get`
 and `tasks/cancel`: the task as the node holds it, readable and cancellable by the identity that created it; a
-cancel ends the task's record and stops no work — a task runs inside its request — and a terminal task raises
-`A2aError` (adopter-surface X7, the adapter contract).
+cancel records the task `canceled`, which its send, its stream and `get_task` then read too, and stops the work only on a
+gateway that mints `call:` mandates and where the provider's agent promised to stop; a terminal task raises
+`A2aError` (adopter-surface X7, the adapter contract). A `send` whose task was cancelled raises `TaskCanceledError`
+(an `A2aError`, `code` `0`, `task_id`), never `""`; a send or stream whose cancel was not recorded, or whose outcome the
+gateway does not know, gets the cancel's `-32603` (`A2aError`) or a final event with no `status` (engineering review
+ER26).
 
 ### A refused signal stream is an error you can catch (0.2.14)
 
@@ -864,8 +868,9 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 The SDK is a client of one gateway; it carries what the doors it calls carry, and nothing it does not send
 ([the adapter contract](../docs/reference/adapter-contract.md)):
 
-- **No cancellation of running work.** `A2aClient.cancel` reaches `tasks/cancel`, which ends a task's record and
-  stops nothing (a task runs inside its request); `tools/call` has no cancel; ending a stream closes the client's
+- **No cancellation of running work, in general.** `A2aClient.cancel` reaches `tasks/cancel`, which records the task
+  `canceled` and stops its work only on a gateway that mints `call:` mandates, where the provider's agent promised to
+  stop; `tools/call` has no cancel; ending a stream closes the client's
   side only, and a dropped stream is not resumed (no resume point at the gateway).
 - **Presenting a grant.** A node's grant is presented by the node; this SDK presents only a grant its own client
   certificate's principal holds (`McpClient.call_tool(…, grant=…)`).

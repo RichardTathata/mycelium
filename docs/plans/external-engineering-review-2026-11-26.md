@@ -7,7 +7,7 @@ bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45)
 (2026-12-05, rule 2, read at `main` `d8d1e3cf`, the follow-up the release owner's §5b decision asked for): tier 1's in
 the urgent-fixes file, beside each row's design; ER10–ER33 under each row of §4 below; bucket W below its rows in §9;
 buckets K and T, already in the rows, checked and given their files. Each row's *State now* line names what is *not
-built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. Open: tier 3, ER19, ER26,
+built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. Open: tier 3, ER19,
 D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
@@ -783,7 +783,66 @@ source's read and verify run inline too (`:595-598`). **Size S. State: buildable
 #### ER26 · A2A's three readings of a cancelled task *(R9-01 remainder; with R9-02)*
 
 What §3 lists as not fixed. `TaskReservation::complete` returns nothing, so neither caller can know its write was
-refused. R9-02 rides with it. **Size S–M. State: belongs to I4; the non-blocking option by D13.**
+refused. R9-02 rides with it. **Size S–M. State: belongs to I4; the non-blocking option by D13.** **State now:
+delivered (branch `er26-a2a-cancel`, unreleased); closed on evidence below (2026-12-10).**
+
+**ER26, closed on evidence (2026-12-10; rule 2, each promise beside what delivers it; read at the branch's head).**
+Rule 1's enumeration — every reader and writer of an A2A task's state, found by `git grep -n -E
+"tasks\.pin\(\)|\.tasks\b|A2aTask \{|status\.state|reservation\.(complete|call)|TaskReservation|reserve_task\(" -- src`
+and `git grep -n "a2a::" -- src`: writers `reserve_task`, `TaskReservation::complete` (now `settle`) on the unary
+and streamed send, the reservation's `Drop`, `handle_tasks_cancel`'s removal (now a `canceled` record),
+`record_parked_completion`, `evict_stale_tasks`, and the stream's `working`/`input-required` (which wrote nothing);
+readers `handle_tasks_get`, `handle_tasks_cancel`, the in-flight re-send in `dispatch_send`, and the two senders' own
+answers. Push notifications and persistence: none (not served; the table is in memory, `src/agent/mod.rs:2733`).
+
+| Promise | Delivered by |
+|---|---|
+| *`TaskReservation::complete` returns nothing, so neither caller can know its write was refused* | `src/agent/a2a.rs:453` `TaskReservation::settle` replaces it and returns `Settled` (`:421`): the record's reading, `Canceled` where a cancel's record refused the write (`:486-487`, `:516-517`). Test `a2a::er26_tests::a_send_that_ends_after_its_cancel_is_answered_canceled` (`src/agent/a2a_er26_tests.rs:45`; new API, seen failing against a plant of main's rule: `Completed` where the record said `canceled`). |
+| *The sender's stream still emits `completed` after the cancel answered `canceled`* (§3) | `a2a.rs:1760-1771`: the stream settles and emits `Step::Canceled` (`:1485`, `:1541`, `final`). Test `call_cancel_tests::a_cancelled_stream_ends_canceled_and_never_completed` (`src/agent/call_cancel_tests.rs:566`), seen failing on main: the terminal event was `completed` after the artifact "stopped: authority lapsed". |
+| *…and the unary path* (§3) | `a2a.rs:1199-1210`: every exit of `dispatch_send` after the reservation is settled, so the send is answered the cancelled task. Test `a_cancelled_unary_send_is_answered_canceled_as_its_cancel_and_its_poll_are` (`call_cancel_tests.rs:537`), seen failing on main: `completed`, artifact "stopped: authority lapsed". |
+| *One task has three readings* — `tasks/get` | `a2a.rs:1405-1428`: the cancel records `canceled` and the record stays; a second cancel answers it again (`:1353-1356`); a pre-0.2 re-send of a cancelled id gets a reservation of its own (`:624`). Test `a2a::er26_tests::a_cancelled_task_reads_canceled_at_tasks_get_and_at_a_second_cancel` (`a2a_er26_tests.rs:22`), seen failing on main: `-32001`. `tasks_cancel_revokes_before_it_removes_and_only_for_the_tasks_owner` and `a_resent_pending_task_runs_no_second_call_and_its_cancel_stays` now pin `canceled`, not `-32001`. |
+| An answer that arrives during the cancel (#821's parked case) reads the same everywhere | *As first built (f24de43d); superseded by review round 1 below: `CallSink::begin_deciding`/`decided` replaced `decision` and `DecideOnDrop`, and the send reads the record.* `a2a.rs:455-468` parks it and waits for `CallSink::decision` (`src/agent/call_cancel.rs:718`, `:727`); every exit of `handle_tasks_cancel` decides, and `DecideOnDrop` (`a2a.rs:1443`) decides `Undecided` if its request ends first. Tests `a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept` (send `completed`, cancel `-32002`), `a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed` (send given the recorded answer, cancel `-32603`), and the `/a2a` arm of the §9 O10 every-door test (send `canceled`). A cancel the disk refuses: the send is answered the cancel's `-32603` — `a_tasks_cancel_the_disk_refuses_is_refused_keeps_the_task_and_still_stops_the_skill` (`call_cancel_tests.rs:1248`), seen failing on main: `completed`. |
+| *R9-02: a stream says `working` while a poll says `submitted`* | `a2a.rs:543-565` `TaskMark::set`: the record moves before the event (`:1611`, and `input-required`/`working` from the grant watcher, `:1647`); a record no longer the send's is not moved and nothing is said. Test `a_streams_working_is_what_a_poll_reads` (`call_cancel_tests.rs:597`), seen failing on main: `submitted`. |
+| *`docs/reference/adapter-contract.md:15` still says a task "is done before a cancel can arrive"* | `src/adapter_contract.rs` (the A2A door's and both SDKs' cancellation cells), regenerated into `docs/reference/adapter-contract.md`; `mycelium-py/README.md`, `mycelium-ts/README.md`. |
+| *D13: listed under* Not built*, and refused by name* | `a2a.rs:289-303` (`SendRequest::current`): `configuration.blocking: false` and `configuration.returnImmediately: true` refused `-32004`, naming the option. `docs/features/a2a.md` lists it under *Not built*. Test `a_non_blocking_send_is_refused_by_name` (`a2a_er26_tests.rs:75`), seen failing on main: accepted. |
+| Documents | `docs/features/a2a.md`; `deprecations.md` §208; `CHANGELOG.md` (Unreleased, Fixed); the wiki's `dev/security.md` and `dev/.log/2026-12-10-er26-a2a-one-reading.md`. |
+
+**Review round 1 (2026-12-10, the independent review of f24de43d; the maintainer's rule: the send is answered exactly
+what the task's record says once the cancel has finished deciding; where the cancel's outcome is unknown, the send gets
+the canceller's unknown answer, `-32603`, task kept, never a terminal state).**
+
+| Finding | Delivered by |
+|---|---|
+| 1 (significant): a refused cancel's `Undecided` was a `OnceLock` a later recorded cancel could not change | `CallSink::begin_deciding`/`decided` (`src/agent/call_cancel.rs`) replace the decision: the send waits until no cancel is deciding and reads the record (`TaskReservation::settle`, `src/agent/a2a.rs`). Test `call_cancel_tests::a_send_after_a_refused_then_a_recorded_cancel_reads_canceled` (a refusal hook, `call_issuer::test_hooks::REFUSE_REVOKE_WRITES`), seen failing on f24de43d: the send answered `-32603` while the record said `canceled`. |
+| 2: two concurrent cancels could answer differently | `answer_from_record` (`a2a.rs`): each cancel's answer is read from the record. Test `two_concurrent_cancels_answer_what_the_record_says`, seen failing on f24de43d: the second answered `-32603` while the record said `canceled`. |
+| 3: the wiki said the send waits "≤ 6 s" | `docs/wiki/dev/security.md`, worded as §208: the durable write has no timeout of its own. |
+| 4: the SDKs returned `""` for a cancelled task; the TS stream dereferenced `event.status`; the Python docstring | `TaskCanceledError` in `mycelium-py/src/mycelium/a2a.py` and `mycelium-ts/src/a2a.ts`; the TS reader ends at an event with no `status`; the docstring. Tests `test_a_cancelled_send_raises_task_canceled_not_an_empty_answer`, `mycelium-ts/tests/a2a_canceled.test.ts`, each seen failing on f24de43d's SDK sources. READMEs, CHANGELOG, §208. |
+| 5 (pre-existing, #821): a lost forward answer recorded the stop's text as `completed` | The `_` arm records nothing: the task is kept, the cancel and the send answer `-32603`. `a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed` pinned the old behaviour and is changed in the open; seen failing on f24de43d. |
+| 6 (pre-existing): a pre-0.2 re-send inserted unconditionally | `settle`'s re-send arm writes only over the completed record it re-sends, or where none is. Test `a2a::er26_tests::a_resend_does_not_overwrite_a_newer_cancelled_record` (the eviction sweep run with its clock past the TTL), seen failing on f24de43d. |
+| 7: the spec's names | 1.0's `a2a.proto` (`lf.a2a.v1`) spells `TASK_STATE_CANCELED = 5`, as `/a2a` answers; its `SendMessageConfiguration` has `return_immediately` (`returnImmediately`) and no `blocking`, which 0.3's `MessageSendConfiguration` has; refusing `blocking: false` on a 1.0 send is harmless. §208. |
+
+*Not built:* a unary send's task still reads `submitted` until it ends (only a stream says `working`); a send's
+`configuration.pushNotificationConfig` is still not read (push is listed under *Not built*, not refused); the adapter
+contract's A2A cancellation cell stays *not carried*.
+
+**Review round 2 (2026-12-10, the review confirmed round 1 at 9c8c302a).**
+
+| Finding | Delivered by |
+|---|---|
+| 1: `TaskStatusUpdate.status?` is a TypeScript source break | Named: §208's *Will the compiler tell me?* (yes, for `mycelium-ts` under `strictNullChecks`) and its summary row, the CHANGELOG companion entry, `mycelium-ts/README.md`. |
+| 2: after a lost forward answer, later cancels answered "cancel it again" until the TTL | Fixed, not reworded: `CallSink::forwarded` keeps each forward's answer (a `papaya` map keyed by the order noted, `forwards_noted`), and a cancel reads an answer noted after it began (`forwarded_class(after, …)`), so a later cancel forwards again and decides by its own forward's answer. Test `a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward`, seen failing on 9c8c302a: `-32603` where its own forward was answered `stopped`. |
+| 3: `settle`'s `compute` closures took their value out of an `Option`, so a retried closure inserted nothing | Both branches build the record afresh for each attempt. No fail-first test: a papaya retry cannot be forced from outside. |
+| 4: two round-1 tests depended on a KV round trip being slower than a few steps | `call_cancel::test_hooks::HOLD_PARK` (with `AT_PARK_GATE`) holds the send before it parks, so each test fixes the order it reads; ×10 green. |
+
+**Review round 3 (2026-12-10, the review confirmed round 2 at a24e1504).**
+
+| Finding | Delivered by |
+|---|---|
+| 1: `forwarded_class` returned the newest answer, so a concurrent cancel's `DeliveryUnknown` could mask `stopped` | `CallSink::answer_after` (`src/agent/call_cancel.rs`): the newest decisive answer (`stopped`, `not_running`) after the cancel began, else the newest. Test `call_cancel::tests::a_decisive_forward_answer_is_read_before_a_newer_undecisive_one`, seen failing on a24e1504 (it read `DeliveryUnknown`). |
+| 2: one map entry and one forward per cancel | `cancel_at_door` sends no forward where the sink holds a decisive answer (the revocation is still recorded), and the `/a2a` cancel reads that answer; the map keeps at most `MAX_FORWARD_ANSWERS` (16), dropping the oldest undecisive answers with a warning. Tests `call_cancel_tests::a_cancel_after_a_decisive_forward_answer_sends_no_forward` (seen failing on a24e1504: the forward was sent again) and `call_cancel::tests::a_calls_forward_answers_are_bounded_and_keep_the_decisive_one` (new API). |
+
+*Not built (round 3):* a repeated forward meeting a provider that evicted its stop record (it keeps the newest 1 024)
+answers `not_running`, and the gateway then records the parked stop text as `completed` — pre-existing, issue #956.
 
 #### ER27 · The TypeScript SDK *(R22 Eve void result, R22 Eve partial unit; with R8-03, R8-05)*
 

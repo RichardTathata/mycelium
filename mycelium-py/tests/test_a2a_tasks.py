@@ -68,3 +68,43 @@ def test_get_task_reads_the_task_and_a_terminal_cancel_raises(stub):
     with pytest.raises(A2aError) as e:
         client.cancel("t-2")
     assert e.value.code == -32002
+
+
+class _SendStub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    state = "canceled"
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        tid = body["params"]["id"]
+        answer = {"jsonrpc": "2.0", "id": body["id"], "result": {"id": tid, "status": {"state": _SendStub.state}}}
+        data = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+def test_a_cancelled_send_raises_task_canceled_not_an_empty_answer(monkeypatch):
+    """ER26: a send answered ``canceled`` raises :class:`TaskCanceledError` (an :class:`A2aError`), where it returned
+    ``""`` — the same as a completed task with no text, which still returns ``""``."""
+    from mycelium.a2a import TaskCanceledError
+
+    monkeypatch.delenv("MYCELIUM_GATEWAY_TOKEN", raising=False)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _SendStub)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = A2aClient(f"http://127.0.0.1:{server.server_address[1]}")
+        _SendStub.state = "canceled"
+        with pytest.raises(TaskCanceledError) as e:
+            client.send("depot/dispatch", "go", task_id="t-c")
+        assert isinstance(e.value, A2aError) and e.value.task_id == "t-c" and e.value.code == 0
+        _SendStub.state = "completed"
+        assert client.send("depot/dispatch", "go", task_id="t-d") == ""
+    finally:
+        server.shutdown()
