@@ -15,9 +15,14 @@ neither into its shard, both frames correlated by the route they took — so it 
 (`SignalHandlers::relays_hops_spent`, `/stats` `signal_relays_hops_spent`) and named in the vote-cost test's
 never-settled message. Whether the `group` mode is this or a lost relay is for the next failure to say.
 
+**Review round 1.** A local write refused by a dead shard now counts as a forwarded one does. A clean shutdown counts
+nothing: `GossipTxs::mark_stopping` is set before the shutdown signal, and the shard worker reads the stop. Without
+that gate, a node shut down while a peer streamed writes at it counted 86 623 forwards in one run
+(`a_clean_shutdown_under_traffic_raises_no_drop_counter`). `deprecations.md` §210.
+
 Not counted, stated: receive-boundary refusals before delivery (the opt-in inbound rate limit, a malformed frame, a
-`SignedData` from an unknown signer or failing verification — #753), and a flood frame on a node whose forwarding set
-is empty.
+`SignedData` from an unknown signer or failing verification — #753), a flood frame on a node whose forwarding set
+is empty, and frames still queued in a shard when its task exits (shutdown or a panic).
 
 Pages: `dev/architecture/runtime-invariants.md` ("Every signal loss is counted, by door"). Outside the wiki: feature
 page `signal-mesh.md`; `operations/metrics.md`; `post-360-hardening.md` §3.6 (#953's residual); CHANGELOG.

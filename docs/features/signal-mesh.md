@@ -75,12 +75,15 @@ does not depend on membership).
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
-- **A relay lost past the full-shard door is counted too** (unreleased, #953): a relay refused by a stopped gossip
-  shard (door `forward_closed`, `/stats` total `signal_forwards_closed`), a received write's forward its shard refuses,
-  and a shard's copy no peer writer takes (both `dropped_frames`). A signal that arrives with its hop budget spent
-  (TTL ≤ 1) is delivered and relayed to no one — not a loss, the TTL bounds the flood, but counted apart
+- **A relay lost past the full-shard door is counted too** (unreleased, #953): a relay refused by a dead gossip
+  shard (door `forward_closed`, `/stats` total `signal_forwards_closed`), a write (local or a received one's forward)
+  its shard refuses, and a shard's copy no peer writer takes (all `dropped_frames`). A signal that arrives with its hop
+  budget spent (TTL ≤ 1) is delivered and relayed to no one — for a Cluster or Group signal not a loss when other routes
+  cover the rest, for an Individual frame addressed elsewhere possibly its only copy — and counted apart
   (`SignalHandlers::relays_hops_spent`, `/stats` `signal_relays_hops_spent`) so the member that did not relay is
-  named. Not on `SystemStats`. Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
+  named. The two totals are on `/stats` only, not `SystemStats` fields; `forward_closed` per watched kind is also on
+  `SystemStats::consensus_signal_drops` (read with `WatchedSignalDrops::at`). A shard closed because the node is
+  stopping counts nothing (`deprecations.md` §210). Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
   `a_kv_forward_refused_by_its_shard_is_counted_in_dropped_frames` (`connection.rs`); the three `door_handler` tests in
   `src/lib_tests.rs`; `a_shard_copy_no_writer_takes_is_counted_in_dropped_frames` (`src/agent/tasks.rs`).
 - **A bootstrap peer keeps an inbound route through the de-pin** (2.42.0, #917;

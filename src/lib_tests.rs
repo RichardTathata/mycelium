@@ -112,6 +112,8 @@ struct HandlerOpts {
     max_store_entries: usize,
     /// The node's `dropped_frames`, shared so a test can read it (#953).
     dropped_frames: Arc<AtomicU64>,
+    /// The node is stopping (`GossipTxs::mark_stopping`), as a clean shutdown marks it before its shards stop.
+    stopping: bool,
 }
 
 fn spawn_handler_with(
@@ -146,6 +148,7 @@ fn spawn_handler_on(
     let shutdown_tx = Arc::new(shutdown_tx);
     let gossip_txs = mycelium_core::outbound::GossipTxs::new(
         (0..N_GOSSIP_SHARDS).map(|_| gossip_tx.clone()).collect::<Vec<_>>(), Default::default());
+    if opts.stopping { gossip_txs.mark_stopping(); }
     // Seed the hash accumulator from the store's current state so the
     // anti-entropy fast-path works correctly for pre-populated test stores.
     let initial_hash = store_hash(&store);
@@ -1515,13 +1518,18 @@ async fn test_upsert_propagates() {
 /// and `dropped_frames` shared; the shard's queue pre-filled with `prefill` items.
 type DoorHandler = (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<AtomicU64>);
 fn door_handler(reader: TcpStream, depth: usize, prefill: usize, keep: bool) -> DoorHandler {
+    door_handler_stopping(reader, depth, prefill, keep, false)
+}
+
+/// [`door_handler`] on a node marked stopping or not.
+fn door_handler_stopping(reader: TcpStream, depth: usize, prefill: usize, keep: bool, stopping: bool) -> DoorHandler {
     let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
     let (tx, rx) = mpsc::channel(depth);
     for _ in 0..prefill { tx.try_send((Bytes::from_static(b"filler"), 0, crate::framing::ForwardHint::All)).unwrap(); }
     if keep { std::mem::forget(rx); } else { drop(rx); }
     let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
     let dropped = Arc::new(AtomicU64::new(0));
-    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), dropped_frames: Arc::clone(&dropped), ..Default::default() };
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), dropped_frames: Arc::clone(&dropped), stopping, ..Default::default() };
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
     (store, handlers, dropped)
@@ -1562,6 +1570,55 @@ async fn a_received_signals_relay_refused_by_a_stopped_shard_is_counted() {
     poll_until(|| h.drops_at(SignalDropDoor::ForwardClosed) == 1, 2_000).await;
     assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 0);
     assert_eq!(dropped.load(Ordering::Relaxed), 0, "a signal's relay is counted by door, not in dropped_frames");
+}
+
+/// **A forward refused by a shard the node's stop closed is not counted** (#953's review: a clean shutdown is not a
+/// loss). The node is marked stopping and its shard closed, as `shutdown` leaves them; a received write and a received
+/// signal are refused by it, then a second write fences the reader. Nothing is counted: `dropped_frames` and
+/// `forward_closed` stay 0. Seen failing first with the counts not gated on the stop: `dropped_frames` left 2, right 0.
+#[tokio::test]
+async fn a_forward_refused_by_a_shard_the_stop_closed_is_not_counted() {
+    use crate::signal::SignalDropDoor;
+    let (mut writer, reader) = loopback_pair().await;
+    let (store, handlers, dropped) = door_handler_stopping(reader, 1, 0, false, true);
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/stop", b"v", 95_331, false))).await;
+    send_wire(&mut writer, &door_signal(3, SignalScope::Cluster, 95_332)).await;
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/stop-fence", b"f", 95_333, false))).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("door/stop-fence"), 2_000).await;
+    assert_eq!(dropped.load(Ordering::Relaxed), 0, "no write forward counted");
+    assert_eq!(handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted");
+}
+
+/// **A clean shutdown under traffic raises no drop counter** (#953's review). A peer streams writes at a running node
+/// (no peers of its own, so nothing else can drop); once the first is applied the node shuts down while the stream is
+/// still being read. Its readers go on taking buffered frames after its shards have stopped, and each forward is
+/// refused `Closed` — the stop's doing, not a loss — so `dropped_frames` and `forward_closed` stay where they were.
+/// Seen failing first with the counts not gated on the stop (round 1's head): left (86623, 0), right (0, 0) — every
+/// forward the readers took after the shards stopped was counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clean_shutdown_under_traffic_raises_no_drop_counter() {
+    use crate::signal::SignalDropDoor;
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+    let mut peer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let stream = tokio::spawn(async move {
+        for i in 0..100_000u64 {
+            let frame = wire_to_bytes(&WireMessage::Data(data_update(&format!("stop/{i}"), b"v", 9_530_000 + i, false)));
+            if write_frame(&mut peer, &frame).await.is_err() { break; }
+        }
+    });
+    poll_until(|| a.kv().get("stop/0").is_some(), 30_000).await;
+    let before = (a.system_stats().dropped_frames, a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed));
+    let applied_at_stop = a.kv_state.store.pin().len();
+    a.shutdown().await;
+    let after = (a.system_stats().dropped_frames, a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed));
+    stream.abort();
+    assert!(applied_at_stop < 100_000, "the node stopped while the stream was still being read ({applied_at_stop} applied)");
+    assert_eq!(after, before, "a clean shutdown counts no drop");
 }
 
 /// **A received signal not relayed because its hop budget is spent is counted** (#953): delivered, relayed to no one,

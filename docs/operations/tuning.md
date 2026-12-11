@@ -542,7 +542,7 @@ seconds, raise `propagation_window_secs` rather than relying on this multiplier.
 
 | Metric / stat | Healthy | Investigate when |
 |---|---|---|
-| `system_stats().dropped_frames` | stable or 0 | growing — writer channels filling |
+| `system_stats().dropped_frames` | stable or 0 | growing — writer channels filling; with `dead_shards` > 0 (log "Gossip shard N … dead", `forward_closed`), a shard task stopped instead (#953, `deprecations.md` §210) |
 | `system_stats().peers` | ≈ cluster size (or K for capped mesh) | 0 — node is isolated |
 | `system_stats().store_entries` | matches expected key set | diverging from other nodes |
 | `system_stats().gc_alive` | `true` | `false` — GC task crashed |

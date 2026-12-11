@@ -278,8 +278,11 @@ println!("dead shards: {}", stats.dead_shards); // should always be 0
 
 ```
 dropped_frames > 0?
-  YES → writer_channel_depth or gossip_channel_capacity too small
-        Size writer_channel_depth to N_agents × fan_out (default fan_out = 4)
+  dead_shards > 0 (log "Gossip shard N … dead"; /stats consensus_signal_drops forward_closed)?
+    YES → a shard task stopped: every frame for its keys is lost — restart the agent, report the panic
+    NO  → writer_channel_depth or gossip_channel_capacity too small
+          Size writer_channel_depth to N_agents × fan_out (default fan_out = 4)
+  (a clean shutdown raises nothing; since #953 a received write's refused forward is counted too)
   NO  → peers == 0?  bootstrap_peers misconfigured or all peers unreachable
         health_monitor_alive == false?  internal task failure — restart agent
         shard_queue_depths saturated?   gossip_shards too low for write rate

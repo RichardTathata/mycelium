@@ -218,6 +218,14 @@ pub(super) struct GossipShardContext {
 pub(crate) static TEST_SHARD_PAUSE_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** answer for a shard worker's writer lookup, per peer (`NodeId` as a string), in place of
+/// `get_or_spawn_writer` — so a test can hand the worker no writer, or a closed one, without a shutdown or a race (#953).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static TEST_WRITER_FOR: std::sync::LazyLock<
+    papaya::HashMap<String, Arc<dyn Fn() -> Option<mycelium_core::outbound::WriterTx> + Send + Sync>>,
+> = std::sync::LazyLock::new(papaya::HashMap::new);
+
 /// **Test-only** tally of the frames a node hands to its peer writers, and of the consensus messages it
 /// decodes (#874 PR 1, `docs/design/consensus-votes-individual.md` § Measured). Keyed by node (`NodeId` as a
 /// string), so tests running in parallel never count each other's frames; a node with no entry pays one
@@ -300,19 +308,41 @@ pub(super) async fn run_gossip_shard(
     #[cfg(all(test, feature = "consensus"))]
     let mut tally_label: Option<(Arc<send_tally::Tally>, String)>;
 
+    // The writer for `peer`: `get_or_spawn_writer`, or in a test the hook's answer (`TEST_WRITER_FOR`).
+    macro_rules! writer_for {
+        ($peer:expr) => {{
+            let peer: &NodeId = $peer;
+            #[cfg(test)]
+            let hooked = TEST_WRITER_FOR.pin().get(&peer.to_string()).cloned();
+            #[cfg(not(test))]
+            let hooked: Option<fn() -> Option<mycelium_core::outbound::WriterTx>> = None;
+            match hooked {
+                Some(h) => h(),
+                None => get_or_spawn_writer(
+                    peer, &peer_writers, hot.writer_depth(), backoff, &idle_timeout, &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
+                ),
+            }
+        }};
+    }
+    // A copy no writer took, counted (#953) — unless the node is stopping: the stop is why there is no writer, or why
+    // the writer closed, and a clean shutdown is not a loss (#953's review).
+    macro_rules! count_unhanded {
+        () => {
+            if !*shutdown_tx.borrow() { dropped_frames.fetch_add(1, Ordering::Relaxed); }
+        };
+    }
+
     macro_rules! send_to_peer {
         ($peer:expr, $data:expr) => {{
             let peer: &NodeId = $peer;
             let (tx, stream) = if let Some(e) = sender_cache.get(peer) {
                 e.clone()
             } else {
-                let Some(t) = get_or_spawn_writer(
-                    peer, &peer_writers, hot.writer_depth(), backoff, &idle_timeout, &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
-                ) else {
+                let Some(t) = writer_for!(peer) else {
                     // No writer to take this peer's copy: the node is shutting down, or the writer this claim spawned
                     // was replaced before it could install it and its successor's queue is already closed. Counted
                     // (#953): this `continue` was silent.
-                    dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    count_unhanded!();
                     debug!("No writer for {}; frame dropped", peer);
                     continue;
                 };
@@ -332,11 +362,9 @@ pub(super) async fn run_gossip_shard(
                 mycelium_core::sim_seam::ChanVerdict::Closed => {
                     debug!("Peer writer for {} closed; respawning and retrying", peer);
                     sender_cache.remove(peer);
-                    let Some(new_tx) = get_or_spawn_writer(
-                        peer, &peer_writers, hot.writer_depth(), backoff, &idle_timeout, &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
-                    ) else {
+                    let Some(new_tx) = writer_for!(peer) else {
                         // As above: no writer to respawn (shutdown, or a lost claim). Counted (#953).
-                        dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        count_unhanded!();
                         debug!("No writer to respawn for {}; frame dropped", peer);
                         continue;
                     };
@@ -355,7 +383,7 @@ pub(super) async fn run_gossip_shard(
                         mycelium_core::sim_seam::ChanVerdict::Closed => {
                             // The writer handed back stopped between the claim's check and this send. Counted as its
                             // full sibling is (#953): this arm only logged at debug.
-                            dropped_frames.fetch_add(1, Ordering::Relaxed);
+                            count_unhanded!();
                             warn!("Respawned writer for {} closed immediately; frame dropped", peer);
                         }
                     }
@@ -1777,35 +1805,43 @@ mod reconcile_tests {
 
 #[cfg(test)]
 mod shard_drop_tests {
-    use super::{run_gossip_shard, GossipShardContext};
+    use super::{run_gossip_shard, GossipShardContext, TEST_WRITER_FOR};
     use crate::framing::ForwardHint;
     use crate::node_id::NodeId;
     use bytes::Bytes;
-    use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc};
+    use mycelium_core::outbound::{CountedRx, GossipTxs, Unsent, WriterTx};
+    use std::sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Arc};
     use std::time::Duration;
     use tokio::sync::{mpsc, watch};
 
-    /// **A frame the shard worker can hand to no writer is counted in `dropped_frames`** (#953). A shard that dequeues
-    /// a frame once the node is shutting down finds no writer for its target (`get_or_spawn_writer` refuses to spawn
-    /// one) and drops the copy. Before #953 that `continue` was silent: no counter, no log above debug. The frame is
-    /// queued before the worker starts, with the stop already signalled; the worker's biased select takes the frame
-    /// first, then sees the stop and returns, so the run is deterministic. The count is read once the worker has
-    /// returned. Seen failing first with the count removed from `send_to_peer!`: `dropped_frames` read 0.
-    #[tokio::test]
-    async fn a_shard_copy_no_writer_takes_is_counted_in_dropped_frames() {
-        let target = NodeId::new("127.0.0.1", 9).unwrap();
-        let unsent = mycelium_core::outbound::Unsent::default();
-        let (tx, rx) = mpsc::channel(4);
-        let txs = mycelium_core::outbound::GossipTxs::new(vec![tx], unsent.clone());
-        assert_eq!(txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::All)),
-            mycelium_core::sim_seam::ChanVerdict::Sent);
-        let (shutdown_tx, _) = watch::channel(true);
-        let dropped_frames = Arc::new(AtomicU64::new(0));
-        let peer_writers = Arc::new(papaya::HashMap::new());
+    /// One shard worker toward `target`, its stop signal, its `dropped_frames` and outbound count.
+    struct Shard {
+        txs:      GossipTxs,
+        unsent:   Unsent,
+        dropped:  Arc<AtomicU64>,
+        shutdown: Arc<watch::Sender<bool>>,
+        writers:  Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
+        task:     tokio::task::JoinHandle<()>,
+        _peers:   watch::Sender<Arc<[NodeId]>>,
+    }
+
+    /// Starts a shard worker whose only forwarding target is `target`, with `frames` already queued and the stop
+    /// already signalled when `stopped`.
+    fn shard(target: &NodeId, frames: usize, stopped: bool) -> Shard {
+        let unsent = Unsent::default();
+        let (tx, rx) = mpsc::channel(8);
+        let txs = GossipTxs::new(vec![tx], unsent.clone());
+        for _ in 0..frames {
+            assert_eq!(txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::All)),
+                mycelium_core::sim_seam::ChanVerdict::Sent);
+        }
+        let shutdown = Arc::new(watch::channel(stopped).0);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let writers = Arc::new(papaya::HashMap::new());
         let ctx = GossipShardContext {
             self_id:         NodeId::new("127.0.0.1", 8).unwrap(),
             bootstrap_peers: Arc::from(vec![target.clone()]),
-            peer_writers:    Arc::clone(&peer_writers),
+            peer_writers:    Arc::clone(&writers),
             pinned_peers:    Arc::new(papaya::HashMap::new()),
             prefix_index:    Arc::new(papaya::HashMap::new()),
             grp_generation:  Arc::new(AtomicU64::new(0)),
@@ -1816,20 +1852,94 @@ mod shard_drop_tests {
             max_forwarding_peers:   8,
             group_aware_forwarding: true,
             epidemic_extra_peers:   0,
-            dropped_frames:             Arc::clone(&dropped_frames),
+            dropped_frames:             Arc::clone(&dropped),
             unsent:                     unsent.clone(),
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
-            shutdown_tx:    Arc::new(shutdown_tx),
+            shutdown_tx:    Arc::clone(&shutdown),
             hot:            Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
             tls:            None,
         };
-        let (_peer_list_tx, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
-        let rx = mycelium_core::outbound::CountedRx::new(rx, unsent.clone());
-        tokio::time::timeout(Duration::from_secs(30), run_gossip_shard(0, rx, peer_list_rx, Arc::new(AtomicBool::new(false)), ctx))
-            .await.expect("the shard worker returns once it has seen the stop");
-        assert_eq!(dropped_frames.load(Ordering::Relaxed), 1, "the copy no writer took is counted");
-        assert_eq!(unsent.get(), 0, "and released from the outbound count");
-        assert!(peer_writers.pin().is_empty(), "no writer was spawned during shutdown");
-        drop(txs);
+        let (peers, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
+        let rx = CountedRx::new(rx, unsent.clone());
+        let task = tokio::spawn(run_gossip_shard(0, rx, peer_list_rx, Arc::new(AtomicBool::new(false)), ctx));
+        Shard { txs, unsent, dropped, shutdown, writers, task, _peers: peers }
+    }
+
+    impl Shard {
+        /// Waits until every queued frame's handling has ended (the outbound count is back to 0), stops the worker,
+        /// and returns `dropped_frames`.
+        async fn settle_and_stop(self) -> u64 {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while self.unsent.get() != 0 {
+                assert!(tokio::time::Instant::now() < deadline, "the shard never finished its frames");
+                tokio::task::yield_now().await;
+            }
+            let _ = self.shutdown.send(true);
+            tokio::time::timeout(Duration::from_secs(30), self.task).await.expect("the worker stops").unwrap();
+            drop(self.txs);
+            self.dropped.load(Ordering::Relaxed)
+        }
+    }
+
+    /// A writer queue whose writer has stopped.
+    fn closed_writer(unsent: &Unsent) -> WriterTx {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        WriterTx::new(tx, unsent.clone())
+    }
+
+    /// Installs `answer` as the worker's writer lookup for `target` until the guard drops.
+    struct Hook(String);
+    impl Drop for Hook { fn drop(&mut self) { TEST_WRITER_FOR.pin().remove(&self.0); } }
+    fn hook(target: &NodeId, answer: impl Fn() -> Option<WriterTx> + Send + Sync + 'static) -> Hook {
+        TEST_WRITER_FOR.pin().insert(target.to_string(), Arc::new(answer));
+        Hook(target.to_string())
+    }
+
+    /// **A shard copy no writer takes, on the first lookup, is counted in `dropped_frames`** (#953): the lookup finds
+    /// no writer (a lost claim, here the test hook's answer) while the node runs. Before #953 that `continue` was
+    /// silent. Seen failing first with the count removed: left 0, right 1.
+    #[tokio::test]
+    async fn a_shard_copy_with_no_writer_is_counted() {
+        let target = NodeId::new("127.0.0.1", 9531).unwrap();
+        let _h = hook(&target, || None);
+        assert_eq!(shard(&target, 1, false).settle_and_stop().await, 1);
+    }
+
+    /// **The same on the respawn**: the first writer is closed, and the respawn finds none. Counted once. Seen failing
+    /// first with the count removed: left 0, right 1.
+    #[tokio::test]
+    async fn a_shard_copy_with_no_writer_to_respawn_is_counted() {
+        let target = NodeId::new("127.0.0.1", 9532).unwrap();
+        let s = shard(&target, 0, false);
+        let (unsent, calls) = (s.unsent.clone(), Arc::new(AtomicUsize::new(0)));
+        let _h = hook(&target, move || (calls.fetch_add(1, Ordering::Relaxed) == 0).then(|| closed_writer(&unsent)));
+        s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::All));
+        assert_eq!(s.settle_and_stop().await, 1);
+    }
+
+    /// **A respawned writer closed at once is counted** (#953; the arm logged at debug only): both lookups hand back a
+    /// stopped writer. Seen failing first with the count removed: left 0, right 1.
+    #[tokio::test]
+    async fn a_respawned_writer_closed_at_once_is_counted() {
+        let target = NodeId::new("127.0.0.1", 9533).unwrap();
+        let s = shard(&target, 0, false);
+        let unsent = s.unsent.clone();
+        let _h = hook(&target, move || Some(closed_writer(&unsent)));
+        s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::All));
+        assert_eq!(s.settle_and_stop().await, 1);
+    }
+
+    /// **A copy the shard drops because the node is stopping is not counted** (#953's review: a clean shutdown is not
+    /// a loss). The frames are queued with the stop already signalled; the worker's biased select takes them first and
+    /// the real lookup, `get_or_spawn_writer`, refuses to spawn during shutdown. Seen failing first with the count not
+    /// gated on the stop: left 3, right 0.
+    #[tokio::test]
+    async fn a_copy_dropped_because_the_node_is_stopping_is_not_counted() {
+        let target = NodeId::new("127.0.0.1", 9534).unwrap();
+        let s = shard(&target, 3, true);
+        let writers = Arc::clone(&s.writers);
+        assert_eq!(s.settle_and_stop().await, 0);
+        assert!(writers.pin().is_empty(), "no writer was spawned during shutdown");
     }
 }

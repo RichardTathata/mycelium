@@ -11,26 +11,34 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- **Every door between a received frame and a peer writer's queue is counted** (#953). In #954's `group`-mode
+- **Every door between a received frame and a peer writer's queue is counted** (#953; `deprecations.md` §210). In #954's `group`-mode
   failures a member received a relayed vote and did not relay it on, with `forward_full`, `dropped_frames` and
   `frames_fate_unknown` all at 0, though `SignalDropDoor::ForwardFull`'s doc called it "the one place a relayed signal
   is lost". Enumerated (`grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs
   src/agent/tasks.rs`), five doors only logged and are now counted, detection only — no forwarding decision reads them:
-  a signal's relay refused by a stopped gossip shard (new door `SignalDropDoor::ForwardClosed`, `forward_closed` in
+  a signal's relay refused by a dead gossip shard (new door `SignalDropDoor::ForwardClosed`, `forward_closed` in
   `/stats` `consensus_signal_drops`, total `signal_forwards_closed`); a received `Data`, previous-version `Data` or
-  `SignedData` write whose forward its shard refuses, full or stopped (`dropped_frames`, as its doc already said of
-  internal forwarding); a shard copy no peer writer takes — no writer during shutdown or after a lost claim, or a
-  respawned writer closed at once (`dropped_frames`, as its full sibling was). Not a loss, and counted apart: a signal
-  that arrives with its hop budget spent is delivered and relayed to no one (`SignalHandlers::relays_hops_spent`,
-  `/stats` `signal_relays_hops_spent`), which in a full mesh names the member that did not relay. The vote-cost
+  `SignedData` write whose forward its shard refuses, full or dead, and a local write refused by a dead shard
+  (`dropped_frames`, as its doc already said of internal forwarding); a shard copy no peer writer takes — no writer
+  after a lost claim, or a respawned writer closed at once (`dropped_frames`, as its full sibling was). **A clean
+  shutdown counts none of them**: `shutdown()` marks the gossip queues stopping (`GossipTxs::mark_stopping`) before its
+  shards stop, and the shard worker reads the stop — without that, a node shut down under traffic raised
+  `dropped_frames` by 86 623 in one run. Counted apart: a signal that arrives with its hop budget spent is delivered and relayed
+  to no one (`SignalHandlers::relays_hops_spent`, `/stats` `signal_relays_hops_spent`) — not a loss for a Cluster or
+  Group signal other routes cover, possibly the only copy of an Individual frame addressed elsewhere; in a full mesh it
+  names the member that did not relay. `dropped_frames` can now read higher at the same load: re-baseline alerts and
+  the scale baselines (§210). The vote-cost
   test's never-settled message names the new counters. Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
   `a_kv_forward_refused_by_its_shard_is_counted_in_dropped_frames` (`connection.rs`);
   `a_received_writes_forward_refused_by_its_shard_is_counted_in_dropped_frames`,
   `a_received_signals_relay_refused_by_a_stopped_shard_is_counted`, `a_received_signal_with_its_hop_budget_spent_is_counted`
-  (`lib_tests.rs`, through the reader); `a_shard_copy_no_writer_takes_is_counted_in_dropped_frames` (`tasks.rs`) —
-  each seen failing first with its count removed. Not counted, stated: receive-boundary refusals before delivery (the
-  opt-in inbound rate limit, a malformed frame, a `SignedData` from an unknown signer or failing verification — #753)
-  and a flood frame on a node with an empty forwarding set.
+  (`lib_tests.rs`, through the reader); `a_forward_refused_by_a_shard_the_stop_closed_is_not_counted`,
+  `a_clean_shutdown_under_traffic_raises_no_drop_counter` (`lib_tests.rs`);
+  `a_local_write_refused_by_a_dead_shard_is_counted_and_by_a_stopping_node_is_not` (`framing.rs`); and in
+  `tasks.rs`'s `shard_drop_tests` the three shard doors and `a_copy_dropped_because_the_node_is_stopping_is_not_counted`
+  — each seen failing first. Not counted, stated: receive-boundary refusals before delivery (the opt-in inbound rate
+  limit, a malformed frame, a `SignedData` from an unknown signer or failing verification — #753), a flood frame on a
+  node with an empty forwarding set, and frames still queued in a shard when its task exits (shutdown or a panic).
 - **A cancel no longer waits for its control lane's connect** (#952; `deprecations.md` §209). The gateway's control
   lane to a provider (B1) opened with the cancel's own frame, so the lane's TCP dial and mTLS handshake ran inside
   bound 1 (identity-and-lifecycle I4, exit 4: the provider's stop within *F* of `cancel_call`'s or `cancel_at_door`'s

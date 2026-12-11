@@ -228,12 +228,28 @@ impl<T> Drop for CountedRx<T> {
 pub struct GossipTxs {
     txs:    Arc<[mpsc::Sender<GossipItem>]>,
     unsent: Unsent,
+    /// Set by the node as it stops, before its shards are told to: a shard refusal (`Closed`) seen after it is the
+    /// node stopping, not a loss to count (#953's review). Shared by every clone.
+    stopping: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GossipTxs {
     /// The shard queues, counted into `unsent`.
     pub fn new(txs: Vec<mpsc::Sender<GossipItem>>, unsent: Unsent) -> Self {
-        Self { txs: txs.into(), unsent }
+        Self { txs: txs.into(), unsent, stopping: Arc::default() }
+    }
+
+    /// Marks the node as stopping. Called before the shutdown signal reaches the shard tasks, so a sender that finds a
+    /// shard `Closed` because of the stop reads `true` here: the flag's Release store is ordered before the signal, and
+    /// the shard's exit (its receiver dropped, which the sender observes) after it.
+    pub fn mark_stopping(&self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    /// Whether the node is stopping ([`mark_stopping`](Self::mark_stopping)). A shard `Closed` while this is `false`
+    /// is a shard task that exited on its own (a dead shard) — a loss to count; while `true`, the stop's own doing.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// The count these queues raise.

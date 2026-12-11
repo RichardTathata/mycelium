@@ -63,3 +63,6 @@ climbs in lockstep (1956 → 8256). The G1 target after M4: this column goes fla
   in its JoinSet) — **not** a fan-out proxy; use host-measured `seed_established`.
 - `dropped_frames` is transiently non-zero (81 at N=70 here) — gossip backpressure
   during formation, not a steady-state signal.
+- **Not comparable across #953** (`docs/guide/deprecations.md` §210): from that change `dropped_frames` (and
+  `seed_dropped_frames`) also counts a received write's forward refused by a full or dead shard, and a shard copy no
+  peer writer took. A run after it can read higher at the same load; re-baseline rather than compare.

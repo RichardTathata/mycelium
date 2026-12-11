@@ -692,10 +692,16 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   registers with `watch_drops` (the agent registers the four `consensus.*` kinds, always — a node without the
   `consensus` feature still relays them), so the table is bounded by the node's own code. Counting is the
   whole change: no shed, relay or queue decision reads it. A new door that drops a signal adds its count.
-  Past the reader, a relay's copy is lost only where the shard hands it to a writer, counted in `dropped_frames`
+  Past the reader, a relay's copy is lost where the shard hands it to a writer, counted in `dropped_frames`
   (`run_gossip_shard`'s `send_to_peer!`: a full writer, no writer, a respawned writer closed at once — the last two
-  since #953) or by the writer itself (#867). A signal arriving at TTL ≤ 1 is not relayed and not lost:
-  `SignalHandlers::relays_hops_spent` (#953). The doors were enumerated with
+  since #953) or by the writer itself (#867). **Two exceptions remain uncounted:** (a) a flood frame on a node whose
+  forwarding set is empty (`targets.is_empty()`; an Individual one is counted in `individual_flood_fallbacks`), and
+  (b) frames still queued in a shard when its task exits — on shutdown, or a panic (a dead shard, read in
+  `dead_shards`; `CountedRx`'s drop releases their outbound count, counting no loss). A shard closed, or no writer,
+  **because the node is stopping** is deliberately not counted (`GossipTxs::mark_stopping`, set before the shutdown
+  signal; #953's review): a clean shutdown raises no drop counter. A signal arriving at TTL ≤ 1 is not relayed:
+  `SignalHandlers::relays_hops_spent` (#953) — not a loss for a Cluster or Group signal other routes cover, possibly
+  the only copy of an Individual frame addressed elsewhere. The doors were enumerated with
   `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an

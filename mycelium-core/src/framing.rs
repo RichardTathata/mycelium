@@ -260,7 +260,8 @@ fn wire_msg_key(msg: &WireMessage) -> &str {
 }
 
 /// Encodes `msg`, routes to the correct shard, and dispatches via `try_send`.
-/// Returns `false` if the channel is full (increments `dropped`) or closed.
+/// Returns `false` if the channel is full or closed. Either increments `dropped`, except a channel closed because the
+/// node is stopping ([`GossipTxs::is_stopping`](crate::outbound::GossipTxs::is_stopping); #953's review).
 pub fn dispatch_gossip_try_send(
     gossip_txs:  &crate::outbound::GossipTxs,
     msg:         WireMessage,
@@ -297,7 +298,15 @@ pub fn dispatch_encoded_try_send(
             }
             false
         }
-        crate::sim_seam::ChanVerdict::Closed => false,
+        crate::sim_seam::ChanVerdict::Closed => {
+            // A stopped shard: a dead one is a loss, counted as a received write's forward is (`connection::
+            // forward_kv_frame`, #953's review); one stopped because the node is stopping is not.
+            if !gossip_txs.is_stopping() {
+                dropped.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!("Gossip shard {} is dead, dropping a local frame", shard);
+            }
+            false
+        }
     }
 }
 
@@ -631,6 +640,24 @@ mod tests {
     use bytes::{Bytes, BytesMut};
     use std::sync::Arc;
     use tokio::{io::AsyncWriteExt, net::{TcpListener, TcpStream}};
+
+    /// **A local write refused by a dead shard is counted in `dropped_frames`, as a received write's forward is**
+    /// (#953's review); one refused because the node is stopping is not. Seen failing first with the `Closed` arm as it
+    /// was (uncounted): left 0, right 1; and with the stop gate removed: left 2, right 1.
+    #[test]
+    fn a_local_write_refused_by_a_dead_shard_is_counted_and_by_a_stopping_node_is_not() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let (tx, rx) = tokio::sync::mpsc::channel::<crate::outbound::GossipItem>(1);
+        drop(rx);
+        let txs = crate::outbound::GossipTxs::new(vec![tx], crate::outbound::Unsent::default());
+        let dropped = AtomicU64::new(0);
+        assert!(!dispatch_encoded_try_send(&txs, "k", Bytes::from_static(b"f"), 0, ForwardHint::All, &dropped));
+        assert_eq!(dropped.load(Relaxed), 1, "a dead shard's refusal is counted");
+        txs.mark_stopping();
+        assert!(!dispatch_encoded_try_send(&txs, "k", Bytes::from_static(b"f"), 0, ForwardHint::All, &dropped));
+        assert_eq!(dropped.load(Relaxed), 1, "a stopping node's is not");
+        assert_eq!(txs.unsent().get(), 0);
+    }
 
     /// Every pre-built shard name must equal the one the fallback would format.
     ///

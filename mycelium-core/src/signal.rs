@@ -268,19 +268,20 @@ pub enum SignalDropDoor {
     /// Received from a peer; its relay onward refused by a full gossip shard. Forwarding is unconditional, so a
     /// relay is lost on its way through this node here, at [`ForwardClosed`](Self::ForwardClosed), or after the shard
     /// has it — a copy no peer writer took (`dropped_frames`) or one a writer could not finish (`frames_fate_unknown`).
-    /// A signal that arrives with its hop budget spent is not relayed and not lost: it is counted apart
-    /// ([`SignalHandlers::relays_hops_spent`]).
+    /// A signal that arrives with its hop budget spent is not relayed, counted apart
+    /// ([`SignalHandlers::relays_hops_spent`]): not a loss for a Cluster or Group signal other routes cover; possibly
+    /// the only copy of an Individual frame addressed elsewhere.
     ForwardFull = 2,
     /// Delivered, and refused by a subscriber's full channel — that subscriber's own loss (also summed in
     /// [`SignalHandlers::handler_drops`]). Not always a loss to anyone who needed it: on a consensus kind the full
     /// subscriber can be one the message was not for — another proposal's vote channel, a carry's page channel, or an
     /// SSE tap.
     HandlerFull = 3,
-    /// Emitted by this node, and not queued to a gossip shard: the shard was full (also counted in
+    /// Emitted by this node, and not queued to a gossip shard: the shard was full or dead (also counted in
     /// `dropped_frames`), or the node is shutting down.
     OutboundUnqueued = 4,
-    /// Received from a peer; its relay onward refused because the gossip shard has stopped — a shard task that
-    /// exited (also read as a dead shard, `dead_shards`), or the node shutting down (#953).
+    /// Received from a peer; its relay onward refused because its gossip shard task has exited while the node runs (a
+    /// dead shard, also read in `dead_shards`; #953). A shard closed because the node is stopping is not counted.
     ForwardClosed = 5,
 }
 
@@ -1266,8 +1267,10 @@ impl SignalHandlers {
     }
 
     /// **Received signals not relayed because their hop budget was spent** (TTL ≤ 1 on arrival), every kind, since
-    /// start (#953). Not a loss at a [`SignalDropDoor`]: the TTL bounds the flood by design, and the signal was
-    /// delivered here if admitted. But a node reached only at the end of the budget relays the signal to no one, so in a
+    /// start (#953). Not a [`SignalDropDoor`], because it is not always a loss: for a Cluster or Group signal the TTL
+    /// bounds the flood by design, and other routes cover the nodes this one would have relayed to. But for an
+    /// Individual frame addressed to another node, the copy that spent its budget here can be the frame's only one, so
+    /// this can be a delivery failure. Either way a node reached only at the end of the budget relays to no one, so in a
     /// mesh where every member's relay is expected (a consensus vote's full-mesh fan-out) this names the member that did
     /// not relay. Rising in steady state means `default_ttl` is short for the mesh's diameter or a path is slow.
     pub fn relays_hops_spent(&self) -> u64 {
