@@ -858,6 +858,8 @@ impl Drop for McpRegistration {
 pub(crate) fn register_mcp_call(ctx: &Arc<TaskCtx>, key: McpCallKey) -> Option<McpRegistration> {
     let t = &ctx.call_issuer.mcp_cancels;
     let now = ctx.hlc.decision_now_ms();
+    #[cfg(test)]
+    let now = test_hooks::mcp_table_now(&ctx.node_id).unwrap_or(now);
     // The cap is a reservation (#799's review, L5): a place is taken before the insert, so concurrent registrations
     // cannot pass it, and given back if nothing is inserted.
     if !reserve(&t.count) {
@@ -1350,6 +1352,15 @@ pub(crate) mod test_hooks {
         if let Some(hook) = hook {
             hook();
         }
+    }
+
+    /// Per gateway node (#958): the time the `/mcp` table stamps its entries with and evicts by, in place of
+    /// `hlc.decision_now_ms()`, so a test fills the table at one instant and ages it past the window in one step —
+    /// however long the fill takes on the machine running it.
+    pub(crate) static MCP_TABLE_NOW_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(super) fn mcp_table_now(node: &crate::node_id::NodeId) -> Option<u64> {
+        MCP_TABLE_NOW_MS.pin().get(&node.to_string()).copied()
     }
 
     /// How many calls the `/mcp` table holds (I4, PR 4: the soak asserts it empty once every call has ended).
