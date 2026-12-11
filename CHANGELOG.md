@@ -68,8 +68,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   evicted; and a gateway reads `not_running` as decisive only from the first attempt of a term's first forward — a
   repeated cancel's or a re-send's is read `Forgotten`, which covers a provider that predates the class. `Forgotten` is
   not known: at `/a2a` the task is kept and the cancel answers `-32603`; `cancel_call`'s receipt says `Forgotten`;
-  `call_cancel_receipts` counts `forgotten`. An older gateway reads `forgotten` as `delivery_unknown`. Cost: a call
-  that completed on its own reads `forgotten` where its answer came only on a repeat or a re-send. Tests, each seen
+  `call_cancel_receipts` counts `forgotten`. An older gateway reads `forgotten` as `delivery_unknown`. Cost, each erring
+  toward unknown: a call that completed on its own reads `forgotten` where its answer came only on a repeat or a
+  re-send; where the provider evicted any stop record after the call registered (more than 1 024 stops in the call's
+  life), even on a first forward; and where the call's window had ended but was not yet reclaimed (the provider's
+  `sweep` reclaims it before the check), where it used to read `not_running`. Residual with a provider that predates
+  `forgotten`: the first attempt of a term's first forward stays decisive, so a stop made by the KV-carried revocation
+  whose record was evicted before that forward arrived still reads as a completion at `/a2a`. Tests, each seen
   failing first with the fix planted out: `a_provider_that_evicted_a_stop_answers_forgotten_never_not_running`,
   `a_repeated_cancel_call_after_the_stop_was_evicted_is_forgotten_never_not_running`,
   `a_not_running_answered_to_a_re_send_is_forgotten`, the two `a2a_a_repeated_cancel_…` tests,

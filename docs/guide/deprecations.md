@@ -8920,9 +8920,12 @@ so two changes, one at each party:
 it stood and the cancel (and its send, if it waits) answers `-32603`, as for a lost answer — and so does every later
 cancel, whose forward is a repeat too — until `A2A_TASK_TTL` (300 s) removes it.
 
-**The cost, stated:** a call that really did complete on its own reads `forgotten` where its answer came on a repeat
-or a re-send, or where the provider has evicted a record since the call registered (a provider doing more than 1 024
-stops in the call's life). The rule is the one §208 adopted: an unknown outcome is never read as a result.
+**The cost, stated:** a call that really did complete on its own reads `forgotten` in three cases, each erring toward
+unknown: its answer came on a repeat or a re-send; the provider evicted any stop record after the call registered —
+even on the first attempt of the first forward (a provider doing more than 1 024 stops in the call's life); or the
+call's window has ended and the provider's answer, which runs `sweep` after holding the revocation, reclaims it before
+the check (`call_stop_may_be_forgotten` answers `true` for a window no longer held), where it used to answer
+`not_running`. The rule is the one §208 adopted: an unknown outcome is never read as a result.
 
 **The parked answer itself is not read for a stop.** The node's own stop bodies (`served_call::cancelled_body`) reach
 `/a2a` as provider refusals, never as a completion, so they are never parked; a skill's reply to its lapse is its own
@@ -8934,6 +8937,11 @@ so a gateway older than this reads `forgotten` as unknown — never as `not_runn
 then does with an unknown is its own: 2.41.x and 2.42.0 recorded the parked answer as the result for any class (the
 defect §208 fixed), so upgrade gateways to fix #956 there; the provider's answer does not make it worse. Wire v12 is
 unchanged.
+
+**A residual case with a provider that predates `forgotten`:** the first attempt of a term's first forward is still
+decisive. If the revocation carried by the KV stops the work first and the provider evicts that stop's record before the
+forward arrives, a predating provider answers `not_running` to that first attempt and `/a2a` records the parked answer
+as a completion. A current provider answers `forgotten` there. Upgrade providers to close it.
 
 **Will the compiler tell me?** No: `CancelClass` is `#[non_exhaustive]`, so a `match` over it already has a wildcard
 arm, which now also takes `Forgotten`.
