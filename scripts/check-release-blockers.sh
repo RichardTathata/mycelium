@@ -35,6 +35,15 @@
 #       (`${{ vars.… }}`) and a variable with no value are findings too;
 #     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
 #       `rustc-args`/`rustdoc-args` naming the cfg).
+#   TEST-ONLY FEATURES (2026-12-11), refused on every one of those paths the same way: every feature a workspace crate
+#   defines whose name starts `test-` or ends `-internals` — today `mycelium-core/test-support` (the hooks behind
+#   `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and
+#   `consensus::hold_proposals`), `mycelium-core/test-frame-filter`, and `mycelium`'s `test-util`, `test-frame-filter`,
+#   `fuzz-internals` and `model-internals`. A release file naming one as a word outside a comment, a release build or a
+#   published crate's default or docs.rs build reaching one through the feature graph, is an error in either mode. A
+#   dev-dependency that enables one (Cargo.toml's `mycelium-core = { …, features = ["test-support"] }`) stays allowed:
+#   it builds only tests, and the graph does not follow dev-dependencies. `sim` is not on the list: the node binary's
+#   recorded-run path is built with it (src/main.rs).
 #   A YAML folded block scalar (`run: >`, `>-`, `>+`) in release.yml is refused, since it joins lines this reader
 #   reads apart; cargo spliced with quotes or a backslash (`c""argo`, `ca\rgo`) still names cargo; `eval`, `sh`,
 #   `bash`, `env`, `exec`, `source`, `xargs` and the like are refused as a command beside an allowlisted build.
@@ -314,6 +323,32 @@ RUN ["cargo", "build", "--release", "--bin", "mycelium", "--features", "cli,ship
   printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["provisional-consent-grade"] }\n' >>"$dir/trees/ws-deps/Cargo.toml"
   plant_in ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'
   refused ws-deps "(2h) features from [workspace.dependencies]"
+  # TEST-ONLY FEATURES (2026-12-11): `mycelium-core/test-support` and every other workspace feature named `test-…` or
+  # `…-internals` are refused on the same paths as the provisional ones. The dev-dependency that turns `test-support`
+  # on for `mycelium`'s tests (Cargo.toml's `[dev-dependencies]`) stays allowed: the clean tree above carries it.
+  tree t-comment; plant_in t-comment .github/workflows/release.yml '  NODE_FEATURES:' '  # mycelium-core/test-support and test-util, named in a comment only
+  NODE_FEATURES:'; passes t-comment
+  tree t-node-env; plant_in t-node-env .github/workflows/release.yml 'NODE_FEATURES: cli,' 'NODE_FEATURES: mycelium-core/test-support,cli,'; refused t-node-env "a release.yml feature list enabling mycelium-core/test-support"
+  tree t-docker-arg; plant_in t-docker-arg docker/Dockerfile.node 'ARG NODE_FEATURES=cli,' 'ARG NODE_FEATURES=test-frame-filter,cli,'; refused t-docker-arg "a Dockerfile.node ARG enabling test-frame-filter"
+  tree t-stem-feature; plant_in t-stem-feature mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/test-util", "dep:tracing-subscriber"'; refused t-stem-feature "a release feature that enables mycelium/test-util through a dependency"
+  # The dev-dependency's features moved onto the normal dependency: no release file names it, the feature graph does.
+  tree t-normal-dep; plant_in t-normal-dep Cargo.toml 'mycelium-core = { path = "mycelium-core" }' 'mycelium-core = { path = "mycelium-core", features = ["test-support"] }'; refused t-normal-dep "a normal dependency enabling mycelium-core/test-support"
+  tree t-hidden
+  plant_in t-hidden Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus"]
+shipped = ["mycelium-core/test-support"]'
+  plant_in t-hidden .github/workflows/release.yml "$rb" "${rb%\"}"',shipped"'
+  refused t-hidden "a release build whose feature list adds a feature that reaches mycelium-core/test-support"
+  tree t-core-default; plant_in t-core-default mycelium-core/Cargo.toml 'default = []' 'default = ["test-support"]'; refused t-core-default "a published crate's default enabling test-support"
+  tree t-root-default; plant_in t-root-default Cargo.toml 'default = ["cli", "gateway", "consensus"]' 'default = ["cli", "gateway", "consensus", "fuzz-internals"]'; refused t-root-default "mycelium's default enabling fuzz-internals"
+  tree t-model; plant_in t-model mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'stem = ["mycelium/model-internals", "dep:tracing-subscriber"'; refused t-model "a release feature that enables mycelium/model-internals"
+  tree t-docs-rs; printf '\n[package.metadata.docs.rs]\nfeatures = ["test-support"]\n' >>"$dir/trees/t-docs-rs/mycelium-core/Cargo.toml"; refused t-docs-rs "docs.rs building mycelium-core with test-support"
+  tree t-ws-deps
+  printf '\n[workspace.dependencies]\nmycelium = { path = ".", features = ["test-util"] }\n' >>"$dir/trees/t-ws-deps/Cargo.toml"
+  plant_in t-ws-deps mycelium-wasm-host/Cargo.toml 'mycelium = { path = "..", default-features = false }' 'mycelium = { workspace = true, default-features = false }'
+  refused t-ws-deps "test-util from [workspace.dependencies]"
+  # Any crate's test-only feature, not only the six that exist today: a `test-hooks` feature new in mycelium-wasm-host.
+  tree t-new-crate; plant_in t-new-crate mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'test-hooks = []
+stem = ["test-hooks", "dep:tracing-subscriber"'; refused t-new-crate "a new crate's test-hooks feature enabled by a release feature"
   # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
   if ! run --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
   # The tree itself (the registered IANA PEN 67762, deprecations.md §196): both OIDs registered and I7-S closed, so
@@ -390,6 +425,23 @@ CFG = "mycelium_unstable_provisional_oids"
 TOKENS = sorted(PROV) + [CFG, "--all-features"]
 OWNERS = {"mycelium", "mycelium-core"}  # the crates that define the provisional features
 out = []
+
+# The workspace's manifests, read first: the test-only features below are named by what the crates define.
+ws = tomllib.loads((root / "Cargo.toml").read_text())
+manifests = {".": ws}
+for m in ws.get("workspace", {}).get("members", []):
+    mp = root / m / "Cargo.toml"
+    if mp.exists():
+        manifests[m] = tomllib.loads(mp.read_text())
+# TEST-ONLY FEATURES (2026-12-11): every feature a workspace crate defines whose name starts `test-` or ends
+# `-internals` — today `mycelium-core`'s `test-support` and `test-frame-filter`, and `mycelium`'s `test-util`,
+# `test-frame-filter`, `fuzz-internals` and `model-internals`. Each exposes hooks that only a test, the fuzz harness or
+# the acceptor's model may use, so no release build may enable one; a dev-dependency may (the feature graph below does
+# not follow dev-dependencies). Named by pattern, so a crate that adds one is covered without a list to keep.
+TEST_ONLY_NAME = re.compile(r"^test-|-internals$")
+TEST_ONLY = {(d["package"]["name"], f) for d in manifests.values() if "package" in d
+             for f in d.get("features", {}) if TEST_ONLY_NAME.search(f)}
+TEST_ONLY_WORDS = [(f, re.compile(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])")) for f in sorted({f for _, f in TEST_ONLY})]
 
 def code(line):
     """A YAML, shell or Dockerfile line without its comment: from the first `#` that starts a word outside quotes
@@ -560,6 +612,9 @@ for rel in release_files:
         for t in TOKENS:
             if t in line:
                 out.append(f"{rel}:{n}: a release build names `{t}`")
+        for t, word in TEST_ONLY_WORDS:
+            if word.search(line):
+                out.append(f"{rel}:{n}: a release build names the test-only feature `{t}`")
         m = re.match(r"\s*(?:ARG\s+)?([A-Z_]+_FEATURES)\s*[:=]\s*(.*?)\s*$", line)
         if m:
             v = m.group(2).strip("\"'")
@@ -596,12 +651,6 @@ for k, v in buildargs:
         env.setdefault(k, set()).add(val)
 
 # 2. The workspace's packages and their features, to follow a release feature list through every dependency.
-ws = tomllib.loads((root / "Cargo.toml").read_text())
-manifests = {".": ws}
-for m in ws.get("workspace", {}).get("members", []):
-    mp = root / m / "Cargo.toml"
-    if mp.exists():
-        manifests[m] = tomllib.loads(mp.read_text())
 pkgs = {}
 for where, d in manifests.items():
     if "package" not in d:
@@ -673,6 +722,8 @@ def judge(on, what):
     for p, f in sorted(on):
         if p in OWNERS and f in PROV:
             out.append(f"{what} enables `{p}/{f}` — a release build reaches a provisional OID path")
+        elif (p, f) in TEST_ONLY:
+            out.append(f"{what} enables `{p}/{f}` — a release build reaches a test-only feature")
 
 # 3. Each release cargo build, its feature list resolved from the workflow's env and the Dockerfile's ARGs.
 for at, pkg, feats, dflt in builds:

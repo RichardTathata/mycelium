@@ -30,7 +30,7 @@ moves to each new patch, and rustup then downloads the pinned toolchain over it,
 compiler.
 
 ```bash
-scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path; the I7-S constant
+scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path or a test-only feature; the I7-S constant
 ```
 Must exit 0. **What blocks a release is a published artifact that enables a provisional OID path** (the maintainer's
 decision of 2026-12-04, which narrowed decision (e) of 2026-11-15, under which a `true` constant alone refused every
@@ -43,6 +43,13 @@ subshell, substitution, pipe or `${…:-…}`), or it is refused by name; a buil
 either mode, so a pull request that adds one is red in CI before a tag exists. mycelium-core refuses to compile either
 feature without that cfg (`scripts/check-provisional-oid-cfg.sh`), so a downstream crate cannot turn one on by accident
 either.
+
+**Test-only features are refused the same way** (2026-12-11): every feature a workspace crate defines named `test-…`
+or `…-internals` — today `mycelium-core`'s `test-support` and `test-frame-filter`, and `mycelium`'s `test-util`,
+`test-frame-filter`, `fuzz-internals` and `model-internals` — on the same paths: named in a release file outside a
+comment, or reached by a release build, a published crate's default or its docs.rs build through the feature graph. A
+dev-dependency may enable one (the root `Cargo.toml` turns `mycelium-core/test-support` on for `mycelium`'s tests),
+since the graph does not follow dev-dependencies. `sim` is not on the list: the node's recorded-run path builds with it.
 
 The two OID constants, `CONSENT_GRADE_OID_IS_PROVISIONAL` (identity-and-lifecycle I7) and
 `CA_GENERATION_OID_IS_PROVISIONAL` (I2) in `mycelium-core/src/tls.rs`, are **`false`**: the registered IANA Private

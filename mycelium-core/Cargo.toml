@@ -31,7 +31,8 @@ compliance = ["tls"]
 sim = ["dep:mycelium-sim", "tokio/test-util"]
 # Exposes a handful of `#[cfg(test)]` helpers (N_GOSSIP_SHARDS, store_hash, …) to
 # dependent crates' test builds — `#[cfg(test)]` items are invisible across a crate
-# boundary. Enabled by the full crate's dev-dependency; never in a normal build.
+# boundary. Enabled by the full crate's dev-dependency; never in a normal build. A release build, published default or
+# docs.rs build that reaches it is refused (`scripts/check-release-blockers.sh`, RELEASING.md § 2).
 test-support = []
 # The receive-path frame filter (`store::FrameView`, `KvStore::frame_filter`): lets a test withhold real
 # frames from a node. Enabled only by `mycelium`'s `test-frame-filter` feature for its lib tests — never

@@ -9,6 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The release gate refuses a test-only feature** (`scripts/check-release-blockers.sh`). A release build, a published
+  crate's default features or its docs.rs build that enables `mycelium-core/test-support` (the hooks behind
+  `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and
+  `consensus::hold_proposals`) is now refused on every path that refuses the provisional OID features: a feature list
+  in `.github/workflows/release.yml` or a `docker/Dockerfile.node` ARG naming it, and the feature graph through every
+  workspace crate's features and non-dev dependencies. The same holds for every feature a workspace crate defines
+  named `test-…` or `…-internals` — today also `mycelium-core/test-frame-filter` and `mycelium`'s `test-util`,
+  `test-frame-filter`, `fuzz-internals` and `model-internals` — so a crate that adds one is covered without a list to
+  keep. The dev-dependency that turns `test-support` on for `mycelium`'s tests stays allowed. Nothing in the tree
+  enabled one: `--release` over it still reports no blocker. Tests: twelve planted trees in `--self-test`, eleven of
+  them seen passing `--release` before the check was changed.
+
 ### Fixed
 
 - **A cancel no longer waits for its control lane's connect** (#952; `deprecations.md` §209). The gateway's control
