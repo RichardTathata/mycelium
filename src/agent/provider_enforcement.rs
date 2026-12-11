@@ -855,6 +855,26 @@ pub(crate) const MAX_DEFERRED_CHECKS: usize = 64;
 pub(crate) static TEST_DEFERRED_BOUND: std::sync::LazyLock<papaya::HashMap<String, usize>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// Test hook: how many checks each node's serve loops have deferred, ever — what a test polls for "the loop has taken
+/// this call and its claim is settling beside it", in place of a sleep that guessed how long that took (#962, the flake
+/// this replaced, `a_full_set_of_deferred_checks_stops_draining_the_channel`).
+#[cfg(test)]
+static TEST_DEFERRED_SPAWNED: std::sync::LazyLock<papaya::HashMap<String, usize>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Forget `node`'s count: a test's node may sit on a port an earlier test's node used.
+#[cfg(all(test, feature = "consensus"))]
+pub(crate) fn test_deferred_reset(node: &crate::NodeId) {
+    TEST_DEFERRED_SPAWNED.pin().remove(&node.to_string());
+}
+
+/// Checks `node`'s serve loops have deferred so far ([`TEST_DEFERRED_SPAWNED`]); read by `fleet_history`'s live tests,
+/// which need `consensus`.
+#[cfg(all(test, feature = "consensus"))]
+pub(crate) fn test_deferred_spawned(node: &crate::NodeId) -> usize {
+    TEST_DEFERRED_SPAWNED.pin().get(&node.to_string()).copied().unwrap_or(0)
+}
+
 /// The deferred checks a serve loop has in flight, each with what it needs to answer its caller (`C`): bounded, and
 /// never losing an answer — a check whose task panics answers `authority_not_established`, and one still in flight
 /// when the loop ends is handed back to be answered ([`abandon`](Self::abandon)).
@@ -866,6 +886,9 @@ pub(crate) struct DeferredChecks<C> {
     checks: HashMap<u64, tokio::task::AbortHandle>,
     next_id: u64,
     bound: usize,
+    /// The serve loop's node, for [`TEST_DEFERRED_SPAWNED`].
+    #[cfg(test)]
+    node: String,
 }
 
 impl<C> DeferredChecks<C> {
@@ -876,7 +899,15 @@ impl<C> DeferredChecks<C> {
         let bound = TEST_DEFERRED_BOUND.pin().get(&ctx.node_id.to_string()).copied().unwrap_or(MAX_DEFERRED_CHECKS);
         #[cfg(not(test))]
         let bound = MAX_DEFERRED_CHECKS;
-        Self { set: tokio::task::JoinSet::new(), carried: HashMap::new(), checks: HashMap::new(), next_id: 0, bound }
+        Self {
+            set: tokio::task::JoinSet::new(),
+            carried: HashMap::new(),
+            checks: HashMap::new(),
+            next_id: 0,
+            bound,
+            #[cfg(test)]
+            node: ctx.node_id.to_string(),
+        }
     }
 
     /// No check in flight.
@@ -897,6 +928,9 @@ impl<C> DeferredChecks<C> {
         self.carried.insert(id, carry);
         let check = tokio::spawn(waiting);
         self.checks.insert(id, check.abort_handle());
+        // Counted once the check is in the set, so a test that reads it sees the set full when it is.
+        #[cfg(test)]
+        TEST_DEFERRED_SPAWNED.pin().update_or_insert(self.node.clone(), |n| n + 1, 1);
         self.set.spawn(async move {
             let result = match check.await {
                 Ok(r) => r,
