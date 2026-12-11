@@ -228,12 +228,43 @@ impl<T> Drop for CountedRx<T> {
 pub struct GossipTxs {
     txs:    Arc<[mpsc::Sender<GossipItem>]>,
     unsent: Unsent,
+    /// Set by the node as it stops, before its shards are told to: a shard refusal (`Closed`) seen after it is the
+    /// node stopping, not a loss to count (#953's review). Shared by every clone.
+    stopping: Arc<std::sync::atomic::AtomicBool>,
+    /// Test-only: refusals by verdict — `Full`, `Closed` while running, `Closed` while stopping — so a test can tell
+    /// backpressure from a dead shard from the stop's own closes (#953's CI failure).
+    #[cfg(any(test, feature = "test-support"))]
+    refusals: Arc<[std::sync::atomic::AtomicU64; 3]>,
 }
 
 impl GossipTxs {
     /// The shard queues, counted into `unsent`.
     pub fn new(txs: Vec<mpsc::Sender<GossipItem>>, unsent: Unsent) -> Self {
-        Self { txs: txs.into(), unsent }
+        Self {
+            txs: txs.into(), unsent, stopping: Arc::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            refusals: Arc::default(),
+        }
+    }
+
+    /// Test-only: shard refusals since start, `(full, closed while running, closed while stopping)`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_refusals(&self) -> (u64, u64, u64) {
+        let r = |i: usize| self.refusals[i].load(Ordering::Relaxed);
+        (r(0), r(1), r(2))
+    }
+
+    /// Marks the node as stopping. Called before the shutdown signal reaches the shard tasks, so a sender that finds a
+    /// shard `Closed` because of the stop reads `true` here: the flag's Release store is ordered before the signal, and
+    /// the shard's exit (its receiver dropped, which the sender observes) after it.
+    pub fn mark_stopping(&self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    /// Whether the node is stopping ([`mark_stopping`](Self::mark_stopping)). A shard `Closed` while this is `false`
+    /// is a shard task that exited on its own (a dead shard) — a loss to count; while `true`, the stop's own doing.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// The count these queues raise.
@@ -262,6 +293,12 @@ impl GossipTxs {
         let verdict = crate::sim_seam::chan_try_send(stream, &self.txs[shard], item);
         if verdict != ChanVerdict::Sent {
             self.unsent.sub(1);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        match verdict {
+            ChanVerdict::Sent => {}
+            ChanVerdict::Full => { self.refusals[0].fetch_add(1, Ordering::Relaxed); }
+            ChanVerdict::Closed => { self.refusals[if self.is_stopping() { 2 } else { 1 }].fetch_add(1, Ordering::Relaxed); }
         }
         verdict
     }

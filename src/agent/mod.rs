@@ -616,11 +616,17 @@ pub struct SystemStats {
     /// Grows with distinct keys ever observed; never trimmed.
     /// Zero when `intern_keys = false` and no key has been interned.
     pub intern_pool_size: usize,
-    /// Cumulative gossip frames dropped since agent creation due to full channels.
+    /// Cumulative gossip frames dropped since agent creation on their way to a peer.
     ///
-    /// Incremented by `set`, `delete`, `emit`, and internal forwarding whenever
-    /// `try_send` returns `Err(Full)`. A non-zero value means the agent lost
-    /// writes — raise `writer_channel_depth` or `gossip_channel_capacity`.
+    /// Incremented by `set`, `delete`, `emit` and the forwarding of a received write when the gossip shard refuses the
+    /// frame — full, or **dead** (a shard task that exited while the node runs; #953) — and by the shard worker when a
+    /// peer writer's queue is full, when no writer can take its copy (a lost spawn claim), or when a respawned writer
+    /// is closed at once (#953). A non-zero value means the agent lost frames: with `dead_shards` at 0 it is
+    /// backpressure — raise `writer_channel_depth` or `gossip_channel_capacity`; with `dead_shards` above 0 (logged
+    /// "Gossip shard N … dead", and `forward_closed` for relayed signals) a shard task has stopped and every frame for
+    /// its keys is lost. A shard closed because the node is stopping is not counted: a clean shutdown raises none of #953's
+    /// doors (`deprecations.md` §210), though a peer writer still counts the frames it holds when it stops (#867). A received signal's relay refused by its shard is counted by door instead
+    /// (`signal_forwards_dropped`, `forward_closed`).
     ///
     /// A peer data writer counts here, too, every frame it accepted that **never left** (#867): taken during its
     /// reconnect backoff, held through a failed connect, oversize, or queued (or in hand before any write) when it
@@ -966,7 +972,8 @@ pub struct SystemStats {
     pub signal_emits_unqueued: u64,
 
     /// What this node lost of each consensus signal kind, by door (`SignalDropDoor`): shed on receipt, shed on
-    /// emit, relay refused, a full subscriber channel, emit not queued. Sorted by kind. The two shed doors are
+    /// emit, relay refused by a full shard, a full subscriber channel, emit not queued, relay refused by a dead shard
+    /// (`forward_closed`, #953). Sorted by kind. The two shed doors are
     /// structurally 0: consensus kinds are never shed (`mycelium_core::signal::never_shed`).
     pub consensus_signal_drops: Vec<mycelium_core::signal::WatchedSignalDrops>,
 
@@ -3386,6 +3393,7 @@ impl GossipAgent {
 /// dropping for a clean drain.
 impl Drop for GossipAgent {
     fn drop(&mut self) {
+        self.task_ctx.gossip_txs.mark_stopping();
         let _ = self.shutdown_tx.send(true);
     }
 }

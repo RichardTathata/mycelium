@@ -2434,6 +2434,16 @@ The settle's message now names the frames lost on each door. A diagnostic loop (
 writers over the case (`dropped_frames`: reconnect backoff, failed connect or eviction, #867/#868). The original
 settle has the same exposure for every frame emitted before its snapshot; it was not seen in the 58 baseline runs.
 
+**#953 (2026-12-11): the uncounted doors are counted; the `group` mode is not yet attributed.** Enumerating every door
+between a received frame and a writer queue found five that only logged, now counted: a relay into a stopped shard
+(`forward_closed`), a received write's forward its shard refuses (`dropped_frames`), and three in the shard worker — no
+writer for a peer on the first lookup or the respawn, and a respawned writer closed at once (`dropped_frames`). It also
+found a non-loss that fits the symptom exactly: a signal that reaches a member first with its hop budget spent (TTL ≤
+1, a four-hop path beating the direct ones under load) is delivered there and relayed to no one, and both of a ballot's
+frames take the same route. That is counted apart (`relays_hops_spent`). The settle's never-settled message now names
+all of them (dropped, fate unknown, full shard, stopped shard, hops spent), so the next `group` failure names its door.
+If it is hops spent, the model's full-mesh shard count, not the product, is what needs changing.
+
 **Rule 1:** `grep -rn "proposer_heard\|own listener\|own_votes" src/*_tests.rs`. `Nodes::proposer_heard`
 (`consensus_votes_to_proposer_tests.rs`: five tests each call it once, plus the new sixth) waited for both vote forms from members the quorum did not need.
 Those members can refuse the same way, once the gossiped `consensus/decided/` key reaches them first. It now waits for

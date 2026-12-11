@@ -265,24 +265,31 @@ pub enum SignalDropDoor {
     ShedInbound = 0,
     /// Emitted by this node, and shed by the same rule before this node's own subscribers saw it.
     ShedLocal = 1,
-    /// Received from a peer; its relay onward refused by a full gossip shard (forwarding is unconditional,
-    /// so this is the one place a relayed signal is lost on its way through this node).
+    /// Received from a peer; its relay onward refused by a full gossip shard. Forwarding is unconditional, so a
+    /// relay is lost on its way through this node here, at [`ForwardClosed`](Self::ForwardClosed), or after the shard
+    /// has it — a copy no peer writer took (`dropped_frames`) or one a writer could not finish (`frames_fate_unknown`).
+    /// A signal that arrives with its hop budget spent is not relayed, counted apart
+    /// ([`SignalHandlers::relays_hops_spent`]): not a loss for a Cluster or Group signal other routes cover; possibly
+    /// the only copy of an Individual frame addressed elsewhere.
     ForwardFull = 2,
     /// Delivered, and refused by a subscriber's full channel — that subscriber's own loss (also summed in
     /// [`SignalHandlers::handler_drops`]). Not always a loss to anyone who needed it: on a consensus kind the full
     /// subscriber can be one the message was not for — another proposal's vote channel, a carry's page channel, or an
     /// SSE tap.
     HandlerFull = 3,
-    /// Emitted by this node, and not queued to a gossip shard: the shard was full (also counted in
+    /// Emitted by this node, and not queued to a gossip shard: the shard was full or dead (also counted in
     /// `dropped_frames`), or the node is shutting down.
     OutboundUnqueued = 4,
+    /// Received from a peer; its relay onward refused because its gossip shard task has exited while the node runs (a
+    /// dead shard, also read in `dead_shards`; #953). A shard closed because the node is stopping is not counted.
+    ForwardClosed = 5,
 }
 
 impl SignalDropDoor {
     /// Every door. A slice, so a door added later changes no public type's shape.
     pub const ALL: &'static [SignalDropDoor] = &[
         SignalDropDoor::ShedInbound, SignalDropDoor::ShedLocal, SignalDropDoor::ForwardFull,
-        SignalDropDoor::HandlerFull, SignalDropDoor::OutboundUnqueued,
+        SignalDropDoor::HandlerFull, SignalDropDoor::OutboundUnqueued, SignalDropDoor::ForwardClosed,
     ];
 
     /// The door's name on `/stats`.
@@ -293,12 +300,13 @@ impl SignalDropDoor {
             SignalDropDoor::ForwardFull      => "forward_full",
             SignalDropDoor::HandlerFull      => "handler_full",
             SignalDropDoor::OutboundUnqueued => "outbound_unqueued",
+            SignalDropDoor::ForwardClosed    => "forward_closed",
         }
     }
 }
 
 /// How many doors there are; private, so adding one is not a breaking change.
-const DOORS: usize = 5;
+const DOORS: usize = 6;
 
 /// One watched kind's losses, by door (indexed by `SignalDropDoor as usize`).
 type DoorTally = [std::sync::atomic::AtomicU64; DOORS];
@@ -367,6 +375,8 @@ struct HandlerTable {
     drops: SignalDrops,
     /// Client serve streams closed because an in-process receiver registered for their kind.
     client_evictions: std::sync::atomic::AtomicU64,
+    /// Received signals not relayed because their hop budget was spent (#953).
+    hops_spent: std::sync::atomic::AtomicU64,
 }
 
 impl HandlerTable {
@@ -375,6 +385,7 @@ impl HandlerTable {
             map: PapayaMap::new(),
             drops: SignalDrops::default(),
             client_evictions: std::sync::atomic::AtomicU64::new(0),
+            hops_spent: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -1247,6 +1258,23 @@ impl SignalHandlers {
     /// Signals of every kind lost at `door` since start.
     pub fn drops_at(&self, door: SignalDropDoor) -> u64 {
         self.handlers.drops.total(door)
+    }
+
+    /// Counts one received signal not relayed because it arrived with its hop budget spent (TTL ≤ 1) — the reader in
+    /// `connection.rs`; a frame addressed to this node is not counted, its route ends here anyway.
+    pub fn count_hops_spent(&self) {
+        self.handlers.hops_spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// **Received signals not relayed because their hop budget was spent** (TTL ≤ 1 on arrival), every kind, since
+    /// start (#953). Not a [`SignalDropDoor`], because it is not always a loss: for a Cluster or Group signal the TTL
+    /// bounds the flood by design, and other routes cover the nodes this one would have relayed to. But for an
+    /// Individual frame addressed to another node, the copy that spent its budget here can be the frame's only one, so
+    /// this can be a delivery failure. Either way a node reached only at the end of the budget relays to no one, so in a
+    /// mesh where every member's relay is expected (a consensus vote's full-mesh fan-out) this names the member that did
+    /// not relay. Rising in steady state means `default_ttl` is short for the mesh's diameter or a path is slow.
+    pub fn relays_hops_spent(&self) -> u64 {
+        self.handlers.hops_spent.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Each watched kind's losses, by door, sorted by kind.

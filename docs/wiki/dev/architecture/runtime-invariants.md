@@ -686,11 +686,23 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
 - **Every signal loss is counted, by door** (consensus drop counters, 2026-12-02) — `SignalDrops` in
   `mycelium-core/src/signal.rs`: `shed_inbound` (the receiver's shed in `connection.rs`, which runs **after**
   the seen-set mark, so a relayed copy of a shed signal is a duplicate and nothing re-delivers it),
-  `shed_local` (`ops::deliver_locally`), `forward_full` (`connection::relay_signal`), `handler_full`,
+  `shed_local` (`ops::deliver_locally`), `forward_full` and `forward_closed` (`connection::relay_signal`; the
+  second since #953, which found the stopped-shard arm only logging), `handler_full`,
   `outbound_unqueued` (`emit_signal*`). Totals for every kind; a per-door tally only for kinds an upper layer
   registers with `watch_drops` (the agent registers the four `consensus.*` kinds, always — a node without the
   `consensus` feature still relays them), so the table is bounded by the node's own code. Counting is the
   whole change: no shed, relay or queue decision reads it. A new door that drops a signal adds its count.
+  Past the reader, a relay's copy is lost where the shard hands it to a writer, counted in `dropped_frames`
+  (`run_gossip_shard`'s `send_to_peer!`: a full writer, no writer, a respawned writer closed at once — the last two
+  since #953) or by the writer itself (#867). **Two exceptions remain uncounted:** (a) a flood frame on a node whose
+  forwarding set is empty (`targets.is_empty()`; an Individual one is counted in `individual_flood_fallbacks`), and
+  (b) frames still queued in a shard when its task exits — on shutdown, or a panic (a dead shard, read in
+  `dead_shards`; `CountedRx`'s drop releases their outbound count, counting no loss). A shard closed, or no writer,
+  **because the node is stopping** is deliberately not counted (`GossipTxs::mark_stopping`, set before the shutdown
+  signal, read by the reader doors and `dispatch_encoded_try_send`; the shard worker reads the node's stop signal itself; #953's review): a clean shutdown raises none of #953's doors, though a peer writer still counts the frames it holds when it stops (#867). A signal arriving at TTL ≤ 1 is not relayed:
+  `SignalHandlers::relays_hops_spent` (#953) — not a loss for a Cluster or Group signal other routes cover, possibly
+  the only copy of an Individual frame addressed elsewhere. The doors were enumerated with
+  `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an
   eighth per pass, one evictor at a time — never a kind with a local **worker** (an SSE tap is not one) or

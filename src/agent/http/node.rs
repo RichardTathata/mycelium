@@ -281,6 +281,10 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         body["signals_shed_local"] = json!(h.drops_at(SignalDropDoor::ShedLocal));
         body["signal_forwards_dropped"] = json!(h.drops_at(SignalDropDoor::ForwardFull));
         body["signal_emits_unqueued"] = json!(h.drops_at(SignalDropDoor::OutboundUnqueued));
+        // #953: a relay refused by a stopped shard, and a received signal not relayed because its hop budget was spent
+        // (not a loss: the TTL bounds the flood; it names a member that did not relay).
+        body["signal_forwards_closed"] = json!(h.drops_at(SignalDropDoor::ForwardClosed));
+        body["signal_relays_hops_spent"] = json!(h.relays_hops_spent());
         body["consensus_signal_drops"] = h.watched_drops().into_iter()
             .map(|w| (w.kind.clone(), SignalDropDoor::ALL.iter().map(|d| (d.name().to_string(), json!(w.at(*d))))
                 .collect::<serde_json::Map<String, serde_json::Value>>().into()))

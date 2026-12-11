@@ -78,7 +78,7 @@ The hot-path layer-I/II counters and gauges from `mycelium-core`. The
 | `gateway_connection_cap_waits_total` | counter | — | times the gateway's accept loop found every `gateway_max_connections` permit held and stopped accepting until one returned (R5; mirrors `SystemStats::gateway_connection_cap_waits`) | rising = the cap is reached: long-lived streams, a flood, or a cap below the load — and `/health` / `/ready` wait meanwhile |
 | `gateway_connections_open` | gauge | — | gateway connections open now, each holding a `gateway_max_connections` permit (R5; mirrors `SystemStats::gateway_connections_open`) | near the cap = raise `gateway_max_connections` or find what holds connections |
 | `gossip_messages_received_total` | counter | — | gossip frames received from peers | zero on a node that should have peers = isolation/partition |
-| `gossip_frames_dropped_total` | counter | — | outbound frames a peer data writer accepted and that never left: taken during its reconnect backoff, held through a failed connect or connect timeout, oversize `FrameTooLarge`, or queued when it stopped (#867) | sustained growth = raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)), or a peer that is down; `/stats` `dropped_frames` holds these plus the shard and writer `Full` drops this metric does not count |
+| `gossip_frames_dropped_total` | counter | — | outbound frames a peer data writer accepted and that never left: taken during its reconnect backoff, held through a failed connect or connect timeout, oversize `FrameTooLarge`, or queued when it stopped (#867) | sustained growth = raise `GOSSIP_WRITER_CHANNEL_DEPTH` ([tuning.md](tuning.md)), or a peer that is down; `/stats` `dropped_frames` holds these plus what this metric does not count: the shard and writer `Full` drops, a write refused by a dead shard (local or a received write's forward), and a shard copy no writer took or a respawned writer closed at once (#953; none counted during a clean shutdown) |
 | `gossip_frames_fate_unknown_total` | counter | — | frames of a peer data writer's batch whose write failed (I/O error, the write stall) or was interrupted by an eviction or shutdown: some may have reached the peer, so they are **neither delivered nor dropped**, and not in `gossip_frames_dropped_total` (#867; mirrors `/stats` `frames_fate_unknown`, per writer `WriterEntry::fate_unknown`) | rising beside `gossip_outbound_stalls_total` = a peer that stops reading; alone = connections reset under writes |
 | `gossip_frames_dropped_on_evict_total` | counter | — | frames that never left a peer data writer because it stopped — evicted (SWIM, de-pin, shuffle, reconcile, C5 removal), shut down, idled out as a frame was accepted, or lost its spawn race; also in `gossip_frames_dropped_total` (#867; mirrors `/stats` `frames_dropped_on_evict`) | rising with membership churn is expected; rising on a quiet fleet = writers evicted while busy |
 | `gossip_signals_emitted_total` | counter | `scope` | signals emitted, by admission scope | — |
@@ -149,11 +149,13 @@ shed doors' share of `gossip_signals_rejected_total`). `consensus_signal_drops` 
 shed by the load-adaptive boundary) and `shed_local` (emitted and shed before this node's own listener) — **both
 structurally 0 since consensus kinds are never shed** (`deprecations.md` §183; the totals `signals_shed_inbound` and
 `signals_shed_local` still count every other kind; the two columns stay so a node from before the exemption reads the
-same shape), `forward_full` (a relay refused by a full gossip shard), `handler_full` (a full listener or proposer
+same shape), `forward_full` (a relay refused by a full gossip shard), `forward_closed` (a relay refused by a dead
+gossip shard — one whose task exited while the node runs; not counted during a clean shutdown; #953), `handler_full` (a full listener or proposer
 channel — not always a loss to a ballot: the full channel can be a subscriber the message was not for, such as another
 proposal's `vote_rx`, a carry's `page_rx`, or an SSE tap), `outbound_unqueued` (an emit not queued — a full shard, or
 shutdown; every emitter, the ordered and control emits and a request answered `not_sent` included). The totals over every kind are
-`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued` and
+`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_forwards_closed` (`/stats` only),
+`signal_emits_unqueued` and
 `signal_handler_drops` (also on `SystemStats`). `consensus_messages_refused` is `{unverified, abstained}`: messages the
 engine could not decode or verify (once per message, however many proposals here decoded it — strictly, distinct
 nonces: a sender reusing a nonce after the transport seen-set's TTL is counted once until the counted set clears at
@@ -161,7 +163,11 @@ nonces: a sender reusing a nonce after the transport seen-set's TTL is counted o
 under `abstain_when_opaque`. A consensus message lost at any
 of these doors is not re-sent inside its ballot; the protocol's recovery is the proposer's next ballot, so a loss
 shows as a ballot that timed out (`mycelium_consensus_timeouts_total`) — or, with `max_ballots = 1`, as the
-proposal's timeout.
+proposal's timeout. Beside the doors: `signal_relays_hops_spent` (`/stats` only, #953) counts received signals of
+every kind that arrived with their hop budget spent (TTL ≤ 1) and were relayed to no one. For a Cluster or Group
+signal that is not a loss when other routes cover the rest; for an Individual frame addressed to another node it can
+be the frame's only copy, so a delivery failure. Rising in steady state means `default_ttl` is short for the mesh's
+diameter, or the direct paths are slow enough that a signal first arrives by a long one.
 
 The `*_conflicts` / `_mismatch` gauges are cumulative running totals surfaced as gauges (the
 underlying `/stats` scalars only ever increment), so alert with `delta(metric[10m]) > 0`, not

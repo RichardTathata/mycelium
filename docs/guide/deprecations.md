@@ -160,6 +160,7 @@ the notice.
 | 207 | a `flush` node's operator or code that relied on the connection reader holding each received record's sync before it read the next frame — or on a received record being on this node's disk before the node forwarded it; quorum evidence written at the store's live-entry cap | unreleased (identity-and-lifecycle §9 O11, PR 2) | nothing: every received record is still synced under `flush`, in the writer's batch, and the readers stay within a bounded lead of the disk; a forwarded record's durability was never claimed | **No** for the behaviour; **yes** for a `WalMsg::Append` literal or exhaustive match, which gains a `lead` field ([§207](#207-under-sync_mode--flush-the-connection-reader-queues-each-received-record-and-does-not-wait-for-its-sync-quorum-evidence-the-store-refuses-is-not-persisted-unreleased-identity-and-lifecycle-9-o11-pr-2)) |
 | 208 | an A2A client that, after `tasks/cancel` answered `canceled`, read the task's send or stream for the skill's result, or read `tasks/get` `-32001` as "cancelled"; a client whose send waited less than a cancel's durable write; a client that sent `configuration.blocking: false` or `configuration.returnImmediately: true` and was served a blocking send; a `mycelium-py` or `mycelium-ts` caller of `A2aClient.send` that read `""` for a cancelled task | unreleased (engineering review ER26, decision D13) | read `canceled` wherever the task is read: the send's result (`status.state` `canceled`, no artifact), the stream's terminal status (`final`), `tasks/get`; treat a send's `-32603` after a cancel as the cancel's own `-32603` (not recorded, or the outcome unknown; cancel again); catch `TaskCanceledError` from the SDKs' `send`; read `event.status?.state` in TypeScript; drop the non-blocking option, or stream | **No** for `/a2a` (a behaviour change); **yes** for `mycelium-ts` under `strictNullChecks`: `TaskStatusUpdate.status` becomes optional ([§208](#208-a-cancelled-a2a-task-reads-canceled-at-its-send-its-stream-and-tasksget-a-streams-working-is-what-a-poll-reads-a-non-blocking-send-is-refused-unreleased-engineering-review-er26)) |
 | 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway has dispatched cancellable calls to and not been idle toward for 30 s | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
+| 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8841,3 +8842,51 @@ calls from many gateways holds one more inbound connection from each while they 
 - **Code:** `mycelium-core/src/control_lane.rs` (`warm`, `take_warm_up`, `lane_tx`); `mycelium-core/src/writer.rs`
   (the warm start); `mycelium-core/src/outbound.rs` (`CountedRx::held_none`); `src/agent/gateway_caller.rs` (the
   dispatch's `warm`).
+
+## 210. `dropped_frames` counts every frame lost between a received or local write and a peer writer; a relay into a dead shard has its own door (unreleased, #953)
+
+**What changes.** #954's `group`-mode failures showed a member that received a relayed vote and did not relay it, with
+every loss counter at 0. Enumerating the doors between a received frame and a peer writer's queue found five that only
+logged; they are now counted. Detection only: no forwarding decision reads a counter, and forwarding stays
+unconditional.
+- **`dropped_frames` rises where it did not before:** the forward of a received `Data`, previous-version `Data` or
+  `SignedData` write refused by its gossip shard, full or dead (`connection::forward_kv_frame`); a local write refused
+  by a dead shard (`framing::dispatch_encoded_try_send`, whose full refusal was already counted); and, in the shard
+  worker, a copy no peer writer can take (a lost spawn claim) on the first lookup or the respawn, and a respawned
+  writer closed at once. Its doc already said "internal forwarding" was counted; the forwarding arms did not count.
+- **A new door, `forward_closed`:** a received signal's relay refused by a dead shard. In `/stats`
+  `consensus_signal_drops` (per watched kind, so also `SystemStats::consensus_signal_drops`) and as the `/stats` total
+  `signal_forwards_closed`.
+- **A new non-loss count, `/stats` `signal_relays_hops_spent`** (`SignalHandlers::relays_hops_spent`): received signals
+  not relayed because they arrived at TTL ≤ 1. Not a loss for a Cluster or Group signal other routes cover; possibly
+  the only copy of an Individual frame addressed to another node.
+
+**A clean shutdown counts none of them.** `shutdown()` (and the agent's drop) marks the gossip queues stopping
+(`GossipTxs::mark_stopping`) before its shards are signalled, and the shard worker reads the node's stop: a shard closed,
+a writer missing or closed because the node is stopping is not a loss. Traced: before this gate, a node shut down while
+a peer streamed writes at it raised `dropped_frames` by 86 623 in one run (its readers took buffered frames after its shards
+stopped); with it, none of the stop's closes is counted, while `Full` refusals during the stream still are, as
+backpressure (`a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes`). A shard that died while the node
+runs is still counted, as before it was read in `dead_shards`.
+
+**What is different for you.** `dropped_frames` can read higher at the same load: a node whose gossip shards fill under
+received traffic now shows those forwards, and a `delta(dropped_frames) > 0` alert can fire where it did not. Scale
+baselines (`tests/integration/baseline/*.csv`, `seed_dropped_frames`) are not comparable across this change. To tell a
+dead shard from backpressure: `dead_shards` above 0, the log line "Gossip shard N … dead", and `forward_closed`.
+
+**Will the compiler tell me?** No. New public items: `SignalDropDoor::ForwardClosed` (the enum is `#[non_exhaustive]`),
+`SignalHandlers::count_hops_spent` / `relays_hops_spent`, `GossipTxs::mark_stopping` / `is_stopping`. `SystemStats` is
+unchanged.
+
+**What you do.** Re-baseline dashboards and alerts on `dropped_frames`, and the scale baselines; read the new door and
+totals where you read the others.
+
+- ***Check:*** `curl -s $NODE/stats | jq '{dropped_frames, signal_forwards_closed, signal_relays_hops_spent,
+  doors: .consensus_signal_drops["consensus.vote"]}'` — the vote's doors include `forward_closed`. In the tree:
+  `cargo test --lib --features test-frame-filter -- a_received a_forward_refused_by_a_shard_the_stop
+  a_clean_shutdown_under_traffic shard_drop_tests` and `cargo test -p mycelium-core --lib -- relay_refused
+  kv_forward_refused local_write_refused`.
+- **Code:** `mycelium-core/src/connection.rs` (`relay_signal`, `forward_kv_frame`, the signal arm's TTL branch);
+  `mycelium-core/src/framing.rs` (`dispatch_encoded_try_send`); `mycelium-core/src/outbound.rs` (`GossipTxs`'s
+  stopping flag); `mycelium-core/src/signal.rs`; `src/agent/tasks.rs` (`run_gossip_shard`); `src/agent/lifecycle.rs`
+  (`shutdown`).

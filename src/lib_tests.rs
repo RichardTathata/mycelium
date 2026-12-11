@@ -110,6 +110,10 @@ struct HandlerOpts {
     signal_handlers: Option<Arc<crate::signal::SignalHandlers>>,
     /// The store's live-entry cap (`max_store_entries`); 0, the default, is no cap.
     max_store_entries: usize,
+    /// The node's `dropped_frames`, shared so a test can read it (#953).
+    dropped_frames: Arc<AtomicU64>,
+    /// The node is stopping (`GossipTxs::mark_stopping`), as a clean shutdown marks it before its shards stop.
+    stopping: bool,
 }
 
 fn spawn_handler_with(
@@ -144,6 +148,7 @@ fn spawn_handler_on(
     let shutdown_tx = Arc::new(shutdown_tx);
     let gossip_txs = mycelium_core::outbound::GossipTxs::new(
         (0..N_GOSSIP_SHARDS).map(|_| gossip_tx.clone()).collect::<Vec<_>>(), Default::default());
+    if opts.stopping { gossip_txs.mark_stopping(); }
     // Seed the hash accumulator from the store's current state so the
     // anti-entropy fast-path works correctly for pre-populated test stores.
     let initial_hash = store_hash(&store);
@@ -159,7 +164,7 @@ fn spawn_handler_on(
             frame_filter: Arc::new(papaya::HashMap::new()),
             scoped_prefixes: Arc::from(Vec::<Arc<str>>::new()),
             hash_acc:          Arc::new(AtomicU64::new(initial_hash)),
-            dropped_frames:    Arc::new(AtomicU64::new(0)),
+            dropped_frames:    Arc::clone(&opts.dropped_frames),
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
             max_store_entries: opts.max_store_entries,
             live_count:        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1505,6 +1510,184 @@ async fn test_upsert_propagates() {
 
     let s = Arc::clone(&store);
     poll_until(|| s.pin().get("k").and_then(|e| e.data.clone()) == Some(Bytes::from_static(b"v")), 200).await;
+}
+
+// ── #953: every door between a frame's arrival and its shard is counted ─────────
+
+/// A handler with a gossip shard of `depth`, its receiver `keep`-ed (or dropped: a stopped shard), its signal handlers
+/// and `dropped_frames` shared; the shard's queue pre-filled with `prefill` items.
+type DoorHandler = (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<AtomicU64>);
+fn door_handler(reader: TcpStream, depth: usize, prefill: usize, keep: bool) -> DoorHandler {
+    door_handler_stopping(reader, depth, prefill, keep, false)
+}
+
+/// [`door_handler`] on a node marked stopping or not.
+fn door_handler_stopping(reader: TcpStream, depth: usize, prefill: usize, keep: bool, stopping: bool) -> DoorHandler {
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(depth);
+    for _ in 0..prefill { tx.try_send((Bytes::from_static(b"filler"), 0, crate::framing::ForwardHint::All)).unwrap(); }
+    if keep { std::mem::forget(rx); } else { drop(rx); }
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), dropped_frames: Arc::clone(&dropped), stopping, ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+    (store, handlers, dropped)
+}
+
+/// A signal frame of kind `door.probe` with `ttl`, `scope` and `nonce`, from a peer.
+fn door_signal(ttl: u8, scope: SignalScope, nonce: u64) -> WireMessage {
+    WireMessage::Signal {
+        ttl, nonce, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
+        kind: Arc::from("door.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }
+}
+
+/// **A received KV write whose forward its shard refuses is counted in `dropped_frames`** (#953), through the reader:
+/// a `Data` frame into a full shard, then one into a stopped shard. Each write is applied all the same (detection
+/// only). Seen failing first with the three forwarding arms as they were (they only logged): `poll_until timed out`
+/// waiting for `dropped_frames` to read 1.
+#[tokio::test]
+async fn a_received_writes_forward_refused_by_its_shard_is_counted_in_dropped_frames() {
+    for (keep, key) in [(true, "door/full"), (false, "door/stopped")] {
+        let (mut writer, reader) = loopback_pair().await;
+        let (store, _, dropped) = door_handler(reader, 1, usize::from(keep), keep);
+        send_wire(&mut writer, &WireMessage::Data(data_update(key, b"v", 95_301 + u64::from(keep), false))).await;
+        let (s, d) = (Arc::clone(&store), Arc::clone(&dropped));
+        poll_until(|| s.pin().contains_key(key) && d.load(Ordering::Relaxed) == 1, 2_000).await;
+    }
+}
+
+/// **A received signal whose relay a stopped shard refuses is counted at `forward_closed`** (#953), through the
+/// reader. Seen failing first with `relay_signal`'s `Closed` arm as it was (it only logged): `poll_until timed out`.
+#[tokio::test]
+async fn a_received_signals_relay_refused_by_a_stopped_shard_is_counted() {
+    use crate::signal::SignalDropDoor;
+    let (mut writer, reader) = loopback_pair().await;
+    let (_, handlers, dropped) = door_handler(reader, 1, 0, false);
+    send_wire(&mut writer, &door_signal(3, SignalScope::Cluster, 95_311)).await;
+    let h = Arc::clone(&handlers);
+    poll_until(|| h.drops_at(SignalDropDoor::ForwardClosed) == 1, 2_000).await;
+    assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 0);
+    assert_eq!(dropped.load(Ordering::Relaxed), 0, "a signal's relay is counted by door, not in dropped_frames");
+}
+
+/// **A forward refused by a shard the node's stop closed is not counted** (#953's review: a clean shutdown is not a
+/// loss). The node is marked stopping and its shard closed, as `shutdown` leaves them; a received write and a received
+/// signal are refused by it, then a second write fences the reader. Nothing is counted: `dropped_frames` and
+/// `forward_closed` stay 0. Seen failing first with the counts not gated on the stop: `dropped_frames` left 2, right 0.
+#[tokio::test]
+async fn a_forward_refused_by_a_shard_the_stop_closed_is_not_counted() {
+    use crate::signal::SignalDropDoor;
+    let (mut writer, reader) = loopback_pair().await;
+    let (store, handlers, dropped) = door_handler_stopping(reader, 1, 0, false, true);
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/stop", b"v", 95_331, false))).await;
+    send_wire(&mut writer, &door_signal(3, SignalScope::Cluster, 95_332)).await;
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/stop-fence", b"f", 95_333, false))).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("door/stop-fence"), 2_000).await;
+    assert_eq!(dropped.load(Ordering::Relaxed), 0, "no write forward counted");
+    assert_eq!(handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted");
+}
+
+/// **A clean shutdown under traffic counts none of the stop's closes** (#953's review). A peer
+/// streams writes at a running node with no peers of its own. The node's reader is held at one frame (a test-only
+/// frame filter that blocks until released) while the node shuts down; once every shard has flagged itself stopped
+/// (`shard_alive` false — it flips just before the shard's receiver drops), the reader is
+/// released, and the held frame's forward — and any it reads after — is refused `Closed`: the stop's doing, not a loss.
+/// The hold is `block_in_place`, so the held thread's queued tasks (a shard it just woke among them) run elsewhere.
+/// Holding the reader makes that order structural; left to timing, a loaded host often closed the connection before
+/// the shards stopped and the test exercised nothing.
+///
+/// The shard is kept small (4) so its queue can also fill during the stream: a forward refused `Full` is real
+/// backpressure, counted in `dropped_frames` whether or not the node is stopping (#959's CI failed by reading those as
+/// the shutdown's — 194 and 573 on slow runners; reproduced at capacity 4, where every count was a `Full`). The shard's
+/// test-only tally of refusals (`GossipTxs::test_refusals`) tells them apart: every `dropped_frames` count is a `Full`,
+/// no shard closed while the node ran, and the stop's closes happened and counted nothing. Seen failing first: with
+/// the counts not gated on the stop, `dropped_frames` exceeded the `Full` refusals by every close; with `mark_stopping`
+/// removed from `shutdown`, the closes were a running node's.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clean_shutdown_under_traffic_counts_none_of_the_stops_closes() {
+    use crate::signal::SignalDropDoor;
+    use crate::store::FrameView;
+    use std::sync::atomic::AtomicBool;
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.gossip_channel_capacity = 4;
+    let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    // The reader blocks at `stop/100` until released (bounded, so a broken test ends): a reader thread held, as a
+    // reader busy with a long backlog would be.
+    let (held, released) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, r) = (Arc::clone(&held), Arc::clone(&released));
+    a.task_ctx.kv_state.frame_filter.pin().insert(953, Arc::new(move |v: &FrameView<'_>| {
+        if let FrameView::Kv { key, .. } = v && *key == "stop/100" {
+            h.store(true, Ordering::SeqCst);
+            // `block_in_place`: the worker's queue (and its LIFO slot, where the shard this reader just woke can sit)
+            // moves to another thread, so nothing else waits on this one.
+            tokio::task::block_in_place(|| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while !r.load(Ordering::SeqCst) && std::time::Instant::now() < deadline { std::thread::yield_now(); }
+            });
+        }
+        false
+    }));
+    a.start().await.unwrap();
+    let mut peer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let stream = tokio::spawn(async move {
+        for i in 0..2_000u64 {
+            let frame = wire_to_bytes(&WireMessage::Data(data_update(&format!("stop/{i}"), b"v", 9_530_000 + i, false)));
+            if write_frame(&mut peer, &frame).await.is_err() { break; }
+        }
+    });
+    let hh = Arc::clone(&held);
+    poll_until(|| hh.load(Ordering::SeqCst), 30_000).await;
+    let stopping = { let a = Arc::clone(&a); tokio::spawn(async move { a.shutdown().await }) };
+    let alive = a.shard_alive.clone();
+    poll_until(|| alive.iter().all(|s| !s.load(Ordering::Relaxed)), 30_000).await;
+    released.store(true, Ordering::SeqCst);
+    stopping.await.unwrap();
+    // The released reader forwards the held frame into the closed shard; it may do so after `shutdown` returns. Once
+    // it has, nothing can raise `dropped_frames` any more: a closed shard refuses before it can be full.
+    let txs = a.task_ctx.gossip_txs.clone();
+    poll_until(|| { let (_, running, stopping) = txs.test_refusals(); running + stopping >= 1 }, 30_000).await;
+    stream.abort();
+    // One consistent reading of the trio: the refusals read before and after `dropped_frames` agree, and a `Full`
+    // whose refusal is tallied has also reached `dropped_frames` (the shard tallies the refusal before its caller
+    // counts it). Retried while either is in flight, bounded; a real extra count still fails below.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let (dropped, (full, closed_running, closed_stopping)) = loop {
+        let first = txs.test_refusals();
+        let dropped = a.system_stats().dropped_frames;
+        let second = txs.test_refusals();
+        if (first == second && dropped == second.0) || tokio::time::Instant::now() >= deadline { break (dropped, second); }
+        tokio::task::yield_now().await;
+    };
+    let tally = format!("dropped_frames {dropped}, refusals: full {full}, closed while running {closed_running}, \
+        closed while stopping {closed_stopping}");
+    assert_eq!(closed_running, 0, "every close was seen as the stop's (`mark_stopping` before the signal): {tally}");
+    assert!(closed_stopping >= 1, "the held frame's forward met a shard the stop closed: {tally}");
+    assert_eq!(dropped, full, "every dropped_frames count is backpressure (a Full), none a close by the stop: {tally}");
+    assert_eq!(a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted: {tally}");
+}
+
+/// **A received signal not relayed because its hop budget is spent is counted** (#953): delivered, relayed to no one,
+/// and named in `relays_hops_spent` — except a frame addressed to this node, whose route ends here anyway. The frame
+/// to this node goes first, then one to the cluster, then a write as a fence: once the write is applied, both signals
+/// were handled, and the count is exactly the cluster one's. Seen failing first without the count: left 0, right 1.
+#[tokio::test]
+async fn a_received_signal_with_its_hop_budget_spent_is_counted() {
+    let (mut writer, reader) = loopback_pair().await;
+    let (store, handlers, _) = door_handler(reader, 64, 0, true);
+    let me = NodeId::new("127.0.0.1", 0).unwrap();
+    send_wire(&mut writer, &door_signal(1, SignalScope::Individual(me), 95_321)).await;
+    send_wire(&mut writer, &door_signal(1, SignalScope::Cluster, 95_322)).await;
+    send_wire(&mut writer, &door_signal(2, SignalScope::Cluster, 95_323)).await;
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/fence", b"f", 95_324, false))).await;
+    let (s, h) = (Arc::clone(&store), Arc::clone(&handlers));
+    poll_until(|| s.pin().contains_key("door/fence"), 2_000).await;
+    assert_eq!(h.relays_hops_spent(), 1, "the cluster signal at TTL 1 only: the one at TTL 2 is relayed, the one to this node ends here");
 }
 
 // ── KV `SignedData` is domain-tagged (post-360 plan row F) ─────────────────────
