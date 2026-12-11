@@ -30,7 +30,7 @@ moves to each new patch, and rustup then downloads the pinned toolchain over it,
 compiler.
 
 ```bash
-scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path; the I7-S constant
+scripts/check-release-blockers.sh --release   # a release build enabling a provisional OID path, a test-only feature or sim; the I7-S constant
 ```
 Must exit 0. **What blocks a release is a published artifact that enables a provisional OID path** (the maintainer's
 decision of 2026-12-04, which narrowed decision (e) of 2026-11-15, under which a `true` constant alone refused every
@@ -43,6 +43,19 @@ subshell, substitution, pipe or `${…:-…}`), or it is refused by name; a buil
 either mode, so a pull request that adds one is red in CI before a tag exists. mycelium-core refuses to compile either
 feature without that cfg (`scripts/check-provisional-oid-cfg.sh`), so a downstream crate cannot turn one on by accident
 either.
+
+**Test-only and never-shipped features are refused the same way** (2026-12-11): every feature a workspace crate
+defines named `test-…` or `…-internals` — today `mycelium-core`'s `test-support` and `test-frame-filter`, and
+`mycelium`'s `test-util`, `test-frame-filter`, `fuzz-internals` and `model-internals` — and `sim` wherever a crate
+defines it (off in every shipped build: `mycelium record` exists only under it), on the same paths: named in a release
+file outside a comment, or reached through the feature graph by a release build, a published crate's default, its
+docs.rs build, or any other feature a published crate offers (unless that feature is itself one of them, as a `sim`
+forwarding `sim` is). The graph unions a dependency's features across every table that names it (`[dependencies]`,
+`[build-dependencies]`, each target table) and reads a build's `--features dep/feature` as `[features]` does, with
+the dependency's declared features. A dev-dependency may enable one (the root `Cargo.toml` turns
+`mycelium-core/test-support` on for `mycelium`'s tests), since the graph does not follow dev-dependencies. Not seen: a
+non-workspace crate's test-only feature reached through a release feature (`x = ["tokio/test-util"]`), unless a
+release file names it, and a test-only feature named otherwise.
 
 The two OID constants, `CONSENT_GRADE_OID_IS_PROVISIONAL` (identity-and-lifecycle I7) and
 `CA_GENERATION_OID_IS_PROVISIONAL` (I2) in `mycelium-core/src/tls.rs`, are **`false`**: the registered IANA Private
