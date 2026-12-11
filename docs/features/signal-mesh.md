@@ -75,6 +75,14 @@ does not depend on membership).
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
+- **A relay lost past the full-shard door is counted too** (unreleased, #953): a relay refused by a stopped gossip
+  shard (door `forward_closed`, `/stats` total `signal_forwards_closed`), a received write's forward its shard refuses,
+  and a shard's copy no peer writer takes (both `dropped_frames`). A signal that arrives with its hop budget spent
+  (TTL ≤ 1) is delivered and relayed to no one — not a loss, the TTL bounds the flood, but counted apart
+  (`SignalHandlers::relays_hops_spent`, `/stats` `signal_relays_hops_spent`) so the member that did not relay is
+  named. Not on `SystemStats`. Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
+  `a_kv_forward_refused_by_its_shard_is_counted_in_dropped_frames` (`connection.rs`); the three `door_handler` tests in
+  `src/lib_tests.rs`; `a_shard_copy_no_writer_takes_is_counted_in_dropped_frames` (`src/agent/tasks.rs`).
 - **A bootstrap peer keeps an inbound route through the de-pin** (2.42.0, #917;
   [deprecations §199](../guide/deprecations.md)). A relay and the Individual flood fallback send only to a node's
   forwarding set, so a node in no one's set receives nothing of any scope. Under SWIM a node that knows more than

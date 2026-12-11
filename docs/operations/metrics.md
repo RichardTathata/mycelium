@@ -149,11 +149,13 @@ shed doors' share of `gossip_signals_rejected_total`). `consensus_signal_drops` 
 shed by the load-adaptive boundary) and `shed_local` (emitted and shed before this node's own listener) — **both
 structurally 0 since consensus kinds are never shed** (`deprecations.md` §183; the totals `signals_shed_inbound` and
 `signals_shed_local` still count every other kind; the two columns stay so a node from before the exemption reads the
-same shape), `forward_full` (a relay refused by a full gossip shard), `handler_full` (a full listener or proposer
+same shape), `forward_full` (a relay refused by a full gossip shard), `forward_closed` (a relay refused by a stopped
+gossip shard — a dead shard or shutdown; #953), `handler_full` (a full listener or proposer
 channel — not always a loss to a ballot: the full channel can be a subscriber the message was not for, such as another
 proposal's `vote_rx`, a carry's `page_rx`, or an SSE tap), `outbound_unqueued` (an emit not queued — a full shard, or
 shutdown; every emitter, the ordered and control emits and a request answered `not_sent` included). The totals over every kind are
-`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_emits_unqueued` and
+`signals_shed_inbound`, `signals_shed_local`, `signal_forwards_dropped`, `signal_forwards_closed` (`/stats` only),
+`signal_emits_unqueued` and
 `signal_handler_drops` (also on `SystemStats`). `consensus_messages_refused` is `{unverified, abstained}`: messages the
 engine could not decode or verify (once per message, however many proposals here decoded it — strictly, distinct
 nonces: a sender reusing a nonce after the transport seen-set's TTL is counted once until the counted set clears at
@@ -161,7 +163,10 @@ nonces: a sender reusing a nonce after the transport seen-set's TTL is counted o
 under `abstain_when_opaque`. A consensus message lost at any
 of these doors is not re-sent inside its ballot; the protocol's recovery is the proposer's next ballot, so a loss
 shows as a ballot that timed out (`mycelium_consensus_timeouts_total`) — or, with `max_ballots = 1`, as the
-proposal's timeout.
+proposal's timeout. Beside the doors, not a loss: `signal_relays_hops_spent` (`/stats` only, #953) counts received
+signals of every kind that arrived with their hop budget spent (TTL ≤ 1) and were relayed to no one; rising in steady
+state means `default_ttl` is short for the mesh's diameter, or the direct paths are slow enough that a signal first
+arrives by a long one.
 
 The `*_conflicts` / `_mismatch` gauges are cumulative running totals surfaced as gauges (the
 underlying `/stats` scalars only ever increment), so alert with `delta(metric[10m]) > 0`, not

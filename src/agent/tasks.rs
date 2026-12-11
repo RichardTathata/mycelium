@@ -308,7 +308,14 @@ pub(super) async fn run_gossip_shard(
             } else {
                 let Some(t) = get_or_spawn_writer(
                     peer, &peer_writers, hot.writer_depth(), backoff, &idle_timeout, &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
-                ) else { continue; };
+                ) else {
+                    // No writer to take this peer's copy: the node is shutting down, or the writer this claim spawned
+                    // was replaced before it could install it and its successor's queue is already closed. Counted
+                    // (#953): this `continue` was silent.
+                    dropped_frames.fetch_add(1, Ordering::Relaxed);
+                    debug!("No writer for {}; frame dropped", peer);
+                    continue;
+                };
                 let e = (t, writer_stream("forward", peer));
                 sender_cache.insert(peer.clone(), e.clone());
                 e
@@ -327,7 +334,12 @@ pub(super) async fn run_gossip_shard(
                     sender_cache.remove(peer);
                     let Some(new_tx) = get_or_spawn_writer(
                         peer, &peer_writers, hot.writer_depth(), backoff, &idle_timeout, &shutdown_tx, &dropped_frames, tls.clone(), &unsent,
-                    ) else { continue; };
+                    ) else {
+                        // As above: no writer to respawn (shutdown, or a lost claim). Counted (#953).
+                        dropped_frames.fetch_add(1, Ordering::Relaxed);
+                        debug!("No writer to respawn for {}; frame dropped", peer);
+                        continue;
+                    };
                     sender_cache.insert(peer.clone(), (new_tx.clone(), Arc::clone(&stream)));
                     // The retry is a second event on the *same* stream: same peer, same logical
                     // channel, and the trace orders the two.
@@ -341,7 +353,10 @@ pub(super) async fn run_gossip_shard(
                             warn!("Respawned writer for {} is full; frame dropped", peer);
                         }
                         mycelium_core::sim_seam::ChanVerdict::Closed => {
-                            debug!("Respawned writer for {} closed immediately", peer);
+                            // The writer handed back stopped between the claim's check and this send. Counted as its
+                            // full sibling is (#953): this arm only logged at debug.
+                            dropped_frames.fetch_add(1, Ordering::Relaxed);
+                            warn!("Respawned writer for {} closed immediately; frame dropped", peer);
                         }
                     }
                 }
@@ -1757,5 +1772,64 @@ mod reconcile_tests {
         assert!(added.is_empty());
         assert_eq!(active.len(), 2);
         assert_eq!(removed.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod shard_drop_tests {
+    use super::{run_gossip_shard, GossipShardContext};
+    use crate::framing::ForwardHint;
+    use crate::node_id::NodeId;
+    use bytes::Bytes;
+    use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc};
+    use std::time::Duration;
+    use tokio::sync::{mpsc, watch};
+
+    /// **A frame the shard worker can hand to no writer is counted in `dropped_frames`** (#953). A shard that dequeues
+    /// a frame once the node is shutting down finds no writer for its target (`get_or_spawn_writer` refuses to spawn
+    /// one) and drops the copy. Before #953 that `continue` was silent: no counter, no log above debug. The frame is
+    /// queued before the worker starts, with the stop already signalled; the worker's biased select takes the frame
+    /// first, then sees the stop and returns, so the run is deterministic. The count is read once the worker has
+    /// returned. Seen failing first with the count removed from `send_to_peer!`: `dropped_frames` read 0.
+    #[tokio::test]
+    async fn a_shard_copy_no_writer_takes_is_counted_in_dropped_frames() {
+        let target = NodeId::new("127.0.0.1", 9).unwrap();
+        let unsent = mycelium_core::outbound::Unsent::default();
+        let (tx, rx) = mpsc::channel(4);
+        let txs = mycelium_core::outbound::GossipTxs::new(vec![tx], unsent.clone());
+        assert_eq!(txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::All)),
+            mycelium_core::sim_seam::ChanVerdict::Sent);
+        let (shutdown_tx, _) = watch::channel(true);
+        let dropped_frames = Arc::new(AtomicU64::new(0));
+        let peer_writers = Arc::new(papaya::HashMap::new());
+        let ctx = GossipShardContext {
+            self_id:         NodeId::new("127.0.0.1", 8).unwrap(),
+            bootstrap_peers: Arc::from(vec![target.clone()]),
+            peer_writers:    Arc::clone(&peer_writers),
+            pinned_peers:    Arc::new(papaya::HashMap::new()),
+            prefix_index:    Arc::new(papaya::HashMap::new()),
+            grp_generation:  Arc::new(AtomicU64::new(0)),
+            self_locality:   None,
+            peer_localities: Arc::new(papaya::HashMap::new()),
+            backoff:         Duration::ZERO,
+            idle_timeout:    mycelium_core::writer::WriterTiming::with_idle(Duration::ZERO),
+            max_forwarding_peers:   8,
+            group_aware_forwarding: true,
+            epidemic_extra_peers:   0,
+            dropped_frames:             Arc::clone(&dropped_frames),
+            unsent:                     unsent.clone(),
+            individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
+            shutdown_tx:    Arc::new(shutdown_tx),
+            hot:            Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
+            tls:            None,
+        };
+        let (_peer_list_tx, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
+        let rx = mycelium_core::outbound::CountedRx::new(rx, unsent.clone());
+        tokio::time::timeout(Duration::from_secs(30), run_gossip_shard(0, rx, peer_list_rx, Arc::new(AtomicBool::new(false)), ctx))
+            .await.expect("the shard worker returns once it has seen the stop");
+        assert_eq!(dropped_frames.load(Ordering::Relaxed), 1, "the copy no writer took is counted");
+        assert_eq!(unsent.get(), 0, "and released from the outbound count");
+        assert!(peer_writers.pin().is_empty(), "no writer was spawned during shutdown");
+        drop(txs);
     }
 }

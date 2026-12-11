@@ -251,7 +251,8 @@ async fn the_drop_counters_are_on_stats() {
     assert!(until(Duration::from_secs(10), || a.task_ctx.consensus_refused.unverified.load(Relaxed) == 1).await);
     let stats: serde_json::Value = reqwest::Client::new().get(format!("http://127.0.0.1:{http}/stats"))
         .send().await.unwrap().json().await.unwrap();
-    for k in ["signals_shed_inbound", "signals_shed_local", "signal_forwards_dropped", "signal_emits_unqueued", "signal_handler_drops"] {
+    for k in ["signals_shed_inbound", "signals_shed_local", "signal_forwards_dropped", "signal_emits_unqueued", "signal_handler_drops",
+              "signal_forwards_closed", "signal_relays_hops_spent"] {
         assert!(stats[k].is_u64(), "{k}: {stats}");
     }
     assert_eq!(stats["consensus_messages_refused"], serde_json::json!({ "unverified": 1, "abstained": 0 }), "{stats}");
@@ -261,7 +262,7 @@ async fn the_drop_counters_are_on_stats() {
     assert_eq!(kinds, ["consensus.commit", "consensus.nack", "consensus.propose", "consensus.vote"]);
     for (kind, doors) in by_kind {
         assert_eq!(doors, &serde_json::json!({ "shed_inbound": 0, "shed_local": 0, "forward_full": 0, "handler_full": 0,
-            "outbound_unqueued": 0 }), "{kind}");
+            "outbound_unqueued": 0, "forward_closed": 0 }), "{kind}");
     }
     a.shutdown().await;
 }

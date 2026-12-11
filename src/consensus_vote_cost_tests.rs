@@ -318,15 +318,18 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     }).sum::<usize>() as f64 / g as f64;
     let k = mycelium_core::config::resolved_fanout(0, 0, n - 1);
     let fallbacks_before: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
-    // Frames lost on the way, every node: a peer writer's accepted and dropped (`dropped_frames`) or of unknown fate
-    // (`frames_fate_unknown`), and a relay refused by a full gossip shard (`SignalDropDoor::ForwardFull`). The model's
-    // counts assume none. A settle that never comes names them, so a frame lost under starvation — a writer SWIM
-    // evicted (#868), a shard the load filled — is told apart from a count the model gets wrong.
-    let lost = || -> (u64, u64, u64) {
-        mesh.agents.iter().fold((0, 0, 0), |(d, f, r), a| {
-            let s = a.system_stats();
-            (d + s.dropped_frames, f + s.frames_fate_unknown,
-             r + a.task_ctx.signal_handlers.drops_at(mycelium_core::signal::SignalDropDoor::ForwardFull))
+    // Frames lost on the way, every node: a peer writer's accepted and dropped, or a shard's copy no writer took
+    // (`dropped_frames`), one of unknown fate (`frames_fate_unknown`), a relay refused by a full or a stopped gossip
+    // shard (`SignalDropDoor::ForwardFull`, `ForwardClosed`) — and a relay not made because the signal arrived with its
+    // hop budget spent (`relays_hops_spent`; not a loss, but the model's full-mesh shard count assumes every member
+    // relays, #953). The model's counts assume none. A settle that never comes names them, so a frame lost under
+    // starvation — a writer SWIM evicted (#868), a shard the load filled — is told apart from a count the model gets wrong.
+    let lost = || -> (u64, u64, u64, u64, u64) {
+        use mycelium_core::signal::SignalDropDoor;
+        mesh.agents.iter().fold((0, 0, 0, 0, 0), |(d, f, r, c, h), a| {
+            let (s, sh) = (a.system_stats(), &a.task_ctx.signal_handlers);
+            (d + s.dropped_frames, f + s.frames_fate_unknown, r + sh.drops_at(SignalDropDoor::ForwardFull),
+             c + sh.drops_at(SignalDropDoor::ForwardClosed), h + sh.relays_hops_spent())
         })
     };
     let lost_before = lost();
@@ -421,7 +424,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     let mut settled_on = settle(&mesh, |snap| settled(snap, true)).await;
     if full_mesh {
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
-            refused by a full shard: {:?} before the ballots, {:?} now): {:?}", lost_before, lost(), mesh.counts());
+            refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
+            now): {:?}", lost_before, lost(), mesh.counts());
     } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
         settled_on = settle(&mesh, |snap| settled(snap, false)).await;

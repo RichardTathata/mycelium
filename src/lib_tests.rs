@@ -110,6 +110,8 @@ struct HandlerOpts {
     signal_handlers: Option<Arc<crate::signal::SignalHandlers>>,
     /// The store's live-entry cap (`max_store_entries`); 0, the default, is no cap.
     max_store_entries: usize,
+    /// The node's `dropped_frames`, shared so a test can read it (#953).
+    dropped_frames: Arc<AtomicU64>,
 }
 
 fn spawn_handler_with(
@@ -159,7 +161,7 @@ fn spawn_handler_on(
             frame_filter: Arc::new(papaya::HashMap::new()),
             scoped_prefixes: Arc::from(Vec::<Arc<str>>::new()),
             hash_acc:          Arc::new(AtomicU64::new(initial_hash)),
-            dropped_frames:    Arc::new(AtomicU64::new(0)),
+            dropped_frames:    Arc::clone(&opts.dropped_frames),
             individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
             max_store_entries: opts.max_store_entries,
             live_count:        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -1505,6 +1507,79 @@ async fn test_upsert_propagates() {
 
     let s = Arc::clone(&store);
     poll_until(|| s.pin().get("k").and_then(|e| e.data.clone()) == Some(Bytes::from_static(b"v")), 200).await;
+}
+
+// ── #953: every door between a frame's arrival and its shard is counted ─────────
+
+/// A handler with a gossip shard of `depth`, its receiver `keep`-ed (or dropped: a stopped shard), its signal handlers
+/// and `dropped_frames` shared; the shard's queue pre-filled with `prefill` items.
+type DoorHandler = (Arc<papaya::HashMap<Arc<str>, StoreEntry>>, Arc<crate::signal::SignalHandlers>, Arc<AtomicU64>);
+fn door_handler(reader: TcpStream, depth: usize, prefill: usize, keep: bool) -> DoorHandler {
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, rx) = mpsc::channel(depth);
+    for _ in 0..prefill { tx.try_send((Bytes::from_static(b"filler"), 0, crate::framing::ForwardHint::All)).unwrap(); }
+    if keep { std::mem::forget(rx); } else { drop(rx); }
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), dropped_frames: Arc::clone(&dropped), ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl, opts);
+    (store, handlers, dropped)
+}
+
+/// A signal frame of kind `door.probe` with `ttl`, `scope` and `nonce`, from a peer.
+fn door_signal(ttl: u8, scope: SignalScope, nonce: u64) -> WireMessage {
+    WireMessage::Signal {
+        ttl, nonce, sender: NodeId::new("127.0.0.1", 7951).unwrap(), scope,
+        kind: Arc::from("door.probe"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }
+}
+
+/// **A received KV write whose forward its shard refuses is counted in `dropped_frames`** (#953), through the reader:
+/// a `Data` frame into a full shard, then one into a stopped shard. Each write is applied all the same (detection
+/// only). Seen failing first with the three forwarding arms as they were (they only logged): `poll_until timed out`
+/// waiting for `dropped_frames` to read 1.
+#[tokio::test]
+async fn a_received_writes_forward_refused_by_its_shard_is_counted_in_dropped_frames() {
+    for (keep, key) in [(true, "door/full"), (false, "door/stopped")] {
+        let (mut writer, reader) = loopback_pair().await;
+        let (store, _, dropped) = door_handler(reader, 1, usize::from(keep), keep);
+        send_wire(&mut writer, &WireMessage::Data(data_update(key, b"v", 95_301 + u64::from(keep), false))).await;
+        let (s, d) = (Arc::clone(&store), Arc::clone(&dropped));
+        poll_until(|| s.pin().contains_key(key) && d.load(Ordering::Relaxed) == 1, 2_000).await;
+    }
+}
+
+/// **A received signal whose relay a stopped shard refuses is counted at `forward_closed`** (#953), through the
+/// reader. Seen failing first with `relay_signal`'s `Closed` arm as it was (it only logged): `poll_until timed out`.
+#[tokio::test]
+async fn a_received_signals_relay_refused_by_a_stopped_shard_is_counted() {
+    use crate::signal::SignalDropDoor;
+    let (mut writer, reader) = loopback_pair().await;
+    let (_, handlers, dropped) = door_handler(reader, 1, 0, false);
+    send_wire(&mut writer, &door_signal(3, SignalScope::Cluster, 95_311)).await;
+    let h = Arc::clone(&handlers);
+    poll_until(|| h.drops_at(SignalDropDoor::ForwardClosed) == 1, 2_000).await;
+    assert_eq!(h.drops_at(SignalDropDoor::ForwardFull), 0);
+    assert_eq!(dropped.load(Ordering::Relaxed), 0, "a signal's relay is counted by door, not in dropped_frames");
+}
+
+/// **A received signal not relayed because its hop budget is spent is counted** (#953): delivered, relayed to no one,
+/// and named in `relays_hops_spent` — except a frame addressed to this node, whose route ends here anyway. The frame
+/// to this node goes first, then one to the cluster, then a write as a fence: once the write is applied, both signals
+/// were handled, and the count is exactly the cluster one's. Seen failing first without the count: left 0, right 1.
+#[tokio::test]
+async fn a_received_signal_with_its_hop_budget_spent_is_counted() {
+    let (mut writer, reader) = loopback_pair().await;
+    let (store, handlers, _) = door_handler(reader, 64, 0, true);
+    let me = NodeId::new("127.0.0.1", 0).unwrap();
+    send_wire(&mut writer, &door_signal(1, SignalScope::Individual(me), 95_321)).await;
+    send_wire(&mut writer, &door_signal(1, SignalScope::Cluster, 95_322)).await;
+    send_wire(&mut writer, &door_signal(2, SignalScope::Cluster, 95_323)).await;
+    send_wire(&mut writer, &WireMessage::Data(data_update("door/fence", b"f", 95_324, false))).await;
+    let (s, h) = (Arc::clone(&store), Arc::clone(&handlers));
+    poll_until(|| s.pin().contains_key("door/fence"), 2_000).await;
+    assert_eq!(h.relays_hops_spent(), 1, "the cluster signal at TTL 1 only: the one at TTL 2 is relayed, the one to this node ends here");
 }
 
 // ── KV `SignedData` is domain-tagged (post-360 plan row F) ─────────────────────
