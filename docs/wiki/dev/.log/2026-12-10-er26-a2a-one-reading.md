@@ -13,7 +13,7 @@ cancellation cells.
   decides it. `settle` replaced `complete` and is run on every exit after the reservation (unary and stream); the
   cancel's record `canceled` stays; a stream records a state before saying it (`TaskMark`).
 - **The design choice** (each party promises only about itself): a send whose answer arrives once a cancel began
-  waits for the cancel's decision (`CallSink::decide`/`decision`, a drop guard deciding `Undecided`), so it is never
+  waits for the cancel's decision (as first built `CallSink::decide`/`decision`, a drop guard deciding `Undecided`; review round 1 replaced them with `begin_deciding`/`decided` and a read of the record), so it is never
   told something the gateway's record contradicts. Cost: a send may wait for the cancel's durable write (no timeout
   of its own) and the forward's answer (5 s and a second). An unknown outcome is `-32603` to both parties, never a negative.
 - **D13.** `configuration.blocking: false` / `returnImmediately: true` refused `-32004` by name.
