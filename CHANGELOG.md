@@ -11,17 +11,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **The release gate refuses a test-only feature** (`scripts/check-release-blockers.sh`). A release build, a published
-  crate's default features or its docs.rs build that enables `mycelium-core/test-support` (the hooks behind
+- **The release gate refuses a test-only feature, and `sim`** (`scripts/check-release-blockers.sh`; #963). A release
+  build, a published crate's default features, its docs.rs build or any other feature it offers that enables `mycelium-core/test-support` (the hooks behind
   `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and
   `consensus::hold_proposals`) is now refused on every path that refuses the provisional OID features: a feature list
   in `.github/workflows/release.yml` or a `docker/Dockerfile.node` ARG naming it, and the feature graph through every
   workspace crate's features and non-dev dependencies. The same holds for every feature a workspace crate defines
   named `test-…` or `…-internals` — today also `mycelium-core/test-frame-filter` and `mycelium`'s `test-util`,
   `test-frame-filter`, `fuzz-internals` and `model-internals` — so a crate that adds one is covered without a list to
-  keep. The dev-dependency that turns `test-support` on for `mycelium`'s tests stays allowed. Nothing in the tree
-  enabled one: `--release` over it still reports no blocker. Tests: twelve planted trees in `--self-test`, eleven of
-  them seen passing `--release` before the check was changed.
+  keep — and `sim` wherever a crate defines it, off in every shipped build. The dev-dependency that turns
+  `test-support` on for `mycelium`'s tests stays allowed. Two holes in the feature graph that hid the provisional OID
+  features as well are closed: a dependency named in several tables (`[dependencies]` and `[build-dependencies]`, or
+  two target tables) kept only the last table's features, and a build's `--features dep/feature` ignored the features
+  `dep` declares. Nothing in the tree enabled any of these: `--release` over it still reports no blocker. Not seen: a
+  non-workspace crate's test-only feature (`tokio/test-util`) reached through a release feature, unless a release file
+  names it. Tests: 25 planted trees in `--self-test`; the 21 refusal cases the graph decides were each seen passing
+  `--release` before the change, and the text check's case fails with the text check emptied.
 
 ### Fixed
 

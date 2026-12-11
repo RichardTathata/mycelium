@@ -35,15 +35,22 @@
 #       (`${{ vars.… }}`) and a variable with no value are findings too;
 #     - every published workspace crate's default features, and its docs.rs metadata (`all-features`, `features`,
 #       `rustc-args`/`rustdoc-args` naming the cfg).
-#   TEST-ONLY FEATURES (2026-12-11), refused on every one of those paths the same way: every feature a workspace crate
-#   defines whose name starts `test-` or ends `-internals` — today `mycelium-core/test-support` (the hooks behind
-#   `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and
+#   TEST-ONLY AND NEVER-SHIPPED FEATURES (2026-12-11, #963), refused on every one of those paths the same way: every
+#   feature a workspace crate defines whose name starts `test-` or ends `-internals` — today `mycelium-core/test-support`
+#   (the hooks behind `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and
 #   `consensus::hold_proposals`), `mycelium-core/test-frame-filter`, and `mycelium`'s `test-util`, `test-frame-filter`,
-#   `fuzz-internals` and `model-internals`. A release file naming one as a word outside a comment, a release build or a
-#   published crate's default or docs.rs build reaching one through the feature graph, is an error in either mode. A
-#   dev-dependency that enables one (Cargo.toml's `mycelium-core = { …, features = ["test-support"] }`) stays allowed:
-#   it builds only tests, and the graph does not follow dev-dependencies. `sim` is not on the list: the node binary's
-#   recorded-run path is built with it (src/main.rs).
+#   `fuzz-internals` and `model-internals` — and `sim` wherever a workspace crate defines it (mycelium-core, mycelium,
+#   mycelium-wasm-host, mycelium-effects: not test-only, `mycelium record` exists only under it, but off in every shipped
+#   build). A release file naming one as a word outside a comment, or a release build, a published crate's default, its
+#   docs.rs build or **any other feature a published crate offers** reaching one through the feature graph, is an error in
+#   either mode; a feature that is itself one of them (a `sim` forwarding `sim`) may reach another. A dev-dependency that
+#   enables one (Cargo.toml's `mycelium-core = { …, features = ["test-support"] }`) stays allowed: it builds only tests,
+#   and the graph does not follow dev-dependencies.
+#   THE FEATURE GRAPH (#963's review, S1 and S2): a dependency named in several tables (`[dependencies]`,
+#   `[build-dependencies]`, each `[target.….dependencies]`) is one dependency, its features the union of every table's
+#   (so a target the release builds do not compile can over-report); a build's `--features dep/feature` turns on `dep`
+#   with its declared features, as an entry of `[features]` does. A weak `dep?/feature` is read as enabling `dep`
+#   (over-reports).
 #   A YAML folded block scalar (`run: >`, `>-`, `>+`) in release.yml is refused, since it joins lines this reader
 #   reads apart; cargo spliced with quotes or a backslash (`c""argo`, `ca\rgo`) still names cargo; `eval`, `sh`,
 #   `bash`, `env`, `exec`, `source`, `xargs` and the like are refused as a command beside an allowlisted build.
@@ -53,7 +60,10 @@
 #   including a name assembled from variables (`c${A}go`); a
 #   release build in another file; the cfg or a feature arriving through the environment from outside these files (a
 #   job `env:` fed by `${{ vars.* }}` or a secret under a name other than `*_FEATURES`, `RUSTFLAGS` set on the runner);
-#   a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a dependency outside the workspace.
+#   a `.cargo/config.toml` COPY'd into `CARGO_HOME` or written by a step; a dependency outside the workspace, so a
+#   non-workspace crate's test-only feature reached through a release feature (`x = ["tokio/test-util"]`) is not seen
+#   (it is when a release file names it: `test-util` is a word the text check refuses); a test-only feature whose name
+#   is neither `test-…` nor `…-internals`, nor `sim`.
 #   Environment values are merged across the two files, so it may over-report.
 #
 #   THE THIRD CONSTANT, NOT NARROWED (2026-12-04). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` is behind neither
@@ -349,6 +359,47 @@ shipped = ["mycelium-core/test-support"]'
   # Any crate's test-only feature, not only the six that exist today: a `test-hooks` feature new in mycelium-wasm-host.
   tree t-new-crate; plant_in t-new-crate mycelium-wasm-host/Cargo.toml 'stem = ["dep:tracing-subscriber"' 'test-hooks = []
 stem = ["test-hooks", "dep:tracing-subscriber"'; refused t-new-crate "a new crate's test-hooks feature enabled by a release feature"
+  # #963's review, S1: one dependency named in two tables is one dependency to cargo, its features the union; the
+  # reader kept only the last table it read. A: two target tables; B: `[dependencies]` then `[build-dependencies]`, for
+  # a test-only and a provisional feature.
+  tree s1-target
+  plant_in s1-target mycelium-wasm-host/Cargo.toml 'libc        = "0.2"' 'libc        = "0.2"
+mycelium    = { path = "..", default-features = false, features = ["test-util"] }'
+  plant_in s1-target mycelium-wasm-host/Cargo.toml 'rustix = { version = "1", features = ["fs", "process", "net"] }' 'mycelium = { path = "..", default-features = false }
+rustix = { version = "1", features = ["fs", "process", "net"] }'
+  refused s1-target "(S1) test-util on a dependency in one target table, the same dependency plain in a later one"
+  for f in test-support provisional-consent-grade; do
+    tree "s1-build-$f"
+    plant_in "s1-build-$f" Cargo.toml 'mycelium-core = { path = "mycelium-core" }' "mycelium-core = { path = \"mycelium-core\", features = [\"$f\"] }"
+    printf '\n[build-dependencies]\nmycelium-core = { path = "mycelium-core" }\n' >>"$dir/trees/s1-build-$f/Cargo.toml"
+    refused "s1-build-$f" "(S1) $f on a normal dependency, the same dependency plain under [build-dependencies]"
+  done
+  # #963's review, S2: `dep/feature` on a build's feature list turns on the dependency with its declared features,
+  # as `[features]` does; the reader followed only `feature`.
+  for f in test-support provisional-consent-grade; do
+    tree "s2-cli-$f"
+    plant_in "s2-cli-$f" Cargo.toml 'mycelium-core = { path = "mycelium-core" }' "mycelium-core = { path = \"mycelium-core\" }
+core-hooks = { package = \"mycelium-core\", path = \"mycelium-core\", optional = true, features = [\"$f\"] }"
+    plant_in "s2-cli-$f" .github/workflows/release.yml 'NODE_FEATURES: cli,' 'NODE_FEATURES: core-hooks/tls,cli,'
+    plant_in "s2-cli-$f" docker/Dockerfile.node 'ARG NODE_FEATURES=cli,' 'ARG NODE_FEATURES=core-hooks/tls,cli,'
+    refused "s2-cli-$f" "(S2) core-hooks/tls on the feature list, core-hooks declaring $f"
+  done
+  # #963's review, M1: what only the text check sees — a test-only feature named in .cargo/config.toml (a cargo alias
+  # the reader does not follow) — and a comment there naming one, which passes.
+  tree m1-config; mkdir -p "$dir/trees/m1-config/.cargo"
+  printf '[alias]\nrel = "build --release --features mycelium-core/test-support"\n' >"$dir/trees/m1-config/.cargo/config.toml"
+  refused m1-config "(M1) a .cargo/config.toml alias naming mycelium-core/test-support"
+  tree m1-config-comment; mkdir -p "$dir/trees/m1-config-comment/.cargo"
+  printf '# test-support, test-util and sim, named in a comment only\n[build]\njobs = 4  # not test-frame-filter\n' >"$dir/trees/m1-config-comment/.cargo/config.toml"
+  passes m1-config-comment
+  # #963's review, M2: `sim` is off in every shipped build (src/main.rs's `record` module): a release build, a
+  # published default or a docs.rs build that reaches it is refused.
+  tree m2-sim-env; plant_in m2-sim-env .github/workflows/release.yml 'NODE_FEATURES: cli,' 'NODE_FEATURES: sim,cli,'; refused m2-sim-env "(M2) a release feature list enabling sim"
+  tree m2-sim-default; plant_in m2-sim-default mycelium-effects/Cargo.toml 'default = []' 'default = ["sim"]'; refused m2-sim-default "(M2) a published crate's default enabling sim"
+  tree m2-sim-docs; printf '\n[package.metadata.docs.rs]\nfeatures = ["sim"]\n' >>"$dir/trees/m2-sim-docs/mycelium-wasm-host/Cargo.toml"; refused m2-sim-docs "(M2) docs.rs building mycelium-wasm-host with sim"
+  # #963's review, M3: a published crate's non-default feature that reaches a test-only feature or `sim`.
+  tree m3-ollama; plant_in m3-ollama mycelium-reason/Cargo.toml 'ollama = ["llm", "dep:reqwest"]' 'ollama = ["mycelium/test-util", "llm", "dep:reqwest"]'; refused m3-ollama "(M3) mycelium-reason's ollama enabling mycelium/test-util"
+  tree m3-metrics-sim; plant_in m3-metrics-sim mycelium-effects/Cargo.toml 'metrics = ["mycelium/metrics"]' 'metrics = ["mycelium/metrics", "mycelium/sim"]'; refused m3-metrics-sim "(M3) mycelium-effects's metrics enabling mycelium/sim"
   # The constants with the real tree: the OIDs warn and pass; I7-S still blocks (blocked-shown.rs above).
   if ! run --release "$dir/oids.rs" >/dev/null 2>&1; then echo "self-test: provisional OIDs with the real release builds failed --release"; ok=0; fi
   # The tree itself (the registered IANA PEN 67762, deprecations.md §196): both OIDs registered and I7-S closed, so
@@ -441,7 +492,14 @@ for m in ws.get("workspace", {}).get("members", []):
 TEST_ONLY_NAME = re.compile(r"^test-|-internals$")
 TEST_ONLY = {(d["package"]["name"], f) for d in manifests.values() if "package" in d
              for f in d.get("features", {}) if TEST_ONLY_NAME.search(f)}
-TEST_ONLY_WORDS = [(f, re.compile(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])")) for f in sorted({f for _, f in TEST_ONLY})]
+# OFF IN EVERY SHIPPED BUILD (#963's review, M2): `sim`, the replay seams, wherever a workspace crate defines it (today
+# mycelium-core, mycelium, mycelium-wasm-host, mycelium-effects). Not test-only — `mycelium record` exists only under it
+# (src/main.rs) — but no published artifact may enable it, so it is refused on the same paths.
+SHIP_OFF = {(d["package"]["name"], f) for d in manifests.values() if "package" in d
+            for f in d.get("features", {}) if f == "sim"}
+FORBIDDEN_FEATURES = TEST_ONLY | SHIP_OFF
+TEST_ONLY_WORDS = [(f, re.compile(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])"))
+                   for f in sorted({f for _, f in FORBIDDEN_FEATURES})]
 
 def code(line):
     """A YAML, shell or Dockerfile line without its comment: from the first `#` that starts a word outside quotes
@@ -614,7 +672,7 @@ for rel in release_files:
                 out.append(f"{rel}:{n}: a release build names `{t}`")
         for t, word in TEST_ONLY_WORDS:
             if word.search(line):
-                out.append(f"{rel}:{n}: a release build names the test-only feature `{t}`")
+                out.append(f"{rel}:{n}: a release build names the feature `{t}`, test-only or off in every shipped build")
         m = re.match(r"\s*(?:ARG\s+)?([A-Z_]+_FEATURES)\s*[:=]\s*(.*?)\s*$", line)
         if m:
             v = m.group(2).strip("\"'")
@@ -668,8 +726,19 @@ for where, d in manifests.items():
                 base = ws.get("workspace", {}).get("dependencies", {}).get(key, {})
                 base = base if isinstance(base, dict) else {"version": base}
                 spec = {**base, **spec, "features": list(base.get("features", [])) + list(spec.get("features", []))}
-            deps[key] = {"pkg": spec.get("package", key), "features": spec.get("features", []),
-                         "default": spec.get("default-features", True), "optional": spec.get("optional", False)}
+            new = {"pkg": spec.get("package", key), "features": list(spec.get("features", [])),
+                   "default": spec.get("default-features", True), "optional": spec.get("optional", False)}
+            # One key in several tables (`[dependencies]`, `[build-dependencies]`, each `[target.….dependencies]`) is
+            # one dependency to cargo, its features unified: every table's features count, its default features are on
+            # if any table leaves them on, and it is optional only if every table says so (#963's review, S1). The
+            # union may over-report a target the release builds do not compile; it never under-reports.
+            same = next((o for o in deps.setdefault(key, []) if o["pkg"] == new["pkg"]), None)
+            if same is None:
+                deps[key].append(new)
+            else:
+                same["features"] += [f for f in new["features"] if f not in same["features"]]
+                same["default"] = same["default"] or new["default"]
+                same["optional"] = same["optional"] and new["optional"]
     pkgs[d["package"]["name"]] = {"where": where, "features": d.get("features", {}), "deps": deps,
                                   "publish": d["package"].get("publish", True) is not False,
                                   "docs": d["package"].get("metadata", {}).get("docs", {}).get("rs", {})}
@@ -679,19 +748,38 @@ def closure(pkg, feats, default=True):
     """Every (package, feature) a build of `pkg` with `feats` turns on, through workspace dependencies."""
     on, todo, deps_done = set(), [], set()
     def dep(p, key):
-        dd = pkgs[p]["deps"].get(key)
-        if dd and dd["pkg"] in pkgs and (p, key) not in deps_done:
+        """Turn on `p`'s dependency `key` with its declared features; the packages it names."""
+        dds = pkgs[p]["deps"].get(key, [])
+        if (p, key) not in deps_done:
             deps_done.add((p, key))
-            todo.extend((dd["pkg"], f) for f in dd["features"])
-            if dd["default"]:
-                todo.append((dd["pkg"], "default"))
-        return dd
+            for dd in dds:
+                todo.extend((dd["pkg"], f) for f in dd["features"])
+                if dd["default"]:
+                    todo.append((dd["pkg"], "default"))
+        return [dd["pkg"] for dd in dds]
+    def apply(p, e):
+        """One entry of `p`'s `[features]` list or of a build's feature list, read the same way: a command-line
+        `dep/feature` turns on the dependency with its declared features, as in `[features]` (#963's review, S2)."""
+        if e.startswith("dep:"):
+            dep(p, e[4:])
+        elif "/" in e:
+            key, sub = e.split("/", 1)
+            key = key.rstrip("?")
+            targets = dep(p, key)
+            if not targets and key in pkgs:
+                targets = [key]  # `member/feature` on a command line names a workspace package
+            todo.extend((t, sub) for t in targets)
+        elif e in pkgs[p]["features"] or e == "default":
+            todo.append((p, e))
+        else:
+            dep(p, e)
     def start(p, fs, dflt):
-        todo.extend((p, f) for f in fs)
+        for f in fs:
+            apply(p, f)
         if dflt:
             todo.append((p, "default"))
-        for key, dd in pkgs[p]["deps"].items():
-            if not dd["optional"]:
+        for key, dds in pkgs[p]["deps"].items():
+            if any(not dd["optional"] for dd in dds):
                 dep(p, key)
     start(pkg, feats, default)
     started = {pkg}
@@ -704,18 +792,7 @@ def closure(pkg, feats, default=True):
             started.add(p)
             start(p, [], False)
         for e in pkgs[p]["features"].get(f, []):
-            if e.startswith("dep:"):
-                dep(p, e[4:])
-            elif "/" in e:
-                key, sub = e.split("/", 1)
-                key = key.rstrip("?")
-                dd = dep(p, key)
-                if dd:
-                    todo.append((dd["pkg"], sub))
-            elif e in pkgs[p]["features"]:
-                todo.append((p, e))
-            else:
-                dep(p, e)
+            apply(p, e)
     return on
 
 def judge(on, what):
@@ -724,6 +801,8 @@ def judge(on, what):
             out.append(f"{what} enables `{p}/{f}` — a release build reaches a provisional OID path")
         elif (p, f) in TEST_ONLY:
             out.append(f"{what} enables `{p}/{f}` — a release build reaches a test-only feature")
+        elif (p, f) in SHIP_OFF:
+            out.append(f"{what} enables `{p}/{f}` — a release build reaches a feature off in every shipped build")
 
 # 3. Each release cargo build, its feature list resolved from the workflow's env and the Dockerfile's ARGs.
 for at, pkg, feats, dflt in builds:
@@ -736,13 +815,7 @@ for at, pkg, feats, dflt in builds:
     lists = expand(feats or "", at)
     for fl in lists:
         fs = [f for f in re.split(r"[,\s]+", fl) if f]
-        own = [f for f in fs if "/" not in f]
-        on = closure(pkg, own, dflt)
-        for f in fs:
-            if "/" in f:
-                key, sub = f.split("/", 1)
-                target = pkgs[pkg]["deps"].get(key, {}).get("pkg", key)
-                on |= closure(target, [sub], False) if target in pkgs else set()
+        on = closure(pkg, fs, dflt)
         judge(on, f"{at}: the release build of `{pkg}` with `{fl or '(default)'}`")
 
 # 4. Every published crate's default features and its docs.rs build.
@@ -759,6 +832,12 @@ for name, p in sorted(pkgs.items()):
     for k in ("rustc-args", "rustdoc-args"):
         if any(CFG in a for a in docs.get(k, [])):
             out.append(f"{p['where']}/Cargo.toml: `{name}`'s docs.rs release build passes `{CFG}`")
+    # Every other feature a published crate offers is one a downstream build may turn on (#963's review, M3): none may
+    # reach a provisional, test-only or never-shipped feature, unless it is one itself (a `sim` that forwards `sim`).
+    for f in sorted(p["features"]):
+        if f == "default" or (name, f) in FORBIDDEN_FEATURES or (name in OWNERS and f in PROV):
+            continue
+        judge(closure(name, [f], False), f"{p['where']}/Cargo.toml: `{name}`'s feature `{f}` (a published crate's)")
 print("\n".join(out))
 PY
 )

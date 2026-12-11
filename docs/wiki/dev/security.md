@@ -640,8 +640,9 @@ test switches only: a gate closed on one thread, and the consent test signer) (`
 follows each release build through the workspace's feature graph), and mycelium-core refuses to compile either feature
 without `--cfg mycelium_unstable_provisional_oids` (a `compile_error!`; `scripts/check-provisional-oid-cfg.sh`), so a
 downstream crate cannot turn one on by accident. The same check refuses a release build or published default that
-reaches a test-only feature (any workspace feature named `test-…` or `…-internals`, such as `mycelium-core/test-support`;
-a dev-dependency may enable one; 2026-12-11, `RELEASING.md` § 2). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) would block a
+reaches a test-only feature (any workspace feature named `test-…` or `…-internals`, such as `mycelium-core/test-support`)
+or `sim`, and any published crate's feature that reaches one (a dev-dependency may enable one; 2026-12-11,
+`RELEASING.md` § 2). `CONSENT_DECISION_DOES_NOT_NAME_WHAT_WAS_SHOWN` (below) would block a
 release by itself while `true`; it is `false` since I7-S's second PR, so `--release` over the tree reports no blocker. A consent point must lie on P-256 (RustCrypto `p256`), at issue and at read.
 **A consent principal decides, and the record says whose statement the grade is** (I7, PR 2, 2.41.0; in every build from 2.42.0).
 `grant_decision::verify` (`src/agent/grant_decision.rs`) decodes a decision's key by its kind — 32 bytes Ed25519 for a
