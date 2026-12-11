@@ -235,17 +235,29 @@ async fn notifications_cancelled_cancels_the_callers_own_call_and_no_one_elses()
 
 /// **The `/mcp` table is bounded**: at [`MAX_MCP_CANCEL_ENTRIES`] a new call is not registered and is counted
 /// `table_full`; a key already in flight is not registered again (`collisions`); a registration's drop removes its
-/// entry; and entries older than `call_mandate_ttl_secs` are evicted to make room. Seen failing first with the cap
-/// check taken out: the table grew past it.
+/// entry; and entries older than `call_mandate_ttl_secs` are evicted to make room, a fresh one kept. Seen failing first
+/// with the cap check taken out: the table grew past it.
+///
+/// The table's clock is held (`test_hooks::MCP_TABLE_NOW_MS`) at one instant through the fill, and then stepped past
+/// the window (#958): with the running clock, a fill slower than the 1 s window left its first entries stale, the
+/// one-over-the-cap call evicted them and was registered, and the test failed `full` on CI. Seen failing first with
+/// the clock stepped 1.5 s halfway through the fill: `full`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses() {
     let n = node(Opts { ttl_secs: Some(1), ..Opts::default() }).await;
+    let node_id = n.a.node_id().to_string();
+    let at = |ms: u64| {
+        call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().insert(node_id.clone(), ms);
+    };
+    let t0 = n.now();
+    at(t0);
     let key = |i: usize| ("token:gw/alice".to_string(), String::new(), i.to_string());
     let mut held = Vec::with_capacity(MAX_MCP_CANCEL_ENTRIES);
     for i in 0..MAX_MCP_CANCEL_ENTRIES {
         held.push(call_cancel::register_mcp_call(n.ctx(), key(i)).expect("room"));
     }
     let t = &n.ctx().call_issuer.mcp_cancels;
+    // Full, and nothing is past the window: the eviction scan runs (the first always may) and frees nothing.
     assert!(call_cancel::register_mcp_call(n.ctx(), key(MAX_MCP_CANCEL_ENTRIES)).is_none(), "full");
     assert_eq!(t.full.load(Ordering::Relaxed), 1);
     drop(held.pop());
@@ -254,11 +266,16 @@ async fn the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses() {
     let again = call_cancel::register_mcp_call(n.ctx(), key(MAX_MCP_CANCEL_ENTRIES - 1)).expect("a dropped registration's entry is gone");
     drop(again);
     std::mem::forget(held);
-    // Past the window every entry is stale, and a new call gets room.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    let k = key(MAX_MCP_CANCEL_ENTRIES + 1);
+    // One millisecond past the window every entry is stale, and a new call gets room; one stamped now is kept.
+    let ttl_ms = n.ctx().config.call_mandate_ttl_secs * 1_000;
+    at(t0 + ttl_ms + 1);
     let _fills = call_cancel::register_mcp_call(n.ctx(), key(MAX_MCP_CANCEL_ENTRIES + 2)).expect("one below the cap");
+    let k = key(MAX_MCP_CANCEL_ENTRIES + 1);
     assert!(call_cancel::register_mcp_call(n.ctx(), k).is_some(), "stale entries are evicted");
+    assert_eq!(t.full.load(Ordering::Relaxed), 1, "the eviction made room: not counted full");
+    assert!(call_cancel::test_hooks::mcp_sink(n.ctx(), &key(MAX_MCP_CANCEL_ENTRIES + 2)).is_some(), "the fresh entry is kept");
+    assert!(call_cancel::test_hooks::mcp_sink(n.ctx(), &key(0)).is_none(), "the stale entry is gone");
+    call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().remove(&node_id);
     n.a.shutdown().await;
 }
 

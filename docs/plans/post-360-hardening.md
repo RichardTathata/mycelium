@@ -2493,6 +2493,26 @@ fix, 0 of 165 asserted rounds failed locally (the longest stop 1 729 ms; the CI 
 main runs); after it, under the same load, 56 runs of 56 passed (57 asserted rounds), the stop 29 ms p50, 167 ms p90,
 498 ms max, no lane frame dropped; with the warm-up as revised by #955's review, 32 of 32, 18 ms p50, 161 ms max ([what-is-proven](../operations/what-is-proven.md#call-cancel-behind-collector)).
 
+**Known flake, closed (#958, 2026-12-11): the test assumed its fill was faster than the window, not a product defect.**
+`agent::call_cancel_tests::the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses` failed twice at *"full"* on PR
+#950's CI (run 48739343248, the strict `compliance,a2a` lib line). The test set `call_mandate_ttl_secs = 1`, filled the
+`/mcp` cancel table to `MAX_MCP_CANCEL_ENTRIES` (65 536) through `call_cancel::register_mcp_call`, and expected the next
+registration refused. A full table evicts entries older than the window before it refuses (at most one scan a second,
+and the first scan always runs), so on a runner where the fill took longer than 1 s its first entries were stale: the
+one-over-the-cap call evicted them and was registered. The product does what its doc says. **Fixed in the test:** a
+test-only hook, `call_cancel::test_hooks::MCP_TABLE_NOW_MS`, sets the time the table stamps and evicts by, per node;
+the test holds it at one instant through the fill and steps it one millisecond past the window for the eviction, which
+replaces the test's 1.2 s sleep. It keeps every promise (the cap and `full`, `collisions`, a dropped registration's
+removal, stale eviction making room) and adds that the eviction keeps the fresh entry. Fail-first: the old body with the
+clock stepped 1.5 s halfway through the fill failed with CI's message, *"full"*; the fixed test passed 20 of 20.
+**Rule 1:** `grep -rn "ttl_secs: Some(" src mycelium-*/src` and `grep -rnE "in 0\.\.\(?MAX_[A-Z_]+" src mycelium-*/src`,
+then the large loops (`grep -rnE "for [a-z_]+ in 0\.\.[0-9][0-9_]{4,}" src mycelium-*/src`). The one sibling with the
+same fill, `the_mcp_tables_eviction_leaves_a_fresh_call_registered_at_a_stale_key`, wants every entry stale, so a slow
+fill cannot fail it. Its 1.2 s sleep stays. The `ttl_secs: Some(2)` tests (`no_cancel_forward_is_sent_past_the_calls_window_or_after_shutdown`
+and exit 13 in `call_mint_tests.rs`) time one call's window and fill nothing. The other bounded fills
+(`gateway_authority.rs`'s window and hold caps, `evidence_journal.rs`'s actors, `grant_spent.rs`'s prune, `collect`'s
+4 000 terms) pass their times explicitly or hold hour-long windows.
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's
