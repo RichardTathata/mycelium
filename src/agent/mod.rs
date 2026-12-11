@@ -624,8 +624,8 @@ pub struct SystemStats {
     /// is closed at once (#953). A non-zero value means the agent lost frames: with `dead_shards` at 0 it is
     /// backpressure — raise `writer_channel_depth` or `gossip_channel_capacity`; with `dead_shards` above 0 (logged
     /// "Gossip shard N … dead", and `forward_closed` for relayed signals) a shard task has stopped and every frame for
-    /// its keys is lost. A shard closed because the node is stopping is not counted: a clean shutdown raises nothing
-    /// (`deprecations.md` §210). A received signal's relay refused by its shard is counted by door instead
+    /// its keys is lost. A shard closed because the node is stopping is not counted: a clean shutdown raises none of #953's
+    /// doors (`deprecations.md` §210), though a peer writer still counts the frames it holds when it stops (#867). A received signal's relay refused by its shard is counted by door instead
     /// (`signal_forwards_dropped`, `forward_closed`).
     ///
     /// A peer data writer counts here, too, every frame it accepted that **never left** (#867): taken during its

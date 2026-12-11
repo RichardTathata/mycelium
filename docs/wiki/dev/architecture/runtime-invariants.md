@@ -699,7 +699,7 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   (b) frames still queued in a shard when its task exits — on shutdown, or a panic (a dead shard, read in
   `dead_shards`; `CountedRx`'s drop releases their outbound count, counting no loss). A shard closed, or no writer,
   **because the node is stopping** is deliberately not counted (`GossipTxs::mark_stopping`, set before the shutdown
-  signal; #953's review): a clean shutdown raises no drop counter. A signal arriving at TTL ≤ 1 is not relayed:
+  signal, read by the reader doors and `dispatch_encoded_try_send`; the shard worker reads the node's stop signal itself; #953's review): a clean shutdown raises none of #953's doors, though a peer writer still counts the frames it holds when it stops (#867). A signal arriving at TTL ≤ 1 is not relayed:
   `SignalHandlers::relays_hops_spent` (#953) — not a loss for a Cluster or Group signal other routes cover, possibly
   the only copy of an Individual frame addressed elsewhere. The doors were enumerated with
   `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.

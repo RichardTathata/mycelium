@@ -1590,7 +1590,7 @@ impl GossipAgent {
         // queued pays one yield.
         self.flush_outbound_before_shutdown(Duration::from_millis(250)).await;
         // Before the signal: a shard the signal stops is then not counted as a loss by whoever finds it closed (#953's
-        // review) — a clean shutdown raises no drop counter.
+        // review) — a clean shutdown raises none of #953's doors (a peer writer still counts what it holds at its stop, #867).
         self.task_ctx.gossip_txs.mark_stopping();
         let _ = self.shutdown_tx.send(true);
         // Signal all peer writer tasks to exit. They run as detached tasks and exit
