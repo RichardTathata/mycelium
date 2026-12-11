@@ -1122,7 +1122,14 @@ pub async fn handle_connection(
                 // Always forward — epidemic propagation regardless of scope.
                 // Signal frames have variable-length scope so TTL cannot be decremented
                 // in-place at a fixed offset (unlike Data frames). Full re-encode required.
-                if ttl > 1 {
+                // The hop budget is clamped to this node's own `default_ttl`, as a received write's is (#960): a
+                // peer's TTL is its request, and how far this node relays is this node's promise. The clamp limits
+                // reach for every scope alike and filters none — forwarding stays unconditional. Counted when it binds.
+                let fwd_ttl = ttl.min(max_ttl);
+                if fwd_ttl < ttl {
+                    task_ctx.transport_bounds.count_signal_ttl_clamped();
+                }
+                if fwd_ttl > 1 {
                     let hint = match &scope {
                         SignalScope::Cluster             => ForwardHint::All,
                         SignalScope::Group(name)        => ForwardHint::Group(Arc::clone(name)),
@@ -1133,12 +1140,13 @@ pub async fn handle_connection(
                     let fwd_kind = Arc::clone(&kind);
                     let mut fwd_buf = BytesMut::with_capacity(recv_buf.len());
                     crate::codec::encode_wire(&mut fwd_buf, &WireMessage::Signal {
-                        ttl: ttl - 1, nonce,
+                        ttl: fwd_ttl - 1, nonce,
                         sender: sender.clone(), scope, kind, payload, hlc_seq,
                     });
                     relay_signal(&gossip_txs, &signal_handlers, shard, &fwd_kind, (fwd_buf.freeze(), sender.id_hash(), hint), &peer_addr);
                 } else if !matches!(&scope, SignalScope::Individual(peer) if *peer == node_id) {
-                    // Its hop budget spent: delivered here (if admitted), relayed to no one — counted (#953). For a
+                    // Its hop budget spent — as it arrived, or clamped to this node's `default_ttl` of 1 (#960):
+                    // delivered here (if admitted), relayed to no one — counted (#953). For a
                     // Cluster or Group signal not a loss when other routes cover the rest (the TTL bounds the flood by
                     // design); for an Individual frame addressed to another node this can be its only copy, so a
                     // delivery failure. Either way the count names the node that did not relay.

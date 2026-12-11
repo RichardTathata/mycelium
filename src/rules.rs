@@ -41,15 +41,15 @@ pub static RULES: &[RuleDescriptor] = &[
         summary: "Admission is scoped (Cluster · Group · Individual) and shed under load — except Individual and the boundary transitions; shedding happens before the sender is recorded.",
     },
     RuleDescriptor {
-        id: "signal.forwarding", revision: 1, subsystem: "mycelium-core::ops", responsibilities: &[Propagation],
+        id: "signal.forwarding", revision: 2, subsystem: "mycelium-core::ops", responsibilities: &[Propagation],
         trigger: "a signal emitted or received with TTL left",
         inputs: &[FRAME],
         outcomes: &[Outcome { kind: Action, reasons: &["forwarded"] }, Outcome { kind: NoAction, reasons: &["ttl_exhausted", "terminates_here", "seen"] }],
         effects: &["the gossip shards"],
         guards: &[], may_trigger: &["signal.admission"], may_inhibit: &[], depends_on: &[],
         symbol: "ops::emit_signal / forward_hint", docs: "docs/wiki/dev/architecture/runtime-invariants.md",
-        tests: &["forwarding_is_unconditional_through_non_member_relay"], trace: CatalogueOnly,
-        summary: "Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here.",
+        tests: &["forwarding_is_unconditional_through_non_member_relay", "a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl", "a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted"], trace: CatalogueOnly,
+        summary: "Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. A received signal's hop budget is clamped to this node's own `default_ttl` before it is relayed, as a received write's is, and counted (`signal_ttl_clamped`) — revision 2 (#960); revision 1 relayed whatever budget arrived. The clamp limits reach at every scope alike; it filters none.",
     },
     RuleDescriptor {
         id: "signal.suppression", revision: 2, subsystem: "mycelium-core::signal", responsibilities: &[Admission],

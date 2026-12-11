@@ -30,7 +30,11 @@ This feature is turned on in code: every node has it, from [`mesh`](../../src/ag
 - [`suppress`](../../mycelium-core/src/mesh_handle.rs) and [`unsuppress`](../../mycelium-core/src/mesh_handle.rs):
   drop a kind's signals at delivery for a duration — counted, never delivered later — while the sender log and the
   last-signal time still record them, so quorum counting sees them.
-- [`default_ttl`](../reference/configuration.md#default_ttl): how many hops a signal is forwarded.
+- [`default_ttl`](../reference/configuration.md#default_ttl): how many hops a signal is forwarded — the hops this node
+  gives a signal it emits, and the most it relays a received one: a signal that arrives asking for more is relayed
+  with this node's own budget, as a KV write is (#960, [deprecations §212](../guide/deprecations.md)), counted in
+  `/stats` `signal_ttl_clamped`. Give every node of a fleet the same value: a sender with a larger one loses reach
+  at the first smaller hop, and an `Individual` frame past that horizon with no direct route does not arrive.
 - [`control_lane`](../reference/configuration.md#control_lane) (on by default): the [control
   lane](../guide/00-concepts.md#control-lane), a second connection per peer for a closed set of control kinds (below).
 - `test_signal_two_node_propagation`, in [`src/lib_tests.rs`](../../src/lib_tests.rs).
@@ -86,6 +90,12 @@ does not depend on membership).
   stopping counts nothing (`deprecations.md` §210). Tests: `a_relay_refused_by_a_stopped_shard_is_counted_by_door_and_kind`,
   `a_kv_forward_refused_by_its_shard_is_counted_in_dropped_frames` (`connection.rs`); the three `door_handler` tests in
   `src/lib_tests.rs`; `a_shard_copy_no_writer_takes_is_counted_in_dropped_frames` (`src/agent/tasks.rs`).
+- **A relay's reach is the relaying node's own** (#960, [deprecations §212](../guide/deprecations.md)): a received
+  signal is relayed with its hop budget clamped to this node's `default_ttl`, at every scope alike — the clamp limits
+  reach, it filters no scope, so forwarding stays unconditional — and each clamp is counted (`signal_ttl_clamped`,
+  `gossip_signal_ttl_clamped_total`). It never binds in a fleet that shares one `default_ttl`. Tests:
+  `a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl`,
+  `a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted` (`src/lib_tests.rs`).
 - **A bootstrap peer keeps an inbound route through the de-pin** (2.42.0, #917;
   [deprecations §199](../guide/deprecations.md)). A relay and the Individual flood fallback send only to a node's
   forwarding set, so a node in no one's set receives nothing of any scope. Under SWIM a node that knows more than

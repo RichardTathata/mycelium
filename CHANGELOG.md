@@ -81,6 +81,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_stop_evicted_since_a_calls_registration_may_be_forgotten` and
   `a_repeated_forwards_not_running_reads_forgotten_and_nothing_else_changes`.
 
+- **A received signal is relayed with at most this node's own `default_ttl` hops** (#960; `deprecations.md` §212).
+  The connection reader clamped a received `Data` or `SignedData` write's hop budget to the node's `default_ttl`
+  before forwarding it, but relayed a `Signal` at `ttl - 1` of whatever arrived, so a peer with a larger
+  `default_ttl` (or a hand-built frame) could make a signal flood further than the node lets a write go. The `Signal`
+  arm now clamps the same way, and counts each clamp: `/stats` `signal_ttl_clamped`, metric
+  `gossip_signal_ttl_clamped_total`. The clamp limits reach and filters nothing by scope: every signal with hops left
+  is still relayed, Individual-scope forwarding stays unconditional, and in a fleet that shares one `default_ttl`
+  nothing changes (every originator emits at its own `default_ttl`). **In a mixed fleet** a sender with a larger
+  `default_ttl` loses reach at the first smaller-TTL hop — give every node the same value. Tests (`src/lib_tests.rs`):
+  `a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl` and
+  `a_signal_clamped_to_one_hop_is_delivered_and_not_relayed` (seen failing first: relayed at 254 and 99, counted 0),
+  `the_signal_ttl_clamp_count_is_on_stats` (failing first: the count never rose), and the floor
+  `a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`. The enumeration of every relay with a TTL
+  also pinned the two write relays that had no test: `a_previous_version_write_is_forwarded_with_its_ttl_clamped`
+  and `a_signed_write_is_forwarded_with_its_ttl_clamped` (each seen failing with its clamp taken out).
 - **A cancel no longer waits for its control lane's connect** (#952; `deprecations.md` §209). The gateway's control
   lane to a provider (B1) opened with the cancel's own frame, so the lane's TCP dial and mTLS handshake ran inside
   bound 1 (identity-and-lifecycle I4, exit 4: the provider's stop within *F* of `cancel_call`'s or `cancel_at_door`'s
