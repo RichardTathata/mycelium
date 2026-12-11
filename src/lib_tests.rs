@@ -1590,35 +1590,76 @@ async fn a_forward_refused_by_a_shard_the_stop_closed_is_not_counted() {
     assert_eq!(handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted");
 }
 
-/// **A clean shutdown under traffic raises no drop counter** (#953's review). A peer streams writes at a running node
-/// (no peers of its own, so nothing else can drop); once the first is applied the node shuts down while the stream is
-/// still being read. Its readers go on taking buffered frames after its shards have stopped, and each forward is
-/// refused `Closed` — the stop's doing, not a loss — so `dropped_frames` and `forward_closed` stay where they were.
-/// Seen failing first with the counts not gated on the stop (round 1's head): left (86623, 0), right (0, 0) — every
-/// forward the readers took after the shards stopped was counted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// **A clean shutdown under traffic raises no drop counter for a shard the stop closed** (#953's review). A peer
+/// streams writes at a running node with no peers of its own. The node's reader is held at one frame (a test-only
+/// frame filter that blocks until released) while the node shuts down; once every shard task has exited, the reader is
+/// released, and the held frame's forward — and any it reads after — is refused `Closed`: the stop's doing, not a loss.
+/// The hold is `block_in_place`, so the held thread's queued tasks (a shard it just woke among them) run elsewhere.
+/// Holding the reader makes that order structural; left to timing, a loaded host often closed the connection before
+/// the shards stopped and the test exercised nothing.
+///
+/// The shard is kept small (4) so its queue can also fill during the stream: a forward refused `Full` is real
+/// backpressure, counted in `dropped_frames` whether or not the node is stopping (#959's CI failed by reading those as
+/// the shutdown's — 194 and 573 on slow runners; reproduced at capacity 4, where every count was a `Full`). The shard's
+/// test-only tally of refusals (`GossipTxs::test_refusals`) tells them apart: every `dropped_frames` count is a `Full`,
+/// no shard closed while the node ran, and the stop's closes happened and counted nothing. Seen failing first: with
+/// the counts not gated on the stop, `dropped_frames` exceeded the `Full` refusals by every close; with `mark_stopping`
+/// removed from `shutdown`, the closes were a running node's.
+#[cfg(feature = "test-frame-filter")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clean_shutdown_under_traffic_raises_no_drop_counter() {
     use crate::signal::SignalDropDoor;
+    use crate::store::FrameView;
+    use std::sync::atomic::AtomicBool;
     let port = alloc_port();
     let mut cfg = GossipConfig::default();
     cfg.bind_port = port;
-    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    cfg.gossip_channel_capacity = 4;
+    let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg));
+    // The reader blocks at `stop/100` until released (bounded, so a broken test ends): a reader thread held, as a
+    // reader busy with a long backlog would be.
+    let (held, released) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, r) = (Arc::clone(&held), Arc::clone(&released));
+    a.task_ctx.kv_state.frame_filter.pin().insert(953, Arc::new(move |v: &FrameView<'_>| {
+        if let FrameView::Kv { key, .. } = v && *key == "stop/100" {
+            h.store(true, Ordering::SeqCst);
+            // `block_in_place`: the worker's queue (and its LIFO slot, where the shard this reader just woke can sit)
+            // moves to another thread, so nothing else waits on this one.
+            tokio::task::block_in_place(|| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while !r.load(Ordering::SeqCst) && std::time::Instant::now() < deadline { std::thread::yield_now(); }
+            });
+        }
+        false
+    }));
     a.start().await.unwrap();
     let mut peer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let stream = tokio::spawn(async move {
-        for i in 0..100_000u64 {
+        for i in 0..2_000u64 {
             let frame = wire_to_bytes(&WireMessage::Data(data_update(&format!("stop/{i}"), b"v", 9_530_000 + i, false)));
             if write_frame(&mut peer, &frame).await.is_err() { break; }
         }
     });
-    poll_until(|| a.kv().get("stop/0").is_some(), 30_000).await;
-    let before = (a.system_stats().dropped_frames, a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed));
-    let applied_at_stop = a.kv_state.store.pin().len();
-    a.shutdown().await;
-    let after = (a.system_stats().dropped_frames, a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed));
+    let hh = Arc::clone(&held);
+    poll_until(|| hh.load(Ordering::SeqCst), 30_000).await;
+    let stopping = { let a = Arc::clone(&a); tokio::spawn(async move { a.shutdown().await }) };
+    let alive = a.shard_alive.clone();
+    poll_until(|| alive.iter().all(|s| !s.load(Ordering::Relaxed)), 30_000).await;
+    released.store(true, Ordering::SeqCst);
+    stopping.await.unwrap();
+    // The released reader forwards the held frame into the closed shard; it may do so after `shutdown` returns. Once
+    // it has, nothing can raise `dropped_frames` any more: a closed shard refuses before it can be full.
+    let txs = a.task_ctx.gossip_txs.clone();
+    poll_until(|| { let (_, running, stopping) = txs.test_refusals(); running + stopping >= 1 }, 30_000).await;
     stream.abort();
-    assert!(applied_at_stop < 100_000, "the node stopped while the stream was still being read ({applied_at_stop} applied)");
-    assert_eq!(after, before, "a clean shutdown counts no drop");
+    let dropped = a.system_stats().dropped_frames;
+    let (full, closed_running, closed_stopping) = a.task_ctx.gossip_txs.test_refusals();
+    let tally = format!("dropped_frames {dropped}, refusals: full {full}, closed while running {closed_running}, \
+        closed while stopping {closed_stopping}");
+    assert_eq!(closed_running, 0, "every close was seen as the stop's (`mark_stopping` before the signal): {tally}");
+    assert!(closed_stopping >= 1, "the held frame's forward met a shard the stop closed: {tally}");
+    assert_eq!(dropped, full, "every dropped_frames count is backpressure (a Full), none a close by the stop: {tally}");
+    assert_eq!(a.task_ctx.signal_handlers.drops_at(SignalDropDoor::ForwardClosed), 0, "no relay counted: {tally}");
 }
 
 /// **A received signal not relayed because its hop budget is spent is counted** (#953): delivered, relayed to no one,

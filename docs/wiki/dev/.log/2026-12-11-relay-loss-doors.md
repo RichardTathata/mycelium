@@ -20,6 +20,15 @@ nothing: `GossipTxs::mark_stopping` is set before the shutdown signal, and the s
 that gate, a node shut down while a peer streamed writes at it counted 86 623 forwards in one run
 (`a_clean_shutdown_under_traffic_raises_no_drop_counter`). `deprecations.md` §210.
 
+**CI after round 2.** The shutdown test failed on slow runners (194 and 573). These were real `Full` refusals
+during the stream, counted as they should be, but the test had read them as the shutdown's. Reproduced at
+`gossip_channel_capacity = 4`: `dropped_frames` 312 = 312 `Full` refusals, 0 closes while running, about 87 000 closes
+while stopping. The test now keeps the shard at 4 and splits the counts by the shard's test-only tally of refusals
+(`GossipTxs::test_refusals`). Left to timing, under 12 CPU burners the reader often closed before the shards stopped,
+so the stop's closes did not happen at all (4 of 10 runs). The reader is now held at one frame by a test-only frame
+filter until every shard has exited. The hold uses `block_in_place`: a plain blocking hold kept a shard the reader had
+just woken stuck in the held worker's LIFO slot, and that shard never exited.
+
 Not counted, stated: receive-boundary refusals before delivery (the opt-in inbound rate limit, a malformed frame, a
 `SignedData` from an unknown signer or failing verification — #753), a flood frame on a node whose forwarding set
 is empty, and frames still queued in a shard when its task exits (shutdown or a panic).
