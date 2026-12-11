@@ -2513,6 +2513,36 @@ and exit 13 in `call_mint_tests.rs`) time one call's window and fill nothing. Th
 (`gateway_authority.rs`'s window and hold caps, `evidence_journal.rs`'s actors, `grant_spent.rs`'s prune, `collect`'s
 4 000 terms) pass their times explicitly or hold hour-long windows.
 
+**Known flake, closed (#962, 2026-12-11): two sleeps ordered the calls, not a product defect.**
+`agent::fleet_history::tests::a_full_set_of_deferred_checks_stops_draining_the_channel` failed intermittently in local
+gate runs under parallel load; no log was kept. The test pins N2 of #642's review: with the deferred-check bound at 1
+(`TEST_DEFERRED_BOUND`), `a`'s MCP tool loop stops draining its channel while one check is deferred, so `b`'s uncovered
+call waits for `alice`'s claim to run out its ballots (about 8 s, since `b` never votes), and the test asserts it took
+over 2 s. Two 200 ms sleeps after spawning `alice`'s calls were all that put her first call in the deferred set before
+`b`'s reached the channel. A spawned call starved past them arrives behind `b`'s, the set is not yet full, and `b` is
+answered at once. The loop serves in arrival order and the bound holds once a check is deferred, so the product is
+right. **Fixed in the test:** a test-only count, `provider_enforcement::test_deferred_spawned` (per node, bumped in
+`DeferredChecks::spawn` once the check is in the set). The test waits until it reads 1, then until the tool channel's
+`fill_ratio` shows `alice`'s second call waiting, before `b` calls. It also now asserts `b`'s call ran and that each of
+`alice`'s claims found no quorum. Fail-first: a plant that starts each of `alice`'s calls 600 ms late (a starved task)
+failed the old body with *"b's call waited behind the full set: 7.73275ms"*, and the fixed body passed with the same
+plant. The bug did not reproduce naturally: the module passed 20 of 20 at 10 parallel processes (load average about 10
+on 12 cores). The fixed test passed 20 of 20. **Rule 1:** the deferred set exists only for a `FleetConsensus` seat
+claim at the provider. `grep -rl "FleetConsensus" src | xargs grep -l "tokio::test"` finds only
+`fleet_history_tests.rs`. In it, `grep -n "sleep(Duration::from_millis(300))" src/agent/fleet_history_tests.rs` finds
+the same stand-in for "alice's check is deferred" in six more tests, all now on the same poll (`until_deferred`):
+- Three end the loop next (`drop(tool)`, a dropped `rpc_rx`, the `rpc/serve` client gone), so a late `alice` was never
+  answered and the test would time out: `a_serve_loop_that_ends_answers_its_deferred_checks`,
+  `an_abandoned_check_records_nothing_and_counts_nothing` and
+  `the_rpc_serve_stream_answers_what_it_took_when_the_client_goes`.
+- Three call `b` next, so a late `alice` made them pass without testing anything:
+  `a_provider_claim_does_not_stall_its_tool_loop`, `a_bridged_mcp_claim_does_not_stall_its_loop` and
+  `the_rpc_serve_stream_does_not_stall_on_a_claim`.
+
+The `rpc_rx` half's 800 ms `timeout(rx.recv())` also now selects `recv` against the poll. A timeout that fired during
+the inline check dropped the request unanswered. The gateway-side `a_claim_waiting_on_a_quorum_holds_up_no_other_call`
+keeps its 300 ms sleep: it has no deferred set, and a late claim there passes it vacuously and cannot fail it.
+
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow
   rung) — *"legacy held: … the actor's history kept changing while this decision was made on it"*, once on PR #765's

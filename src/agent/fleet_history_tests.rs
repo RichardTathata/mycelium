@@ -533,6 +533,13 @@ async fn provider_pair(tune_a: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAge
 
 const ALICE: &str = "oidc:idp/alice";
 
+/// Until `node`'s serve loops have deferred `n` checks in all: the loop has taken the call and its claim is settling
+/// beside it. What a fixed sleep used to stand in for, and lost under parallel load (#962).
+async fn until_deferred(node: &NodeId, n: usize) {
+    let deferred = || super::super::provider_enforcement::test_deferred_spawned(node);
+    assert!(until(|| deferred() >= n, Duration::from_secs(20)).await, "{n} check(s) deferred at {node}; {} were", deferred());
+}
+
 /// `alice`'s call to `target`, framed by `from` as its gateway would, holding `mcp:invoke`.
 async fn alice_calls(
     from: &Arc<GossipAgent>, target: &NodeId, kind: &str, resource: Option<&str>, app: Vec<u8>, within: Duration,
@@ -560,7 +567,7 @@ async fn a_provider_claim_does_not_stall_its_tool_loop() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(40)).await });
-    tokio::time::sleep(Duration::from_millis(300)).await; // alice's check is waiting on its claim
+    until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     let started = std::time::Instant::now();
     let theirs = b.service().rpc_call(a_id.clone(), "mcp.invoke", slow_call(), Duration::from_secs(3)).await;
     let took = started.elapsed();
@@ -577,26 +584,39 @@ async fn a_provider_claim_does_not_stall_its_tool_loop() {
 /// **N2: the deferred checks are bounded.** With a bound of one, a second waiting call is left in the channel, so the
 /// loop stops draining it — the channel's own bound pushes back again — and `b`'s uncovered call behind it waits for
 /// the first claim to end.
+///
+/// Ordered by what the loop has done, not by sleeps: `b` calls only once `alice`'s first check is deferred (the set is
+/// full) and her second waits in the channel. Two 200 ms sleeps stood in for both, and under parallel load `alice`'s
+/// first call could reach the loop after `b`'s, which was then served at once (the flake this replaced, #962).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_full_set_of_deferred_checks_stops_draining_the_channel() {
     let (a, b, a_id, _) = provider_pair(|_| {}).await;
     super::super::provider_enforcement::TEST_DEFERRED_BOUND.pin().insert(a_id.to_string(), 1);
+    // Registered before this returns: a call sent from here on waits in the loop's channel.
     let _tool = a.mcp().register_mcp_tool("slow", serde_json::json!({"type": "object"}), |_args| async { Ok(serde_json::json!("ran")) });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut hers = Vec::new();
-    for _ in 0..2 {
+    let deferred = || super::super::provider_enforcement::test_deferred_spawned(&a_id);
+    let kind: Arc<str> = Arc::from("mcp.invoke");
+    let queued = || a.task_ctx.signal_handlers.fill_ratio(&kind) > 0.0;
+    let call = || {
         let (from, to) = (Arc::clone(&a), a_id.clone());
-        hers.push(tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(60)).await }));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+        tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(60)).await })
+    };
+    let first = call();
+    until_deferred(&a_id, 1).await; // alice's first check is deferred: the set is full
+    let second = call();
+    assert!(until(queued, Duration::from_secs(20)).await, "alice's second call waits in the channel");
+    assert_eq!(deferred(), 1, "the full set took nothing more from the channel");
     let started = std::time::Instant::now();
     let theirs = b.service().rpc_call(a_id.clone(), "mcp.invoke", slow_call(), Duration::from_secs(60)).await;
     let took = started.elapsed();
-    assert!(theirs.is_ok(), "b's call is answered in the end");
-    assert!(took > Duration::from_secs(2), "b's call waited behind the full set: {took:?}");
-    for h in hers {
-        let _ = h.await;
+    let mut hers = Vec::new();
+    for h in [first, second] {
+        hers.push(String::from_utf8_lossy(&h.await.unwrap().expect("alice is answered")).to_string());
     }
+    let body: serde_json::Value = serde_json::from_slice(&theirs.expect("b's call is answered in the end")).unwrap();
+    assert!(body.get("error").is_none(), "b's uncovered call ran: {body}");
+    assert!(took > Duration::from_secs(2), "b's call waited behind the full set: {took:?}; alice: {hers:?}");
+    assert!(hers.iter().all(|h| h.contains("fleet_consensus")), "each of alice's claims found no quorum: {hers:?}");
     super::super::provider_enforcement::TEST_DEFERRED_BOUND.pin().remove(&a_id.to_string());
     a.shutdown().await;
     b.shutdown().await;
@@ -626,7 +646,7 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(40)).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     let started = std::time::Instant::now();
     drop(tool);
     let body: serde_json::Value = serde_json::from_slice(&hers.await.unwrap().expect("answered")).unwrap();
@@ -640,7 +660,11 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
         alice_calls(&from, &to, "depot.custom", Some(&resource), b"work".to_vec(), Duration::from_secs(40)).await
     });
     let started = std::time::Instant::now();
-    assert!(tokio::time::timeout(Duration::from_millis(800), rx.recv()).await.is_err(), "nothing is yielded while it waits");
+    // `recv` drives the check, so it is polled until the check is deferred: nothing is yielded while it waits.
+    tokio::select! {
+        r = rx.recv() => panic!("nothing is yielded while it waits: {r:?}"),
+        () = until_deferred(&a_id, 2) => {}
+    }
     drop(rx);
     let body = hers.await.unwrap().expect("answered");
     assert!(started.elapsed() < Duration::from_secs(3), "answered when the receiver was dropped: {:?}", started.elapsed());
@@ -1241,7 +1265,7 @@ async fn a_bridged_mcp_claim_does_not_stall_its_loop() {
     };
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, call(), Duration::from_secs(40)).await });
-    tokio::time::sleep(Duration::from_millis(300)).await; // alice's check is waiting on its claim
+    until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     let started = std::time::Instant::now();
     let theirs = b.service().rpc_call(a_id.clone(), "mcp.invoke", call(), Duration::from_secs(3)).await;
     let took = started.elapsed();
@@ -1273,7 +1297,7 @@ async fn the_rpc_serve_stream_does_not_stall_on_a_claim() {
     let hers = tokio::spawn(async move {
         alice_calls(&from, &to, "depot.custom", Some(&resource), b"work".to_vec(), Duration::from_secs(40)).await
     });
-    tokio::time::sleep(Duration::from_millis(300)).await; // alice's check is waiting on its claim
+    until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     let started = std::time::Instant::now();
     let theirs = b.service().rpc_call(a_id.clone(), "depot.custom", b"work".to_vec(), Duration::from_secs(3)).await;
     let took = started.elapsed();
@@ -1297,7 +1321,7 @@ async fn an_abandoned_check_records_nothing_and_counts_nothing() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move { alice_calls(&from, &to, "mcp.invoke", None, slow_call(), Duration::from_secs(40)).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until_deferred(&a_id, 1).await; // alice's check is waiting on its claim
     drop(tool);
     let body = hers.await.unwrap().expect("answered");
     assert!(String::from_utf8_lossy(&body).contains("authority_not_established"));
@@ -1762,7 +1786,7 @@ async fn the_rpc_serve_stream_answers_what_it_took_when_the_client_goes() {
     let hers = tokio::spawn(async move {
         alice_calls(&from, &to, "depot.custom", Some(&resource), b"work".to_vec(), Duration::from_secs(40)).await
     });
-    tokio::time::sleep(Duration::from_millis(300)).await; // the loop took alice's call; her claim is settling
+    until_deferred(&a_id, 1).await; // the loop took alice's call; her claim is settling
     let started = std::time::Instant::now();
     drop(stream);
     let body = hers.await.unwrap().expect("answered, not timed out");
