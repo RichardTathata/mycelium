@@ -862,6 +862,12 @@ pub(crate) static TEST_DEFERRED_BOUND: std::sync::LazyLock<papaya::HashMap<Strin
 static TEST_DEFERRED_SPAWNED: std::sync::LazyLock<papaya::HashMap<String, usize>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// Forget `node`'s count: a test's node may sit on a port an earlier test's node used.
+#[cfg(all(test, feature = "consensus"))]
+pub(crate) fn test_deferred_reset(node: &crate::NodeId) {
+    TEST_DEFERRED_SPAWNED.pin().remove(&node.to_string());
+}
+
 /// Checks `node`'s serve loops have deferred so far ([`TEST_DEFERRED_SPAWNED`]); read by `fleet_history`'s live tests,
 /// which need `consensus`.
 #[cfg(all(test, feature = "consensus"))]

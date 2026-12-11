@@ -2539,9 +2539,20 @@ the same stand-in for "alice's check is deferred" in six more tests, all now on 
   `a_provider_claim_does_not_stall_its_tool_loop`, `a_bridged_mcp_claim_does_not_stall_its_loop` and
   `the_rpc_serve_stream_does_not_stall_on_a_claim`.
 
-The `rpc_rx` half's 800 ms `timeout(rx.recv())` also now selects `recv` against the poll. A timeout that fired during
-the inline check dropped the request unanswered. The gateway-side `a_claim_waiting_on_a_quorum_holds_up_no_other_call`
-keeps its 300 ms sleep: it has no deferred set, and a late claim there passes it vacuously and cannot fail it.
+The `rpc_rx` half's 800 ms `timeout(rx.recv())` now selects `recv` against the poll. The timeout dropped a request
+unanswered only if, at 800 ms, `recv` had taken the request off the channel and was still awaiting its inline check
+(`ae_decide`). That happens under load, not routinely. That half's *"answered when the receiver was dropped"* clock
+used to start before the deferral, so it also counted how long deferring took. It now starts at `drop(rx)`, as the MCP
+half's starts at `drop(tool)` (#964's review). Fail-first: a plant delaying `alice`'s call 3.5 s failed the old placement
+with *"answered when the receiver was dropped: 3.505706875s"*, and the moved clock passed under the same plant.
+
+Three smaller changes came from the same review:
+- `provider_pair` resets `a`'s count (`test_deferred_reset`), so a port reused from an earlier test cannot satisfy the
+  poll at once.
+- The two `rpc/serve` tests lose their 200 ms sleep after the stream opens. `gw_rpc_serve` registers the subscriber
+  before it answers 200, so the status is the readiness signal.
+- The gateway-side `a_claim_waiting_on_a_quorum_holds_up_no_other_call` keeps its 300 ms sleep. It has no deferred set,
+  and a late claim there passes it vacuously but cannot fail it.
 
 **Known flakes, open (seen during the v2.36.0 work, 2026-10-19; not yet investigated):**
 - `agent::exposure::tests::doors::the_shadow_profile_counts_and_holds_nothing` (Y5/Y11, the exposure policy's shadow

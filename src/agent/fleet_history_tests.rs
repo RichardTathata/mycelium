@@ -524,6 +524,8 @@ async fn provider_pair(tune_a: impl FnOnce(&mut GossipConfig)) -> (Arc<GossipAge
     })
     .await;
     let b = node_with(p2, &[p1], policy, |_| {}).await;
+    // A port reused from an earlier test starts from zero deferred checks, so `until_deferred` never reads its count.
+    super::super::provider_enforcement::test_deferred_reset(&a_id);
     a.with_provider_enforcement();
     let _listener = a.consensus().start_consensus_listener(ConsensusConfig::default());
     std::mem::forget(_listener); // `a` votes for the life of the test; `b` never does
@@ -659,12 +661,13 @@ async fn a_serve_loop_that_ends_answers_its_deferred_checks() {
     let hers = tokio::spawn(async move {
         alice_calls(&from, &to, "depot.custom", Some(&resource), b"work".to_vec(), Duration::from_secs(40)).await
     });
-    let started = std::time::Instant::now();
     // `recv` drives the check, so it is polled until the check is deferred: nothing is yielded while it waits.
     tokio::select! {
         r = rx.recv() => panic!("nothing is yielded while it waits: {r:?}"),
         () = until_deferred(&a_id, 2) => {}
     }
+    // Timed from the drop, as the MCP half is from `drop(tool)`: how long deferring took is not the claim (#964's review).
+    let started = std::time::Instant::now();
     drop(rx);
     let body = hers.await.unwrap().expect("answered");
     assert!(started.elapsed() < Duration::from_secs(3), "answered when the receiver was dropped: {:?}", started.elapsed());
@@ -1290,8 +1293,7 @@ async fn the_rpc_serve_stream_does_not_stall_on_a_claim() {
         .send()
         .await
         .expect("the serve stream opens");
-    assert_eq!(stream.status(), 200);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stream.status(), 200); // `gw_rpc_serve` registers the subscriber before it answers: no wait needed
     let resource = format!("res:x@{a_id}");
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move {
@@ -1779,8 +1781,7 @@ async fn the_rpc_serve_stream_answers_what_it_took_when_the_client_goes() {
         .send()
         .await
         .expect("the serve stream opens");
-    assert_eq!(stream.status(), 200);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(stream.status(), 200); // `gw_rpc_serve` registers the subscriber before it answers: no wait needed
     let resource = format!("res:x@{a_id}");
     let (from, to) = (Arc::clone(&a), a_id.clone());
     let hers = tokio::spawn(async move {
@@ -2372,3 +2373,4 @@ async fn publish_permit_writes_nothing_for_a_counter_outside_the_bounds() {
     assert!(mycelium_core::ops::kv_get(&ctx, &super::tally_key(&me, "c-in", "gateway", "x")).is_some(), "within the bounds, published");
     a.shutdown().await;
 }
+
