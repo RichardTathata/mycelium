@@ -77,8 +77,10 @@ is a manual run with a real model.
   second cancel answers `canceled`, and the task's own send — unary or streamed — is answered what the record says
   when it ends: `canceled` (a stream's terminal status, `final`) where the cancel won, never `completed` with the
   stop's text. A send whose answer arrives while a cancel is being recorded waits until no cancel of the task is
-  deciding, then is answered exactly what the record says: the provider's `not_running` makes it `completed`, with
-  the call's result, and the cancel answers *"task already completed"*; where the record is still pending — a cancel
+  deciding, then is answered exactly what the record says: the provider's `not_running` to the term's first forward
+  makes it `completed`, with the call's result, and the cancel answers *"task already completed"* — a repeated
+  cancel's `not_running`, and a provider's `forgotten` (it no longer keeps the stop's record), are not known, never a
+  completion (#956, [§211](../guide/deprecations.md)); where the record is still pending — a cancel
   the disk refused, or a forward whose answer is not known — the cancel and the send both answer `-32603` and the task
   is kept for a second cancel; nothing reads `completed`. Two cancels of one task answer the same. A stream records
   `working` and `input-required` before it says them, so a `tasks/get` after the event reads the same state; a unary

@@ -444,7 +444,13 @@ known), the cancel's `-32603`, never a terminal state. A pre-0.2 re-send writes 
 re-sends. The cost is stated as §208 states it: a send can wait for its cancels' durable writes, which have no timeout
 of their own (`finish_revoke`), and for the forward's answer, within 5 s and a second. Push notifications and
 persistence have no reader or writer (not served; in memory). A non-blocking send is refused `-32004` by name (D13).
-[`.log/2026-12-10-er26-a2a-one-reading.md`](.log/2026-12-10-er26-a2a-one-reading.md).
+[`.log/2026-12-10-er26-a2a-one-reading.md`](.log/2026-12-10-er26-a2a-one-reading.md). **A stop the provider no longer
+keeps is not a completion** (#956, `deprecations.md` §211): the provider keeps its newest 1 024 stop records, so a
+`not_running` — *finished on its own* — is the provider's to say only where no record pushed since the call registered
+has aged out; otherwise it answers `forgotten` (`ExecutionAuthority::call_stop_may_be_forgotten`). And the gateway reads
+`not_running` as decisive only from the first attempt of a term's first forward (`read_repeat`; `PendingRevoke::repeat`),
+since a provider that predates `forgotten` answers a repeated forward that way. Either is unknown at `/a2a`: the task
+kept, `-32603`. [`.log/2026-12-11-956-forgotten-stop.md`](.log/2026-12-11-956-forgotten-stop.md).
 
 ## Threat model revision 3 draft — Boundary H (2026-09-23)
 

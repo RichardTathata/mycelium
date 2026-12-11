@@ -843,6 +843,9 @@ contract's A2A cancellation cell stays *not carried*.
 
 *Not built (round 3):* a repeated forward meeting a provider that evicted its stop record (it keeps the newest 1 024)
 answers `not_running`, and the gateway then records the parked stop text as `completed` — pre-existing, issue #956.
+*Built after the row closed* (#956, 2026-12-11, `deprecations.md` §211): the provider answers such a term `forgotten`,
+and the gateway reads a `not_running` as decisive only from the first attempt of the term's first forward; at `/a2a`
+both are unknown (task kept, `-32603`).
 
 #### ER27 · The TypeScript SDK *(R22 Eve void result, R22 Eve partial unit; with R8-03, R8-05)*
 

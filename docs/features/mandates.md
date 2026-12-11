@@ -75,10 +75,12 @@ work.
   accepted only from the issuing gateway — `cancel_not_from_issuer` otherwise) and record it on disk beside the
   forward; the caller's acknowledgement waits for the disk, the provider's stop does not
   ([§124](../guide/deprecations.md); identity-and-lifecycle §9 O10). A cancel the disk refuses has still been
-  forwarded: `cancel_call` answers `NotDurableForwarded` with the provider's class (A2A `-32603`, the task kept — it reads as working in `tasks/get` until `A2A_TASK_TTL`, 300 s), the stop held in memory only. At `/a2a` a send that answers while its cancel is recorded is decided by the provider's answer to the forward: `Stopped` — the stop's, the task `canceled`; `NotRunning` — the call completed, its result kept, the cancel `-32002`; anything else (a lost answer among them) — outcome unknown, the answer kept as the task's result and the cancel `-32603`, never *canceled* or *completed*. `cancel_call` returns a
+  forwarded: `cancel_call` answers `NotDurableForwarded` with the provider's class (A2A `-32603`, the task kept — it reads as working in `tasks/get` until `A2A_TASK_TTL`, 300 s), the stop held in memory only. At `/a2a` a send that answers while its cancel is recorded is decided by the provider's answer to the forward: `Stopped` — the stop's, the task `canceled`; `NotRunning` on the term's first forward — the call completed, its result kept, the cancel `-32002`; anything else (a lost answer, `Forgotten` among them) — outcome unknown, the task kept and the cancel `-32603`, never *canceled* or *completed* ([§208](../guide/deprecations.md), [§211](../guide/deprecations.md)). `cancel_call` returns a
   `CancelReceipt` whose class is the provider's own answer — `Stopped` only where the agent doing the work promised
   to stop and it ended, `Unbounded` where it made no such promise, `DeliveryUnknown` for no answer (never a
-  negative). Tests: [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
+  negative), `Forgotten` where the provider saw the call and no longer keeps how it ended (#956). A `not_running`
+  is read only from the first attempt of the term's first forward: answered to a repeated cancel or a re-send it is
+  `Forgotten`, since the earlier forward may have stopped the work and the provider evicted that stop's record. Tests: [`src/agent/call_cancel_tests.rs`](../../src/agent/call_cancel_tests.rs).
 - **An unanswered cancel-forward is sent again** (identity-and-lifecycle §9 O13, the maintainer's decision of
   2026-11-22): the forward is a best-effort signal on the gateway's outbound queues, which drop a frame when full, so
   the gateway re-sends until the provider answers, on a back-off it paces itself: 500 ms, each gap twice the last, to
@@ -105,7 +107,8 @@ work.
   so a re-send is answered what the first attempt is. **What the caller is answered, and when:** the first answer
   within 5 s (`CANCEL_FORWARD_TIMEOUT_MS`), else `DeliveryUnknown`; an answer after that is counted, not reported. A
   re-send's answer stands where the first attempt or its answer was lost. Two edges: a re-send reaching a provider
-  that no longer keeps the stop record (the newest 1 024) is answered `NotRunning` — at `/a2a`, *completed*; and a
+  that no longer keeps the stop record (the newest 1 024) is answered `forgotten`, and a gateway reads any re-send's
+  `not_running` as `Forgotten` — not known, at `/a2a` the task kept (#956, [§211](../guide/deprecations.md)); and a
   re-send reaching a **restarted** provider while unanswered plants its hold there, so a call re-presented later is
   refused `revoked` — better than the crash bound below, which is unchanged for a gateway crash. Before B1's second PR a
   forward delayed in order behind the gateway's own gossip was not made faster (behind a flood of mints the stop was

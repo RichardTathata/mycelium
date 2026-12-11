@@ -161,6 +161,7 @@ the notice.
 | 208 | an A2A client that, after `tasks/cancel` answered `canceled`, read the task's send or stream for the skill's result, or read `tasks/get` `-32001` as "cancelled"; a client whose send waited less than a cancel's durable write; a client that sent `configuration.blocking: false` or `configuration.returnImmediately: true` and was served a blocking send; a `mycelium-py` or `mycelium-ts` caller of `A2aClient.send` that read `""` for a cancelled task | unreleased (engineering review ER26, decision D13) | read `canceled` wherever the task is read: the send's result (`status.state` `canceled`, no artifact), the stream's terminal status (`final`), `tasks/get`; treat a send's `-32603` after a cancel as the cancel's own `-32603` (not recorded, or the outcome unknown; cancel again); catch `TaskCanceledError` from the SDKs' `send`; read `event.status?.state` in TypeScript; drop the non-blocking option, or stream | **No** for `/a2a` (a behaviour change); **yes** for `mycelium-ts` under `strictNullChecks`: `TaskStatusUpdate.status` becomes optional ([§208](#208-a-cancelled-a2a-task-reads-canceled-at-its-send-its-stream-and-tasksget-a-streams-working-is-what-a-poll-reads-a-non-blocking-send-is-refused-unreleased-engineering-review-er26)) |
 | 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway has dispatched cancellable calls to and not been idle toward for 30 s | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
+| 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8769,7 +8770,8 @@ pre-0.2 stream's "cancel not recorded" event carries none, so under `strictNullC
 whose forward's answer was lost forwards again and decides by the provider's answer to that forward — `canceled` where
 the provider confirms its stop — rather than answering unknown until the task's TTL. Where the provider has already
 answered `stopped` or `not_running`, a later cancel sends no forward again and reads that answer; a concurrent cancel's
-unknown never masks it. (Open: #956 — a repeated forward after the provider evicted its stop record.)
+unknown never masks it. (#956, §211: a repeated forward's `not_running` is not decisive, and a provider answers a stop it
+no longer keeps `forgotten`.)
 
 **What you do.** A Python or TypeScript caller of `A2aClient.send` catches `TaskCanceledError` where it read `""` for a
 cancelled task. A client that read a cancelled task's send or stream for a result reads `canceled` there now, as
@@ -8890,3 +8892,60 @@ totals where you read the others.
   `mycelium-core/src/framing.rs` (`dispatch_encoded_try_send`); `mycelium-core/src/outbound.rs` (`GossipTxs`'s
   stopping flag); `mycelium-core/src/signal.rs`; `src/agent/tasks.rs` (`run_gossip_shard`); `src/agent/lifecycle.rs`
   (`shutdown`).
+
+## 211. A cancel's `not_running` is read only from a first forward; a provider answers a stop it no longer keeps `forgotten` (unreleased, #956)
+
+**What changes.** A provider keeps the stop records of its newest 1 024 stops (`STOP_RECORDS_KEPT`,
+`src/agent/gateway_authority.rs`). Asked by a cancel-forward about a call it saw, that runs no longer and whose stop
+record it does not hold, it answered `not_running` — *"it finished on its own"* — even where the call had been stopped
+by an earlier forward and its record had aged out since. At `/a2a` that read a stopped task as `completed`: a first
+cancel whose forward's answer was lost keeps the task with the send's answer (the stop's own text) parked (§208); a
+second cancel forwards again, meets the evicted record, is answered `not_running`, and recorded the stop's text as the
+task's result, answering `-32002` *"task already completed"* (#956). An agent promises only what it knows about itself,
+so two changes, one at each party:
+
+- **The provider** answers a new class, **`forgotten`** (`CancelClass::Forgotten`), where it saw the call, nothing runs
+  under its term, it holds no stop record of it, **and** a stop record pushed since the call was first registered has
+  been evicted — so a stop of it may have been among them. Where none has, its `not_running` stands: it would still find
+  the record. (It counts the records it has pushed and evicted; a call's window remembers the count at its first
+  registration. A scope whose window is no longer held answers `forgotten` too.)
+- **The gateway** reads a `not_running` as decisive **only from the first attempt of the term's first forward**. A
+  `not_running` answered to a cancel repeated after the term was revoked (`PendingRevoke::repeat`), or to a re-send within
+  one forward (§9 O13), is read `Forgotten`: the earlier forward may have stopped the work and lost its answer, and a
+  provider that predates `forgotten` answers that case `not_running`. This covers every door: `/a2a`'s `tasks/cancel`,
+  `/mcp`'s `notifications/cancelled`, and `GossipAgent::cancel_call`'s receipt; it is counted under `forgotten` in
+  `call_cancel_receipts`.
+
+`Forgotten` is **not known**: never a negative, never a completion, and not decisive, so at `/a2a` the task is kept as
+it stood and the cancel (and its send, if it waits) answers `-32603`, as for a lost answer — and so does every later
+cancel, whose forward is a repeat too — until `A2A_TASK_TTL` (300 s) removes it.
+
+**The cost, stated:** a call that really did complete on its own reads `forgotten` where its answer came on a repeat
+or a re-send, or where the provider has evicted a record since the call registered (a provider doing more than 1 024
+stops in the call's life). The rule is the one §208 adopted: an unknown outcome is never read as a result.
+
+**The parked answer itself is not read for a stop.** The node's own stop bodies (`served_call::cancelled_body`) reach
+`/a2a` as provider refusals, never as a completion, so they are never parked; a skill's reply to its lapse is its own
+bytes, which the gateway cannot tell from a result.
+
+**Wire.** `forgotten` is a new value of the cancel-forward answer's `class`. Every release that sends a cancel-forward
+(2.41.0 on) reads a class it does not know as `delivery_unknown` (`read_answer`: `from_label(..).unwrap_or(DeliveryUnknown)`),
+so a gateway older than this reads `forgotten` as unknown — never as `not_running`. What such a gateway's `/a2a` door
+then does with an unknown is its own: 2.41.x and 2.42.0 recorded the parked answer as the result for any class (the
+defect §208 fixed), so upgrade gateways to fix #956 there; the provider's answer does not make it worse. Wire v12 is
+unchanged.
+
+**Will the compiler tell me?** No: `CancelClass` is `#[non_exhaustive]`, so a `match` over it already has a wildcard
+arm, which now also takes `Forgotten`.
+
+**What you do.** Read `CancelClass::Forgotten` (label `forgotten`) as not known, like `DeliveryUnknown`: cancel again
+if you need a decided answer, or read the call's own result where you hold one. An A2A client reads a repeated
+`tasks/cancel`'s `-32603` as §208 says. A dashboard over `call_cancel_receipts` adds `forgotten`.
+
+- ***Check:*** in the tree: `cargo test --lib --features compliance,a2a -- a_provider_that_evicted_a_stop
+  a_repeated_cancel_call_after_the_stop_was_evicted a_not_running_answered_to_a_re_send a2a_a_repeated_cancel
+  a_stop_evicted_since_a_calls_registration a_repeated_forwards_not_running_reads_forgotten`.
+- **Code:** `src/agent/call_cancel.rs` (`CancelClass::Forgotten`, `answer`, `read_repeat`, `forward_once`, `forward`);
+  `src/agent/gateway_authority.rs` (`call_stop_may_be_forgotten`, `stops_pushed`, `stops_evicted`,
+  `CallWindow::stops_at_registration`); `src/agent/call_issuer.rs` (`PendingRevoke::repeat`); `src/agent/a2a.rs`
+  (`handle_tasks_cancel`).

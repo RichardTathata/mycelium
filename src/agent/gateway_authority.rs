@@ -238,6 +238,10 @@ struct CallWindow {
     /// A call was admitted and registered under the scope here (`assess_call` found its mandate established): what
     /// lets a cancel-forward answer `not_running` — this node saw the call — rather than `not_registered`.
     registered: bool,
+    /// `ExecutionAuthority::stops_pushed` when the first call was registered under the scope (#956): a stop record of
+    /// that call lies at or after it, so once more than this many of the oldest records have been evicted, a stop of
+    /// the call may have aged out — and a cancel-forward that finds no record answers `forgotten`, not `not_running`.
+    stops_at_registration: u64,
     /// Planted by a cancel-forward for a call this node had not admitted (`hold_call_revocation`): counted against
     /// [`MAX_CALL_HOLDS`] and [`MAX_CALL_HOLDS_PER_GATEWAY`], never against the windows of admitted calls.
     hold: bool,
@@ -275,7 +279,7 @@ impl AuthorityState {
                 }
                 self.call_windows_by_gateway.insert(authority.clone(), by_gateway + 1);
                 self.call_expiry.insert((until, k.0.clone(), k.1.clone()));
-                self.call_windows.insert(k, CallWindow { until, kv: None, registered: false, hold: false });
+                self.call_windows.insert(k, CallWindow { until, kv: None, registered: false, stops_at_registration: 0, hold: false });
             }
         }
         true
@@ -291,7 +295,7 @@ impl AuthorityState {
         self.call_holds += 1;
         self.call_holds_by_gateway.insert(authority.clone(), by_sender + 1);
         self.call_expiry.insert((until, authority.clone(), scope.to_string()));
-        self.call_windows.insert((authority.clone(), scope.to_string()), CallWindow { until, kv: None, registered: false, hold: true });
+        self.call_windows.insert((authority.clone(), scope.to_string()), CallWindow { until, kv: None, registered: false, stops_at_registration: 0, hold: true });
         true
     }
 
@@ -470,6 +474,13 @@ pub struct ExecutionAuthority {
     next_work: std::sync::atomic::AtomicU64,
     /// Closure plan C10, lock-order row 49: stop records of cancelled work, newest last, bounded. Leaf.
     stops: Mutex<std::collections::VecDeque<NamedStop>>,
+    /// How many stop records have ever been pushed, and how many of the oldest have been evicted at
+    /// [`STOP_RECORDS_KEPT`] (#956). Both are written under row 49 only; they are atomics so `assess_call` (under row 43)
+    /// and a cancel-forward's answer can read them without taking row 49. A call registered when `stops_pushed` was `n`
+    /// has its stop record, if any, at an index `>= n`; once `stops_evicted > n` that record may have aged out, and the
+    /// provider can no longer say the call finished on its own (`CallWindow::stops_at_registration`).
+    stops_pushed: std::sync::atomic::AtomicU64,
+    stops_evicted: std::sync::atomic::AtomicU64,
     /// Notified when a piece of running work ends (its guard dropped): what a cancel-forward waits on before it
     /// answers that the work it asked to stop has stopped (identity-and-lifecycle I4, PR 3). Not a lock.
     ended: tokio::sync::Notify,
@@ -889,10 +900,14 @@ impl Drop for WorkGuard {
                 },
             };
             let mut stops = self.authority.stops.lock().unwrap_or_else(|e| e.into_inner());
+            // #956: the counts move under row 49, with the record, so a reader that found no record under row 49 and
+            // then reads `stops_evicted` sees every eviction that could have taken it.
             if stops.len() == STOP_RECORDS_KEPT {
                 stops.pop_front();
+                self.authority.stops_evicted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             stops.push_back(record);
+            self.authority.stops_pushed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             drop(stops);
             #[cfg(test)]
             call_hooks::fire(&self.authority, call_hooks::Stage::StopRecordedBeforeRemoval);
@@ -942,6 +957,8 @@ impl ExecutionAuthority {
             running: Mutex::new(std::collections::HashMap::new()),
             next_work: std::sync::atomic::AtomicU64::new(1),
             stops: Mutex::new(std::collections::VecDeque::new()),
+            stops_pushed: std::sync::atomic::AtomicU64::new(0),
+            stops_evicted: std::sync::atomic::AtomicU64::new(0),
             ended: tokio::sync::Notify::new(),
             used_grants: Mutex::new(std::collections::HashMap::new()),
             legacy_digest_matches: std::sync::atomic::AtomicU64::new(0),
@@ -1306,6 +1323,30 @@ impl ExecutionAuthority {
             .map(|s| s.record.confirmed_ms.is_some())
     }
 
+    /// **May a stop of the call registered under `by`'s `scope` have aged out of the records this authority keeps?**
+    /// (#956.) Asked by a cancel-forward's answer once [`call_stop_recorded`](Self::call_stop_recorded) found no record
+    /// and nothing runs under the scope: `false` only where no record pushed since the scope's first registration has
+    /// been evicted — then a stop of it would still be found, and "it finished on its own" is this provider's to say.
+    /// `true` where one has, or where the scope's window is no longer held (nothing here to read the mark from). One
+    /// lookup under row 43, then an atomic read; row 49 is not taken.
+    pub(crate) fn call_stop_may_be_forgotten(&self, by: &crate::mandate::PrincipalId, scope: &str) -> bool {
+        let mark = self.state.lock().unwrap_or_else(|e| e.into_inner()).call_windows.get(&(by.clone(), scope.to_string())).map(|w| w.stops_at_registration);
+        match mark {
+            Some(mark) => self.stops_evicted.load(std::sync::atomic::Ordering::SeqCst) > mark,
+            None => true,
+        }
+    }
+
+    /// Test hook (#956): evict every stop record this authority keeps, counted as [`STOP_RECORDS_KEPT`]'s eviction is —
+    /// what a busy provider does to an older record once 1 024 newer stops are recorded.
+    #[cfg(test)]
+    pub(crate) fn evict_stop_records(&self) {
+        let mut stops = self.stops.lock().unwrap_or_else(|e| e.into_inner());
+        let n = stops.len() as u64;
+        stops.clear();
+        self.stops_evicted.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Resolves the next time a piece of running work ends — or at once, if one ends between this call and the
     /// first poll: the waiter is enabled before it returns. Pair with [`call_registrations`](Self::call_registrations)
     /// in a loop.
@@ -1496,7 +1537,11 @@ impl ExecutionAuthority {
             match st.revocations.grant_standing(&m.established_by, &m.scope, &m.term) {
                 RevocationStanding::NotRevoked => {
                     // The caller registers the work at once (`assess_call_slot`'s `begin`): this node saw the call.
-                    if let Some(w) = st.call_windows.get_mut(&(m.established_by.clone(), m.scope.clone())) {
+                    if let Some(w) = st.call_windows.get_mut(&(m.established_by.clone(), m.scope.clone()))
+                        && !w.registered
+                    {
+                        // #956: the first registration's mark — read before the work begins, so before its stop record.
+                        w.stops_at_registration = self.stops_pushed.load(std::sync::atomic::Ordering::SeqCst);
                         w.registered = true;
                     }
                     Assessment {
@@ -2894,6 +2939,44 @@ mod call_cancel_tests {
     }
     fn p(s: &str) -> PrincipalId {
         PrincipalId::new(s).unwrap()
+    }
+
+    /// **#956: a stop that may have aged out of the records is not "finished on its own".** Call `c50` is stopped here
+    /// and its record evicted; `c51`, registered after that eviction, completes on its own — no record pushed since its
+    /// registration has aged out, so the provider may still say it finished on its own. `c52` is registered, stopped, and
+    /// its record evicted: it may have been forgotten, and so may `c51` now (a record pushed after its registration has
+    /// gone — the provider cannot tell whose). A scope with no window held reads as forgotten. Seen failing first with
+    /// `call_stop_may_be_forgotten` planted to answer `false`.
+    #[test]
+    fn a_stop_evicted_since_a_calls_registration_may_be_forgotten() {
+        let a = provider();
+        let run = |term: &str, stop: bool| {
+            let c = mint(&key_a(), A, term, OP, RES, &args(), 1_000, 60_000);
+            let s = a.assess_call(A, OP, RES, &args(), &c, 2_000, &members(), |_| None);
+            assert_eq!(s.binding.map(|b| b.state), Some(MandateState::Established));
+            let m = &c.grant.mandate;
+            let guard = a.begin(AuthorizedWork::new(mandate_operation(OP, RES), Some(m.clone()), m.valid_until_ms), Arc::new(|| 3_000));
+            if stop {
+                let scope = format!("call:{term}");
+                let revoking = checkpoint(&key_a(), A, &scope, 2, 2_500, &[term]);
+                assert_eq!(a.hold_call_revocation(&p(A), &revoking, 2_600, &members()), CallRevocationHeld::Held { registered: true });
+                assert_eq!(a.sweep(2_700), 1);
+            }
+            drop(guard);
+        };
+        run("c50", true);
+        assert_eq!(a.call_stop_recorded(&p(A), "call:c50", "c50"), Some(true));
+        assert!(!a.call_stop_may_be_forgotten(&p(A), "call:c50"), "its record is kept, nothing evicted");
+        a.evict_stop_records();
+        assert_eq!(a.call_stop_recorded(&p(A), "call:c50", "c50"), None);
+        assert!(a.call_stop_may_be_forgotten(&p(A), "call:c50"), "its stop aged out");
+        run("c51", false);
+        assert!(!a.call_stop_may_be_forgotten(&p(A), "call:c51"), "evicted before it was registered: it finished on its own");
+        run("c52", true);
+        a.evict_stop_records();
+        assert!(a.call_stop_may_be_forgotten(&p(A), "call:c52"), "its stop aged out");
+        assert!(a.call_stop_may_be_forgotten(&p(A), "call:c51"), "a record pushed since its registration aged out: whose is not known");
+        assert!(a.call_stop_may_be_forgotten(&p(A), "call:c99"), "no window held: nothing to read the mark from");
     }
 
     /// **L1: a stop record answers only for its own gateway's term.** Terms are `c{n}` of each gateway's own clock, so
