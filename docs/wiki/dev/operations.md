@@ -281,8 +281,12 @@ and `JoinHandle::is_finished` — no `tokio::time::timeout`, which the seam gate
 `purchaser.toml`s declare `tool:purchase.approve` under the treasurer; the one-hour job's step 4 adds `[tls]` and
 `[persistence]` to the scaffold's `node.toml` (TLS material is generated under the run's directory). `wire-check`'s
 authority pass admits a grant-required rule at the edge (the grant is issued at run time) and warns `unissuable grant`
-when no rule admits anyone to `grant.issue` on it. `RuleDecl` and `MandateDecl` are `deny_unknown_fields` now — the
-other section tables are not (stated in §65).
+when no rule admits anyone to `grant.issue` on it. `RuleDecl` and `MandateDecl` are `deny_unknown_fields` now (§65).
+As of ER37 (2026-12-12, §218) so are the top level, `[[activation]]` and its `confine`/`egress` tables, `[[schedule]]`,
+a rule's `exposure`, `[[serve]]` and `CapDecl` (`while_live`, `[[group.provides]]`, a description's `[provides]`); still
+not: `[[capability]]`, `FilterDecl` (`[[requirement]]`, a group's filter and `requires`, `[schedule.holders]`), the
+`ranking` table, `[[group]]`, `[[lane]]`, `[hosts]` and `[[presence]]` (which flattens `FilterDecl`, where serde cannot
+deny).
 
 **The overlay's hosted reading (2026-11-18; `deprecations.md` §122; revised on #814's review).** `wire_check::check`
 reads an edge by what the declaration shows of its provider. A deployed provider (a unit's `[[capability]]`, a group)

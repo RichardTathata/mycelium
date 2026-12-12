@@ -54,13 +54,13 @@ Each finding has a `kind` a script can key on (`src/wire_check.rs`):
 |---|---|
 | `unwired requirement` — no declared capability satisfies the filter | error |
 | `schema-only mismatch` — it matches except for `schema_id` | error |
-| `type-cross constraint` — a constraint's value type can never compare with the offered attribute | error |
+| `type-cross constraint` — a constraint's value type can never compare with the offered attribute | error; a warning when an artifact a unit could host matches the filter |
 | `empty group` — nothing satisfies the group's filter | error |
 | `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
 | `group requires unmet` — a group's `requires` binds to nothing | error |
 | `orphan lane` — consumed and never produced, or the reverse | error |
 | `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it | error |
-| `presence unhostable` — a `[[presence]]` floor cannot be met | error |
+| `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact; the finding names those that do not declare the band, which do not fill it at run time) | error |
 | `presence bands overlap` — two `[[presence]]` bands, at least one capped, can match the same providers | warning |
 | `unauthorisable edge` — no declared rule and mandate could admit the call; for a hosted component, no rule of a unit that could host it admits a calling node | error |
 | `would bind by provisioning` — no deployed provider, but a hostable artifact matches | warning; error with `--strict-deployed` |

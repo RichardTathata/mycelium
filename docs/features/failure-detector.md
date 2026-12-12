@@ -28,6 +28,9 @@ It is on by default; every node of one cluster must agree on it.
 - [`swim_probe_timeout_ms`](../reference/configuration.md#swim_probe_timeout_ms): 300 ms, stretched by local health.
 - [`swim_suspicion_timeout_ms`](../reference/configuration.md#swim_suspicion_timeout_ms): 4 000 ms, stretched by local
   health and held while the suspect's frames arrive.
+- [`swim_gossip_updates`](../reference/configuration.md#swim_gossip_updates): membership updates carried per probe, 12;
+  below 2 is refused while the detector is on — half the slots are the most recent changes and half random members,
+  and one slot leaves no random half (ER37, [§218](../guide/deprecations.md)).
 - [`swim_indirect_probes`](../reference/configuration.md#swim_indirect_probes) and
   [`swim_udp_port`](../reference/configuration.md#swim_udp_port): the relays asked, and the UDP port.
 - The detector's state is [`SwimState`](../../mycelium-core/src/swim.rs), its loop

@@ -79,6 +79,17 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
 - **Not known to the check, by design:** placement — `[hosts]` describes eligibility and the check never says which
   host installs, nor which node a `node:` rule's caller is; an observed binding — the answer is *would bind* and
   *could admit*.
+- **Two readings decided in review** (ER34, decision D11; [§218](../guide/deprecations.md)): a `type-cross constraint`
+  is a warning, naming the artifact, when an artifact a unit could host matches the filter — the edge binds by
+  provisioning — and an error otherwise; a `presence unhostable` floor counts every unit whose `[hosts]` could take a
+  matching artifact, whether or not it declares the band (plan D17, kept), though at run time only a stem that declares
+  a band fills it — the finding names the counted hosts that do not, and a floor met only by counting them is not
+  reported (`a_type_cross_a_hostable_artifact_satisfies_is_a_warning`,
+  `the_presence_floor_counts_hosts_that_do_not_declare_the_band`).
+- **The loader refuses what a reader would ignore** (ER37): an unknown key in a `[[serve]]`, a `while_live`, a
+  `[[group.provides]]` or an artifact description's `[provides]`, and a `schema_id` or `attrs` in a `while_live`
+  (`keys_and_qualifiers_the_stem_ignores_are_refused`). The other sections that still pass an unknown key are listed in
+  the engineering review's ER37 closure.
 - **Who enforces a `[[rule]]` at run time:** a node whose configuration has an `[authority]` table builds its
   evaluator from its own unit's `[[rule]]`s ([declared authority](declared-authority.md)); a stem without one logs
   them, and an SDK agent reports them in `not_enforced`. `[[mandate]]` is read by the check only.
