@@ -1020,7 +1020,7 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
 
 - **ER34 · wire-check's readings** *(R7-05, R7-06)* — the presence floor and the type-cross error, read against
   D17. A warning is the better target for R7-06 than silencing the error. **State: buildable (D11).** **State now:
-  built (PR `er34-37-refusals`, unreleased); closed on evidence below, with ER37.**
+  built (PR #975, `er34-37-refusals`, unreleased); closed on evidence below, with ER37.**
 - **ER35 · Sentences that over-claim** *(R7-10, R8-08, R9-09, R10-04, R13-04, R13-08 and its R19 extension, R18-01,
   R22 deleted prompt)* — each is a document or doc comment that promises more than the code does; correct the
   sentence, and for R10-04 state the contract (D12). **State now: delivered (PR `er35-overclaims`, unreleased);
@@ -1054,7 +1054,7 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
   it.
   **State now: built (PR #970, unreleased); closed on evidence below, with R27's metrics items.**
 - **ER37 · Refusals at the door** *(R8-07, R14-08)* — `validate()` accepts `swim_gossip_updates` of 0 and 1; the
-  loader accepts `while_live` qualifiers and unknown keys the stem ignores. **State now: built (PR `er34-37-refusals`,
+  loader accepts `while_live` qualifiers and unknown keys the stem ignores. **State now: built (PR #975, `er34-37-refusals`,
   unreleased); closed on evidence below, with ER34.**
 - **ER38 · Small fixes** *(R6-07, R7-04, R9-04, R9-05, R9-07, R9-11, R10-10, R11-05, R11-12, R11-13, R12-05,
   R12-07, R13-06, R14-05, R14-06)* — each a few lines with its own test; R12-05 is the doc correction and the pin of D5.
@@ -1111,7 +1111,7 @@ item to compile; the commit says which. Compatibility: `docs/guide/deprecations.
 | Rule 1 notes (review round 1) | *Unrouted reads:* `runtime.rs`'s already-placed branch reads the placed file's length with `Path::metadata` (R21), and the Seatbelt probe runs `sandbox-exec` through the activation runner — recorded in `docs/design/replay-nondeterminism-inventory.md` §2.4 (the wasm-host row), as `check_confined_secrets`' `metadata` reads are; the gate does not see either. *Left as is:* `mycelium-wasm-host/src/peer_uid.rs:349` classifies a `sock_diag` answer by its message (`e.contains("another request")`), the R14-07 shape — but that message is built by `diag::parse` from the netlink header's sequence number, never from peer-supplied text, so it cannot be spoofed by what it reports; not changed here. |
 | R27 (into ER36): *gateway zero-ack writes and deletes uncounted, and every direct `apply_and_notify`*; the entry gauge counting tombstones; the latency summaries | **Already delivered** by #902 (merged `b0dbf50b`, v2.42.0) — §9's *State of the Rust half* above: `mycelium_core::ops::count_local_write`, `every_direct_local_write_is_counted`, `stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside`, `the_entry_figure_counts_live_entries_and_tombstones_stand_beside_it`, `the_latency_metrics_are_exported_as_histograms`, `every_histogram_the_workspace_records_has_its_buckets` (all present at `main` `6d5cd9d9`). Re-enumerated (rule 1): every non-test `apply_and_notify` caller in `src/` and `mycelium-core/src/` is followed by `count_local_write`, except `kv_delete`/`kv_delete_async` (counted as `gossip_kv_deletes_total`), the fuzz harness `wire_frame_apply` and the model harness. |
 
-#### ER34 and ER37, closed on evidence (2026-12-12; branch `er34-37-refusals`; rule 2, each promise beside what delivers it)
+#### ER34 and ER37, closed on evidence (2026-12-12; PR #975, branch `er34-37-refusals`; rule 2, each promise beside what delivers it)
 
 Every ticket re-read against `main` `7114a7cd` first; none was already fixed (the line numbers had moved). Each test
 below failed on the unchanged code first, or with the fix planted out where the test needs the fix's door; the commit
