@@ -11,6 +11,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
+  fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each
+  running copy of the procurement agent sends one `agent_card` record, and the fleet signs the batch with its own key,
+  in the shape of NovusLens's Agent Evidence contract 1.6. Both card formats NovusLens reads are built: an A2A card
+  with the `urn:novuslens:agent-card:v1` extension, and NovusLens's extended AgentFacts document. The canonical form
+  and digest are pinned against values NovusLens computes, in the module's doctests (CI runs the crate's doctests).
+  Run with no arguments it is a demo in `ci_smoke.sh` that sends nothing; with arguments it always writes the signed
+  batch to a file (`--out`), and sends it with `--url` and `--viewer` (a development install — a customer install takes
+  the batch through the NovusLens UI), one `--instance` per running copy; `--batch` resends a written batch unchanged,
+  and a failed send names that retry. Record and batch ids are fixed-length digests that cover the card file, so two
+  different reports built in the same millisecond never share an id, and names are checked against NovusLens's bounds before sending. Not shown: that a copy
+  behaves as its card says, or that the receiver took or accepted the card — NovusLens records every report in a batch
+  it accepts and holds a card it takes until a person accepts or declines it. Public API only; no substrate change.
+
 - **The release gate refuses a test-only feature, and `sim`** (`scripts/check-release-blockers.sh`; #963). A release
   build, a published crate's default features, its docs.rs build or any other feature it offers that enables `mycelium-core/test-support` (the hooks behind
   `#[cfg(any(test, feature = "test-support"))]`, such as `ControlLane::warm_entries_for_test` and

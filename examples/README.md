@@ -76,7 +76,7 @@ Every step is a run doc that follows the **tutorial contract** at the end of thi
 **By outcome** (the matrix's layer dots say *what a demo exercises*; these say *what it shows*):
 **recovery** — `provisioning`, `reheal_deploy`, `rotation`, `diagnostics`, `curator_handover` ·
 **authority** — `procurement_authority`, `mcp_tool_authority`, `a2a_skill_authority`, `authority_drain`, `composed_commit`,
-`coordinator_by_accretion` · **evidence** — `procurement_authority` (acts 5–6), `auditor_questions`,
+`coordinator_by_accretion` · **evidence** — `procurement_authority` (acts 5–6), `card_feed`, `auditor_questions`,
 `receipt_ladder`, `replay_a_bundle` · **domain isolation** — `federated_domains`,
 `federation_trust_is_not_transitive`, `federation_facts`. A demo that is all-· in the matrix
 (`replay_a_bundle`, `curator_handover`) is not exercising *nothing*; it is exercising a contract that
@@ -151,6 +151,7 @@ not to raw source. The suite READMEs carry the per-example walkthrough + the exa
 | [`knowledge_layer`](../docs/design/knowledge-layer.md#7-what-lands-next) · [src](knowledge_layer.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |
 | [`federated_domains`](../docs/guide/17-federation.md#encrypting-the-link-the-pin-is-the-anchor) · [src](federated_domains.rs) | ○ | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
 | [`procurement_authority`](coop/README.md#13--procurement_authority--the-governed-autonomy-flagship) · [src](coop/src/bin/procurement_authority.rs) | · | · | · | ● | Adv | CLI | · | · | · | ✓ | · |
+| [`card_feed`](coop/README.md#14--card_feed-a-fleet-reports-the-card-its-agent-runs) · [src](coop/src/bin/card_feed.rs) | · | · | · | · | Intro | CLI | · | · | · | ✓ | · |
 | [`mcp_tool_authority`](../docs/guide/20-authorising-actions.md#which-tools-an-agent-may-actually-call) · [src](mcp_tool_authority.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | · |
 | [`a2a_skill_authority`](../docs/guide/20-authorising-actions.md#the-other-door-and-why-it-is-the-one-that-matters) · [src](a2a_skill_authority.rs) | ○ | · | · | ● | Adv | CLI | · | ✓ | · | ✓ | [✓](units/a2a_skill_authority/) |
 | [`destination_commit`](../docs/operations/companions.md#mycelium-effects--the-transactional-destination) · [src](../mycelium-effects/examples/destination_commit.rs) | ● | · | · | · | Adv | CLI | · | · | · | ✓ | · |

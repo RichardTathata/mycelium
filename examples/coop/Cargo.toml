@@ -73,6 +73,12 @@ path = "src/bin/federation_facts.rs"
 name = "procurement_authority"
 path = "src/bin/procurement_authority.rs"
 
+# The card feed (Novus-i2/lens#425): a fleet's copies report the card their agent runs, in one signed
+# batch NovusLens records, holding a card it takes until a person decides. No cluster: the report is the point.
+[[bin]]
+name = "card_feed"
+path = "src/bin/card_feed.rs"
+
 [[bin]]
 name = "rotation"
 path = "src/bin/rotation.rs"
@@ -152,3 +158,5 @@ ed25519-dalek      = "3"
 # procurement_authority: an evidence correction cites the content hash of the record it replaces,
 # derived the same way the journal and the exporter derive it.
 sha2               = "0.10"
+# card_feed: a card and its signature travel as base64 inside an evidence record.
+base64             = "0.22"

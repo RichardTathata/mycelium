@@ -98,19 +98,20 @@ Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
   reader with no checkpoint, and the old-key revocation that does not end the history. Until then nothing
   outside the source's tests called it (doc-coverage run 21).
 - **Food-Rescue Co-op suite** (`examples/coop/`, workspace member
-  `mycelium-coop-examples`): **fifteen** demos (thirteen CI + two manual real-model) composed in one constructive world (depot
+  `mycelium-coop-examples`): **sixteen** demos (fourteen CI + two manual real-model) composed in one constructive world (depot
   nodes rescuing surplus food, no dispatcher) — mailbox_llm · stigmergy · elastic_intent ·
   provisioning ⭐ (the autonomic loop) · federation_facts · rotation · consensus ·
   llm_pipeline · mcp_toolgrowth (real **code arrival**, bridged over MCP) · llm_council ·
   catalog (the durable **library**: runtime-read origin, librarian, origin-death →
   peer-cache install) · diagnostics · procurement_authority (the AE gallery row on the public seam: an action
   nobody wrote a rule about is *authority not established*, not a denial; a denied action that ran anyway is
-  reported as both). The five **runtime-loading** demos (`catalog` ·
+  reported as both) · card_feed (a fleet's copies report the card their agent runs, one
+  signed batch in the shape NovusLens reads; Novus-i2/lens#425). The five **runtime-loading** demos (`catalog` ·
   `mcp_toolgrowth` · `provisioning` · `model_deploy` · `reheal_deploy`) each print a
   **`dynamically loaded artifact` banner** at startup via `coop::common::announce_loads`
   (a `LOADS: &[Loads]` const, mirrored in a `## Loads` doc block) — the CLI analogue of the
   browser [concepts box](ui-example-contract.md), declaring **content · type · loaded-from**.
-  `ci_smoke.sh` runs the thirteen CI demos Docker-free (CI
+  `ci_smoke.sh` runs the fourteen CI demos Docker-free (CI
   `coop-smoke`). Plus two **manual** code runs, `model_deploy` and `reheal_deploy`, which also run
   **as stem nodes in CI** against a pinned Ollama (the stem-examples suite —
   [testing](testing/testing.md#the-stem-examples-suite-the-same-demos-as-stem-nodes-x2-2026-09-30--10-01)).
@@ -141,7 +142,7 @@ Layer explainers: gossip-KV [ch01](../../guide/01-gossip-kv.md) · signal-mesh
   from a verified peer cache). Each opens `http://127.0.0.1:80xx/`. The six `*_viz` are **visual
   variants** of the batch demos (`microgrid` / `stigmergy` / `redistribution` / `llm_council` /
   `provisioning` / `catalog`), which remain the CI-gated versions; the four coop `*_viz` bins are
-  *additional* to the fifteen above. A showcase paces its loop so the
+  *additional* to the sixteen above. A showcase paces its loop so the
   emergence is legible (e.g. a `THINK` dwell for the instant `EchoBackend`) — the batch demos race to
   completion, a showcase must be *watchable*.
 - **Ops Console** (`examples/ops_console/` — `index.html` + README; adopter-surface Y3, D16/D28): **a static
