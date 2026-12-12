@@ -316,8 +316,14 @@ pub(super) fn resolve_filter_against_kv(
 /// [`resolve_filter_at`] at a `now_ms` the caller read, each advertiser then admitted by the capability-authorization
 /// gate — for a pass that reads the clock once (the membership governor, the coverage-gap detector).
 pub(super) fn resolve_filter_admitted_at(ctx: &TaskCtx, filter: &CapFilter, now_ms: u64, door: Door) -> Vec<(NodeId, Capability)> {
-    let read = AuthzRead::new(ctx, door);
-    let mut out = resolve_filter_at(&ctx.kv_state, filter, now_ms);
+    resolve_filter_in(&AuthzRead::new(ctx, door), filter, now_ms)
+}
+
+/// [`resolve_filter_at`] through a read the caller holds across several filters — so a loop over members or
+/// requirements counts each refused advertiser once (`suggest_leader_with_requirements`, the state machine's Planning
+/// gate; round 2 of #971's review, R2-4).
+pub(super) fn resolve_filter_in(read: &AuthzRead<'_>, filter: &CapFilter, now_ms: u64) -> Vec<(NodeId, Capability)> {
+    let mut out = resolve_filter_at(&read.ctx.kv_state, filter, now_ms);
     out.retain(|(node, cap)| read.admits(node, cap));
     out
 }
@@ -341,14 +347,13 @@ pub(super) enum Door {
 /// its signer ([`super::capauthz::PolicyRead::Verified`]) applies at every door — wiring and wired dispatch, demand,
 /// the gateway's lookups, `/a2a`, sharding, the requirement paths, the watches, the membership governor (peers and
 /// this node itself) and the coverage-gap detector. A legacy unsigned policy, or one that does not verify, applies at
-/// `resolve` / `resolve_for_caller` only ([`AuthzRead::for_resolve`]) — what it decided before — and is counted on
+/// `resolve` / `resolve_for_caller` only ([`AuthzRead::resolve_reach`]) — what it decided before — and is counted on
 /// `cap_authz_unsigned_policies` at a caller-facing door. No policy, or a build without `compliance`: admitted.
 ///
 /// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each
 /// unverified policy it met once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
 /// process; a background read counts nothing. Policies are read once per read.
 pub(super) struct AuthzRead<'a> {
-    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
     ctx:        &'a TaskCtx,
     #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
     door:       Door,
@@ -372,10 +377,11 @@ impl<'a> AuthzRead<'a> {
         Self { ctx, door, any_policy: false, #[cfg(feature = "compliance")] tally: Default::default() }
     }
 
-    /// `resolve` / `resolve_for_caller`'s read: caller-facing, applying any policy, signed or not — the behaviour an
-    /// unsigned policy has had since D4, kept so no upgrade step weakens what is enforced today.
-    pub(super) fn for_resolve(ctx: &'a TaskCtx) -> Self {
-        Self { ctx, door: Door::Caller, any_policy: true, #[cfg(feature = "compliance")] tally: Default::default() }
+    /// `resolve`'s reach: any policy, verified or not — what an unverified policy has decided since D4, kept so no
+    /// upgrade step weakens what is enforced today. `resolve` / `resolve_for_caller` read it at [`Door::Caller`];
+    /// `watch_capabilities`' re-read at [`Door::Background`], so it matches its first snapshot (R2-3) silently.
+    pub(super) fn resolve_reach(ctx: &'a TaskCtx, door: Door) -> Self {
+        Self { ctx, door, any_policy: true, #[cfg(feature = "compliance")] tally: Default::default() }
     }
 
     /// Is `advertiser` admitted to provide `cap` in this read?

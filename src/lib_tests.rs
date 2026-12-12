@@ -337,6 +337,8 @@ fn spawn_handler_on(
         declared_attached: std::sync::atomic::AtomicBool::new(false),
         #[cfg(feature = "tls")]
         membership: std::sync::OnceLock::new(),
+        #[cfg(feature = "compliance")]
+        capauthz_authorities: std::sync::OnceLock::new(),
         #[cfg(feature = "tls")]
         identity_ledger: Arc::new(crate::agent::revocation::IdentityLedger::default()),
         #[cfg(feature = "tls")]
@@ -5906,6 +5908,8 @@ async fn test_subscribe_notified_via_gossip() {
         declared_attached: std::sync::atomic::AtomicBool::new(false),
         #[cfg(feature = "tls")]
         membership: std::sync::OnceLock::new(),
+        #[cfg(feature = "compliance")]
+        capauthz_authorities: std::sync::OnceLock::new(),
         #[cfg(feature = "tls")]
         identity_ledger: Arc::new(crate::agent::revocation::IdentityLedger::default()),
         #[cfg(feature = "tls")]

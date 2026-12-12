@@ -1373,6 +1373,10 @@ pub(crate) struct TaskCtx {
     /// Closure plan C5: the membership authorities this node takes removals from.
     #[cfg(feature = "tls")]
     pub(crate) membership: std::sync::OnceLock<Arc<crate::membership::MembershipAuthorities>>,
+    /// The capability-authorization authorities (ER35 PR B; `with_capauthz_authorities`). Unset: every capauthz policy
+    /// applies at `resolve` only.
+    #[cfg(feature = "compliance")]
+    pub(crate) capauthz_authorities: std::sync::OnceLock<Arc<crate::capability::CapAuthzAuthorities>>,
     /// Post-360 plan row Q: what the key-standing fold keeps between runs — anchored keys judged,
     /// the journal of counted revocations, this node's own records to republish
     /// (`revocation::IdentityLedger`, lock-free).
@@ -2073,6 +2077,8 @@ impl GossipAgent {
             declared_attached: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "tls")]
             membership: std::sync::OnceLock::new(),
+            #[cfg(feature = "compliance")]
+            capauthz_authorities: std::sync::OnceLock::new(),
             #[cfg(feature = "tls")]
             identity_ledger: Arc::new(revocation::IdentityLedger::default()),
             #[cfg(feature = "tls")]
@@ -3275,11 +3281,49 @@ impl GossipAgent {
     /// unauthorized advertisers of `ns/name` at every resolver door — `resolve`, the gateway's lookups,
     /// `/a2a` and its card, wiring and wired dispatch, demand, the watches, governed-group eligibility
     /// and the coverage-gap detector — and counts each rejection a caller-facing read makes on `/stats`
-    /// (`cap_authz_violations`). **The policy is signed with this node's `tls` key** (ER35 PR B); a
-    /// node without one writes an unsigned policy, which applies at `resolve` only. An empty `roles` opens the capability again. Enforce-at-resolve,
+    /// (`cap_authz_violations`) — **beyond `resolve` only for a policy signed by a configured capauthz
+    /// authority** (ER35 PR B, [`with_capauthz_authorities`](Self::with_capauthz_authorities)). This
+    /// writes a signed record only where an authority is this node's own member issuer; otherwise an
+    /// unsigned one, which applies at `resolve` only, as before. An operator holding an authority's
+    /// key uses [`set_capability_authz_signed`](Self::set_capability_authz_signed). An empty `roles` opens the capability again. Enforce-at-resolve,
     /// detect-at-write — never a Layer I write guard. Returns whether the write was queued.
     pub fn set_capability_authz(&self, ns: &str, name: &str, roles: Vec<String>) -> bool {
         capauthz::set_policy(&self.task_ctx, ns, name, roles)
+    }
+
+    /// **Take capability-authorization policies from these authorities** (ER35 PR B), verified through `external`
+    /// (their configured keys) — the shape of [`with_membership_authorities`](Self::with_membership_authorities). Only
+    /// a policy signed by one of them reaches the doors beyond `resolve` (wiring, wired dispatch, demand, the gateway's
+    /// lookups, `/a2a`, sharding, the requirement paths, the watches, governed-group eligibility, the coverage-gap
+    /// detector); with none set, every policy applies at `resolve` / `resolve_for_caller` only. Set once.
+    pub fn with_capauthz_authorities(
+        &self,
+        authorities: impl IntoIterator<Item = crate::knowledge::IssuerId>,
+        external: impl Into<crate::knowledge::issuer::SharedExternalIssuers>,
+    ) {
+        let auth = Arc::new(crate::capability::CapAuthzAuthorities::new(authorities, external));
+        if self.task_ctx.capauthz_authorities.set(auth).is_err() {
+            tracing::warn!("with_capauthz_authorities: already configured; ignoring");
+        }
+    }
+
+    /// Set the policy for `ns/name` **signed as `issuer`** with `key` — the path for an operator holding a configured
+    /// capauthz authority's key (ER35 PR B). Nodes that list `issuer` among their capauthz authorities, with `key`'s
+    /// public half configured for it, apply it at every resolver door. Returns whether the write was queued.
+    pub fn set_capability_authz_signed(
+        &self,
+        ns: &str,
+        name: &str,
+        roles: Vec<String>,
+        issuer: crate::knowledge::IssuerId,
+        key: &ed25519_dalek::SigningKey,
+    ) -> bool {
+        let body = capauthz::CapAuthzPolicyBody {
+            ns: ns.to_string(), name: name.to_string(), required_roles: roles, issuer,
+            issued_at_ms: mycelium_core::sim_seam::wall_now_ms(),
+        };
+        let sig = crate::tls::sign_bytes(key, &body.canonical_bytes()).to_vec();
+        self.kv().set(capauthz::capauthz_key(ns, name), capauthz::signed_record(body, sig))
     }
 
     /// Set the capability-authorization policy for `ns/name` **through consensus** (WS-D / M6 · D6),

@@ -21,7 +21,7 @@ use crate::CapFilter;
 use crate::NodeId;
 use crate::framing::{dispatch_gossip_try_send, ForwardHint, make_gossip_update};
 use crate::signal::{SignalScope, signal_kind};
-use super::capability_ops::{resolve_filter_against_kv, subscribe_prefix_on_kv};
+use super::capability_ops::subscribe_prefix_on_kv;
 use super::helpers::emit_signal;
 use super::TaskCtx;
 
@@ -479,8 +479,11 @@ impl AgentStateMachine {
         // required_capabilities: block Idle → Planning until all filters resolve
         if *from == ExecutionState::Idle
             && let ExecutionState::Planning = to {
+                // Caller-facing, one read across the requirements, so a refused advertiser is counted once (R2-4).
+                let read = super::capability_ops::AuthzRead::new(&self.ctx, super::capability_ops::Door::Caller);
+                let now = super::capability_ops::now_ms();
                 for filter in &policy.required_capabilities {
-                    if resolve_filter_against_kv(&self.ctx, filter, super::capability_ops::Door::Background).is_empty() {
+                    if super::capability_ops::resolve_filter_in(&read, filter, now).is_empty() {
                         return Err(PolicyViolation::RequiredCapabilityMissing(
                             format!("{}/{}", filter.namespace, filter.name),
                         ));

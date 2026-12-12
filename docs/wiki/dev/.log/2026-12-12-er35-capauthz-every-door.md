@@ -25,3 +25,12 @@ door; each refusal is counted on `cap_authz_violations` (`deprecations.md` §216
   (one read: policies read once, refusals counted once, at caller-facing `Door::Caller` reads only, warning
   rate-limited); background re-evaluations are silent. Also gated: the governor's own self-eligibility and the A2A
   card. `owner-signed-records.md`'s row now reads **Partly** (a tombstone still opens every door).
+- **Round 3 (option B, the coordinator's decision):** verifying under the signer's own keys let any member sign a
+  policy that reached every door. A policy now verifies only as one of this node's **configured capauthz authorities**
+  (`CapAuthzAuthorities` in `src/capability.rs`, `with_capauthz_authorities`, the shape of `MembershipAuthorities`:
+  `verify_signed_by` through configured keys, `Authenticity::Current`). No authorities configured (the default): every
+  policy applies at `resolve` only, as before. A policy dated past the drift bound is refused and counted. Replay and
+  tombstone-reopening stated *not built* (no regression from main). `watch_capabilities`' re-read keeps `resolve`'s
+  reach silently (R2-3); `suggest_leader_with_requirements` and the state machine's Planning gate are caller-facing with
+  one read per loop (R2-4). The matrix's "+ Prometheus" claim corrected: only `commit_conflicts` and `schema_mismatch`
+  are exported.
