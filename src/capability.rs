@@ -438,6 +438,47 @@ impl CapFilter {
     }
 }
 
+/// `ns/name`, then every constraint a provider must meet to match: each attribute constraint, the `schema_id`, and
+/// the `max_age` — e.g. `llm/chat where "context" >= 8000, "model" = "qwen3", schema_id = "chat/v2", max_age = 30s`.
+/// Attribute names and text values are quoted, so neither can make the text ambiguous.
+/// The ranking orders matches and does not decide one, so it is not shown. ER36 (R12-09): the guardrail report and
+/// `PolicyViolation::RequiredCapabilityMissing` named only `ns/name`, so two requirements on one capability read
+/// alike and a constraint that held planning was not shown.
+impl std::fmt::Display for CapFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.namespace, self.name)?;
+        let mut sep = " where ";
+        for (attr, c) in &self.attributes {
+            let (op, v) = match c {
+                CapConstraint::Eq(v)  => ("=", v),
+                CapConstraint::Ne(v)  => ("!=", v),
+                CapConstraint::Gt(v)  => (">", v),
+                CapConstraint::Gte(v) => (">=", v),
+                CapConstraint::Lt(v)  => ("<", v),
+                CapConstraint::Lte(v) => ("<=", v),
+            };
+            // Quoted (`{:?}`), so a name holding `, ` or ` where ` cannot make the text read as another filter.
+            write!(f, "{sep}{:?} {op} ", attr.as_ref())?;
+            match v {
+                CapValue::Text(t)    => write!(f, "{:?}", t.as_ref())?,
+                CapValue::Integer(i) => write!(f, "{i}")?,
+                CapValue::Float(x)   => write!(f, "{x:?}")?,
+                CapValue::Bool(b)    => write!(f, "{b}")?,
+                CapValue::Version([a, b, c]) => write!(f, "{a}.{b}.{c}")?,
+            }
+            sep = ", ";
+        }
+        if let Some(id) = &self.schema_id {
+            write!(f, "{sep}schema_id = {:?}", id.as_ref())?;
+            sep = ", ";
+        }
+        if let Some(age) = self.max_age {
+            write!(f, "{sep}max_age = {age:?}")?;
+        }
+        Ok(())
+    }
+}
+
 /// The capability namespaces a door that writes an advertisement for someone else refuses, with the reason: each is
 /// written by the substrate for its own decision. `schedule` (adopter-surface Y2) holds a schedule's candidacy and
 /// holding (`mycelium::schedule`): an advertisement written there by anything but the schedule's loop would enter its
@@ -622,6 +663,40 @@ impl_fixint_codec!(ReqEntry);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ER36 (R12-09): a filter shows every constraint a provider must meet — each attribute, the `schema_id`, the
+    /// `max_age` — and not its ranking, which decides no match.
+    #[test]
+    fn a_filter_displays_every_constraint_it_matches_on() {
+        assert_eq!(CapFilter::new("llm", "chat").to_string(), "llm/chat");
+        let f = CapFilter::new("llm", "chat")
+            .with("model", CapConstraint::Eq(CapValue::Text("qwen3".into())))
+            .with("context", CapConstraint::Gte(CapValue::Integer(8000)))
+            .with("temp", CapConstraint::Lt(CapValue::Float(1.0)))
+            .with("gpu", CapConstraint::Ne(CapValue::Bool(false)))
+            .with("api", CapConstraint::Gt(CapValue::Version([1, 2, 3])))
+            .with_ranking("latency", RankingOrder::Ascending)
+            .with_schema("chat/v2")
+            .with_max_age(std::time::Duration::from_secs(30));
+        assert_eq!(
+            f.to_string(),
+            "llm/chat where \"api\" > 1.2.3, \"context\" >= 8000, \"gpu\" != false, \"model\" = \"qwen3\", \
+             \"temp\" < 1.0, schema_id = \"chat/v2\", max_age = 30s",
+        );
+    }
+
+    /// ER36 review: **an attribute name cannot make the text ambiguous.** A name holding `, ` and ` where ` is quoted,
+    /// so one filter with such a name reads apart from two attributes. Seen failing first: unquoted, the first filter
+    /// read `ns/n where a = 1, b where c = 2`, which also reads as attributes `a` and `b where c`.
+    #[test]
+    fn an_attribute_name_is_quoted_in_a_filters_text() {
+        let tricky = CapFilter::new("ns", "n").with("a = 1, b where c", CapConstraint::Eq(CapValue::Integer(2)));
+        let plain = CapFilter::new("ns", "n")
+            .with("a", CapConstraint::Eq(CapValue::Integer(1)))
+            .with("b where c", CapConstraint::Eq(CapValue::Integer(2)));
+        assert_eq!(tricky.to_string(), "ns/n where \"a = 1, b where c\" = 2");
+        assert_ne!(tricky.to_string(), plain.to_string());
+    }
 
     /// Regression gate for the M2 Run-19 HLC-drift finding (canary:
     /// `hlc::tests::observe_bounds_remote_clock_drift`). Freshness is a

@@ -488,7 +488,8 @@ changes live: it is the egress proxy's (below). Each refusal is recorded as `pro
 run could not — a declared path missing) or `egress_proxy_unavailable` (its egress proxy could not start).
 
 The stem says which applies. At start it logs each activation as confined (and by which backend),
-unconfined, or refused, and `Stem::activation_confinement` returns the same. `mycelium-stem` registers the
+unconfined, or refused; `Stem::activation_confinement` returns the current reading — refused while this node's
+Seatbelt answer is unsettled, and what applies once it settles (`deprecations.md` §217). `mycelium-stem` registers the
 guarantee `stem.activation_confined` before it starts, so the guarantee report (`GET /gateway/guarantees`)
 reads `enforced` when every activation is confined here, `not_configured` naming *unconfined* or *refused*
 otherwise, and `not_applicable` with no `[[activation]]`.

@@ -127,18 +127,23 @@ pub fn native_backend() -> Option<ConfineBackend> {
 }
 
 /// What applies to an activation with this `[activation.confine]` (or none) on this node, as built and
-/// as the kernel answers now. Checks the backend, not the paths (they are judged when the activation
-/// runs, against the placed file).
+/// as the platform answers (Landlock: the kernel, now; Seatbelt: the process's one settled answer — a launch under
+/// an allow-all profile that ran and exited, ER36, R15-02 — or *unavailable for now* while none is settled). Never
+/// blocks. Checks the backend, not the paths (they are judged when the activation runs, against the placed file).
 pub fn assess(confine: Option<&ConfineDecl>) -> Confinement {
+    assess_with(confine, seatbelt_gate())
+}
+
+fn assess_with(confine: Option<&ConfineDecl>, seatbelt: &std::sync::Arc<SeatbeltGate>) -> Confinement {
     let Some(c) = confine else { return Confinement::Unconfined };
-    match backend_for(c) {
+    match backend_for(c, seatbelt) {
         Ok(backend) => Confinement::Confined { backend },
         Err(reason) => Confinement::Refused { reason },
     }
 }
 
 /// The backend a profile resolves to, or why it cannot be applied here.
-fn backend_for(c: &ConfineDecl) -> Result<ConfineBackend, String> {
+fn backend_for(c: &ConfineDecl, seatbelt: &std::sync::Arc<SeatbeltGate>) -> Result<ConfineBackend, String> {
     let backend = match c.backend {
         ConfineBackend::Auto => native_backend().ok_or_else(|| {
             format!("no confinement backend on {} (Seatbelt is macOS's, Landlock Linux's)", std::env::consts::OS)
@@ -147,12 +152,7 @@ fn backend_for(c: &ConfineDecl) -> Result<ConfineBackend, String> {
     };
     match backend {
         ConfineBackend::Seatbelt => {
-            if !cfg!(target_os = "macos") {
-                return Err(format!("backend seatbelt is macOS's, and this is {}", std::env::consts::OS));
-            }
-            if !Path::new(SANDBOX_EXEC).exists() {
-                return Err(format!("backend seatbelt needs {SANDBOX_EXEC}, which is not on this host"));
-            }
+            seatbelt.answer_spawning()?;
         }
         ConfineBackend::Landlock => {
             if !cfg!(target_os = "linux") {
@@ -168,6 +168,210 @@ fn backend_for(c: &ConfineDecl) -> Result<ConfineBackend, String> {
         ConfineBackend::Auto => unreachable!("resolved above"),
     }
     Ok(backend)
+}
+
+/// Whether Seatbelt can apply a profile on this host — ER36 (R15-02, R16): `sandbox-exec` present is not enough. A
+/// stem itself launched inside a Seatbelt sandbox (an agent harness, an App Sandbox parent) cannot apply another
+/// (`sandbox_apply: Operation not permitted`, status 71), so this node read `enforced` while every confined activation
+/// failed as `command_failed`. Now that host's activations are refused `confinement_unavailable` before anything
+/// runs, and the guarantee reads not configured.
+///
+/// Settle whether Seatbelt can apply a profile here, off the async runtime (`spawn_blocking`): the stem calls it at
+/// start, before it registers `stem.activation_confined`, so the guarantee and the first activations read a settled
+/// answer rather than *unavailable for now*. A transient outcome (a timeout, a probe that could not start) leaves it
+/// unsettled, re-probed after a 60 s backoff. A no-op off macOS. Code that embeds a stem calls it
+/// before `Stem::start` (which reads the answer for its start line and never probes on the caller's thread).
+pub async fn settle_seatbelt() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let gate = std::sync::Arc::clone(seatbelt_gate());
+    let _ = tokio::task::spawn_blocking(move || gate.settle()).await;
+}
+
+/// The process's one Seatbelt answer.
+pub(crate) fn seatbelt_gate() -> &'static std::sync::Arc<SeatbeltGate> {
+    static GATE: std::sync::OnceLock<std::sync::Arc<SeatbeltGate>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| std::sync::Arc::new(SeatbeltGate::new(
+        cfg!(target_os = "macos"),
+        std::sync::Arc::new(|| seatbelt_probe(Path::new(SANDBOX_EXEC))),
+        SEATBELT_REPROBE_BACKOFF_NS,
+    )))
+}
+
+/// How long after a transient probe outcome the next probe may start (measured through `sim_seam::mono_now_ns`).
+pub(crate) const SEATBELT_REPROBE_BACKOFF_NS: u64 = 60_000_000_000;
+
+/// What a Seatbelt probe found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SeatbeltProbe {
+    /// The launcher is missing, or the launch ran and exited — zero (`Ok`) or not. An answer about the platform, kept
+    /// for the process's life.
+    Definitive(Result<(), String>),
+    /// No answer: the launch ran out its time, or never started (`EAGAIN`, `EMFILE`). Unavailable for now; asked again
+    /// after the backoff, never kept.
+    Transient(String),
+}
+
+#[derive(Default)]
+struct SeatbeltState {
+    definitive:     Option<Result<(), String>>,
+    /// The last transient outcome and when it was recorded (`mono_now_ns`).
+    last_transient: Option<(u64, String)>,
+    in_flight:      bool,
+}
+
+/// One answer to "can Seatbelt apply a profile here?", shared by everything that asks — `assess` (so the guarantees,
+/// which resolve on every read, and the stem's start line) and `prepare_with` — so the guarantee and the behaviour
+/// read the same answer at any moment. Lock-order: a leaf, held for a read or a write, never while a probe runs.
+pub(crate) struct SeatbeltGate {
+    /// Seatbelt is macOS's: elsewhere the answer is a refusal, with no probe.
+    platform: bool,
+    state:   std::sync::Mutex<SeatbeltState>,
+    /// Signalled when a probe's outcome is recorded: a blocking [`settle`](Self::settle) waits on it for a probe
+    /// another caller is running, rather than read *being probed*.
+    done:    std::sync::Condvar,
+    /// Callers waiting in `settle` (a test observes a waiter instead of sleeping).
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
+    /// Run in `settle` between its first read and its own lock (a test records an outcome there, deterministically).
+    #[cfg(test)]
+    between: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    probe:   std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>,
+    backoff: u64,
+}
+
+impl SeatbeltGate {
+    pub(crate) fn new(platform: bool, probe: std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>, backoff_ns: u64) -> Self {
+        Self { platform, state: std::sync::Mutex::new(SeatbeltState::default()), done: std::sync::Condvar::new(), #[cfg(test)] waiters: Default::default(), #[cfg(test)] between: std::sync::Mutex::new(None), probe, backoff: backoff_ns }
+    }
+
+    /// [`answer`](Self::answer), starting the probe it asks for on its own thread — never on the caller's, so an async
+    /// caller (a guarantee's resolution, the stem's start) never blocks a runtime worker on it.
+    pub(crate) fn answer_spawning(self: &std::sync::Arc<Self>) -> Result<(), String> {
+        let (answer, start) = self.answer();
+        if start {
+            let g = std::sync::Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("seatbelt-probe".into())
+                .spawn(move || { let outcome = g.run_probe(); g.record(outcome); });
+            if let Err(e) = spawned {
+                self.record(SeatbeltProbe::Transient(format!("the probe's thread could not start: {e}")));
+            }
+        }
+        answer
+    }
+
+    /// The answer now, without blocking, and whether the caller is to start a probe (the gate has marked it in flight;
+    /// the caller runs [`probe`](Self::probe) and passes its outcome to [`record`](Self::record)).
+    pub(crate) fn answer(&self) -> (Result<(), String>, bool) {
+        self.read(true)
+    }
+
+    /// The answer now, starting nothing.
+    fn peek(&self) -> Result<(), String> {
+        self.read(false).0
+    }
+
+    fn read(&self, claim: bool) -> (Result<(), String>, bool) {
+        if !self.platform {
+            return (Err(format!("backend seatbelt is macOS's, and this is {}", std::env::consts::OS)), false);
+        }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = &st.definitive {
+            return (a.clone(), false);
+        }
+        if st.in_flight {
+            return (Err("backend seatbelt: whether it can apply a profile here is being probed — unavailable for now".into()), false);
+        }
+        if let Some((at, why)) = &st.last_transient
+            && (!claim || mycelium::sim_seam::mono_now_ns().saturating_sub(*at) < self.backoff)
+        {
+            return (Err(format!("backend seatbelt: no answer yet whether it can apply a profile here ({why}) — unavailable for now, asked again after {} s", self.backoff / 1_000_000_000)), false);
+        }
+        if !claim {
+            return (Err("backend seatbelt: not yet asked whether it can apply a profile here — unavailable for now".into()), false);
+        }
+        st.in_flight = true;
+        (Err("backend seatbelt: whether it can apply a profile here is being probed — unavailable for now".into()), true)
+    }
+
+    /// Run the probe. Review round 2 (N2): a probe that unwinds records a transient outcome on the way out, so no probe
+    /// is left in flight for good (every answer *being probed*, a `settle` waiting forever).
+    fn run_probe(&self) -> SeatbeltProbe {
+        struct Unwound<'a>(&'a SeatbeltGate, bool);
+        impl Drop for Unwound<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.record(SeatbeltProbe::Transient("the probe panicked".into()));
+                }
+            }
+        }
+        let mut guard = Unwound(self, false);
+        let outcome = (self.probe)();
+        guard.1 = true;
+        outcome
+    }
+
+    /// Keep a probe's outcome: a definitive one for good, a transient one as the start of the backoff.
+    pub(crate) fn record(&self, outcome: SeatbeltProbe) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.in_flight = false;
+        match outcome {
+            SeatbeltProbe::Definitive(a) => st.definitive = Some(a),
+            SeatbeltProbe::Transient(why) => st.last_transient = Some((mycelium::sim_seam::mono_now_ns(), why)),
+        }
+        drop(st);
+        self.done.notify_all();
+    }
+
+    /// Blocking: probe now if the gate allows one — or wait for the probe another caller is running — then answer.
+    pub(crate) fn settle(&self) -> Result<(), String> {
+        let (_, start) = self.answer();
+        if start {
+            let outcome = self.run_probe();
+            self.record(outcome);
+            return self.peek();
+        }
+        #[cfg(test)]
+        if let Some(hook) = self.between.lock().unwrap().take() {
+            hook();
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.in_flight {
+            // Review round 2 (N1): a probe may have finished since the first read — read the answer now.
+            drop(st);
+            return self.peek();
+        }
+        #[cfg(test)]
+        self.waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(self.done.wait_while(st, |s| s.in_flight).unwrap_or_else(|e| e.into_inner()));
+        self.peek()
+    }
+}
+
+/// The profile Seatbelt is asked to apply: it allows everything, so only the launcher's ability to apply a profile
+/// is tested.
+const SEATBELT_PROBE_PROFILE: &str = "(version 1)(allow default)";
+
+/// Launch `/usr/bin/true` under `exec` with a profile that allows everything. Blocking (up to 30 s): only ever run on
+/// its own thread or a blocking-pool thread.
+fn seatbelt_probe(exec: &Path) -> SeatbeltProbe {
+    if !exec.exists() {
+        return SeatbeltProbe::Definitive(Err(format!("backend seatbelt needs {}, which is not on this host", exec.display())));
+    }
+    match crate::activation::run_typed(
+        &[exec.display().to_string(), "-p".into(), SEATBELT_PROBE_PROFILE.into(), "/usr/bin/true".into()],
+        std::time::Duration::from_secs(30),
+        None,
+    ) {
+        Ok(()) => SeatbeltProbe::Definitive(Ok(())),
+        Err(f) if f.exited => SeatbeltProbe::Definitive(Err(format!(
+            "backend seatbelt cannot apply a profile on this host (an allow-all profile's launch failed: {}) — is this \
+             process already inside a sandbox?", f.message
+        ))),
+        Err(f) => SeatbeltProbe::Transient(f.message),
+    }
 }
 
 /// A profile resolved against one placed file: every path expanded, present and resolved — resolved
@@ -509,7 +713,12 @@ pub fn prepare(c: &ConfineDecl, placed: &Path) -> Result<Profile, Refusal> {
 /// `[activation.confine.egress]` without a running proxy is [`Refusal::EgressUnavailable`] — never run
 /// without it, never run with the stem's environment.
 pub fn prepare_with(c: &ConfineDecl, placed: &Path, proxy: Option<&crate::EgressProxy>) -> Result<Profile, Refusal> {
-    let backend = backend_for(c).map_err(Refusal::Unavailable)?;
+    prepare_with_gate(c, placed, proxy, seatbelt_gate())
+}
+
+/// [`prepare_with`] against a given Seatbelt answer — the one `assess`, and so the guarantee, reads.
+fn prepare_with_gate(c: &ConfineDecl, placed: &Path, proxy: Option<&crate::EgressProxy>, seatbelt: &std::sync::Arc<SeatbeltGate>) -> Result<Profile, Refusal> {
+    let backend = backend_for(c, seatbelt).map_err(Refusal::Unavailable)?;
     let egress = match (&c.egress, proxy) {
         (None, _) => None,
         (Some(_), Some(p)) => Some((p.port(), p.command_env(&c.env))),
@@ -646,10 +855,16 @@ fn canonical(p: &Path) -> std::io::Result<PathBuf> {
 /// Run `argv` under `profile` within `timeout`, through [`crate::activation::run`]'s runner (stderr
 /// drained, killed at the deadline). `Err` names the command and why, or the confinement that failed.
 pub fn run_confined(argv: &[String], timeout: std::time::Duration, profile: &Profile) -> Result<(), String> {
+    run_confined_typed(argv, timeout, profile).map_err(|f| f.message)
+}
+
+/// [`run_confined`], its failure typed — a command killed at its deadline is told from one that exited (ER36, R14-07).
+pub(crate) fn run_confined_typed(argv: &[String], timeout: std::time::Duration, profile: &Profile)
+    -> Result<(), crate::activation::RunFailure> {
     match profile.backend {
-        ConfineBackend::Seatbelt => crate::activation::run_with_env(&seatbelt_argv(profile, argv), timeout, profile.env.as_deref()),
+        ConfineBackend::Seatbelt => crate::activation::run_typed(&seatbelt_argv(profile, argv), timeout, profile.env.as_deref()),
         ConfineBackend::Landlock => linux::run(argv, timeout, profile),
-        ConfineBackend::Auto => Err("an unresolved backend — refused, not run unconfined".into()),
+        ConfineBackend::Auto => Err(crate::activation::RunFailure::failed("an unresolved backend — refused, not run unconfined")),
     }
 }
 
@@ -873,17 +1088,18 @@ mod linux {
     /// Restrict a fresh thread, then run the command from it: the child inherits the thread's Landlock
     /// domain and seccomp filter; the stem's other threads are untouched, and the thread ends with the
     /// command.
-    pub(super) fn run(argv: &[String], timeout: Duration, profile: &Profile) -> Result<(), String> {
+    pub(super) fn run(argv: &[String], timeout: Duration, profile: &Profile) -> Result<(), crate::activation::RunFailure> {
+        use crate::activation::RunFailure;
         let (argv, profile) = (argv.to_vec(), profile.clone());
         std::thread::Builder::new()
             .name("activation-confined".into())
             .spawn(move || {
-                restrict(&profile).map_err(|e| format!("confinement could not be applied: {e} — refused, not run unconfined"))?;
-                crate::activation::run_with_env(&argv, timeout, profile.env.as_deref())
+                restrict(&profile).map_err(|e| RunFailure::failed(format!("confinement could not be applied: {e} — refused, not run unconfined")))?;
+                crate::activation::run_typed(&argv, timeout, profile.env.as_deref())
             })
-            .map_err(|e| format!("confined runner: {e}"))?
+            .map_err(|e| RunFailure::failed(format!("confined runner: {e}")))?
             .join()
-            .map_err(|_| "confined runner panicked".to_string())?
+            .map_err(|_| RunFailure::failed("confined runner panicked"))?
     }
 }
 
@@ -896,8 +1112,10 @@ mod linux {
         Err(format!("backend landlock is Linux's, and this is {}", std::env::consts::OS))
     }
 
-    pub(super) fn run(_argv: &[String], _timeout: Duration, _profile: &Profile) -> Result<(), String> {
-        Err(format!("backend landlock is Linux's, and this is {} — refused, not run unconfined", std::env::consts::OS))
+    pub(super) fn run(_argv: &[String], _timeout: Duration, _profile: &Profile) -> Result<(), crate::activation::RunFailure> {
+        Err(crate::activation::RunFailure::failed(format!(
+            "backend landlock is Linux's, and this is {} — refused, not run unconfined", std::env::consts::OS
+        )))
     }
 }
 
@@ -908,9 +1126,16 @@ mod linux {
 /// default — it runs with the stem's privileges) or names a profile this node cannot apply (refused,
 /// never run unconfined) — the missing text says which; **not applicable** with no `[[activation]]`.
 pub fn confinement_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::GuaranteeDescriptor {
+    confinement_guarantee_with(units, std::sync::Arc::clone(seatbelt_gate()))
+}
+
+/// [`confinement_guarantee`] against a given Seatbelt answer. ER36 review: the resolution is assessed **when it is
+/// read**, from the same answer `prepare_with` reads, so the guarantee and the behaviour agree at every moment — a
+/// Seatbelt answer settled after registration (a transient probe, re-run after its backoff) moves both together.
+fn confinement_guarantee_with(units: &mycelium::NodeCapabilityConfig, seatbelt: std::sync::Arc<SeatbeltGate>) -> mycelium::GuaranteeDescriptor {
     use mycelium::{GuaranteeDescriptor, GuaranteeKind, GuaranteeResolution as Resolution};
-    let assessed: Vec<Confinement> = units.activations.iter().map(|a| assess(a.confine.as_ref())).collect();
-    let none = assessed.is_empty();
+    let declared: Vec<Option<ConfineDecl>> = units.activations.iter().map(|a| a.confine.clone()).collect();
+    let none = declared.is_empty();
     GuaranteeDescriptor::new(
         "stem.activation_confined",
         2,
@@ -922,6 +1147,7 @@ pub fn confinement_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium
         "docs/reference/unit-file.md",
         move |_| none.then_some("this unit declares no [[activation]]"),
         move |_| {
+            let assessed: Vec<Confinement> = declared.iter().map(|c| assess_with(c.as_ref(), &seatbelt)).collect();
             if assessed.iter().any(|c| matches!(c, Confinement::Unconfined)) {
                 Resolution::NotConfigured { missing: "[activation.confine] on every [[activation]] — an activation without one runs unconfined, with the stem's privileges" }
             } else if assessed.iter().any(|c| matches!(c, Confinement::Refused { .. })) {
@@ -938,6 +1164,8 @@ pub fn confinement_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium
 /// runners that have a backend), when that is a failure rather than a green skip.
 #[cfg(test)]
 pub(crate) fn native_backend_or_skip(test: &str) -> bool {
+    // A test asks synchronously: settle the Seatbelt answer here rather than read *unavailable for now*.
+    let _ = seatbelt_gate().settle();
     match assess(Some(&ConfineDecl::default())) {
         Confinement::Confined { .. } => true,
         other => {
@@ -982,6 +1210,186 @@ mod tests {
 
         let none = seatbelt_profile(&Profile { connect: Vec::new(), ..p });
         assert!(!none.contains("network"), "no `connect`: no network rule at all: {none}");
+    }
+
+    /// ER36 (R15-02, R16): **Seatbelt's probe classifies what it saw.** A launcher that ran and exited non-zero — as a
+    /// nested `sandbox-exec` does, `sandbox_apply: Operation not permitted`, status 71 — is a definitive *cannot
+    /// apply*; a missing launcher is definitive too; one whose launch exits 0 is definitive *can*; a launcher that
+    /// cannot be started (here a directory: the spawn fails) is **no answer** — transient, never kept. Stand-ins from
+    /// the system (`/usr/bin/false`, `/usr/bin/true`), so this runs on every Unix host. Seen failing first: with the
+    /// existence check alone (the code before) the failing launcher read available, and the node's guarantee
+    /// `enforced`; and, in review round 1, a spawn failure was cached as an answer.
+    #[cfg(unix)]
+    #[test]
+    fn the_seatbelt_probe_tells_an_answer_from_no_answer() {
+        match seatbelt_probe(Path::new("/usr/bin/false")) {
+            SeatbeltProbe::Definitive(Err(e)) => assert!(e.contains("cannot apply a profile"), "{e}"),
+            other => panic!("a launch that exited non-zero is a definitive refusal: {other:?}"),
+        }
+        match seatbelt_probe(Path::new("/nonexistent/sandbox-exec")) {
+            SeatbeltProbe::Definitive(Err(e)) => assert!(e.contains("not on this host"), "{e}"),
+            other => panic!("a missing launcher is a definitive refusal: {other:?}"),
+        }
+        assert_eq!(seatbelt_probe(Path::new("/usr/bin/true")), SeatbeltProbe::Definitive(Ok(())));
+        assert!(matches!(seatbelt_probe(&std::env::temp_dir()), SeatbeltProbe::Transient(_)),
+            "a launcher that could not be started gives no answer");
+    }
+
+    /// A gate whose probe answers from a script, counting its calls.
+    fn scripted_gate(backoff_ns: u64, script: Vec<SeatbeltProbe>) -> (std::sync::Arc<SeatbeltGate>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = std::sync::Arc::clone(&calls);
+        let script = std::sync::Mutex::new(std::collections::VecDeque::from(script));
+        let probe = std::sync::Arc::new(move || {
+            c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            script.lock().unwrap().pop_front().expect("the script ran out")
+        });
+        (std::sync::Arc::new(SeatbeltGate::new(true, probe, backoff_ns)), calls)
+    }
+
+    /// ER36 review (a): **a probe that could not start is not kept.** After a spawn failure (`EAGAIN`) the next ask,
+    /// once its backoff has passed (0 here), probes again and keeps the definitive answer it gets. Seen failing first:
+    /// the gate kept every outcome but a timeout, so the spawn failure was the process's answer for good.
+    #[test]
+    fn a_spawn_failure_is_not_kept_as_the_answer() {
+        let (gate, calls) = scripted_gate(0, vec![
+            SeatbeltProbe::Transient("sandbox-exec: Resource temporarily unavailable (os error 35)".into()),
+            SeatbeltProbe::Definitive(Ok(())),
+        ]);
+        assert!(gate.settle().is_err(), "no answer yet: unavailable for now");
+        assert_eq!(gate.settle(), Ok(()), "asked again, it answers");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(gate.settle(), Ok(()));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "a definitive answer is kept: no third probe");
+    }
+
+    /// ER36 review (b): **a timed-out probe is not re-run inside its backoff.** Every ask inside the window reads
+    /// unavailable for now and starts nothing — the probe ran once. Seen failing first: every `assess` after a timeout
+    /// re-ran the 30 s probe on its caller's thread.
+    #[test]
+    fn a_timed_out_probe_is_not_rerun_inside_its_backoff() {
+        let (gate, calls) = scripted_gate(u64::MAX, vec![SeatbeltProbe::Transient("sandbox-exec did not finish within 30s".into())]);
+        assert!(gate.settle().is_err());
+        for _ in 0..3 {
+            let (answer, start) = gate.answer();
+            assert!(!start, "no probe starts inside the backoff");
+            assert!(answer.unwrap_err().contains("unavailable for now"));
+            assert!(gate.answer_spawning().is_err());
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the probe ran once");
+    }
+
+    /// ER36 review: **a second caller of `settle` waits for the probe in flight** and reads its answer, rather than
+    /// *being probed*. Seen failing first in CI's macOS Seatbelt job: the live suites settle in parallel, and every
+    /// test but the one that started the probe read unavailable and failed under `MYCELIUM_CONFINE_LIVE_REQUIRED`.
+    #[test]
+    fn a_second_settle_waits_for_the_probe_in_flight() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let probe = std::sync::Arc::new(move || {
+            let _ = started_tx.send(());
+            release_rx.lock().unwrap().recv().unwrap();
+            SeatbeltProbe::Definitive(Ok(()))
+        });
+        let gate = std::sync::Arc::new(SeatbeltGate::new(true, probe, u64::MAX));
+        let first = { let g = std::sync::Arc::clone(&gate); std::thread::spawn(move || g.settle()) };
+        started_rx.recv().unwrap();
+        // The releaser lets the probe finish once the second caller is waiting for it — never before, so the second
+        // caller (this thread) sees the probe in flight. Code that does not wait returns at once; the releaser is then
+        // told to stop watching, and releases.
+        let g2 = std::sync::Arc::clone(&gate);
+        let (gave_up_tx, gave_up_rx) = std::sync::mpsc::channel::<()>();
+        let releaser = std::thread::spawn(move || {
+            while g2.waiters.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                if gave_up_rx.try_recv().is_ok() { break; }
+                std::thread::yield_now();
+            }
+            release_tx.send(()).unwrap();
+        });
+        let second = gate.settle();
+        let _ = gave_up_tx.send(());
+        releaser.join().unwrap();
+        assert_eq!(first.join().unwrap(), Ok(()));
+        assert_eq!(second, Ok(()), "the second settle read the probe's answer, not *being probed*");
+    }
+
+    /// ER36 review round 2 (N1): **a probe that finishes between `settle`'s first read and its own lock is read, not
+    /// the stale *being probed*.** The test claims the probe, and records its outcome in that gap. Seen failing first:
+    /// `settle` returned the answer from its first read.
+    #[test]
+    fn settle_reads_a_probe_that_finished_after_its_first_read() {
+        let (gate, _calls) = scripted_gate(u64::MAX, vec![]);
+        let (_, start) = gate.answer();
+        assert!(start, "the test holds the probe");
+        let g = std::sync::Arc::clone(&gate);
+        *gate.between.lock().unwrap() = Some(Box::new(move || g.record(SeatbeltProbe::Definitive(Ok(())))));
+        assert_eq!(gate.settle(), Ok(()), "the recorded answer, not *being probed*");
+    }
+
+    /// ER36 review round 2 (N2): **a probe that panics leaves no probe in flight.** Its outcome is transient, and a
+    /// later `settle` answers at once (bounded: it runs on a thread this test waits for with a deadline). Seen failing
+    /// first: the flag stayed set, every answer read *being probed* and the later `settle` waited forever.
+    #[test]
+    fn a_panicking_probe_leaves_no_probe_in_flight() {
+        let probe = std::sync::Arc::new(|| -> SeatbeltProbe { panic!("no thread for the stderr reader") });
+        let gate = std::sync::Arc::new(SeatbeltGate::new(true, probe, u64::MAX));
+        let g = std::sync::Arc::clone(&gate);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.settle())).is_err(), "precondition: the probe panicked");
+        let (answer, start) = gate.answer();
+        assert!(!start, "inside its backoff no probe starts");
+        let why = answer.unwrap_err();
+        assert!(!why.contains("being probed") && why.contains("unavailable for now"), "a transient outcome, not a probe in flight: {why}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let g = std::sync::Arc::clone(&gate);
+        std::thread::spawn(move || { let _ = tx.send(g.settle()); });
+        let later = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("a later settle returns");
+        assert!(later.is_err());
+    }
+
+    /// ER36 review round 2 (N3): **a launch killed by a signal is no answer.** Only an exit with a status code is kept;
+    /// a signal (here the command kills itself) is transient. Seen failing first: `exited` was set for any non-zero
+    /// status, so the gate kept a signal-killed launch as the process's answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_killed_launch_is_not_an_exit() {
+        let f = crate::activation::run_typed(&["sh".into(), "-c".into(), "kill -9 $$".into()], std::time::Duration::from_secs(10), None)
+            .expect_err("killed");
+        assert!(!f.exited && !f.timed_out, "{f:?}");
+        let f = crate::activation::run_typed(&["sh".into(), "-c".into(), "exit 3".into()], std::time::Duration::from_secs(10), None)
+            .expect_err("exited 3");
+        assert!(f.exited, "{f:?}");
+    }
+
+    /// ER36 review (c): **the guarantee and `prepare` read one answer.** While Seatbelt's answer is unsettled the
+    /// guarantee reads not configured and `prepare` refuses `Unavailable`; once a probe settles it the guarantee reads
+    /// enforced and `prepare` no longer refuses for the backend. Seen failing first: the guarantee's resolution was
+    /// assessed once, at construction, and still read not configured after `prepare` had begun to confine.
+    #[test]
+    fn the_guarantee_and_prepare_read_one_seatbelt_answer() {
+        let (gate, _calls) = scripted_gate(u64::MAX, vec![SeatbeltProbe::Transient("timed out".into())]);
+        assert!(gate.settle().is_err());
+        let units = mycelium::NodeCapabilityConfig::from_toml_str(
+            "[hosts]\nkinds = [\"blob\"]\naccept_unsigned = true\n[[activation]]\nns = \"a\"\nname = \"b\"\ncommand = [\"true\"]\n[activation.confine]\nbackend = \"seatbelt\"\n",
+        ).unwrap();
+        let id = mycelium::NodeId::new("127.0.0.1", mycelium::test_util::alloc_port()).unwrap();
+        let agent = mycelium::GossipAgent::new(id, mycelium::GossipConfig::default());
+        agent.register_guarantee(confinement_guarantee_with(&units, std::sync::Arc::clone(&gate))).expect("registered before start");
+        let state = || agent.guarantee_report().entry("stem.activation_confined").expect("the stem's guarantee").resolution.state().to_string();
+        let decl = units.activations[0].confine.clone().unwrap();
+        let placed = std::env::temp_dir().join(format!("mycelium-er36-agree-{}", std::process::id()));
+        std::fs::create_dir_all(&placed).unwrap();
+        let file = placed.join("blob");
+        std::fs::write(&file, b"x").unwrap();
+
+        assert_eq!(state(), "not_configured", "unsettled: the guarantee does not claim confinement");
+        assert!(matches!(prepare_with_gate(&decl, &file, None, &gate), Err(Refusal::Unavailable(_))), "and prepare refuses");
+
+        gate.record(SeatbeltProbe::Definitive(Ok(())));
+        assert_eq!(state(), "enforced", "settled: the guarantee reads the answer prepare now reads");
+        assert!(!matches!(prepare_with_gate(&decl, &file, None, &gate), Err(Refusal::Unavailable(_))),
+            "and prepare no longer refuses for the backend");
+        std::fs::remove_dir_all(&placed).ok();
     }
 
     /// No table: unconfined, the stated default. A backend not of this platform: refused, by name.

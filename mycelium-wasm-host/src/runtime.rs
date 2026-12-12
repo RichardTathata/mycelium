@@ -691,6 +691,9 @@ impl ArtifactRuntime for WasmComponentRuntime {
         })
         .await
         .map_err(|e| InstallError::Host(format!("read thread: {e}")))??;
+        // ER36 (R12-08): the completion tick reports the bytes verified, not the catalogue's `size_bytes` — a ranking
+        // hint that may be 0 (unknown) or wrong.
+        let fetched = bytes.len() as u64;
         let budget = match &self.policy {
             Some(p) => p.budget_for(&entry.signer),
             None => self.host.fuel_per_call(),
@@ -729,7 +732,7 @@ impl ArtifactRuntime for WasmComponentRuntime {
         })
         .await
         .map_err(|e| InstallError::Host(format!("install thread: {e}")))??;
-        progress(entry.size_bytes, entry.size_bytes);
+        progress(fetched, fetched);
         #[cfg(not(feature = "gateway"))]
         let _ = describe_out;
         #[cfg(feature = "gateway")]
@@ -1120,8 +1123,11 @@ impl ArtifactRuntime for BlobRuntime {
         let abandoned = Abandon(Arc::new(std::sync::atomic::AtomicBool::new(false)));
 
         if dest.exists() {
-            // Content-addressed name ⇒ already placed and verified; reactivate only.
-            progress(entry.size_bytes, entry.size_bytes);
+            // Content-addressed name ⇒ already placed and verified; reactivate only. ER36 (R21, R12-08's second
+            // site): the completion tick reports the placed file's length, not the catalogue's `size_bytes` hint;
+            // a length that cannot be read is reported unknown (`0`), as `ProgressFn` defines it.
+            let placed = dest.metadata().map(|m| m.len()).unwrap_or(0);
+            progress(placed, placed);
         } else {
             static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let tmp = self.place_dir.join(format!(
@@ -1687,5 +1693,42 @@ mod tests {
         assert_eq!(*log.lock().unwrap().last().unwrap(), (20, 20), "reuse reports completion");
 
         std::fs::remove_dir_all(&place_dir).ok();
+    }
+
+    /// ER36 (R12-08 and its R21 second site): **an install's completion tick reports the bytes it has, not the
+    /// catalogue's `size_bytes` hint** (a ranking hint: 0 = unknown, or simply wrong). A component install and a
+    /// placed blob's reuse each report the real length under a hint of 0 and under a wrong one. Seen failing first:
+    /// both reported the hint — `(0, 0)` and `(999, 999)`.
+    #[tokio::test]
+    async fn an_installs_completion_reports_the_bytes_it_has_not_the_catalogue_hint() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let real = ECHO_COMPONENT.len() as u64;
+        for hint in [0u64, 999] {
+            let host = Arc::new(WasmHost::new().expect("engine"));
+            let runtime = WasmComponentRuntime::new(Arc::clone(&host));
+            let mut source = crate::InMemorySource::new();
+            let id = source.insert(ECHO_COMPONENT.to_vec());
+            let entry = InstallableEntry::new(Capability::new("text", "echo"), id).with_cost(hint, 1);
+            let (progress, log) = recording_progress();
+            let installed = runtime.install(entry, Arc::new(source), idle_ctx(), progress).await;
+            assert!(installed.is_ok(), "{:?}", installed.err().map(|e| e.to_string()));
+            assert_eq!(*log.lock().unwrap().last().unwrap(), (real, real), "component install, catalogue hint {hint}");
+
+            let place_dir = scratch_dir(&format!("reuse-hint-{hint}"));
+            let payload = b"already on this node".to_vec();
+            let id = ArtifactId::of(&payload);
+            std::fs::write(place_dir.join(id.to_hex()), &payload).unwrap();
+            let entry = InstallableEntry::new(Capability::new("llm", "weights"), id)
+                .with_kind(ArtifactKind::Blob)
+                .with_cost(hint, 1);
+            let (progress, log) = recording_progress();
+            BlobRuntime::new(&place_dir)
+                .install(entry, Arc::new(crate::InMemorySource::new()), idle_ctx(), progress)
+                .await
+                .expect("an already-placed blob reinstalls without a source");
+            let len = payload.len() as u64;
+            assert_eq!(*log.lock().unwrap().last().unwrap(), (len, len), "blob reuse, catalogue hint {hint}");
+            std::fs::remove_dir_all(&place_dir).ok();
+        }
     }
 }

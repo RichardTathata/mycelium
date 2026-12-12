@@ -137,13 +137,28 @@ pub struct Stem {
     reprobe: Option<AbortOnDrop>,
     /// X2: the `[[serve]]` task, when the unit declares any (feature `llm`).
     serve: Option<AbortOnDrop>,
-    /// Row M: what applies to each `[[activation]]` on this node, as assessed at start.
-    confinement: Vec<(String, crate::activation_sandbox::Confinement)>,
+    /// Row M: each `[[activation]]`'s `ns/name`, why its egress proxy refuses it (if it does), and its
+    /// `[activation.confine]` — what [`Stem::activation_confinement`] assesses when it is read.
+    confinement: Vec<(String, Option<String>, Option<mycelium::ConfineDecl>)>,
     /// Rows L and M: each `[activation.confine.egress]` activation's proxy (or why it could not start),
     /// by its index in the unit's `[[activation]]` list, kept for the stem's life.
     egress: crate::activation::EgressProxies,
     /// `ns/name` of each `[[activation]]`, by index — what [`Stem::set_activation_egress_hosts`] looks up.
     activation_names: Vec<String>,
+}
+
+/// Each activation's confinement now: refused when its egress proxy could not start, else what `assess` reads.
+fn assess_confinement(declared: &[(String, Option<String>, Option<mycelium::ConfineDecl>)]) -> Vec<(String, crate::activation_sandbox::Confinement)> {
+    declared
+        .iter()
+        .map(|(at, refused, confine)| {
+            let c = match refused {
+                Some(why) => crate::activation_sandbox::Confinement::Refused { reason: why.clone() },
+                None => crate::activation_sandbox::assess(confine.as_ref()),
+            };
+            (at.clone(), c)
+        })
+        .collect()
 }
 
 /// Start an egress proxy for every `[[activation]]` whose profile names `[activation.confine.egress]`
@@ -559,23 +574,26 @@ impl Stem {
         // Row M: say once, at start, what applies to each activation — confined (and how), unconfined
         // (the default, with the stem's privileges), or refused (a profile this node cannot apply).
         // An activation whose egress proxy could not start is refused (rows L and M).
-        let confinement: Vec<(String, crate::activation_sandbox::Confinement)> = units
+        let confinement: Vec<(String, Option<String>, Option<mycelium::ConfineDecl>)> = units
             .activations
             .iter()
             .enumerate()
             .map(|(i, a)| {
-                let assessed = match egress.get(&i) {
-                    Some(Err(why)) => crate::activation_sandbox::Confinement::Refused { reason: why.clone() },
-                    _ => crate::activation_sandbox::assess(a.confine.as_ref()),
+                let refused = match egress.get(&i) {
+                    Some(Err(why)) => Some(why.clone()),
+                    _ => None,
                 };
-                (format!("{}/{}", a.ns, a.name), assessed)
+                (format!("{}/{}", a.ns, a.name), refused, a.confine.clone())
             })
             .collect();
-        for (at, c) in &confinement {
+        for (at, c) in &assess_confinement(&confinement) {
             use crate::activation_sandbox::Confinement::*;
             match c {
                 Unconfined => tracing::info!(activation = %at, "activation unconfined: its commands run with this stem's privileges (no [activation.confine])"),
                 Confined { backend } => tracing::info!(activation = %at, backend = backend.as_str(), "activation confined"),
+                // ER36 review: Seatbelt's answer not settled yet (`activation_sandbox::settle_seatbelt` not called, or a
+                // transient probe): refused for now, not "cannot be applied".
+                Refused { reason } if reason.contains("unavailable for now") => tracing::info!(activation = %at, %reason, "activation confinement not yet probed: refused until this node's answer settles, never run unconfined"),
                 Refused { reason } => tracing::warn!(activation = %at, %reason, "activation refused: its [activation.confine] profile cannot be applied on this node, and it will not run unconfined"),
             }
         }
@@ -674,11 +692,14 @@ impl Stem {
         out
     }
 
-    /// What applies to each `[[activation]]` (`ns/name`) on this node, as assessed at start (row M):
-    /// confined and by which backend, unconfined, or refused. The node-wide summary is the
-    /// `stem.activation_confined` guarantee ([`crate::activation_sandbox::confinement_guarantee`]).
-    pub fn activation_confinement(&self) -> &[(String, crate::activation_sandbox::Confinement)] {
-        &self.confinement
+    /// What applies to each `[[activation]]` (`ns/name`) on this node (row M): confined and by which backend,
+    /// unconfined, or refused. ER36 review: assessed **when read**, from the Seatbelt answer `prepare_with` reads — a
+    /// stem started before that answer settled (no `activation_sandbox::settle_seatbelt`) reads *refused, unavailable
+    /// for now* until it does, never for good. Until ER36 it returned the reading taken at start, as a slice. The
+    /// node-wide summary is the `stem.activation_confined` guarantee
+    /// ([`crate::activation_sandbox::confinement_guarantee`]).
+    pub fn activation_confinement(&self) -> Vec<(String, crate::activation_sandbox::Confinement)> {
+        assess_confinement(&self.confinement)
     }
 
     /// How many artifacts this stem currently hosts (as of its last tick).
@@ -934,7 +955,7 @@ mod tests {
         assert!(e.contains("wildcard"), "{e}");
         assert_eq!(proxy.hosts().len(), 2, "the old list stands");
         assert!(stem.set_activation_egress_hosts("data", "other", &[]).is_err(), "no such activation");
-        assert!(matches!(stem.activation_confinement(), [(at, _)] if at == "data/pack"));
+        assert!(matches!(stem.activation_confinement().as_slice(), [(at, _)] if at == "data/pack"));
 
         // #644's review, finding 2: a reload whose file no longer names the activation's egress table — table
         // removed, or the activation renamed — narrows the running proxy to nothing, by name. Seen failing
@@ -1567,7 +1588,7 @@ mod tests {
         )).unwrap();
         let node = agent(alloc_port(), Some(seed.node_id().to_socket_addr().port())).await;
         let stem = Stem::start(Arc::clone(&node), &unit("auto"), stem_opts(&lib_dir)).unwrap();
-        assert!(matches!(stem.activation_confinement(), [(at, Confinement::Confined { .. })] if at == "data/pack"), "{:?}", stem.activation_confinement());
+        assert!(matches!(stem.activation_confinement().as_slice(), [(at, Confinement::Confined { .. })] if at == "data/pack"), "{:?}", stem.activation_confinement());
         let active = lib_dir.join("placed").join(format!("{}.active", ids[0].to_hex()));
         assert!(wait_until(60, || stem.hosted_count() == 1 && active.exists()).await, "placed, activated under the profile, live");
         stem.stop().await;
@@ -1580,7 +1601,7 @@ mod tests {
         let sink = Arc::new(mycelium::decision::DecisionSink::default());
         let opts = StemOptions { trace: Some(Arc::clone(&sink)), ..stem_opts(&lib_dir) };
         let stem = Stem::start(Arc::clone(&node), &unit(foreign), opts).unwrap();
-        assert!(matches!(stem.activation_confinement(), [(_, Confinement::Refused { reason })] if reason.contains(foreign)), "{:?}", stem.activation_confinement());
+        assert!(matches!(stem.activation_confinement().as_slice(), [(_, Confinement::Refused { reason })] if reason.contains(foreign)), "{:?}", stem.activation_confinement());
         // Review finding 9 (#636): observe the refusal itself, not a quiet interval.
         let refused = || sink.snapshot().iter().any(|r| r.rule == "prov.activation" && r.reason == "confinement_unavailable");
         assert!(wait_until(60, refused).await, "the provisioner tried, and the refusal is recorded by name");

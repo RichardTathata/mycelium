@@ -25,7 +25,10 @@ This feature is turned on in code, on the agent's [`capabilities`](../../src/age
   advertises the same name: the key carries the newest live registration's value, and only the last handle's drop
   tombstones it ([§137](../guide/deprecations.md)).
 - [`resolve`](../../src/agent/capability_handle.rs) with a [`CapFilter`](../../src/capability.rs): the providers this
-  node sees; [`watch_capabilities`](../../src/agent/capability_handle.rs) streams changes.
+  node sees; [`watch_capabilities`](../../src/agent/capability_handle.rs) streams changes. A `CapFilter` prints as
+  every constraint it matches on — `llm/chat where "context" >= 8000, schema_id = "chat/v2"`, names and text quoted,
+  the ranking left out — which is how `RequiredCapabilityMissing`, the guardrail report and `wire-check` name a
+  requirement (ER36, [§217](../guide/deprecations.md)).
 - [`declare_requirement`](../../src/agent/capability_handle.rs): publish an unmet need, which a stem's
   demand-driven provisioning can answer. Two requirements of one name on a node publish one record: it stays, with its
   opacity, until the last of them drops; with different filters it carries the newest one's, and a unit that gives

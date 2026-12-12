@@ -190,6 +190,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Post-360 row M: the guarantee report (`GET /gateway/guarantees`, the start-time log block) says
         // whether this stem's activations run confined, unconfined, or are refused — registered before
         // start(), the lifecycle boundary after which a registration is refused.
+        // ER36 (R15-02): settle whether Seatbelt can apply a profile here — off the async runtime — before the
+        // guarantees that read it are registered and the first activation is prepared.
+        mycelium_wasm_host::activation_sandbox::settle_seatbelt().await;
         agent.register_guarantee(mycelium_wasm_host::confinement_guarantee(&units))?;
         // Rows L and M: whether each activation reaches other hosts only through its egress proxy, by name.
         agent.register_guarantee(mycelium_wasm_host::egress_guarantee(&units))?;
