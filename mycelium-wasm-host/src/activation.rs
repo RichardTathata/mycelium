@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use mycelium::ActivationDecl;
 
-use crate::activation_sandbox::{run_confined, Profile};
+use crate::activation_sandbox::Profile;
 use crate::catalog::InstallableEntry;
 use crate::runtime::{ActivationCtx, TraceCtx};
 use mycelium::decision::OutcomeKind;
@@ -102,15 +102,32 @@ fn expand(argv: &[String], entry: &InstallableEntry, path: &Path, rendered: Opti
 }
 
 /// Run `argv` unconfined, or under `profile` (row M).
-fn run_under(argv: &[String], timeout: Duration, profile: Option<&Profile>) -> Result<(), String> {
+fn run_under(argv: &[String], timeout: Duration, profile: Option<&Profile>) -> Result<(), RunFailure> {
     match profile {
-        None => run(argv, timeout),
-        Some(p) => run_confined(argv, timeout, p),
+        None => run_typed(argv, timeout, None),
+        Some(p) => crate::activation_sandbox::run_confined_typed(argv, timeout, p),
     }
 }
 
-/// The runner's message for a command killed at its deadline — matched by the hook to record
-/// `command_timed_out`, so the two cannot drift apart again.
+/// How a command the activation runner ran failed: the kind, typed, beside the message. ER36 (R14-07): the hook
+/// records `command_timed_out` from [`timed_out`](Self::timed_out), never from the message — which carries the
+/// command's own stderr tail, so a command that printed the runner's timeout phrase and exited was recorded as a
+/// timeout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunFailure {
+    /// The runner killed the command at its deadline.
+    pub(crate) timed_out: bool,
+    /// What the error names: the command and why (its stderr tail, for an exit).
+    pub(crate) message: String,
+}
+
+impl RunFailure {
+    pub(crate) fn failed(message: impl Into<String>) -> Self {
+        Self { timed_out: false, message: message.into() }
+    }
+}
+
+/// The runner's message for a command killed at its deadline (the hook reads [`RunFailure::timed_out`], not this).
 const DID_NOT_FINISH: &str = "did not finish within";
 
 /// How much of a failing command's stderr its error keeps — the tail, where the reason usually is.
@@ -130,7 +147,12 @@ pub fn run(argv: &[String], timeout: Duration) -> Result<(), String> {
 /// [`run`], with the command's **whole** environment given (`Some`: cleared, then exactly these — an
 /// egress-proxied activation, rows L and M) or inherited from the stem (`None`).
 pub fn run_with_env(argv: &[String], timeout: Duration, env: Option<&[(String, String)]>) -> Result<(), String> {
-    let (cmd, args) = argv.split_first().ok_or("empty command")?;
+    run_typed(argv, timeout, env).map_err(|f| f.message)
+}
+
+/// [`run_with_env`], its failure typed ([`RunFailure`]).
+pub(crate) fn run_typed(argv: &[String], timeout: Duration, env: Option<&[(String, String)]>) -> Result<(), RunFailure> {
+    let (cmd, args) = argv.split_first().ok_or_else(|| RunFailure::failed("empty command"))?;
     let mut command = std::process::Command::new(cmd);
     if let Some(env) = env {
         command.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
@@ -140,7 +162,7 @@ pub fn run_with_env(argv: &[String], timeout: Duration, env: Option<&[(String, S
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("{cmd}: {e}"))?;
+        .map_err(|e| RunFailure::failed(format!("{cmd}: {e}")))?;
     let tail = child.stderr.take().map(|mut pipe| {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -162,16 +184,16 @@ pub fn run_with_env(argv: &[String], timeout: Duration, env: Option<&[(String, S
     };
     let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait().map_err(|e| format!("{cmd}: {e}"))? {
+        match child.try_wait().map_err(|e| RunFailure::failed(format!("{cmd}: {e}")))? {
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
                 let err = read_tail(tail);
-                return Err(format!("{cmd} exited {status}: {}", err.trim()));
+                return Err(RunFailure::failed(format!("{cmd} exited {status}: {}", err.trim())));
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("{cmd} {DID_NOT_FINISH} {}s", timeout.as_secs()));
+                return Err(RunFailure { timed_out: true, message: format!("{cmd} {DID_NOT_FINISH} {}s", timeout.as_secs()) });
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -187,7 +209,22 @@ pub fn rendered_path(path: &Path) -> PathBuf {
 /// Write `{path}.rendered`: every `artifact:<64 hex>` reference replaced by that artifact's placed
 /// path in the same placement root. A reference not placed yet is an error — the next round retries.
 pub fn render(path: &Path) -> Result<PathBuf, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("render {}: {e}", path.display()))?;
+    render_typed(path).map_err(|f| f.message)
+}
+
+/// How [`render`] failed: a reference not placed yet (the next round retries) or an I/O failure. ER36 (R14-07's
+/// sibling): the hook records `reference_not_placed_yet` from [`not_placed`](Self::not_placed), never from the
+/// message — an I/O error names its path, and a path holding "not placed" was recorded as a reference not yet placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RenderFailure {
+    pub(crate) not_placed: bool,
+    pub(crate) message: String,
+}
+
+/// [`render`], its failure typed ([`RenderFailure`]).
+pub(crate) fn render_typed(path: &Path) -> Result<PathBuf, RenderFailure> {
+    let io = |message: String| RenderFailure { not_placed: false, message };
+    let text = std::fs::read_to_string(path).map_err(|e| io(format!("render {}: {e}", path.display())))?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = String::with_capacity(text.len());
     let mut rest = text.as_str();
@@ -198,7 +235,10 @@ pub fn render(path: &Path) -> Result<PathBuf, String> {
         if hex.len() == 64 {
             let placed = dir.join(hex.to_ascii_lowercase());
             if !placed.exists() {
-                return Err(format!("referenced artifact {} not placed yet — retrying next round", &hex[..12]));
+                return Err(RenderFailure {
+                    not_placed: true,
+                    message: format!("referenced artifact {} not placed yet — retrying next round", &hex[..12]),
+                });
             }
             out.push_str(&placed.display().to_string());
             rest = &after[64..];
@@ -209,7 +249,7 @@ pub fn render(path: &Path) -> Result<PathBuf, String> {
     }
     out.push_str(rest);
     let rendered = rendered_path(path);
-    std::fs::write(&rendered, out).map_err(|e| format!("render {}: {e}", rendered.display()))?;
+    std::fs::write(&rendered, out).map_err(|e| io(format!("render {}: {e}", rendered.display())))?;
     Ok(rendered)
 }
 
@@ -276,18 +316,18 @@ pub fn hook_with_egress(
         // The proxy the profile was resolved with (rows L and M); the probes re-resolve with it.
         let proxy = decl.confine.as_ref().and_then(|c| proxy_for(&proxies, index, c).ok().flatten());
         let rendered = if decl.resolve_artifact_refs {
-            match render(path) {
+            match render_typed(path) {
                 Ok(r) => Some(r),
-                Err(e) => {
-                    rec("prov.activation", OutcomeKind::Refusal, if e.contains("not placed") { "reference_not_placed_yet" } else { "render_failed" }, None);
-                    return Err(e);
+                Err(f) => {
+                    rec("prov.activation", OutcomeKind::Refusal, if f.not_placed { "reference_not_placed_yet" } else { "render_failed" }, None);
+                    return Err(f.message);
                 }
             }
         } else { None };
         let timeout = decl.timeout_secs.map(Duration::from_secs).unwrap_or(DEFAULT_TIMEOUT);
-        if let Err(e) = run_under(&expand(&decl.command, entry, path, rendered.as_deref()), timeout, profile.as_ref()) {
-            rec("prov.activation", OutcomeKind::Refusal, if e.contains(DID_NOT_FINISH) { "command_timed_out" } else { "command_failed" }, None);
-            return Err(e);
+        if let Err(f) = run_under(&expand(&decl.command, entry, path, rendered.as_deref()), timeout, profile.as_ref()) {
+            rec("prov.activation", OutcomeKind::Refusal, if f.timed_out { "command_timed_out" } else { "command_failed" }, None);
+            return Err(f.message);
         }
         rec("prov.activation", OutcomeKind::Action, "activated", Some(decl.command.join(" ")));
         if decl.probe.is_empty() {
@@ -302,7 +342,7 @@ pub fn hook_with_egress(
         // directory); the probe re-resolves them, and a path that changes under the probe itself is not trusted.
         let probe_argv = expand(&decl.probe, entry, path, rendered.as_deref());
         let probed = match &decl.confine {
-            None => run_under(&probe_argv, PROBE_TIMEOUT, None).map_err(|e| ("initial_probe_failed", e)),
+            None => run_under(&probe_argv, PROBE_TIMEOUT, None).map_err(|f| ("initial_probe_failed", f.message)),
             Some(c) => probe_confined(&resolved, index, c, path, &probe_argv, proxy.as_deref()).map_err(|(reason, e)| {
                 (if reason == "probe_failed" { "initial_probe_failed" } else { reason }, e)
             }),
@@ -426,7 +466,7 @@ fn probe_confined(
         }
         let ran = run_under(argv, PROBE_TIMEOUT, Some(&profile));
         if profile.is_current() {
-            return ran.map_err(|e| ("probe_failed", e));
+            return ran.map_err(|f| ("probe_failed", f.message));
         }
     }
     Err(("confinement_changed", format!(
@@ -452,7 +492,7 @@ fn reprobe_one(w: &Watched) -> bool {
     let was = w.health.load(Ordering::Relaxed);
     // `Err((reason, why))`: the trace's reason and what the warning and the record's effect name.
     let verdict: Result<(), (&'static str, String)> = match &w.decl.confine {
-        None => run_under(&argv, PROBE_TIMEOUT, None).map_err(|e| ("probe_failed", e)),
+        None => run_under(&argv, PROBE_TIMEOUT, None).map_err(|f| ("probe_failed", f.message)),
         Some(c) => probe_confined(&w.resolved, w.index, c, &w.path, &argv, w.proxy.as_deref()),
     };
     let ok = verdict.is_ok();
@@ -1307,6 +1347,49 @@ except OSError as e:
         let (got, recs) = activate(decl, Path::new("/nonexistent/pack"));
         assert!(got.is_err());
         assert_eq!(recs, [("prov.activation".to_string(), "command_timed_out".to_string())]);
+    }
+
+    /// ER36 (R14-07): **a command that exits is recorded as a failure, whatever it printed.** This one prints the
+    /// runner's own timeout phrase to stderr and exits 1 at once. Seen failing first: the hook matched the phrase in
+    /// the error (which carries the stderr tail) and recorded `command_timed_out`.
+    #[test]
+    fn an_exit_that_prints_the_timeout_phrase_is_recorded_as_a_failure() {
+        let decl = ActivationDecl {
+            ns: "data".into(),
+            name: "pack".into(),
+            command: sh(&format!("echo 'step {DID_NOT_FINISH} 5s' >&2; exit 1")),
+            probe: Vec::new(),
+            timeout_secs: Some(30),
+            resolve_artifact_refs: false,
+            confine: None,
+        };
+        let (got, recs) = activate(decl, Path::new("/nonexistent/pack"));
+        let e = got.expect_err("the command exited 1");
+        assert!(e.contains(DID_NOT_FINISH), "precondition: the error carries the printed phrase: {e}");
+        assert_eq!(recs, [("prov.activation".to_string(), "command_failed".to_string())]);
+    }
+
+    /// ER36 (R14-07's sibling): **a render that fails on I/O is `render_failed`, whatever its path says.** The placed
+    /// file is missing under a directory named `not placed`, so the read fails and its error names that path. Seen
+    /// failing first: the hook matched "not placed" in the error and recorded `reference_not_placed_yet`.
+    #[test]
+    fn a_render_io_failure_under_a_path_saying_not_placed_is_a_render_failure() {
+        let dir = std::env::temp_dir().join(format!("mycelium-er36-not placed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let decl = ActivationDecl {
+            ns: "data".into(),
+            name: "pack".into(),
+            command: sh("true"),
+            probe: Vec::new(),
+            timeout_secs: Some(30),
+            resolve_artifact_refs: true,
+            confine: None,
+        };
+        let (got, recs) = activate(decl, &dir.join("missing"));
+        let e = got.expect_err("the placed file is missing");
+        assert!(e.contains("not placed"), "precondition: the error names the path: {e}");
+        assert_eq!(recs, [("prov.activation".to_string(), "render_failed".to_string())]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     // ── Post-360 rows L and M: the activation egress proxy ──────────────────────────────────────────

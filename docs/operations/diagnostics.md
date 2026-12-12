@@ -243,7 +243,9 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   returned `ConsensusResult::Timeout { ballots_tried, votes_last_ballot, quorum_required }` does **not**
   carry the label: in a single-group proposal `votes_last_ballot` counts the votes of the latest attempt whose vote
   phase ran out, the proposer's own included (`0` if none did), so a timeout whose last attempt ended earlier —
-  in the prepare phase (a partition, a promise shortfall) or refused — reads `0` or an earlier attempt's count. The
+  in the prepare phase (a partition, a promise shortfall) or refused — reads `0` or an earlier attempt's count. In a
+  cross-group proposal both are totals: `votes_last_ballot` sums each group's accepts and `quorum_required` each group's
+  quorum (before ER36 it was the number of groups; deprecations §213), so neither names the group that fell short. The
   metric's `reason` is the per-cause signal.
 - **Do:** for `no_voters` or `promise_short` during an upgrade, check the group's versions first — finish
   it (deprecations §21); for `contended`, nothing is broken — fewer concurrent proposers for the slot; for

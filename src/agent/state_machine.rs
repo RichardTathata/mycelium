@@ -478,9 +478,8 @@ impl AgentStateMachine {
             && let ExecutionState::Planning = to {
                 for filter in &policy.required_capabilities {
                     if resolve_filter_against_kv(&self.ctx.kv_state, filter).is_empty() {
-                        return Err(PolicyViolation::RequiredCapabilityMissing(
-                            format!("{}/{}", filter.namespace, filter.name),
-                        ));
+                        // ER36 (R12-09): the whole filter, its constraints included — not only `ns/name`.
+                        return Err(PolicyViolation::RequiredCapabilityMissing(filter.to_string()));
                     }
                 }
             }
@@ -1115,6 +1114,25 @@ mod tests {
         // Another tool is unaffected, and the grant-free path of `transition_invoking` is the plain transition.
         assert!(sm.transition_invoking("other", &serde_json::json!({})).await.unwrap().is_none());
         assert_eq!(sm.state(), ExecutionState::Invoking { tool: "other".into() });
+    }
+
+    /// ER36 (R12-09): **planning held by a required capability names the whole requirement.** Two requirements on
+    /// one capability differ only by a constraint; the refusal says which constraint was not met. Seen failing first:
+    /// the message read `required capability missing: llm/chat`, whichever requirement held it.
+    #[tokio::test]
+    async fn a_missing_required_capability_is_named_with_its_constraints() {
+        use crate::capability::{CapConstraint, CapFilter, CapValue};
+        let agent = crate::lib_tests::make_agent_for_sm_tests();
+        let filter = CapFilter::new("llm", "chat")
+            .with("context", CapConstraint::Gte(CapValue::Integer(8000)))
+            .with_schema("chat/v2");
+        let sm = agent.agent_state_machine(AgentPolicy { required_capabilities: vec![filter], ..Default::default() });
+        let err = sm.transition(ExecutionState::Planning).await.unwrap_err();
+        assert!(matches!(err, PolicyViolation::RequiredCapabilityMissing(_)), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "required capability missing: llm/chat where context >= 8000, schema_id = \"chat/v2\"",
+        );
     }
 
     #[tokio::test]

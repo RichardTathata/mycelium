@@ -9050,3 +9050,71 @@ both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
   `cargo test -p mycelium-wasm-host --lib -- a_relative_unborn_placement_path a_held_empty_artifact
   a_placeholder_inside_an_expanded_value uninstall_removes_the_rendered_copy`.
 - **Code:** `mycelium-reason/src/{resume,route,ollama}.rs`; `mycelium-wasm-host/src/{resources,mesh_source,activation,runtime}.rs`.
+
+## 213. Diagnostics that misled an operator say what happened: `connected_peers`, a cross-group timeout's `quorum_required`, a required capability's name, install progress, the wasm host's counters, an activation's recorded reason, Seatbelt's availability (unreleased, engineering review ER36)
+
+**What changes.** Each item is a figure or a message; nothing the node does with its data changes, except the last.
+
+- **`GossipAgent::connected_peers()`** lists a peer only while its data writer holds a connected socket
+  (`WriterEntry::connected`, set after the handshake — the flag the control lane has read since B1). It listed every
+  entry of the writer table, so a peer that never accepted a connection — `connect_peer` to a dead address, a writer
+  dialling or in its reconnect backoff — read as connected (R11-09). `SystemStats::cached_connections` and the gauge
+  `gossip_peers_connected` keep counting **live writers**, dialling ones included; their documentation said "sockets",
+  which they are not, and now says so (`docs/operations/metrics.md`; `/stats` never carried `cached_connections`).
+- **`ConsensusResult::Timeout::quorum_required` from `cross_group_propose`** is the sum of each group's quorum
+  (`cross_group_quorum(members, fraction)` per group), the figure its `votes_last_ballot` — the sum of each group's
+  accepts — is compared with. It was the number of groups on the final timeout and on an acceptor-withheld one, and `0`
+  on the cross path's `ballot_exhausted` and `unrecorded` timeouts (R11-08). Single-group `propose` is unchanged.
+- **`PolicyViolation::RequiredCapabilityMissing`** and the `mycelium-guardrails` `strength_report`'s
+  `require_capabilities` detail name each filter whole — `llm/chat where context >= 8000, schema_id = "chat/v2"` — not
+  only `llm/chat` (R12-09), through the new `impl Display for CapFilter` (attribute constraints in key order, then
+  `schema_id`, then `max_age`; the ranking is not shown — it decides no match). The report now separates filters with
+  `; ` (it was `, `).
+- **Install progress.** A component install's completion tick and a placed blob's reuse report the bytes in hand —
+  the verified component's length, the placed file's length (`0`, unknown, if it cannot be read) — not the catalogue's
+  `size_bytes`, a ranking hint that may be `0` or wrong (R12-08 and its R21 second site). So the provisioner's loading
+  tier (`{ns}/loading`, `pct = 100`) is now advertised, until the install resolves, for a component install or a blob
+  reuse whose catalogue line carries no size hint; it was skipped there (a `0` total means unknown).
+- **`WasmHost::instantiations()` and `compiles()`** count only what succeeded: a refused instantiation (the memory cap,
+  the linker, a start-up that trapped or ran out its deadline) or a failed compile is no longer counted (R20).
+- **An activation's recorded reason** comes from the runner's typed outcome: `command_timed_out` only when the runner
+  killed the command at its deadline — a command that printed "did not finish within" and exited is `command_failed`
+  (R14-07) — and `reference_not_placed_yet` only for a reference with no placed file — a render whose I/O failed under a
+  path containing "not placed" is `render_failed`.
+- **The departure warning** (`mycelium_artifact_presence_unranked_departures_total`'s log line) names a third cause: a
+  current stem that withdrew in rank before its `prov-shed` mark reached this node, within the documented bound (R19).
+- **Seatbelt's availability (behaviour).** `activation_sandbox::assess`, and so the `stem.activation_confined`
+  guarantee and every confined activation, asks whether Seatbelt can apply a profile — `sandbox-exec` launching
+  `/usr/bin/true` under an allow-all profile, once per process — not only whether `/usr/bin/sandbox-exec` exists. A stem
+  that is itself inside a Seatbelt sandbox, where `sandbox-exec` fails `sandbox_apply: Operation not permitted`
+  (status 71), read `enforced` and recorded each confined activation as `command_failed`; it now reads `not_configured`
+  and refuses each `confinement_unavailable`, before anything runs (R15-02, R16). Either way nothing ran unconfined.
+
+**Why.** Each figure was compared with another, or read as a cause, by an operator or a test: a connection list that
+names peers bytes never reached, a "required" that counts groups beside a sum of votes, a refusal that does not say
+which constraint held, a reason read from a command's own stderr.
+
+**What does not change.** What resolves, what commits, which activations run and what they may reach. The federation
+gate's *traces* leg (`connected_peers`) sees connections held when it reads — a writer to a foreign node that never
+connected no longer reads as a merge; one that connected is listed while it holds its socket.
+
+**Will the compiler tell me?** No. New, additive: `impl Display for CapFilter`. Changed in meaning: `connected_peers()`,
+`Timeout::quorum_required` on the cross path, the `RequiredCapabilityMissing` text, the `strength_report` detail,
+`instantiations()` / `compiles()`, the two recorded reasons, Seatbelt's `assess`.
+
+**What you do.** A readiness check written as "the peer is in `connected_peers()`" now waits for a handshake — usually
+what it meant. Code that parsed `RequiredCapabilityMissing`'s text as `ns/name` reads the prefix before ` where `.
+Alerting on `quorum_required` for a cross-group timeout compares it with `votes_last_ballot` as for a single group. A
+stem started inside another sandbox on macOS shows its confinement as `not_configured`: run it outside that sandbox.
+
+- ***Check:*** `cargo test --lib -- a_writer_that_never_connected_is_not_listed_as_connected
+  a_cross_group_timeout_reports_the_sum_of_the_groups_quorums a_missing_required_capability_is_named_with_its_constraints
+  a_filter_displays_every_constraint_it_matches_on`; `cargo test -p mycelium-guardrails --
+  report_names_each_required_capability_with_its_constraints`; `cargo test -p mycelium-wasm-host --
+  an_installs_completion_reports_the_bytes_it_has_not_the_catalogue_hint
+  a_refused_instantiation_and_a_failed_compile_are_not_counted an_exit_that_prints_the_timeout_phrase
+  a_render_io_failure_under_a_path_saying_not_placed seatbelt_is_available_only_where_a_profile_can_be_applied
+  the_unranked_departure_warning_names_a_late_mark`.
+- **Code:** `src/agent/topology.rs` (`connected_peers`); `src/consensus.rs` (`cross_propose_inner`);
+  `src/capability.rs` (`Display for CapFilter`); `src/agent/state_machine.rs`; `mycelium-guardrails/src/policy.rs`;
+  `mycelium-wasm-host/src/{runtime.rs, host.rs, activation.rs, activation_sandbox.rs, provisioner.rs}`.

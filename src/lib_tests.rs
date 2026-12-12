@@ -629,6 +629,28 @@ fn assert_never_merged(a: &[&GossipAgent], b: &[&GossipAgent]) {
     }
 }
 
+/// ER36 (R11-09): **a writer that never connected is not listed as a connection.** `connect_peer` to an address
+/// nothing listens on spawns a writer that dials, fails and backs off; `cached_connections` counts it (a live
+/// writer — the precondition, so the assertion is not vacuous), and `connected_peers` does not list it. Seen failing
+/// first: `connected_peers` listed every entry of the writer table.
+#[tokio::test]
+async fn a_writer_that_never_connected_is_not_listed_as_connected() {
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+    let dead = NodeId::new("127.0.0.1", alloc_port()).unwrap();
+    a.connect_peer(dead.clone());
+    poll_until(|| a.system_stats().cached_connections >= 1, 5_000).await;
+    assert!(a.system_stats().cached_connections >= 1, "precondition: connect_peer spawned a writer to {dead}");
+    assert!(
+        !a.connected_peers().contains(&dead),
+        "{dead} never accepted a connection, yet connected_peers lists it: {:?}", a.connected_peers(),
+    );
+    a.shutdown().await;
+}
+
 /// **The harness proves something, and proves it is not vacuous.**
 ///
 /// Two meshes that share no bootstrap peer never learn each other — asserted from the peer tables
@@ -8346,6 +8368,54 @@ async fn test_cross_group_propose_requires_all_group_quorums() {
 
     pair.a.shutdown().await;
     pair.b.shutdown().await;
+}
+
+/// ER36 (R11-08): **a cross-group timeout reports the votes it needed, comparable with the votes it counted.**
+/// Group `three` has three members and `five` five, each at quorum 0.5: two and three votes, five in all; no member
+/// answers, so the proposal times out. Seen failing first: `quorum_required` read 2, the number of groups, beside a
+/// `votes_last_ballot` that is a sum of votes.
+#[tokio::test]
+#[cfg(feature = "consensus")]
+async fn a_cross_group_timeout_reports_the_sum_of_the_groups_quorums() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id, cfg);
+    agent.start().await.unwrap();
+    // Members that never answer: keys only, as a member's join writes them.
+    let mut keys = Vec::new();
+    for (group, n) in [("three", 3u16), ("five", 5)] {
+        for i in 0..n {
+            let member = NodeId::new("127.0.0.1", 1 + i).unwrap();
+            keys.push(format!("{}{}", crate::signal::grp_prefix(group), member));
+        }
+    }
+    for k in &keys {
+        assert!(agent.kv().set(k.as_str(), b"1".to_vec()), "the membership write {k} was queued");
+    }
+    poll_until(|| keys.iter().all(|k| agent.kv().get(k.as_str()).is_some()), 5_000).await;
+    assert!(keys.iter().all(|k| agent.kv().get(k.as_str()).is_some()), "the eight memberships were applied");
+
+    let groups = vec![
+        GroupQuorum { group: "three".into(), quorum: 0.5, veto: false },
+        GroupQuorum { group: "five".into(),  quorum: 0.5, veto: false },
+    ];
+    let mut fast = ConsensusConfig::default();
+    fast.phase1_timeout = Duration::from_millis(100);
+    fast.max_ballots    = 1;
+    let result = agent.consensus()
+        .cross_group_propose("er36/cross-timeout", Bytes::from_static(b"v"), groups, fast)
+        .await;
+    match result {
+        ConsensusResult::Timeout { quorum_required, .. } => assert_eq!(
+            quorum_required,
+            crate::consensus::cross_group_quorum(3, 0.5) + crate::consensus::cross_group_quorum(5, 0.5),
+            "the votes needed are the sum of each group's quorum (2 + 3), not the number of groups",
+        ),
+        other => panic!("no member answers, so the proposal times out: {other:?}"),
+    }
+    agent.shutdown().await;
 }
 
 // ── M2 falsification probes (Run 16) — kept as permanent regression tests ──

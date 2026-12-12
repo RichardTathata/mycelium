@@ -24,8 +24,17 @@ impl GossipAgent {
     /// which has to prove non-merger from *traces* as well as tables: a foreign node here is one
     /// bytes actually flowed to, whatever the membership table says. Data writers only: a control lane
     /// (B1) is not a peer connection here.
+    ///
+    /// A writer is listed while its task holds a connected socket (`WriterEntry::connected`, set after the
+    /// handshake). A writer still dialling, in its reconnect backoff, or whose task has ended is not: before
+    /// ER36 (R11-09) every entry of the writer table was listed, so a peer that never accepted a connection read
+    /// as connected (`deprecations.md` §213). `SystemStats::cached_connections` still counts live writers,
+    /// dialling ones included.
     pub fn connected_peers(&self) -> Vec<crate::node_id::NodeId> {
-        self.peer_writers.pin().iter().map(|(k, _)| k.clone()).collect()
+        self.peer_writers.pin().iter()
+            .filter(|(_, e)| e.is_live() && e.connected.load(std::sync::atomic::Ordering::Acquire))
+            .map(|(k, _)| k.clone())
+            .collect()
     }
 
     /// Pin a **direct forwarding route** to `peer`.
