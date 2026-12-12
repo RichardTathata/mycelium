@@ -193,6 +193,7 @@ fn seatbelt_available() -> Result<(), String> {
 const SEATBELT_PROBE_PROFILE: &str = "(version 1)(allow default)";
 
 /// Launch `/usr/bin/true` under `exec` with a profile that allows everything: `Ok` only when it exits 0.
+#[cfg(test)]
 fn seatbelt_launch(exec: &Path) -> Result<(), String> {
     seatbelt_probe(exec).0
 }
