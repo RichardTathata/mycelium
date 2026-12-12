@@ -32,6 +32,9 @@ is your own code.
   `llm:invoke` — a scope checked only in a build with `compliance` (the published node has it); without it any valid
   bearer reaches the route.
 - [`update_prompt`](../../src/agent/llm_handle.rs): replace the template; the next call reads it.
+- [`delete_prompt`](../../src/agent/llm_handle.rs): tombstone the template. It does not withdraw the skill: a node
+  serving it keeps advertising it while its handle lives, and a call routed there is answered `template_not_found`,
+  with nothing reaching the model; drop the serving handles to withdraw it (ER35, R22).
 - `OpenAiBackend::new` follows no redirect; build it `.with_egress(policy)` to gate its endpoint, or
   `.with_credentials(gate)` to have the node attach its key ([credentials at egress](credentials-at-egress.md)).
 - `the_llm_invoke_receiver_exists_when_a_prompt_skill_is_registered`, in [`src/agent/llm.rs`](../../src/agent/llm.rs).

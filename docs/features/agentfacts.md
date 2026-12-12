@@ -46,7 +46,10 @@ the other pulls, verifies, routes its overflow there, and a tampered copy fails.
 - **Not built:** trust — a valid signature says which key wrote the facts, not that the key belongs to who you think,
   nor that the capabilities work; revocation for an outside fetcher of a single node's document, beyond the optional
   revocation head it can check against the node's transparency endpoint; a document is a snapshot, re-pulled after
-  `ttl_secs`.
+  `ttl_secs`. On `domain.json` the `Cache-Control: max-age={ttl_secs}` bounds how long a cache keeps the board, not
+  how old its fields are: a field is admitted while under `ttl_secs` old at the request, so a cached board can hold
+  one nearly twice `ttl_secs` old — a puller that needs the bound reads each field's signed `issued_at_ms` (ER35,
+  R8-08).
 - **Evidence:** the ledger row
   [a key a node has revoked stops verifying](../operations/what-is-proven.md#key-node-has-revoked-stops-verifying),
   whose tests include the domain board's: a field signed by a key written into the raw identity record does not verify.

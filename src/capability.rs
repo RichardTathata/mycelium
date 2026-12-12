@@ -81,15 +81,24 @@ pub struct CapFilter {
     /// decode (treating absence as "no ranking").
     #[serde(default)]
     pub ranking:    Option<CapRanking>,
-    /// If set, `resolve` skips capabilities whose KV entry has not been
-    /// refreshed within this window. Useful for crash-detection: a node
-    /// that dies without sending tombstones will have its capabilities
-    /// age out of `resolve` results after `max_age`. Must be larger than
-    /// the `interval` passed to `advertise_capability` to avoid false
-    /// positives — a multiple of 4–6× is typical.
+    /// If set, the caller's own bound on an advertisement's age: **every local
+    /// entry point that takes this filter** skips a `cap/` or `gcap/` entry
+    /// not refreshed within this window — `resolve` and `resolve_for_caller`,
+    /// `resolve_wiring` (with or without locality), `signal_wired_via` (with or
+    /// without locality), `demand` (its providers; the demanding side is a
+    /// requirement's own freshness), the requirement paths, and the standing
+    /// watches `watch_capabilities`, `watch_requirement`, `watch_wiring` and
+    /// `watch_demand`, which also wake at the bound (decision D12, ER35,
+    /// R10-04). Useful for crash-detection: a node that dies without sending
+    /// tombstones ages out after `max_age` rather than the three refresh
+    /// intervals every reader applies anyway. Must be larger than the
+    /// `interval` passed to `advertise_capability` to avoid false positives —
+    /// a multiple of 4–6× is typical.
     ///
-    /// Not serialised (runtime-only filter; stored group requirements
-    /// do not carry liveness constraints).
+    /// **Not gossiped** (`#[serde(skip)]`): it is the caller's acceptance
+    /// criterion and is not imposed on peers. So a stored requirement (`req/`),
+    /// a group's [`requires`](CapabilityGroupDef::requires) and a filter decoded
+    /// from a gateway request carry none.
     #[serde(skip)]
     pub max_age:    Option<std::time::Duration>,
     /// When set, `matches` only accepts capabilities whose `schema_id` equals
@@ -234,6 +243,11 @@ pub struct CapabilityGroupDef {
     /// `sys/load/{node}/group-req/{group}/{idx}` opacity entry, making the
     /// node opaque until the requirement is met. `signal_wired_via(filter)`
     /// is the actual send primitive.
+    ///
+    /// A member reads these filters from `cap-group/{group}` as gossiped, so a
+    /// filter's [`max_age`](CapFilter::max_age) — never gossiped (decision D12) —
+    /// does not reach it: a member judges each requirement by the `kv.expiry`
+    /// window alone (ER35, R10-04).
     #[serde(default)]
     pub requires:        Vec<CapFilter>,
 }
@@ -408,7 +422,8 @@ impl CapFilter {
         }
     }
 
-    /// Require that each matched capability was refreshed within `window`.
+    /// Require that each matched capability was refreshed within `window`, at
+    /// every local entry point this filter is passed to (see [`max_age`](Self::max_age)).
     /// Set to 4–6× the `interval` you pass to `advertise_capability`.
     pub fn with_max_age(mut self, window: std::time::Duration) -> Self {
         self.max_age = Some(window);

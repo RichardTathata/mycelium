@@ -148,9 +148,12 @@ class PromptSkillClient:
         """
         Tombstone a prompt template in the cluster KV.
 
-        The skill becomes unreachable once all serving nodes' capability entries
-        expire (within 30 s). For a graceful drain, drop all ``PromptSkillHandle``
-        objects on the Rust side first so capability entries evaporate naturally.
+        This does not withdraw the skill: a node serving it keeps advertising it
+        while its ``PromptSkillHandle`` lives (re-asserted every 30 s), and a call
+        routed there is answered ``template_not_found`` — nothing reaches the
+        model. To withdraw it, drop every serving ``PromptSkillHandle`` (the drop
+        tombstones the advertisement); a serving node that died is dropped by
+        readers 90 s after its last refresh.
         """
         async with self._pool.asy() as c:
             resp = await c.delete(f"/gateway/prompts/{path_segment(ns)}/{path_segment(name)}")
