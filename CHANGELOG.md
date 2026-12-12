@@ -60,8 +60,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   measured for disk headroom (R12-07); activation placeholders expand in one pass, so a placement path holding a
   literal `{name}` is not rewritten (R14-05); uninstalling a blob removes its `{path}.rendered` copy (R14-06). The
   `fluid_pipeline` example writes its done marker before the ack (R11-12; also `docs/guide/07-pipelines.md`), and
-  counts only its own run's markers (R11-13; `PIPELINE_RUN_ID`, default a fresh id per run). Each Rust fix has a test
-  seen failing first; the example's two are shown by reading (there is no harness for it).
+  counts only its own run's markers (R11-13; `PIPELINE_RUN_ID`, letters, digits, `_` and `-`, default a fresh id per
+  run; article ids are `{run}:article-NNNN`, so **each run adds `ITEM_COUNT` rows to the example's `articles` table**).
+  The co-op examples `llm_council` and `llm_council_viz` no longer ack an intake item after a failed fan-out put (the
+  same defect as R11-12). Each Rust library fix has a test seen failing first; CI's `afn-smoke` now runs the coordinator
+  twice per mode and checks that each run counted only its own markers (not run locally: it starts nodes).
 
 - **Every door between a received frame and a peer writer's queue is counted** (#953; `deprecations.md` §210). In #954's `group`-mode
   failures a member received a relayed vote and did not relay it on, with `forward_full`, `dropped_frames` and

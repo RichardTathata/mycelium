@@ -131,7 +131,9 @@ async def flow_loop(
                 await ts.complete(item_id, next_stage, json.dumps(result).encode())
             else:
                 # Done marker in the KV ring — the seeder's completion signal
-                # and the all-node-visible progress counter. Written BEFORE the
+                # and the all-node-visible progress counter. The id is the
+                # seeder's `{run}:article-NNNN`, so the key carries the run
+                # (`pipeline/done/{run}:…`, what the seeder counts). Written BEFORE the
                 # ack: commit the effect, then acknowledge (contracts-receipts).
                 # Acked first, a failed write lost the marker for good — the
                 # item was no longer in flight, so nothing re-queued it (R11-12).

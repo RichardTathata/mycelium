@@ -10,7 +10,8 @@
 #   push (baseline):      the original coordinator drain loops dispatching
 #        RPCs to capability-resolved workers over the KV-ring buffer.
 #
-# Asserts each mode reports "pipeline complete: 24/24". The coordinator
+# Asserts each mode reports "pipeline complete: 24/24" on each of two runs against the same nodes, and that
+# 48 done markers remain (R11-13: a run counts only its own markers). The coordinator
 # self-limits (PIPELINE_TIMEOUT_SECS) so a stalled run exits non-zero rather
 # than hanging the job.
 #
@@ -51,7 +52,7 @@ mkdir -p "$LOG_DIR"
 CURRENT_MODE=""
 dump_logs() {
     local f
-    for f in "$LOG_DIR"/node_*.log "$LOG_DIR"/worker*_"$CURRENT_MODE".log "$LOG_DIR"/coordinator_"$CURRENT_MODE".log; do
+    for f in "$LOG_DIR"/node_*.log "$LOG_DIR"/worker*_"$CURRENT_MODE".log "$LOG_DIR"/coordinator_"$CURRENT_MODE".log "$LOG_DIR"/coordinator_"$CURRENT_MODE"_second.log; do
         [[ -f "$f" ]] || continue
         echo "── tail of ${f#"$LOG_DIR"/} ──" >&2
         tail -n 40 "$f" >&2
@@ -127,7 +128,7 @@ run_mode() {
     echo "── mode: $mode ──────────────────────────────────────────────"
     CURRENT_MODE="$mode"
     # A previous run's logs would otherwise be printed as this run's on a failure.
-    rm -f "$LOG_DIR/worker1_$mode.log" "$LOG_DIR/worker2_$mode.log" "$LOG_DIR/coordinator_$mode.log"
+    rm -f "$LOG_DIR/worker1_$mode.log" "$LOG_DIR/worker2_$mode.log" "$LOG_DIR/coordinator_$mode.log" "$LOG_DIR/coordinator_${mode}_second.log"
     PIDS=()
     start_nodes
     pass "$mode: 3 nodes healthy"
@@ -144,17 +145,30 @@ run_mode() {
         PIDS+=($!)
     done
 
-    local coord_log="$LOG_DIR/coordinator_${mode}.log"
-    if ( cd "$SCRIPT_DIR/coordinator" && \
-         exec env PIPELINE_MODE="$mode" MYCELIUM_HTTP_PORT=$SEED_HTTP MYCELIUM_TUPLE_NS=pipeline \
-         ITEM_COUNT=$ITEMS MIN_WORKERS=2 PIPELINE_TIMEOUT_SECS=180 \
-         "$PY" coordinator.py > "$coord_log" 2>&1 ); then
-        grep -q "pipeline complete: $ITEMS/$ITEMS" "$coord_log" \
-            || fail "$mode: completed but item count wrong — $(tail -3 "$coord_log")"
-        pass "$mode: pipeline complete $ITEMS/$ITEMS"
-    else
-        fail "$mode: coordinator exited non-zero"
-    fi
+    # Two runs against the same nodes and workers (R11-13): the second must count only its own done markers. With
+    # positional article ids the second run's ids were the first's, so it reported complete at once on the first
+    # run's markers — and its items overwrote those keys, leaving ITEMS markers, not 2 x ITEMS.
+    local run coord_log
+    for run in first second; do
+        coord_log="$LOG_DIR/coordinator_${mode}.log"
+        [[ $run == second ]] && coord_log="$LOG_DIR/coordinator_${mode}_second.log"
+        if ( cd "$SCRIPT_DIR/coordinator" && \
+             exec env PIPELINE_MODE="$mode" MYCELIUM_HTTP_PORT=$SEED_HTTP MYCELIUM_TUPLE_NS=pipeline \
+             ITEM_COUNT=$ITEMS MIN_WORKERS=2 PIPELINE_TIMEOUT_SECS=180 PIPELINE_RUN_ID="smoke-$mode-$run" \
+             "$PY" coordinator.py > "$coord_log" 2>&1 ); then
+            grep -q "pipeline complete: $ITEMS/$ITEMS" "$coord_log" \
+                || fail "$mode ($run run): completed but item count wrong — $(tail -3 "$coord_log")"
+            pass "$mode ($run run): pipeline complete $ITEMS/$ITEMS"
+        else
+            fail "$mode ($run run): coordinator exited non-zero — $(tail -3 "$coord_log")"
+        fi
+    done
+    local markers
+    markers=$("$PY" -c "from mycelium import MyceliumAgent; print(len(MyceliumAgent('127.0.0.1', $SEED_HTTP).keys(prefix='pipeline/done/')))") \
+        || fail "$mode: could not count done markers"
+    [[ "$markers" == "$((2 * ITEMS))" ]] \
+        || fail "$mode: $markers done markers after two runs, expected $((2 * ITEMS)) — the second run counted the first's"
+    pass "$mode: two runs, $markers done markers, each run counted its own"
 
     cleanup
     PIDS=()

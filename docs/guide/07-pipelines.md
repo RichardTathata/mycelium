@@ -194,11 +194,14 @@ first, a failed write would lose the marker for good.
 edge client, not a coordinator. It makes no distribution decisions:
 
 ```python
+# This run's id (PIPELINE_RUN_ID, else a fresh one): letters, digits, `_`, `-`. Every article id is
+# `{RUN_ID}:article-NNNN`, so the done markers carry it and a second run counts only its own.
+RUN_ID = os.environ.get("PIPELINE_RUN_ID") or uuid.uuid4().hex[:8]
+
 for article in articles:
     await ts.put("stage-a", json.dumps(article).encode(), backpressure="block")
 
-# Article ids carry this run's id, so a second run counts only its own markers.
-while len(agent.keys(prefix=f"pipeline/done/{RUN_ID}-")) < len(articles):
+while len(agent.keys(prefix=f"pipeline/done/{RUN_ID}:")) < len(articles):
     log_pressure(await ts.depth())                 # narrate the front A→B→C→D
     await asyncio.sleep(0.25)
 ```

@@ -98,12 +98,18 @@ mod tests {
     fn a_relative_unborn_placement_path_measures_its_existing_ancestor() {
         let probe = SystemResourceProbe::new();
         let cwd = std::env::current_dir().unwrap();
+        // Not vacuous: on a host where the working directory's disk cannot be measured both sides would read `None`.
+        // CI's Linux and macOS measure it; a host that cannot says so here rather than passing on `None == None`.
+        assert!(
+            probe.available_disk_bytes(&cwd).is_some(),
+            "this host cannot measure the working directory's disk ({}), so this test cannot check R12-07 here",
+            cwd.display()
+        );
         let relative = Path::new("mycelium-r12-07-does-not-exist").join("models");
         assert!(!relative.exists());
-        assert_eq!(
+        assert!(
             probe.available_disk_bytes(&relative).is_some(),
-            probe.available_disk_bytes(&cwd).is_some(),
-            "a relative unborn path measures like the working directory it sits in"
+            "a relative unborn path measures its existing ancestor, the working directory"
         );
     }
 }

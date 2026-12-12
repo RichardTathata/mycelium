@@ -26,6 +26,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -46,10 +47,22 @@ TUPLE_NS      = os.environ.get("MYCELIUM_TUPLE_NS", "pipeline")
 MIN_WORKERS   = int(os.environ.get("MIN_WORKERS", "3"))
 ITEM_COUNT    = int(os.environ.get("ITEM_COUNT", "200"))
 RUN_TIMEOUT   = int(os.environ.get("PIPELINE_TIMEOUT_SECS", "600"))
-# This run's id, in every article id: a second run against a gateway that kept the
-# first run's done markers counts only its own (R11-13). No "/": push mode reads an
-# item id as the last segment of its key.
-RUN_ID        = os.environ.get("PIPELINE_RUN_ID") or uuid.uuid4().hex[:8]
+# This run's id, in every article id as `{run}:article-NNNN`: a second run against a
+# gateway that kept the first run's done markers counts only its own (R11-13). A run
+# id is letters, digits, `_` and `-` only — never `/` (push mode reads an item id as
+# the last segment of its key) and never `:`, the separator after it, so run `ab`
+# never counts run `ab-cd`'s markers (`pipeline/done/ab:` is not a prefix of them).
+RUN_ID_SEP    = ":"
+
+
+def run_id_from_env() -> str:
+    run_id = os.environ.get("PIPELINE_RUN_ID") or uuid.uuid4().hex[:8]
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        raise SystemExit(f"PIPELINE_RUN_ID {run_id!r}: use letters, digits, '_' and '-' only")
+    return run_id
+
+
+RUN_ID        = run_id_from_env()
 
 # Push-mode stage table: (kv_in_prefix, kv_out_prefix, capability_ns, rpc_method)
 STAGES = [
@@ -104,7 +117,7 @@ def load_articles(count: int = ITEM_COUNT, run_id: str = RUN_ID) -> list[dict]:
         for tag, s1, s2 in ARTICLE_TEMPLATES:
             if len(articles) >= count:
                 break
-            art_id = f"{run_id}-article-{len(articles):04d}"
+            art_id = f"{run_id}{RUN_ID_SEP}article-{len(articles):04d}"
             source = SOURCES[len(articles) % len(SOURCES)]
             month  = (len(articles) % 12) + 1
             day    = (len(articles) % 28) + 1
@@ -122,11 +135,11 @@ def load_articles(count: int = ITEM_COUNT, run_id: str = RUN_ID) -> list[dict]:
 def count_done(keys: list[str], run_id: str = RUN_ID) -> int:
     """How many of this run's articles carry a done marker, from the keys under
     `pipeline/done/`. Another run's markers are not counted."""
-    return sum(1 for k in keys if k.startswith(f"pipeline/done/{run_id}-"))
+    return sum(1 for k in keys if k.startswith(f"pipeline/done/{run_id}{RUN_ID_SEP}"))
 
 
 def done_so_far(agent: MyceliumAgent) -> int:
-    return count_done(agent.keys(prefix=f"pipeline/done/{RUN_ID}-"))
+    return count_done(agent.keys(prefix=f"pipeline/done/{RUN_ID}{RUN_ID_SEP}"))
 
 
 # ── Startup helpers ────────────────────────────────────────────────────────────
