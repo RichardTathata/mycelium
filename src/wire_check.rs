@@ -14,7 +14,7 @@
 //! |---|---|---|
 //! | `unwired requirement` | no declared capability, in any unit, satisfies the filter | error |
 //! | `schema-only mismatch` | it matches except for `schema_id` — the rollout-window case, named with both ids | error |
-//! | `type-cross constraint` | a constraint whose value type can never compare with the offered attribute's type | error; a warning when an artifact a unit could host matches the filter (ER34, D11) — it binds by provisioning |
+//! | `type-cross constraint` | a constraint whose value type can never compare with the offered attribute's type | error; a warning when an artifact a unit could host matches the filter (ER34, D11) — it binds by provisioning; a proposed artifact counts only when one of those hosts names a `trusted_reviewers` key |
 //! | `empty group` | no declared capability satisfies the group's filter, so nothing could join | error |
 //! | `unknown schema` | a unit or an artifact names a `schema_id` the schema directory does not define (only with a schema directory — `--schemas`) | error |
 //! | `group requires unmet` | a group's `requires` filter binds to nothing | error |
@@ -771,11 +771,19 @@ impl Resolver<'_> {
 
         // type-cross: a constraint that can never compare with any same-name offer's attribute type. ER34 (R7-06,
         // D11): an artifact a unit could host that the filter matches binds the edge by provisioning, so then the
-        // finding is a warning naming it, not an error; the artifact's own finding follows below.
+        // finding is a warning naming it, not an error; the artifact's own finding follows below. A proposed artifact
+        // loads for real only on a host that names a reviewer (D20; `HostsDecl::trusted_reviewers`), so it counts only
+        // when one of its hosts does (#975's review).
+        let reviews = |h: &String| {
+            self.units.iter().any(|u| &u.name == h && u.config.hosts.as_ref().is_some_and(|x| !x.trusted_reviewers.is_empty()))
+        };
         let hostable: BTreeSet<&str> = self
             .artifacts
             .iter()
-            .filter(|(_, a)| filter.matches(&a.provides.to_capability()) && !self.hosts_for(a).is_empty())
+            .filter(|(_, a)| {
+                let hosts = self.hosts_for(a);
+                filter.matches(&a.provides.to_capability()) && if a.proposed { hosts.iter().any(reviews) } else { !hosts.is_empty() }
+            })
             .map(|(n, _)| n.as_str())
             .collect();
         for (attr, c) in &filter.attributes {
@@ -1709,8 +1717,21 @@ mod tests {
         let r = check(&[offers.clone(), wants.clone()], &[art("\"big\"")], &CheckOptions::default());
         assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "{}", r.render_text());
         // An artifact that does not match the filter changes nothing.
-        let r = check(&[offers, wants, host], &[art("4096")], &CheckOptions::default());
+        let r = check(&[offers.clone(), wants.clone(), host.clone()], &[art("4096")], &CheckOptions::default());
         assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "{}", r.render_text());
+
+        // #975 review round 1: a proposed artifact binds only where a host names a reviewer (D20; `[hosts]
+        // trusted_reviewers` absent = a proposal never loads for real), so without one the type-cross stays an error.
+        let proposed = {
+            let (n, mut a) = art("\"big\"");
+            a.proposed = true;
+            (n, a)
+        };
+        let r = check(&[offers.clone(), wants.clone(), host], std::slice::from_ref(&proposed), &CheckOptions::default());
+        assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "no reviewer: {}", r.render_text());
+        let reviewed = unit("reviewed", &format!("[hosts]\nkinds=[\"blob\"]\naccept_unsigned=true\ntrusted_reviewers=[\"ed25519:{}\"]\n", "ab".repeat(32)));
+        let r = check(&[offers, wants, reviewed], std::slice::from_ref(&proposed), &CheckOptions::default());
+        assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Warning), "a reviewer: {}", r.render_text());
     }
 
     /// **ER34 (R7-05, D11 keeps plan D17): the presence floor counts every unit that could host a matching artifact,
