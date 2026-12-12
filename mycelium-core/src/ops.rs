@@ -89,10 +89,10 @@ fn deliver_here(ctx: &CoreCtx, sig: &Signal, claimed: bool) {
         return;
     }
     let Some(update) = apply_quorum_evidence(ctx, sig) else { return };
-    if let Some(wal) = ctx.wal.get() {
-        if !append_evidence_off_caller(wal, &sig.kind, &update) {
-            wal.append_try(sync_entry_from(&update));
-        }
+    if let Some(wal) = ctx.wal.get()
+        && !append_evidence_off_caller(wal, &sig.kind, &update)
+    {
+        wal.append_try(sync_entry_from(&update));
     }
     gossip_evidence(ctx, update);
 }

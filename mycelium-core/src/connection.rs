@@ -1,8 +1,8 @@
 use crate::context::{CoreCtx, InboundObserver};
 use crate::error::GossipError;
 use crate::framing::{
-    dispatch_gossip_try_send, is_connection_closed,
-    make_gossip_update, read_frame, shard_for_key, sync_entry_from, ForwardHint, FrameVersion,
+    is_connection_closed,
+    read_frame, shard_for_key, sync_entry_from, ForwardHint, FrameVersion,
     GossipUpdate, SyncEntry, WireMessage, ANTI_ENTROPY_NONCE, DATA_TAG,
     NONCE_OFFSET, TTL_OFFSET,
 };
