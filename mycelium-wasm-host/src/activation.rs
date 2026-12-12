@@ -62,20 +62,41 @@ fn hex_of(entry: &InstallableEntry) -> String {
     entry.artifact.to_hex()
 }
 
+/// Expand the placeholders of `argv` in **one left-to-right pass** (R14-05): text a placeholder inserts — a placement
+/// path holding a literal `{name}` — is never expanded again. `{rendered}` expands only when `rendered` is given;
+/// anything else between braces is left as written.
 fn expand(argv: &[String], entry: &InstallableEntry, path: &Path, rendered: Option<&Path>) -> Vec<String> {
     let dir = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let mut values: Vec<(&str, String)> = vec![
+        ("{path}", path.display().to_string()),
+        ("{dir}", dir),
+        ("{artifact}", hex_of(entry)),
+        ("{ns}", entry.provides.namespace.to_string()),
+        ("{name}", entry.provides.name.to_string()),
+    ];
+    if let Some(r) = rendered {
+        values.push(("{rendered}", r.display().to_string()));
+    }
     argv.iter()
         .map(|a| {
-            let mut s = a
-                .replace("{path}", &path.display().to_string())
-                .replace("{dir}", &dir)
-                .replace("{artifact}", &hex_of(entry))
-                .replace("{ns}", &entry.provides.namespace)
-                .replace("{name}", &entry.provides.name);
-            if let Some(r) = rendered {
-                s = s.replace("{rendered}", &r.display().to_string());
+            let mut out = String::with_capacity(a.len());
+            let mut rest = a.as_str();
+            while let Some(i) = rest.find('{') {
+                out.push_str(&rest[..i]);
+                rest = &rest[i..];
+                match values.iter().find(|(k, _)| rest.starts_with(k)) {
+                    Some((k, v)) => {
+                        out.push_str(v);
+                        rest = &rest[k.len()..];
+                    }
+                    None => {
+                        out.push('{');
+                        rest = &rest[1..];
+                    }
+                }
             }
-            s
+            out.push_str(rest);
+            out
         })
         .collect()
 }
@@ -157,6 +178,12 @@ pub fn run_with_env(argv: &[String], timeout: Duration, env: Option<&[(String, S
     }
 }
 
+/// Where [`render`] writes the rendered copy of the file placed at `path`: `{path}.rendered`. Uninstall removes it with
+/// the placed file (R14-06).
+pub fn rendered_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.rendered", path.display()))
+}
+
 /// Write `{path}.rendered`: every `artifact:<64 hex>` reference replaced by that artifact's placed
 /// path in the same placement root. A reference not placed yet is an error — the next round retries.
 pub fn render(path: &Path) -> Result<PathBuf, String> {
@@ -181,7 +208,7 @@ pub fn render(path: &Path) -> Result<PathBuf, String> {
         }
     }
     out.push_str(rest);
-    let rendered = PathBuf::from(format!("{}.rendered", path.display()));
+    let rendered = rendered_path(path);
     std::fs::write(&rendered, out).map_err(|e| format!("render {}: {e}", rendered.display()))?;
     Ok(rendered)
 }
@@ -420,7 +447,7 @@ fn probe_confined(
 /// and the probe run again, and a change under every attempt refuses (`confinement_changed`).
 fn reprobe_one(w: &Watched) -> bool {
     let target = format!("{}/{}", w.entry.provides.namespace, w.entry.provides.name);
-    let rendered = w.decl.resolve_artifact_refs.then(|| PathBuf::from(format!("{}.rendered", w.path.display())));
+    let rendered = w.decl.resolve_artifact_refs.then(|| rendered_path(&w.path));
     let argv = expand(&w.decl.probe, &w.entry, &w.path, rendered.as_deref());
     let was = w.health.load(Ordering::Relaxed);
     // `Err((reason, why))`: the trace's reason and what the warning and the record's effect name.
@@ -576,6 +603,23 @@ mod tests {
         }
         assert!(watch.lock().unwrap().is_empty(), "nothing is watched for a capability that never went live");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R14-05 (engineering review): each placeholder was replaced in its own pass over the whole argument, so text an
+    /// earlier pass inserted was scanned again — a placement directory named `{name}` was rewritten inside the expanded
+    /// `{path}`. One left-to-right pass now: inserted text is never expanded. Seen failing first.
+    #[test]
+    fn a_placeholder_inside_an_expanded_value_stays_literal() {
+        let entry = crate::InstallableEntry::new(mycelium::Capability::new("data", "pack"), crate::ArtifactId::from_bytes([7u8; 32]));
+        let path = Path::new("/srv/{name}/{ns}/blob");
+        let rendered = Path::new("/srv/{path}.rendered");
+        let got = expand(
+            &["{path}".into(), "{dir}".into(), "x{name}y{ns}z".into(), "{rendered}".into(), "{unknown}{".into(), "{{name}}".into()],
+            &entry, path, Some(rendered),
+        );
+        assert_eq!(got, ["/srv/{name}/{ns}/blob", "/srv/{name}/{ns}", "xpackydataz", "/srv/{path}.rendered", "{unknown}{", "{pack}"]);
+        // Without a rendered path `{rendered}` stays as written, as before.
+        assert_eq!(expand(&["{rendered}".into()], &entry, path, None), ["{rendered}"]);
     }
 
     // ── Post-360 row M: confined activations ────────────────────────────────────────────────────

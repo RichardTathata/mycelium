@@ -57,7 +57,7 @@ reqwest = { version = "0.12", features = ["json"], optional = true }
 # test-only: the bind-verified, process-unique port allocator (retires the free_port TOCTOU
 # flake class). Cargo unions this with the normal `mycelium` dep for the test target only.
 mycelium = { path = "..", default-features = false, features = ["test-util"] }
-tokio    = { version = "1.53.3", features = ["full"] }
+tokio    = { version = "1.53.3", features = ["full", "test-util"] } # test-util: paused time for the R6-07 deadline test
 tempfile = "3"
 reqwest  = { version = "0.12", features = ["json"] }
 # test-only: a slow `LlmBackend` for the reservation gate (the trait is async_trait-shaped).

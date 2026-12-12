@@ -167,11 +167,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tasks.push(tokio::spawn(agent_loop(Arc::clone(&ts), ASSESS, approved, move |id, donation| {
             let ts = Arc::clone(&ts);
             async move {
-                // 1 consumed → 3 produced (fan-out), each carrying the donation.
-                let _ = ts.put(L_PERISH, bytes(&donation)).await;
-                let _ = ts.put(L_ROUTE, bytes(&donation)).await;
-                let _ = ts.put(L_ALLERGEN, bytes(&donation)).await;
-                let _ = ts.ack(id).await;
+                // 1 consumed → 3 produced (fan-out), each carrying the donation. Commit the effect, then ack: on a
+                // failed put the item is NOT acked, so its in-flight deadline re-queues it (at-least-once — a lane
+                // whose put succeeded may see the donation twice). Acked anyway, a failed put lost that lane's work.
+                let mut all_put = true;
+                for lane in [L_PERISH, L_ROUTE, L_ALLERGEN] {
+                    if let Err(e) = ts.put(lane, bytes(&donation)).await {
+                        tracing::error!(lane, error = %e, "fan-out put failed; the item is not acked and will re-queue");
+                        all_put = false;
+                    }
+                }
+                if all_put {
+                    let _ = ts.ack(id).await;
+                }
             }
         })));
     }

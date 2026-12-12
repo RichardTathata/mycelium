@@ -222,7 +222,8 @@ impl crate::http_source::RangedBlobFetcher for MeshRangedFetcher {
 
 /// Pull the bytes for `id` from `provider` over the mesh, verifying the content address on arrival.
 /// `None` if the peer doesn't hold it, the call times out, or the returned bytes don't match `id`
-/// (an untrusted peer cannot substitute bytes).
+/// (an untrusted peer cannot substitute bytes). A held zero-byte artifact is confirmed with
+/// `artifact.size`, since `artifact.fetch` answers it as it answers a miss.
 pub async fn pull_artifact(
     agent: &GossipAgent,
     provider: NodeId,
@@ -231,10 +232,24 @@ pub async fn pull_artifact(
 ) -> Option<Bytes> {
     let reply = agent
         .service()
-        .rpc_call(provider, ARTIFACT_FETCH_KIND, id.as_bytes().to_vec(), timeout)
+        .rpc_call(provider.clone(), ARTIFACT_FETCH_KIND, id.as_bytes().to_vec(), timeout)
         .await
         .ok()?;
-    if reply.is_empty() || verify_artifact(&reply, id).is_err() {
+    if reply.is_empty() {
+        // `artifact.fetch` answers empty for "not held" and for a held zero-byte artifact alike (R13-06). For the one
+        // id whose bytes are empty, `artifact.size` tells them apart: a holder answers eight zero bytes, a non-holder
+        // nothing. Any other id's empty reply is a miss.
+        if *id != ArtifactId::of(b"") {
+            return None;
+        }
+        let size = agent
+            .service()
+            .rpc_call(provider, ARTIFACT_SIZE_KIND, id.as_bytes().to_vec(), timeout)
+            .await
+            .ok()?;
+        return (size.as_ref() == 0u64.to_be_bytes()).then(Bytes::new);
+    }
+    if verify_artifact(&reply, id).is_err() {
         return None;
     }
     Some(reply)
@@ -430,6 +445,32 @@ mod tests {
         assert_eq!(whole.as_ref(), b"served from a blocking source", "the whole fetch");
         assert_eq!(size.as_ref(), &29u64.to_be_bytes(), "the size");
         assert_eq!(piece.as_ref(), b"served", "the range");
+    }
+
+    /// R13-06 (engineering review): `artifact.fetch` answers empty both for "not held" and for a held zero-byte
+    /// artifact, and the puller read every empty reply as a miss, so a held empty blob could not be fetched whole. For
+    /// the one id whose bytes are empty, an empty reply is now checked with `artifact.size`, which tells the two apart.
+    /// Seen failing first.
+    #[tokio::test]
+    async fn a_held_empty_artifact_is_fetched_and_an_unheld_one_is_still_a_miss() {
+        let a = agent(alloc_port(), None).await;
+        let me = a.node_id().clone();
+        let empty = ArtifactId::of(b"");
+        let mut holds = InMemorySource::new();
+        assert_eq!(holds.insert(Bytes::new()), empty);
+        let _serve = serve_artifacts(Arc::clone(&a), Arc::new(holds));
+        let got = pull_artifact(&a, me, &empty, Duration::from_secs(5)).await;
+        a.shutdown().await;
+        assert_eq!(got.as_deref(), Some(&b""[..]), "a held empty artifact is fetched");
+
+        let b = agent(alloc_port(), None).await;
+        let me = b.node_id().clone();
+        let mut other = InMemorySource::new();
+        other.insert(Bytes::from_static(b"something else"));
+        let _serve = serve_artifacts(Arc::clone(&b), Arc::new(other));
+        let got = pull_artifact(&b, me, &empty, Duration::from_secs(5)).await;
+        b.shutdown().await;
+        assert!(got.is_none(), "not held: a miss");
     }
 
     #[tokio::test]

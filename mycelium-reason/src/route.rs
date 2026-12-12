@@ -146,13 +146,21 @@ impl ModelProfile {
         self.with(llm_meta::LOCALITY, mycelium::CapValue::Text(Arc::from(llm_meta::LOCALITY_EXTERNAL)))
     }
 
-    /// In-place form of [`with`](Self::with).
+    /// In-place form of [`with`](Self::with). A key is held in one place at a time (R9-11): a correctly typed
+    /// [`llm_meta::CTX_WINDOW`] / [`llm_meta::FAMILY`] clears an earlier value of that key in `extra`, and a value of
+    /// another type for either clears the typed field, so the later value is the one advertised in either order.
     pub fn set(&mut self, attr: &str, value: mycelium::CapValue) {
+        self.extra.retain(|(k, _)| k != attr);
         match (attr, &value) {
             (llm_meta::CTX_WINDOW, mycelium::CapValue::Integer(n)) => self.ctx_window = Some(*n),
             (llm_meta::FAMILY, mycelium::CapValue::Text(t)) => self.family = Some(t.to_string()),
             _ => {
-                self.extra.retain(|(k, _)| k != attr);
+                if attr == llm_meta::CTX_WINDOW {
+                    self.ctx_window = None;
+                }
+                if attr == llm_meta::FAMILY {
+                    self.family = None;
+                }
                 self.extra.push((attr.to_owned(), value));
             }
         }
@@ -297,8 +305,9 @@ impl Default for RouterConfig {
 }
 
 /// What to route: a model id plus optional constraints over the `llm-meta/{model}` ad
-/// (e.g. `("ctx_window", CapConstraint::Gte(CapValue::Integer(32_768)))`). Empty
-/// constraints skip the metadata lookup entirely.
+/// (e.g. `("ctx_window", CapConstraint::Gte(CapValue::Integer(32_768)))`). A provider is kept
+/// only when its ad satisfies **every** constraint — several on one attribute make a range — and
+/// carries each attribute named. Empty constraints skip the metadata lookup entirely.
 #[derive(Clone, Debug)]
 pub struct ModelQuery {
     pub model: String,
@@ -556,12 +565,18 @@ impl InferenceRouter {
             caps.resolve(&CapFilter::new("llm", q.model.as_str())).into_iter().map(|(n, _)| n).collect();
 
         if !q.constraints.is_empty() {
-            let mut meta_filter = CapFilter::new("llm-meta", q.model.as_str());
-            for (attr, c) in &q.constraints {
-                meta_filter = meta_filter.with(attr.as_str(), c.clone());
-            }
-            let meta_nodes: Vec<NodeId> =
-                caps.resolve(&meta_filter).into_iter().map(|(n, _)| n).collect();
+            // Each constraint is tested against the ad (R9-04): a `CapFilter` keeps one constraint per attribute, so
+            // folding the list into one kept only the last bound of a range. A missing attribute fails, as in a filter.
+            let meta_nodes: Vec<NodeId> = caps
+                .resolve(&CapFilter::new("llm-meta", q.model.as_str()))
+                .into_iter()
+                .filter(|(_, ad)| {
+                    q.constraints
+                        .iter()
+                        .all(|(attr, c)| ad.attributes.get(attr.as_str()).is_some_and(|v| c.matches(v)))
+                })
+                .map(|(n, _)| n)
+                .collect();
             nodes.retain(|n| meta_nodes.contains(n));
         }
 
@@ -1046,6 +1061,34 @@ mod tests {
             again.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(),
             order,
         );
+    }
+
+    /// R9-11 (engineering review): a reserved key set with the wrong type went to `extra`, and a later correctly typed
+    /// value went to the typed field while the `extra` copy stayed — written over it in the ad. "A repeated key replaces
+    /// the earlier value", in either order. Seen failing first.
+    #[cfg(feature = "llm")]
+    #[test]
+    fn a_repeated_reserved_key_replaces_the_earlier_value_in_either_order() {
+        use mycelium::CapValue;
+        let ad = |p: &ModelProfile, k: &str| p.meta_capability().attributes.get(k).cloned();
+        // Mistyped, then corrected.
+        let p = ModelProfile::new("m")
+            .with(llm_meta::CTX_WINDOW, CapValue::Text(Arc::from("8k")))
+            .with(llm_meta::CTX_WINDOW, CapValue::Integer(8192))
+            .with(llm_meta::FAMILY, CapValue::Integer(3))
+            .with(llm_meta::FAMILY, CapValue::Text(Arc::from("llama")));
+        assert_eq!(ad(&p, llm_meta::CTX_WINDOW), Some(CapValue::Integer(8192)));
+        assert_eq!(ad(&p, llm_meta::FAMILY), Some(CapValue::Text(Arc::from("llama"))));
+        assert!(p.extra.is_empty(), "{:?}", p.extra);
+        // Typed, then a value of another type: the later value is the one advertised, and the typed field is cleared.
+        let p = ModelProfile::new("m")
+            .with(llm_meta::CTX_WINDOW, CapValue::Integer(8192))
+            .with(llm_meta::CTX_WINDOW, CapValue::Text(Arc::from("8k")))
+            .with(llm_meta::FAMILY, CapValue::Text(Arc::from("llama")))
+            .with(llm_meta::FAMILY, CapValue::Integer(3));
+        assert_eq!(ad(&p, llm_meta::CTX_WINDOW), Some(CapValue::Text(Arc::from("8k"))));
+        assert_eq!(ad(&p, llm_meta::FAMILY), Some(CapValue::Integer(3)));
+        assert_eq!((p.ctx_window, p.family.as_deref()), (None, None));
     }
 
     #[test]

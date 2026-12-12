@@ -130,14 +130,20 @@ async def flow_loop(
             if next_stage is not None:
                 await ts.complete(item_id, next_stage, json.dumps(result).encode())
             else:
-                await ts.ack(item_id)
                 # Done marker in the KV ring — the seeder's completion signal
-                # and the all-node-visible progress counter.
+                # and the all-node-visible progress counter. The id is the
+                # seeder's `{run}:article-NNNN`, so the key carries the run
+                # (`pipeline/done/{run}:…`, what the seeder counts). Written BEFORE the
+                # ack: commit the effect, then acknowledge (contracts-receipts).
+                # Acked first, a failed write lost the marker for good — the
+                # item was no longer in flight, so nothing re-queued it (R11-12).
                 agent.set(f"pipeline/done/{result['id']}", json.dumps(result).encode())
+                await ts.ack(item_id)
             log.info("flow[%d]  %s  %s → %s", loop_id, target, item.get("id", "?"), next_stage or "done")
 
         except Exception as exc:
-            # No ack: the in-flight deadline re-queues the item automatically
+            # Nothing was acknowledged (complete/ack is each branch's last step),
+            # so the in-flight deadline re-queues the item automatically
             # (at-least-once; stage handlers and the done marker are idempotent).
             log.error("flow[%d] %s failed on %s: %s — item re-queues", loop_id, target, item_id, exc)
             await asyncio.sleep(0.5)

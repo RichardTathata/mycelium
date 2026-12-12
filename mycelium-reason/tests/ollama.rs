@@ -46,6 +46,41 @@ async fn fake_ollama(warm: Arc<AtomicBool>) -> String {
     format!("http://{addr}")
 }
 
+/// A fake Ollama whose `/api/ps` answers `status` with `body`; `/api/show` knows `llama3`.
+async fn fake_ollama_ps(status: u16, body: serde_json::Value) -> String {
+    let ps = move || {
+        let body = body.clone();
+        async move {
+            use axum::response::IntoResponse;
+            (axum::http::StatusCode::from_u16(status).unwrap(), axum::Json(body)).into_response()
+        }
+    };
+    let show = || async { axum::Json(serde_json::json!({ "details": { "family": "llama" } })) };
+    let app = axum::Router::new().route("/api/ps", get(ps)).route("/api/show", post(show));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// R9-07 (engineering review): `/api/ps` was read without a status check, and a body with no `models` array left
+/// the default state — cold, no VRAM — so a daemon answering an error read as an idle model, and the refresher
+/// re-advertised a warm model cold instead of keeping its last-good ad. Both are probe errors now. Seen failing first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_error_from_the_process_list_is_a_probe_error_not_a_cold_model() {
+    let unavailable = OllamaProbe::new(fake_ollama_ps(503, serde_json::json!({ "error": "server busy" })).await);
+    let err = unavailable.probe("llama3").await.expect_err("a 503 is not a cold model");
+    assert!(err.to_string().contains("503"), "{err}");
+
+    let no_list = OllamaProbe::new(fake_ollama_ps(200, serde_json::json!({})).await);
+    let err = no_list.probe("llama3").await.expect_err("a reply with no process list is not a cold model");
+    assert!(matches!(err, mycelium_reason::OllamaError::Parse(_)), "{err}");
+
+    // An empty list is a real answer: nothing loaded, the model is cold.
+    let idle = OllamaProbe::new(fake_ollama_ps(200, serde_json::json!({ "models": [] })).await);
+    assert!(!idle.probe("llama3").await.unwrap().warm);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn probe_reads_process_list_and_show() {
     let warm = Arc::new(AtomicBool::new(true));

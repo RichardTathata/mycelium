@@ -102,32 +102,38 @@ impl OllamaProbe {
         self
     }
 
-    /// One probe: process list + show. A model absent from both is [`OllamaError::UnknownModel`].
+    /// One probe: process list + show. A model absent from both is [`OllamaError::UnknownModel`]; a process list
+    /// answered with an error status is [`OllamaError::Http`], and one without a `models` array [`OllamaError::Parse`].
     pub async fn probe(&self, model: &str) -> Result<OllamaModelState, OllamaError> {
         if let Some(egress) = &self.egress
             && !egress.permits_url(&self.base_url)
         {
             return Err(OllamaError::Http(format!("egress policy denies {}", self.base_url)));
         }
-        let ps: serde_json::Value = self
+        let ps = self
             .client
             .get(format!("{}/api/ps", self.base_url))
             .send()
             .await
-            .map_err(|e| OllamaError::Http(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| OllamaError::Parse(e.to_string()))?;
+            .map_err(|e| OllamaError::Http(e.to_string()))?;
+        // An error reply, or one with no process list, says nothing about what is loaded (R9-07): read as an empty
+        // list it marked a warm model cold, and the refresher re-advertised it so instead of keeping the last-good ad.
+        if !ps.status().is_success() {
+            return Err(OllamaError::Http(format!("ps: HTTP {}", ps.status())));
+        }
+        let ps: serde_json::Value = ps.json().await.map_err(|e| OllamaError::Parse(e.to_string()))?;
+        let entries = ps
+            .get("models")
+            .and_then(|m| m.as_array())
+            .ok_or_else(|| OllamaError::Parse("ps: no `models` array".to_owned()))?;
 
         let mut state = OllamaModelState::default();
-        if let Some(entries) = ps.get("models").and_then(|m| m.as_array()) {
-            let hit = entries.iter().find(|e| {
-                ["name", "model"].iter().any(|k| e.get(k).and_then(|v| v.as_str()).is_some_and(|n| names_match(n, model)))
-            });
-            if let Some(e) = hit {
-                state.warm = true;
-                state.vram_used_mb = e.get("size_vram").and_then(|v| v.as_i64()).map(|b| b / (1024 * 1024));
-            }
+        let hit = entries.iter().find(|e| {
+            ["name", "model"].iter().any(|k| e.get(k).and_then(|v| v.as_str()).is_some_and(|n| names_match(n, model)))
+        });
+        if let Some(e) = hit {
+            state.warm = true;
+            state.vram_used_mb = e.get("size_vram").and_then(|v| v.as_i64()).map(|b| b / (1024 * 1024));
         }
 
         let show = self

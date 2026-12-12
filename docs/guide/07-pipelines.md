@@ -179,22 +179,29 @@ while True:
 
     if next_stage is not None:
         await ts.complete(item_id, next_stage, json.dumps(result).encode())
-    else:
-        await ts.ack(item_id)                      # terminal stage
+    else:                                          # terminal stage: the effect, then the ack
         agent.set(f"pipeline/done/{result['id']}", json.dumps(result).encode())
+        await ts.ack(item_id)
 ```
 
 On a handler exception the worker simply does **not** ack: the in-flight
 deadline re-queues the item automatically. There is no requeue code to write.
+The done marker is written **before** the ack — commit the effect, then
+acknowledge — so a failed write leaves the item in flight to be re-queued; acked
+first, a failed write would lose the marker for good.
 
 **Seeder / sink** (`examples/fluid_pipeline/coordinator/coordinator.py`) — an
 edge client, not a coordinator. It makes no distribution decisions:
 
 ```python
+# This run's id (PIPELINE_RUN_ID, else a fresh one): letters, digits, `_`, `-`. Every article id is
+# `{RUN_ID}:article-NNNN`, so the done markers carry it and a second run counts only its own.
+RUN_ID = os.environ.get("PIPELINE_RUN_ID") or uuid.uuid4().hex[:8]
+
 for article in articles:
     await ts.put("stage-a", json.dumps(article).encode(), backpressure="block")
 
-while len(agent.keys(prefix="pipeline/done/")) < len(articles):
+while len(agent.keys(prefix=f"pipeline/done/{RUN_ID}:")) < len(articles):
     log_pressure(await ts.depth())                 # narrate the front A→B→C→D
     await asyncio.sleep(0.25)
 ```

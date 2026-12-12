@@ -27,7 +27,9 @@ reads, declares one for an Ollama model.
   shell unless you name one), `probe` (empty means *the placed file exists*; 30 s timeout), `timeout_secs` (default
   300) and `resolve_artifact_refs`.
 - Placeholders `{path}`, `{dir}`, `{artifact}`, `{ns}`, `{name}`, and `{rendered}` only with `resolve_artifact_refs`;
-  any other is refused.
+  any other is refused. They are expanded in one pass: text a placeholder inserts is never expanded again (R14-05,
+  `a_placeholder_inside_an_expanded_value_stays_literal`). Uninstalling the blob removes its `{path}.rendered` copy
+  with the placed file; a stop keeps both (R14-06, `uninstall_removes_the_rendered_copy_with_the_placed_file`).
 - The stem re-runs each probe every 10 s by default (`reprobe_every` in
   [`StemOptions`](../../mycelium-wasm-host/src/stem.rs)), at most eight at once.
 - **A stopped or dropped stem ends its re-probe task** (ER5 PR 2): a round in progress starts no probe still waiting

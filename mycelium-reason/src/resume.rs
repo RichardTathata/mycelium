@@ -85,25 +85,57 @@ impl ModelDependency {
 
     /// Structurally poll (~250 ms period) until at least one provider is live, or
     /// `timeout` elapses. Never a fixed sleep: returns as soon as the capability view
-    /// shows a provider.
+    /// shows a provider. The last poll is at the deadline, not up to a period past it.
     pub async fn await_ready(&self, timeout: Duration) -> Result<Vec<NodeId>, ResumeError> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let providers = self.providers();
-            if !providers.is_empty() {
-                return Ok(providers);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(ResumeError::Timeout { last_progress: self.loading_progress() });
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
+        poll_ready(timeout, || self.providers(), || self.loading_progress()).await
     }
 }
+
+/// The poll behind [`ModelDependency::await_ready`]: `providers` every [`POLL_PERIOD`] until it is
+/// non-empty or `timeout` elapses.
+async fn poll_ready(
+    timeout: Duration,
+    mut providers: impl FnMut() -> Vec<NodeId>,
+    progress: impl Fn() -> Option<i64>,
+) -> Result<Vec<NodeId>, ResumeError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let found = providers();
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(ResumeError::Timeout { last_progress: progress() });
+        }
+        // The last nap is what is left, not a whole period (R6-07): the wait ends at its deadline.
+        tokio::time::sleep(POLL_PERIOD.min(deadline - now)).await;
+    }
+}
+
+/// How often [`ModelDependency::await_ready`] looks at the capability view.
+const POLL_PERIOD: Duration = Duration::from_millis(250);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R6-07 (engineering review): the wait ends at its deadline. The last nap was a whole period, so a
+    /// 50 ms budget returned after 250 ms. Seen failing first (elapsed 250 ms).
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_at_its_deadline_not_a_period_later() {
+        for budget_ms in [50u64, 300, 0] {
+            let start = tokio::time::Instant::now();
+            let got = poll_ready(Duration::from_millis(budget_ms), Vec::new, || None).await;
+            assert!(matches!(got, Err(ResumeError::Timeout { last_progress: None })));
+            assert_eq!(start.elapsed(), Duration::from_millis(budget_ms), "budget {budget_ms} ms");
+        }
+        // A provider that appears on the poll at the deadline is still found.
+        let mut polls = 0;
+        let me = NodeId::new("127.0.0.1", 1).unwrap();
+        let got = poll_ready(Duration::from_millis(50), || { polls += 1; if polls == 2 { vec![me.clone()] } else { Vec::new() } }, || None).await;
+        assert_eq!(got.unwrap(), vec![NodeId::new("127.0.0.1", 1).unwrap()]);
+    }
 
     #[test]
     fn resume_error_display() {
