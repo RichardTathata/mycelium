@@ -389,7 +389,8 @@ async fn a_group_projection_is_judged_against_twice_its_own_cadence() {
 
 /// A watch's wake agrees with the widened bound: a 40 s old projection with a 60 s cadence, under a 20 s `max_age`,
 /// next changes at twice its cadence (120 s after it was written), not at 20 s — a wake at 20 s would publish the
-/// flap. Seen failing first: the wake came at `written + 20 001`, already past, so `None`.
+/// flap. Seen failing first: the 20 s bound was already past, so the wake came only at the freshness boundary,
+/// `written + 180 001`.
 #[test]
 fn a_group_projections_wake_is_at_its_widened_bound() {
     use super::capability_ops::next_freshness_change_ms;
