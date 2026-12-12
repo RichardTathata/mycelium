@@ -1023,7 +1023,7 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
 - **ER35 · Sentences that over-claim** *(R7-10, R8-08, R9-09, R10-04, R13-04, R13-08 and its R19 extension, R18-01,
   R22 deleted prompt)* — each is a document or doc comment that promises more than the code does; correct the
   sentence, and for R10-04 state the contract (D12). **State now: delivered (PR `er35-overclaims`, unreleased);
-  closed on evidence below (2026-12-12, read at the branch).** R10-04 changed the code to the contract (§213); the
+  closed on evidence below (2026-12-12, read at the branch).** R10-04 changed the code to the contract (§215); the
   rest are corrected sentences. Also taken in: R26's chapter-24 item (§9), already delivered by #898.
 
   **ER35, closed on evidence** (rule 2, each promise beside what delivers it; every ticket re-read against `main`
@@ -1041,7 +1041,7 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
   | R18-01: *every stem supervising the band counts the same departure* (`metrics.md`) | Doc: `docs/operations/metrics.md:231` (per stem; counted only by a stem whose round saw the band above its ceiling within 20 s, four advertise intervals; correlate by band, provider and time), `docs/operations/capability-lifecycle.md:206-210`, the wiki's `owner-signed-records.md:245` row. Code read: `DepartureWatch::observe` forgets a band after `DEPARTURE_WINDOW` (`provisioner.rs:1707`, `:1726`). Not a counter change, so nothing here for ER36. |
   | R22 deleted prompt: *the skill becomes unreachable once capability entries expire (≤30 s)* | Doc: `LlmHandle::delete_prompt` (`src/agent/llm_handle.rs:191-197`), `mycelium-ts/src/prompt_skill.ts:174-178`, `mycelium-py/src/mycelium/prompt_skill.py:151-156`, `docs/features/llm-prompt-skills.md:35-37`, `docs/guide/05-skills.md:229`, `:236-239` — the advertisement lives with the serving handle; calls answer `template_not_found` (`src/agent/llm.rs:432`). ***Not built:*** withdrawing the route on delete (a behaviour change). |
   | R26, into ER35: *chapter 24's award example neither compiles nor uses the verified planner* | Already delivered by #898 (`e3119c1b`): `docs/guide/24-commitments.md:98-105` quotes `mycelium-commitment/tests/guide_award.rs`, which compiles and runs it with `plan_award_verified`. |
-  | Compatibility | `docs/guide/deprecations.md` §213 (R10-04 only; the rest change no behaviour); CHANGELOG Unreleased, *Changed* and *Documentation*. |
+  | Compatibility | `docs/guide/deprecations.md` §215 (R10-04 only; the rest change no behaviour); CHANGELOG Unreleased, *Changed* and *Documentation*. |
   | Lock-order table | No `Mutex`/`RwLock` added. |
 - **ER36 · Diagnostics and counters** *(R11-08, R11-09, R12-08 and its R21 second site, R12-09, R14-07, R15-02 with
   R16, R19 delayed markers, R20 host instantiation counter)* — a figure or a message that misleads an operator;
