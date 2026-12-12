@@ -51,7 +51,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads unavailable for now and is probed again no sooner than 60 s later; the probe never runs on an async caller's
   thread (`mycelium-stem` settles it with the new `activation_sandbox::settle_seatbelt()` before registering its
   guarantees); and both stem guarantees resolve when read, from the answer `prepare_with` reads. Each failed first; the commits say how. R27's metrics items were delivered in v2.42.0
-  (#902).
+  (#902). **A source break, named by the compiler:** `Stem::activation_confinement()` returns `Vec` and reads the
+  current answer (§217); add `.as_slice()` where a slice is expected.
 
 - **A received signal is relayed with at most this node's own `default_ttl` hops** (#960; `deprecations.md` §212).
   The connection reader clamped a received `Data` or `SignedData` write's hop budget to the node's `default_ttl`
