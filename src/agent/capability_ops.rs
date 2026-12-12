@@ -576,7 +576,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
                     l.cancelled = cancelled;
                 },
                 None => {
-                    let satisfied = !resolve_filter_against_kv(&ctx, &filter).is_empty();
+                    let satisfied = !resolve_filter_against_kv(ctx, &filter).is_empty();
                     if !satisfied {
                         write_opacity_key(ctx, &opacity_key);
                     }

@@ -33,12 +33,6 @@ This feature is turned on in code, on the agent's [`capabilities`](../../src/age
 - A unit file's `[[capability]]` declares the same advertisement for `wire-check` and a stem.
 - `test_wsd_capability_authz_routes_around_unauthorized_advertiser`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a second node resolves both providers' advertisements across the mesh before a policy narrows them.
-- **A capability-authorization policy** (`set_capability_authz`, `compliance`) is read at every resolver door —
-  `resolve`, the gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
-  contributors too), demand and `watch_capabilities` — through one gate, `capauthz_admits`, each refusal counted on
-  `cap_authz_violations` ([§216](../guide/deprecations.md); `capauthz_door_tests`, in
-  [`src/agent/capauthz_door_tests.rs`](../../src/agent/capauthz_door_tests.rs)). The membership governor's eligibility
-  and the coverage-gap detector read advertisements as gossiped.
 
 ## See it work
 
@@ -64,6 +58,13 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   its handle drops, and the node's value returns at once. Each is the newer promise of the same node; what a caller
   may run is still decided where the work runs ([provider enforcement](provider-enforcement.md)). Across nodes
   nothing changes: `cap-group/{group}` is not node-scoped, so two nodes defining one group still withdraw each other.
+- **A capability-authorization policy is read at every resolver door** (ER35 PR B, [§216](../guide/deprecations.md)):
+  `resolve`, the gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
+  contributors too), demand and the capability watch's re-reads go through one gate
+  ([`capauthz_admits`](../../src/agent/capability_ops.rs)), each refusal counted on `cap_authz_violations`. The
+  membership governor's eligibility and the coverage-gap detector read advertisements as gossiped. Tests:
+  `the_shared_resolver_routes_around_an_unauthorised_advertiser`, `wiring_routes_around_an_unauthorised_advertiser_and_contributor`,
+  `demand_counts_no_unauthorised_provider`, `a_capability_watch_reread_routes_around_an_unauthorised_advertiser`.
 - **A standing watch hears of an expiry** (ER15): `watch_capabilities`, `watch_requirement`, `watch_wiring` and
   `watch_demand` re-read on a key change and when the next entry they read changes freshness, so a provider that goes
   quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. Where the loop
