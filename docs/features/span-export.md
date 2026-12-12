@@ -66,7 +66,9 @@ is a hand-kept copy; no test reads it.
   bound it reaches first — `max_records` (4096 by default) or `max_bytes` by its estimate (1 MiB by default; records
   of a few hundred bytes reach it after a few thousand) — and every later decision is dropped and has no span; each
   `collect` reports how many since the last call, by reason (`dropped`: `full`, `bytes`, `contended`, `oversized`),
-  and copies the tap could not hold because the collector fell behind (`tap_dropped`). An embedder that wants spans
+  and copies the tap could not hold because the collector fell behind (`tap_dropped`). A `collect` whose journal read
+  fails returns the error before it takes anything, so those spans and counts come with the next call (ER38, R9-05;
+  `a_failed_journal_read_keeps_the_tap_and_the_drop_counts_for_the_next_call`). An embedder that wants spans
   for as long as the node runs also drains its sink, writing the trace. Records kept before the collector tapped the
   sink have no span; one live collector per sink, and a dropped one frees it. The journal loses nothing, and each
   evidence record is returned once per collector. A collector's place is in memory: its journal cursor is a byte

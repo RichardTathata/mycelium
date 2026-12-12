@@ -31,7 +31,8 @@ This feature is turned on in code: every node has it, through [`service`](../../
 - [`deliver_event`](../../src/agent/service_handle.rs): write an event for a target and a kind; over HTTP,
   `POST /gateway/mailbox/deliver`.
 - [`open_mailbox`](../../src/agent/service_handle.rs): receive this node's events of a kind, in HLC order; dropping the
-  handle stops the watcher. Over HTTP, `GET /gateway/mailbox/{kind}` streams them.
+  handle stops the watcher — at once, even while it waits for room in a full receiver: an event not yet handed over
+  stays in the store for the next owner (ER38, R7-04; `a_dropped_handle_stops_a_watcher_blocked_on_a_full_channel`). Over HTTP, `GET /gateway/mailbox/{kind}` streams them.
 - `mailbox_hlc_ordering`, in [`src/agent/mailbox.rs`](../../src/agent/mailbox.rs).
 
 ## See it work

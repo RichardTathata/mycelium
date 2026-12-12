@@ -113,7 +113,9 @@ impl Policy {
         self
     }
 
-    /// Tier B. Maximum LLM turns per task; blocks any `→ Invoking` once exceeded.
+    /// Tier B. The LLM turns a task has, the last of them the final answer: `→ Invoking` is refused from
+    /// turn `n` on, so tools run in turns 1..n-1; `max_turns(0)` is the same as `max_turns(1)` (no tool
+    /// call). Decision D5 of the engineering review; `AgentPolicy::max_turns`.
     pub fn max_turns(mut self, n: usize) -> Self {
         self.max_turns = Some(n);
         self
@@ -204,7 +206,11 @@ impl Policy {
             out.push(Clause {
                 name: "max_turns",
                 tier: Strength::SelfImposedTransition,
-                detail: format!("at most {n} LLM turns per task"),
+                detail: if n <= 1 {
+                    "no tool call: the first LLM turn is the final answer".to_string()
+                } else {
+                    format!("tool calls in LLM turns 1..{}; turn {n} is the final answer", n - 1)
+                },
             });
         }
         if !self.require_approval_for.is_empty() {
@@ -306,6 +312,12 @@ mod tests {
         assert_eq!(by_name("require_approval_for"), Some(Strength::SelfImposedTransition));
         // Tier C.
         assert_eq!(by_name("authorized_callers"), Some(Strength::HardPrevention));
+        // Decision D5 (R12-05): the clause says turn n is the final answer, not "at most n turns".
+        let detail = |p: Policy| p.strength_report().into_iter().find(|c| c.name == "max_turns").map(|c| c.detail);
+        assert_eq!(detail(p).as_deref(), Some("tool calls in LLM turns 1..2; turn 3 is the final answer"));
+        for n in [0, 1] {
+            assert_eq!(detail(Policy::new().max_turns(n)).as_deref(), Some("no tool call: the first LLM turn is the final answer"));
+        }
     }
 
     #[test]

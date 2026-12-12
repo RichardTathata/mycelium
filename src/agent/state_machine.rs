@@ -116,8 +116,11 @@ mod state_timeout_keys {
 /// supervisors and monitors can read the current rules from any mesh node.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AgentPolicy {
-    /// Maximum number of LLM turns (Planning→…→Reflecting cycles) per task.
-    /// Blocks any `→ Invoking` transition once exceeded.
+    /// The LLM turns (Planning→…→Reflecting cycles) a task has, **the last of them the final answer**
+    /// (decision D5): a turn is counted when `Planning` is entered, and `→ Invoking` is refused
+    /// (`TurnBudgetExceeded`) from the Nth turn on — so tools run in turns 1..N-1 and turn N cannot
+    /// use one. `Some(0)` is the same as `Some(1)`: no tool call at all. `Planning` itself is never
+    /// refused; the budget limits tool calls, not answers.
     pub max_turns: Option<usize>,
 
     /// Maximum total tool calls per task.
@@ -1130,6 +1133,35 @@ mod tests {
         // Third call exceeds budget
         let err = sm.transition(ExecutionState::Invoking { tool: "c".into() }).await;
         assert!(matches!(err, Err(PolicyViolation::ToolBudgetExceeded)), "expected ToolBudgetExceeded");
+    }
+
+    /// Decision D5 (R12-05), pinned: **turn N of `max_turns = N` is the final answer** — a tool is invoked only from
+    /// turns 1..N-1, so `→ Invoking` from the Nth `Planning` is refused, and `max_turns = 0` is the same as 1 (no tool
+    /// call at all). Both doors are pinned: the plain transition and `transition_invoking`.
+    #[tokio::test]
+    async fn max_turns_n_makes_turn_n_the_final_answer() {
+        let invoke = ExecutionState::Invoking { tool: "t".into() };
+        for n in [0usize, 1] {
+            let agent = crate::lib_tests::make_agent_for_sm_tests();
+            let policy = AgentPolicy { max_turns: Some(n), require_grant_for: vec!["g".into()], ..Default::default() };
+            let sm = agent.agent_state_machine(policy);
+            sm.transition(ExecutionState::Planning).await.unwrap();
+            let err = sm.transition(invoke.clone()).await;
+            assert!(matches!(err, Err(PolicyViolation::TurnBudgetExceeded)), "max_turns = {n}: {err:?}");
+            // A grant-required tool: refused before any grant is asked for.
+            let err = sm.transition_invoking("g", &serde_json::json!({})).await;
+            assert!(matches!(err, Err(PolicyViolation::TurnBudgetExceeded)), "max_turns = {n}, grant door: {err:?}");
+            assert_eq!(sm.state(), ExecutionState::Planning, "the refused transition does not move the state");
+        }
+        let agent = crate::lib_tests::make_agent_for_sm_tests();
+        let sm = agent.agent_state_machine(AgentPolicy { max_turns: Some(2), ..Default::default() });
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        sm.transition(invoke.clone()).await.expect("turn 1 of 2 may use a tool");
+        sm.transition(ExecutionState::Reflecting).await.unwrap();
+        sm.transition(ExecutionState::Planning).await.unwrap();
+        let err = sm.transition(invoke.clone()).await;
+        assert!(matches!(err, Err(PolicyViolation::TurnBudgetExceeded)), "turn 2 of 2 is the final answer: {err:?}");
+        sm.transition(ExecutionState::Done).await.expect("the final answer ends the task");
     }
 
     #[tokio::test]

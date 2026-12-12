@@ -8200,6 +8200,158 @@ fn test_last_signal_persistent_reads_layer1() {
     assert!(agent.mesh().last_signal_persistent("never.seen").is_none());
 }
 
+/// ER38 (R10-10): a signal this node delivered to itself is evidence of its sender, as one it received is — but only
+/// the receive path wrote `sys/quorum/{kind}/{sender}`, so a node's own emissions never counted in `quorum_persistent`
+/// or `last_signal_persistent` unless a peer wrote them back. Every emitter is covered: `emit`, `emit_ordered`,
+/// `emit_async` (and `emit_request` / `emit_signal_control` to self, which deliver through the same helper). Seen
+/// failing first: 0 senders after a local delivery.
+#[tokio::test]
+async fn a_local_delivery_writes_its_quorum_evidence() {
+    use crate::signal::SignalScope;
+    let window = Duration::from_secs(60);
+    for (i, kind) in ["ev.emit", "ev.ordered", "ev.async", "ev.self"].into_iter().enumerate() {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = GossipAgent::new(id.clone(), cfg);
+        // Asking about the kind pins it: this node keeps evidence for it (2.32, #602's re-review).
+        assert_eq!(agent.kv().quorum_persistent(kind, window), 0);
+        let payload = Bytes::from_static(b"x");
+        let _ = match i {
+            0 => agent.mesh().emit(kind, SignalScope::Cluster, payload),
+            1 => agent.mesh().emit_ordered(kind, SignalScope::Cluster, payload),
+            2 => agent.mesh().emit_async(kind, SignalScope::Cluster, payload).await,
+            _ => agent.mesh().emit(kind, SignalScope::Individual(id.clone()), payload),
+        };
+        assert_eq!(agent.kv().quorum_persistent(kind, window), 1, "{kind}: the local delivery is evidence");
+        assert!(agent.mesh().last_signal_persistent(kind).is_some(), "{kind}");
+        let key = format!("sys/quorum/{kind}/{id}");
+        assert!(agent.kv().get(&key).is_some(), "{kind}: written under this node's own id");
+    }
+    // Not admitted here (a group this node is not in): no delivery, no evidence.
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    assert_eq!(agent.kv().quorum_persistent("ev.group", window), 0);
+    let _ = agent.mesh().emit("ev.group", SignalScope::Group(Arc::from("not-mine")), Bytes::from_static(b"x"));
+    assert_eq!(agent.kv().quorum_persistent("ev.group", window), 0, "a refused admission is no evidence");
+}
+
+/// ER38 (R11-05), #967's review round 1: with no `[persistence]` (the default) an ungraceful stop leaves the stale
+/// locality only on peers; the restarted node's store is empty at start, so the start-time check finds nothing, and
+/// the peer's copy (an old stamp) arrives by anti-entropy after start. The node withdraws it when it lands. Seen
+/// failing first (the reviewer's test, `review_967_stale_locality_from_a_peer_after_a_restart_without_persistence_stays`):
+/// the copy stayed.
+#[tokio::test]
+async fn a_stale_locality_arriving_after_a_restart_without_persistence_is_withdrawn() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    agent.start().await.unwrap();
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    // The copy a peer kept from this node's previous run: origin this node, an old stamp.
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, 1u64 << 20);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
+    assert!(agent.kv().get(&key).is_none(), "the stale locality from the previous run is withdrawn when it arrives");
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_none());
+    agent.shutdown().await;
+}
+
+/// ER38 (R11-05), #967's review round 1: the peer's copy carries a stamp **ahead of this node's clock** — the previous
+/// run's clock was ahead of the new run's wall clock — so a tombstone at the node's own clock would lose under
+/// last-writer-wins. The withdrawal is stamped after the record. Seen failing first: the copy stayed.
+#[tokio::test]
+async fn a_stale_locality_stamped_ahead_of_this_nodes_clock_is_still_withdrawn() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    agent.start().await.unwrap();
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    let ahead = agent.task_ctx.hlc.tick() + (60_000u64 << crate::hlc::LOGICAL_BITS); // a minute past the clock
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
+    assert!(agent.kv().get(&key).is_none(), "a copy stamped ahead of this node's clock is still withdrawn");
+    let tomb = agent.kv_state.store.pin().get(key.as_str()).map(|e| (e.data.is_none(), e.timestamp));
+    assert!(matches!(tomb, Some((true, ts)) if ts > ahead), "the tombstone is stamped after the record: {tomb:?}");
+    agent.shutdown().await;
+}
+
+/// ER38 (R10-10), #967's review round 1, item 2(a): the receive path writes a signal's quorum evidence even when the
+/// reply interceptor claims it; the self path skipped a claimed reply altogether. A reply to this node's own RPC is
+/// claimed, and is now evidence of its sender as a received one is. Seen failing first: 0.
+#[tokio::test]
+async fn a_claimed_reply_delivered_here_writes_its_quorum_evidence() {
+    use crate::signal::signal_kind::RPC_RESULT;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+    agent.start().await.unwrap();
+    let window = Duration::from_secs(60);
+    assert_eq!(agent.kv().quorum_persistent(RPC_RESULT, window), 0); // pins the kind
+    let mut rx = agent.service().rpc_rx("er38.echo");
+    let server = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                agent.service().rpc_respond(&req, req.payload().clone());
+            }
+        })
+    };
+    let reply = agent.service().rpc_call(id.clone(), "er38.echo", Bytes::from_static(b"hi"), Duration::from_secs(5)).await;
+    assert_eq!(reply.as_deref().ok(), Some(&b"hi"[..]), "{reply:?}");
+    server.await.unwrap();
+    assert_eq!(agent.kv().quorum_persistent(RPC_RESULT, window), 1, "the claimed reply is evidence of its sender");
+    agent.shutdown().await;
+}
+
+/// ER38 (R11-05): a node restarted **without** a locality kept the `cap/{self}/locality/self` its last run wrote and
+/// never retracted (an ungraceful stop) — start only wrote the key when one was configured, so the old locality was
+/// read by every peer, and by this node's own cache, until something overwrote it; the key has no refresh to age
+/// out. Start now retracts it. The restored entry is put in the store before `start`, as a replayed snapshot is.
+/// Seen failing first: the key and the cached locality survived the start.
+#[tokio::test]
+async fn a_restart_without_a_locality_retracts_the_one_it_left_behind() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    assert!(agent.kv().set(key.clone(), old.encode()));
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_some(), "the restored entry is cached");
+    agent.start().await.unwrap();
+    assert!(agent.kv().get(&key).is_none(), "the stale locality is retracted at start");
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_none(), "and leaves the cache");
+    agent.shutdown().await;
+
+    // A configured locality is still written, and a changed one replaces the old.
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.locality_path = vec!["eu".into(), "depot-2".into()];
+    let agent = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    assert!(agent.kv().set(key.clone(), old.encode()));
+    agent.start().await.unwrap();
+    let now = agent.kv().get(&key).and_then(|b| crate::locality::LocalityPath::decode(&b));
+    assert_eq!(now, Some(crate::locality::LocalityPath::new(["eu", "depot-2"].map(String::from))));
+    agent.shutdown().await;
+}
+
 // ── Semantic correctness — LWW convergence ────────────────────────────────
 
 /// Verifies LWW convergence at the network level:

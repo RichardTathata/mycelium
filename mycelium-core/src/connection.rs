@@ -1,8 +1,8 @@
 use crate::context::{CoreCtx, InboundObserver};
 use crate::error::GossipError;
 use crate::framing::{
-    dispatch_gossip_try_send, is_connection_closed,
-    make_gossip_update, read_frame, shard_for_key, sync_entry_from, ForwardHint, FrameVersion,
+    is_connection_closed,
+    read_frame, shard_for_key, sync_entry_from, ForwardHint, FrameVersion,
     GossipUpdate, SyncEntry, WireMessage, ANTI_ENTROPY_NONCE, DATA_TAG,
     NONCE_OFFSET, TTL_OFFSET,
 };
@@ -1069,48 +1069,20 @@ pub async fn handle_connection(
                         if !nonce_claimed {
                             signal_handlers.deliver(&sig);
                         }
-                        // Quorum evidence: write sys/quorum/{kind}/{sender} to Layer I.
-                        // Rate-limited by quorum_evidence_payload — skips write if entry
-                        // is less than 1 s old. The write and gossip dispatch are done
-                        // here rather than inside SignalHandlers to keep transport and
-                        // KV-write concerns out of the Layer II type.
-                        if let Some((q_key, q_val)) = signal_handlers.quorum_evidence_payload(
-                            &sig.kind, &sig.sender,
-                        ) {
-                            let upd = make_gossip_update(&node_id, max_ttl, q_key, q_val, false, &hlc);
-                            // Apply, then persist — and only what the store applied (ER43's review, S1(b), the
-                            // sibling of `apply_inbound_then_append`'s refusal): evidence this node's own cap
-                            // refused is neither appended (a restart would replay what the store declined) nor
-                            // gossiped as this node's write. The store's rate-limited cap warning reports it; the
-                            // next signal of the kind past the evidence rate limit writes it again.
-                            let applied = apply_and_notify_reporting(&kv_state, &upd) != crate::receipt::LocalApplication::Refused;
-                            if applied { crate::ops::count_local_write(false); }
-                            if applied && let Some(ref wal) = wal {
-                                // …and for `rpc.result`, the kind the lane's replies ride (B1, PR 2): a reply never
-                                // waits for the WAL in a reader either, should one ever write evidence.
-                                if crate::control_lane::is_control_kind(&sig.kind) || &*sig.kind == crate::signal::signal_kind::RPC_RESULT {
-                                    // B1, M4: a control kind's evidence append is handed to the WAL off this
-                                    // reader — the apply above stays first — so the next control frame on
-                                    // this connection does not wait, under `flush`, FIFO behind every record
-                                    // any reader queued on the shared WAL channel. Bounded by the evidence
-                                    // rate limit (one per kind and sender per second). Not `append_try`: a
-                                    // full queue would drop the record and count a dropped append.
-                                    let (wal, entry) = (Arc::clone(wal), sync_entry_from(&upd));
-                                    tokio::spawn(async move { let _ = wal.append(entry).await; });
-                                } else {
-                                    // Queued, not awaited (§9 O11, PR 2): under `flush` the reader does not pause
-                                    // for this record's sync — the writer's batch syncs it — and the bounded
-                                    // inbound lead still holds the reader (backpressure kept, nothing dropped).
-                                    let _ = wal.append_queued(sync_entry_from(&upd)).await;
-                                }
+                        // Quorum evidence: write sys/quorum/{kind}/{sender} to Layer I — through the helpers the
+                        // emit path's local delivery shares (`ops::apply_quorum_evidence`, ER38 R10-10), so the two
+                        // cannot drift. Applied first; persisted only if the store applied it (ER43's review, S1(b)).
+                        if let Some(upd) = crate::ops::apply_quorum_evidence(&task_ctx, &sig) {
+                            if let Some(ref wal) = wal
+                                && !crate::ops::append_evidence_off_caller(wal, &sig.kind, &upd)
+                            {
+                                // Queued, not awaited (§9 O11, PR 2): under `flush` the reader does not pause
+                                // for this record's sync — the writer's batch syncs it — and the bounded
+                                // inbound lead still holds the reader (backpressure kept, nothing dropped).
+                                // A control kind's or `rpc.result`'s goes off the reader instead (B1, M4).
+                                let _ = wal.append_queued(sync_entry_from(&upd)).await;
                             }
-                            // Signed under `[tls]` like every local write (#611's review, finding 2).
-                            if applied {
-                                dispatch_gossip_try_send(
-                                    &gossip_txs, crate::framing::local_kv_wire_msg(&task_ctx, upd),
-                                    node_id.id_hash(), ForwardHint::All, &kv_state.dropped_frames,
-                                );
-                            }
+                            crate::ops::gossip_evidence(&task_ctx, upd);
                         }
                         } // end for sig in signals_to_deliver
                     } else {

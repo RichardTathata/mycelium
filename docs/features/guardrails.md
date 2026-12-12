@@ -24,7 +24,8 @@ gate and the sealed denial (it forwards `mycelium/compliance`, which needs `tls`
 
 - [`Policy`](../../mycelium-guardrails/src/policy.rs): the declaration — `act_within_groups`, `allow_tools`,
   `tool_budget`, `require_grant_for`, `authorized_callers` and the rest; `strength_report` lists each active
-  clause's strength.
+  clause's strength. `max_turns(n)`: turn `n` is the final answer — tools run in turns 1..n-1, and `max_turns(0)` is
+  the same as 1 (decision D5; `max_turns_n_makes_turn_n_the_final_answer` in `src/agent/state_machine.rs`).
 - [`apply`](../../mycelium-guardrails/src/apply.rs): compiles the policy onto this node and returns the applied
   policy.
 - [`guarded_rpc_serve`](../../mycelium-guardrails/src/guard.rs): serves a capability behind the caller check.

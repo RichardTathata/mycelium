@@ -33,14 +33,14 @@ fn deliver_locally(
     signal: &Signal,
     combined_fill: f32,
     sink: Option<&crate::decision::DecisionSink>,
-) {
+) -> bool {
     if !signal_boundary.read().admits(&signal.scope) {
         // `signal.admission`, refusals only (plan I7): the admitted path is the hot path and records
         // nothing; a refusal is rare and is what a reader asks about.
         if let Some(s) = sink {
             let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Refusal, "scope_not_admitted", combined_fill));
         }
-        return;
+        return false;
     }
     let admit = match &signal.scope {
         SignalScope::Individual(_) => true,
@@ -66,6 +66,81 @@ fn deliver_locally(
             let _ = s.record(admission_record(signal, crate::decision::OutcomeKind::Deferral, "shed_under_load", combined_fill));
         }
     }
+    admit
+}
+
+/// Local delivery for every emitter, as the receive path delivers (`connection.rs`, the `Signal` arm): a signal the reply
+/// interceptor `claimed` is not fanned out, every other one goes through [`deliver_locally`]; either way, a signal this
+/// node admits is **evidence of its sender** and writes its quorum evidence ([`apply_quorum_evidence`]) — the receive
+/// path writes it for a claimed reply too. A node's own signal delivered to itself is evidence as much as a received
+/// one; only the receive path wrote it, so `quorum_persistent` and `last_signal_persistent` missed a node's own
+/// emissions unless a peer wrote them back (ER38, R10-10). The WAL hand-off differs only where it must: the reader
+/// awaits a queued append, an emitter cannot wait, so it queues with `append_try` — except a control kind's or
+/// `rpc.result`'s, which both paths hand off on a spawned task ([`append_evidence_off_caller`]).
+fn deliver_here(ctx: &CoreCtx, sig: &Signal, claimed: bool) {
+    let admitted = if claimed {
+        ctx.signal_boundary.read().admits(&sig.scope)
+    } else {
+        let handler_fill = ctx.signal_handlers.fill_ratio(&sig.kind);
+        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
+        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, sig, combined, ctx.decision_sink())
+    };
+    if !admitted {
+        return;
+    }
+    let Some(update) = apply_quorum_evidence(ctx, sig) else { return };
+    if let Some(wal) = ctx.wal.get()
+        && !append_evidence_off_caller(wal, &sig.kind, &update)
+    {
+        wal.append_try(sync_entry_from(&update));
+    }
+    gossip_evidence(ctx, update);
+}
+
+/// The quorum evidence of an admitted `sig` — `sys/quorum/{kind}/{sender}` — built and applied to this node's store,
+/// **shared by both delivery paths** (the receive path in `connection.rs` and [`deliver_here`]) so they cannot drift.
+/// Gated by [`SignalHandlers::quorum_evidence_payload`](crate::signal::SignalHandlers::quorum_evidence_payload) (a
+/// worked or asked-about kind, one write per pair per second, the per-kind sender cap); stamped with this node's
+/// `default_ttl`. Returns the update **only if the store applied it**: evidence the store's cap refused is neither
+/// persisted (a restart would replay what the store declined) nor gossiped as this node's write (ER43's review, S1(b));
+/// the store's rate-limited cap warning reports it, and the next signal past the rate limit writes it again. The
+/// caller then persists ([`append_evidence_off_caller`] or its own append) and gossips ([`gossip_evidence`]).
+pub(crate) fn apply_quorum_evidence(ctx: &CoreCtx, sig: &Signal) -> Option<crate::framing::GossipUpdate> {
+    let (key, value) = ctx.signal_handlers.quorum_evidence_payload(&sig.kind, &sig.sender)?;
+    let update = make_gossip_update(&ctx.node_id, ctx.default_ttl, key, value, false, &ctx.hlc);
+    if crate::store::apply_and_notify_reporting(&ctx.kv_state, &update) == crate::receipt::LocalApplication::Refused {
+        return None;
+    }
+    count_local_write(false);
+    Some(update)
+}
+
+/// For a control kind, and for `rpc.result` (the kind the lane's replies ride; B1, PR 2): hands the evidence append to
+/// the WAL **on a spawned task** and returns `true`, so the caller — a connection reader, or an emitter — never waits
+/// for it (B1, M4: under `flush` the next control frame would wait FIFO behind every record queued on the shared WAL
+/// channel). Not `append_try`: a full queue would drop the record and count a dropped append. Bounded by the evidence
+/// rate limit. `false` for any other kind, or outside a runtime: the caller appends itself.
+pub(crate) fn append_evidence_off_caller(
+    wal:    &Arc<crate::persistence::WalHandle>,
+    kind:   &str,
+    update: &crate::framing::GossipUpdate,
+) -> bool {
+    if !(crate::control_lane::is_control_kind(kind) || kind == crate::signal::signal_kind::RPC_RESULT) {
+        return false;
+    }
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return false };
+    let (wal, entry) = (Arc::clone(wal), sync_entry_from(update));
+    rt.spawn(async move { let _ = wal.append(entry).await; });
+    true
+}
+
+/// Gossips applied quorum evidence as this node's write — signed under `[tls]` like every local write (#611's review,
+/// finding 2).
+pub(crate) fn gossip_evidence(ctx: &CoreCtx, update: crate::framing::GossipUpdate) {
+    dispatch_gossip_try_send(
+        &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+        ctx.node_id.id_hash(), ForwardHint::All, &ctx.kv_state.dropped_frames,
+    );
 }
 
 /// A `signal.admission` record from the values `deliver_locally` already had — the fill it was handed
@@ -101,11 +176,7 @@ pub fn emit_signal(
         Some(claim) => claim(&sig),
         None => false,
     };
-    if !nonce_claimed {
-        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
-        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
-    }
+    deliver_here(ctx, &sig, nonce_claimed);
     let hint = forward_hint(&sig.scope);
     #[cfg(feature = "metrics")]
     {
@@ -154,11 +225,7 @@ pub fn emit_signal_control(
         Some(claim) => claim(&sig),
         None => false,
     };
-    if !nonce_claimed {
-        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
-        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
-    }
+    deliver_here(ctx, &sig, nonce_claimed);
     #[cfg(feature = "metrics")]
     metrics::counter!("gossip_signals_emitted_total", "scope" => scope_label(&scope)).increment(1);
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
@@ -271,11 +338,7 @@ pub async fn emit_request(
         Some(claim) => claim(&sig),
         None => false,
     };
-    if !nonce_claimed {
-        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
-        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
-    }
+    deliver_here(ctx, &sig, nonce_claimed);
     let frame = crate::codec::wire_to_bytes(&WireMessage::Signal {
         ttl: ctx.default_ttl, nonce, sender: ctx.node_id.clone(), scope: scope.clone(),
         kind: Arc::clone(&kind), payload: sig.payload, hlc_seq: None,
@@ -363,11 +426,7 @@ pub fn emit_signal_ordered(
         Some(claim) => claim(&sig),
         None => false,
     };
-    if !nonce_claimed {
-        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
-        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
-    }
+    deliver_here(ctx, &sig, nonce_claimed);
     let hint = forward_hint(&sig.scope);
     let queued = dispatch_gossip_try_send(
         &ctx.gossip_txs,
@@ -406,11 +465,7 @@ pub async fn emit_signal_async(
         Some(claim) => claim(&sig),
         None => false,
     };
-    if !nonce_claimed {
-        let handler_fill = ctx.signal_handlers.fill_ratio(&kind);
-        let combined = handler_fill.max(crate::framing::gossip_shard_fill(&ctx.gossip_txs));
-        deliver_locally(&ctx.signal_boundary, &ctx.signal_handlers, &sig, combined, ctx.decision_sink());
-    }
+    deliver_here(ctx, &sig, nonce_claimed);
     let hint = forward_hint(&scope);
     let queued = dispatch_gossip_send(
         &ctx.gossip_txs,

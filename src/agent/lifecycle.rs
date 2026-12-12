@@ -1300,13 +1300,38 @@ impl GossipAgent {
     /// Publishes this node's [`LocalityPath`](crate::locality::LocalityPath) under
     /// `cap/{node_id}/locality/self` so peers can discover its topology address.
     ///
-    /// Skipped when `config.locality_path` is empty — there is no point gossiping
-    /// "unspecified locality." Tombstoned at shutdown via [`Self::shutdown_with_timeout`].
+    /// When `config.locality_path` is empty nothing is published — and this node **withdraws** any
+    /// `cap/{self}/locality/self` it holds, at start and whenever one lands in its store afterwards
+    /// (ER38, R11-05; the round-1 review of #967). After an ungraceful stop, a restart with the
+    /// locality removed from the configuration otherwise kept the old one: in its own store when it
+    /// persists, or on its peers — arriving back by anti-entropy after start — when it does not, and the
+    /// key has no refresh to age out. The node is the only party whose promise that key states, so
+    /// withdrawing a stale one is its own act wherever the record comes from; not a guard on anyone's
+    /// write (a peer's copy is applied first, then superseded). Tombstoned at shutdown by the `cap/{self}/`
+    /// sweep in [`Self::shutdown_with_timeout`].
     pub(crate) fn advertise_locality(&self) {
-        if self.config.locality_path.is_empty() { return; }
+        let key: Arc<str> = Arc::from(format!("cap/{}/locality/self", self.node_id).as_str());
+        if self.config.locality_path.is_empty() {
+            // Subscribed before the first check, so a record landing between the two is seen.
+            let mut rx = kv_subscribe_prefix(&self.task_ctx, Arc::clone(&key));
+            withdraw_own_locality(&self.task_ctx, &key);
+            let ctx = Arc::clone(&self.task_ctx);
+            let mut shutdown_rx = self.shutdown_tx.subscribe();
+            self.spawn_task(async move {
+                loop {
+                    tokio::select! { biased;
+                        _ = shutdown_rx.wait_for(|v| *v) => break,
+                        res = rx.changed() => {
+                            if res.is_err() { break; }
+                            withdraw_own_locality(&ctx, &key);
+                        }
+                    }
+                }
+            });
+            return;
+        }
         let loc = crate::locality::LocalityPath::new(self.config.locality_path.iter().cloned());
-        let key = format!("cap/{}/locality/self", self.node_id);
-        let _ = kv_set(&self.task_ctx, Arc::from(key.as_str()), loc.encode());
+        let _ = kv_set(&self.task_ctx, key, loc.encode());
     }
 
     /// Walks `cap/*/locality/self` in the local KV view once at startup and
@@ -1677,4 +1702,29 @@ fn identity_resync(
     if !keys.is_empty() {
         super::helpers::validate_and_merge_identity_with_revocations(peer_keys, anchor_keys, revoked, conflicts, node_id, history, &keys, proof, require_proofs);
     }
+}
+
+/// Withdraws a live `key` (this node's own `cap/{self}/locality/self`, on a node with no locality configured) with a
+/// tombstone stamped **after** the record held: the record's stamp is observed into the clock first, and the tombstone
+/// takes the later of the clock's next stamp and the record's plus one. A record from this node's previous run can
+/// carry a stamp ahead of the new run's clock (a restart without persistence starts from the wall clock), and a
+/// tombstone at the clock alone would then lose under last-writer-wins. Applied, queued to the WAL, gossiped. A no-op
+/// when nothing live is held — so this node's own tombstone, which notifies the watcher again, ends the loop.
+pub(crate) fn withdraw_own_locality(ctx: &super::TaskCtx, key: &Arc<str>) {
+    let Some(held) = ctx.kv_state.store.pin().get(key.as_ref()).and_then(|e| e.data.as_ref().map(|_| e.timestamp)) else {
+        return;
+    };
+    ctx.hlc.observe(held);
+    let stamp = ctx.hlc.tick().max(held.saturating_add(1));
+    tracing::info!(%key, "no locality configured: withdrawing this node's earlier locality");
+    let update = crate::framing::make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, stamp);
+    mycelium_core::store::apply_and_notify(&ctx.kv_state, &update);
+    mycelium_core::ops::count_local_write(true);
+    if let Some(wal) = ctx.wal.get() {
+        wal.append_try(crate::framing::sync_entry_from(&update));
+    }
+    crate::framing::dispatch_gossip_try_send(
+        &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
+        ctx.node_id.id_hash(), crate::framing::ForwardHint::All, &ctx.kv_state.dropped_frames,
+    );
 }

@@ -340,7 +340,7 @@ async fn mailbox_task(
         Sink::Immediate(_) => None,
     };
     // Deliver any entries already present before we started watching.
-    drain_prefix(&ctx, &prefix, &kind, &sink).await;
+    if !drain_or_stop(&ctx, &prefix, &kind, &sink, &mut cancel_rx, &mut shutdown_rx).await { return; }
 
     loop {
         tokio::select! { biased;
@@ -349,12 +349,31 @@ async fn mailbox_task(
                 if result.is_err() || *shutdown_rx.borrow() { break; }
             }
             _ = watcher.changed() => {
-                drain_prefix(&ctx, &prefix, &kind, &sink).await;
+                if !drain_or_stop(&ctx, &prefix, &kind, &sink, &mut cancel_rx, &mut shutdown_rx).await { break; }
             }
             Ok(()) = async { match released.as_mut() { Some(r) => r.changed().await, None => std::future::pending().await } } => {
-                drain_prefix(&ctx, &prefix, &kind, &sink).await;
+                if !drain_or_stop(&ctx, &prefix, &kind, &sink, &mut cancel_rx, &mut shutdown_rx).await { break; }
             }
         }
+    }
+}
+
+/// One drain, abandoned when the handle is dropped or the node shuts down (R7-04): a drain blocked on a full channel
+/// otherwise kept handing events — including ones written after the handle was dropped — to a receiver still read.
+/// `false` means the watcher stops. Abandoning is safe at either await of [`drain_prefix`]: an event not yet handed
+/// over is still in the store (it is deleted only after its send), and an acked event dropped un-sent releases its key.
+async fn drain_or_stop(
+    ctx:         &Arc<TaskCtx>,
+    prefix:      &Arc<str>,
+    kind:        &Arc<str>,
+    sink:        &Sink,
+    cancel_rx:   &mut oneshot::Receiver<()>,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    tokio::select! { biased;
+        _ = &mut *cancel_rx => false,
+        _ = shutdown_rx.wait_for(|down| *down) => false,
+        () = drain_prefix(ctx, prefix, kind, sink) => true,
     }
 }
 
@@ -536,6 +555,92 @@ mod tests {
         assert_eq!(received, expected, "burst events not delivered in causal order");
 
         drop(handle);
+        agent.shutdown().await;
+    }
+
+    // ── ER38 (R7-04): a watcher blocked on a full channel sees its cancel ─────────
+
+    /// Opens a one-slot mailbox over two waiting events and returns once the first is in the channel, so the
+    /// watcher is blocked handing over the second.
+    async fn blocked_watcher(agent: &Arc<GossipAgent>, kind: &str) -> (MailboxHandle, mpsc::Receiver<MeshEvent>) {
+        let id = agent.node_id().clone();
+        for p in [b"first".as_slice(), b"second".as_slice()] {
+            assert!(agent.service().deliver_event(&id, kind, Bytes::copy_from_slice(p)));
+        }
+        let (handle, rx) = agent.service().open_mailbox(kind, 1);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rx.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the first event never reached the channel");
+            tokio::task::yield_now().await;
+        }
+        (handle, rx)
+    }
+
+    /// R7-04: the handle was dropped while the watcher waited for room for the second event; the receiver, still
+    /// read, took the second event too (and anything written later), because the drain was awaited to completion
+    /// before the watcher looked at its cancel. Seen failing first: `second` arrived after the drop.
+    #[tokio::test]
+    async fn a_dropped_handle_stops_a_watcher_blocked_on_a_full_channel() {
+        let agent = solo_agent().await;
+        let id = agent.node_id().clone();
+        let (handle, mut rx) = blocked_watcher(&agent, "retire").await;
+        drop(handle);
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(first.payload.as_ref(), b"first");
+        // The watcher stops: its sender drops, nothing more arrives.
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.expect("the watcher stopped");
+        assert!(next.is_none(), "a retired watcher handed over {:?}", next.map(|e| e.payload));
+        // Undelivered, so still in the store for the next owner.
+        let (h2, mut rx2) = agent.service().open_mailbox("retire", 4);
+        let got = recv_up_to(&mut rx2, 1).await;
+        assert_eq!(got.iter().map(|e| e.payload.to_vec()).collect::<Vec<_>>(), [b"second".to_vec()]);
+        assert_eq!(got[0].sender, id);
+        drop(h2);
+        agent.shutdown().await;
+    }
+
+    /// R7-04's sibling: the same blocked drain did not see the node's shutdown either.
+    #[tokio::test]
+    async fn shutdown_stops_a_watcher_blocked_on_a_full_channel() {
+        let agent = solo_agent().await;
+        let (_handle, mut rx) = blocked_watcher(&agent, "halt").await;
+        agent.shutdown().await;
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(first.payload.as_ref(), b"first");
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.expect("the watcher stopped");
+        assert!(next.is_none(), "a watcher outlived shutdown and handed over {:?}", next.map(|e| e.payload));
+    }
+
+    /// R7-04, the acked (gateway) sink — #967's review round 1, item 5: a stream blocked on a full receiver stops at
+    /// shutdown, and the event it could not hand over stays in the store, un-acked and not in flight. Seen failing with
+    /// R7-04's fix taken out (planted): `second` was handed over after shutdown.
+    #[tokio::test]
+    async fn shutdown_stops_an_acked_stream_blocked_on_a_full_receiver() {
+        let agent = solo_agent().await;
+        let id = agent.node_id().clone();
+        for p in [b"first".as_slice(), b"second".as_slice()] {
+            assert!(agent.service().deliver_event(&id, "acked-halt", Bytes::copy_from_slice(p)));
+        }
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (_handle, mut rx) = open_mailbox_acked(Arc::clone(&agent.task_ctx), &id, Arc::from("acked-halt"), 1, shutdown_rx);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rx.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the first event never reached the channel");
+            tokio::task::yield_now().await;
+        }
+        shutdown_tx.send(true).unwrap();
+        let AckedEvent { event, ack } = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(event.payload.as_ref(), b"first");
+        ack.ack();
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.expect("the stream stopped");
+        assert!(next.is_none(), "an acked stream outlived shutdown and handed over {:?}", next.map(|e| e.event.payload));
+        // `second` was never handed out: still in the store, and a new stream gets it.
+        let (_tx2, rx2_shutdown) = tokio::sync::watch::channel(false);
+        let (h2, mut rx2) = open_mailbox_acked(Arc::clone(&agent.task_ctx), &id, Arc::from("acked-halt"), 4, rx2_shutdown);
+        let AckedEvent { event, ack } = tokio::time::timeout(Duration::from_secs(2), rx2.recv()).await.unwrap().unwrap();
+        assert_eq!(event.payload.as_ref(), b"second");
+        ack.ack();
+        drop(h2);
         agent.shutdown().await;
     }
 

@@ -722,7 +722,9 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   lock, removing a log only if it is still the table's. **`sys/quorum/` evidence is written only for a
   kind with a local worker or a live query pin** (the `*_persistent` reads pin), at most 1024 senders'
   keys per kind within the quorum window (a past-the-cap sender is skipped and counted; a slot frees once
-  its evidence ages out) and 4096 writes a second overall.
+  its evidence ages out) and 4096 writes a second overall. It is written wherever a signal is **delivered** —
+  received (`connection.rs`, the `Signal` arm) or emitted and delivered here (`ops::deliver_here`, every emitter;
+  ER38, R10-10) — never by a relay.
 - **Serve loops end** — `RpcRequestRx::recv` selects on shutdown (its sender lives in the handler table
   the receiver's own `Arc<TaskCtx>` keeps alive, so the channel never closed); a stopped, dropped agent
   frees its `TaskCtx` (`a_stopped_agent_frees_its_task_context`).
