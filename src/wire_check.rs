@@ -14,13 +14,13 @@
 //! |---|---|---|
 //! | `unwired requirement` | no declared capability, in any unit, satisfies the filter | error |
 //! | `schema-only mismatch` | it matches except for `schema_id` — the rollout-window case, named with both ids | error |
-//! | `type-cross constraint` | a constraint whose value type can never compare with the offered attribute's type | error |
+//! | `type-cross constraint` | a constraint whose value type can never compare with the offered attribute's type | error; a warning when an artifact a unit could host matches the filter (ER34, D11) — it binds by provisioning |
 //! | `empty group` | no declared capability satisfies the group's filter, so nothing could join | error |
 //! | `unknown schema` | a unit or an artifact names a `schema_id` the schema directory does not define (only with a schema directory — `--schemas`) | error |
 //! | `group requires unmet` | a group's `requires` filter binds to nothing | error |
 //! | `orphan lane` | a lane consumed and never produced, or produced and never consumed | error |
 //! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint | error |
-//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units | error |
+//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact, **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, and a floor met only by counting them is not reported (ER34, R7-05) | error |
 //! | `presence bands overlap` | two `[[presence]]` bands, at least one capped, over the same capability and not provably disjoint, can trade a provider back and forth — a capped band sheds against its ceiling while the other's floor or ceiling brings a provider back | warning |
 //! | `schedule without holders` | no unit that runs a `[[schedule]]` — declares it, with no `runtime` and no `[hosts]` — declares a capability its `holders` filter matches: no host can hold it, so it never runs | error |
 //! | `schedule declared two ways` | two units declare one schedule id with a different period, phase, missed-run policy or holders; one id is one schedule fleet-wide, and its candidates refuse to hold while they disagree | error |
@@ -766,20 +766,36 @@ impl Resolver<'_> {
             message,
         };
 
-        // type-cross: a constraint that can never compare with any same-name offer's attribute type
+        // type-cross: a constraint that can never compare with any same-name offer's attribute type. ER34 (R7-06,
+        // D11): an artifact a unit could host that the filter matches binds the edge by provisioning, so then the
+        // finding is a warning naming it, not an error; the artifact's own finding follows below.
+        let hostable: BTreeSet<&str> = self
+            .artifacts
+            .iter()
+            .filter(|(_, a)| filter.matches(&a.provides.to_capability()) && !self.hosts_for(a).is_empty())
+            .map(|(n, _)| n.as_str())
+            .collect();
         for (attr, c) in &filter.attributes {
             let want = value_kind(constraint_value(c));
             let offered: BTreeSet<&str> =
                 same_name.iter().filter_map(|o| o.cap.attributes.get(attr)).map(value_kind).collect();
             if !offered.is_empty() && !offered.contains(want) {
                 findings.push(finding(
-                    Severity::Error,
+                    if hostable.is_empty() { Severity::Error } else { Severity::Warning },
                     "type-cross constraint",
                     format!(
-                        "{label} {}/{}: attribute {attr:?} is constrained as {want} but every offer carries it as {} — the comparison can never match",
+                        "{label} {}/{}: attribute {attr:?} is constrained as {want} but every offer carries it as {} — the comparison can never match{}",
                         filter.namespace,
                         filter.name,
-                        offered.into_iter().collect::<Vec<_>>().join("|")
+                        offered.into_iter().collect::<Vec<_>>().join("|"),
+                        if hostable.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " a deployed offer; artifact {} could satisfy it once installed",
+                                hostable.iter().map(|n| format!("{n:?}")).collect::<Vec<_>>().join(", ")
+                            )
+                        }
                     ),
                 ));
             }
@@ -1039,20 +1055,41 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
                 .flat_map(|(_, a)| resolver.hosts_for(a))
                 .collect();
             let could: BTreeSet<&String> = deployed.iter().chain(hosting.iter()).collect();
+            // ER34 (R7-05): D17's count, kept by D11 — every unit that could host a matching artifact, whether or
+            // not it declares this band. At runtime only a stem declaring the band fills it, so the finding names
+            // the hosts it counted that do not.
+            let band = presence_identity(filter.clone());
+            let undeclared: BTreeSet<&String> = hosting
+                .iter()
+                .filter(|h| {
+                    !units.iter().filter(|o| &o.name == *h).any(|o| {
+                        o.config.presence.iter().any(|q| q.filter.to_filter().ok().map(presence_identity).as_ref() == Some(&band))
+                    })
+                })
+                .collect();
             if could.len() < p.min_providers {
                 findings.push(Finding {
                     severity: Severity::Error,
                     kind:     "presence unhostable".into(),
                     unit:     Some(u.name.clone()),
                     message:  format!(
-                        "presence {}/{} needs {} providers; {} of {} could exist (deployed: {}; hosting: {})",
+                        "presence {}/{} needs {} providers; {} of {} could exist (deployed: {}; hosting: {}){}",
                         p.filter.ns,
                         p.filter.name,
                         p.min_providers,
                         could.len(),
                         p.min_providers,
                         join_or(&deployed, "none"),
-                        join_or(&hosting, "none")
+                        join_or(&hosting, "none"),
+                        if undeclared.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "; counted as hosting, but {} {} not declare this band, and only a stem that declares a band fills it",
+                                undeclared.iter().map(|h| h.as_str()).collect::<Vec<_>>().join("|"),
+                                if undeclared.len() == 1 { "does" } else { "do" }
+                            )
+                        }
                     ),
                 });
             }
@@ -1619,6 +1656,69 @@ mod tests {
         assert!(text.contains("wants schema \"llm.v2\""), "{text}");
         assert!(text.contains("constrained as text but every offer carries it as integer"), "{text}");
         assert!(text.contains("0 of 2 could exist"), "{text}");
+    }
+
+    /// **ER34 (R7-06, D11): a type-cross constraint an artifact could satisfy is a warning, not an error.** Every
+    /// deployed offer carries `context` as an integer and the requirement asks for text; an artifact providing it as
+    /// text, which a unit could host, binds the edge by provisioning — so the finding stays, as a warning naming the
+    /// artifact. With no unit to host it, or an artifact that does not match, it stays an error.
+    #[test]
+    fn a_type_cross_a_hostable_artifact_satisfies_is_a_warning() {
+        let offers = unit("offers", "[[capability]]\nns=\"llm\"\nname=\"inference\"\n[capability.attrs]\ncontext=8192\n");
+        let wants = unit("wants", "[[requirement]]\nns=\"llm\"\nname=\"inference\"\n[requirement.attrs]\ncontext=\"big\"\n");
+        let host = unit("host", "[hosts]\nkinds=[\"blob\"]\naccept_unsigned=true\n");
+        let art = |context: &str| {
+            (
+                "big-model".to_string(),
+                ArtifactDescription::from_toml_str(&format!(
+                    "kind=\"blob\"\n[provides]\nns=\"llm\"\nname=\"inference\"\n[provides.attrs]\ncontext={context}\n"
+                ))
+                .unwrap(),
+            )
+        };
+        let cross = |r: &Report| r.findings.iter().filter(|f| f.kind == "type-cross constraint").map(|f| (f.severity, f.message.clone())).collect::<Vec<_>>();
+
+        let r = check(&[offers.clone(), wants.clone(), host.clone()], &[art("\"big\"")], &CheckOptions::default());
+        let c = cross(&r);
+        assert_eq!(c.len(), 1, "{}", r.render_text());
+        assert_eq!(c[0].0, Severity::Warning, "{}", r.render_text());
+        assert!(c[0].1.contains("big-model"), "the warning names the artifact: {}", c[0].1);
+        assert_eq!(r.exit_code(), 0, "{}", r.render_text());
+
+        // No unit could host it: the artifact binds nothing, so the type-cross is still an error.
+        let r = check(&[offers.clone(), wants.clone()], &[art("\"big\"")], &CheckOptions::default());
+        assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "{}", r.render_text());
+        // An artifact that does not match the filter changes nothing.
+        let r = check(&[offers, wants, host], &[art("4096")], &CheckOptions::default());
+        assert_eq!(cross(&r).first().map(|c| c.0), Some(Severity::Error), "{}", r.render_text());
+    }
+
+    /// **ER34 (R7-05, D11 keeps plan D17): the presence floor counts every unit that could host a matching artifact,
+    /// whether or not it declares the band** — D17's reading, pinned. At runtime only a stem that declares the band
+    /// fills it (`docs/features/presence-bands.md`), so the finding says which of the hosts it counted do not declare
+    /// it. A floor met by such hosts is not reported.
+    #[test]
+    fn the_presence_floor_counts_hosts_that_do_not_declare_the_band() {
+        let art = (
+            "route-optimizer".to_string(),
+            ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap(),
+        );
+        let band = "[[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=3\n";
+        let host = "[hosts]\nkinds=[\"wasm-component\"]\naccept_unsigned=true\n";
+        let declaring = unit("declaring", &format!("{host}{band}"));
+        let other = unit("other", host);
+        let unhostable = |r: &Report| r.findings.iter().find(|f| f.kind == "presence unhostable").map(|f| f.message.clone());
+
+        // Two hosts, one declaring: 2 of 3, and the message names the host that does not declare the band.
+        let r = check(&[declaring.clone(), other.clone()], std::slice::from_ref(&art), &CheckOptions::default());
+        let m = unhostable(&r).unwrap_or_else(|| panic!("{}", r.render_text()));
+        assert!(m.contains("2 of 3 could exist"), "{m}");
+        assert!(m.contains("hosting: declaring|other"), "{m}");
+        assert!(m.contains("but other does not declare this band"), "{m}");
+        // Three hosts, one declaring: the floor counts all three (D17), so nothing is reported.
+        let third = unit("third", host);
+        let r = check(&[declaring, other, third], std::slice::from_ref(&art), &CheckOptions::default());
+        assert_eq!(unhostable(&r), None, "{}", r.render_text());
     }
 
     #[test]
