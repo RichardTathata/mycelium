@@ -8200,6 +8200,81 @@ fn test_last_signal_persistent_reads_layer1() {
     assert!(agent.mesh().last_signal_persistent("never.seen").is_none());
 }
 
+/// ER38 (R10-10): a signal this node delivered to itself is evidence of its sender, as one it received is — but only
+/// the receive path wrote `sys/quorum/{kind}/{sender}`, so a node's own emissions never counted in `quorum_persistent`
+/// or `last_signal_persistent` unless a peer wrote them back. Every emitter is covered: `emit`, `emit_ordered`,
+/// `emit_async` (and `emit_request` / `emit_signal_control` to self, which deliver through the same helper). Seen
+/// failing first: 0 senders after a local delivery.
+#[tokio::test]
+async fn a_local_delivery_writes_its_quorum_evidence() {
+    use crate::signal::SignalScope;
+    let window = Duration::from_secs(60);
+    for (i, kind) in ["ev.emit", "ev.ordered", "ev.async", "ev.self"].into_iter().enumerate() {
+        let port = alloc_port();
+        let id = NodeId::new("127.0.0.1", port).unwrap();
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = GossipAgent::new(id.clone(), cfg);
+        // Asking about the kind pins it: this node keeps evidence for it (2.32, #602's re-review).
+        assert_eq!(agent.kv().quorum_persistent(kind, window), 0);
+        let payload = Bytes::from_static(b"x");
+        let _ = match i {
+            0 => agent.mesh().emit(kind, SignalScope::Cluster, payload),
+            1 => agent.mesh().emit_ordered(kind, SignalScope::Cluster, payload),
+            2 => agent.mesh().emit_async(kind, SignalScope::Cluster, payload).await,
+            _ => agent.mesh().emit(kind, SignalScope::Individual(id.clone()), payload),
+        };
+        assert_eq!(agent.kv().quorum_persistent(kind, window), 1, "{kind}: the local delivery is evidence");
+        assert!(agent.mesh().last_signal_persistent(kind).is_some(), "{kind}");
+        let key = format!("sys/quorum/{kind}/{id}");
+        assert!(agent.kv().get(&key).is_some(), "{kind}: written under this node's own id");
+    }
+    // Not admitted here (a group this node is not in): no delivery, no evidence.
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    assert_eq!(agent.kv().quorum_persistent("ev.group", window), 0);
+    let _ = agent.mesh().emit("ev.group", SignalScope::Group(Arc::from("not-mine")), Bytes::from_static(b"x"));
+    assert_eq!(agent.kv().quorum_persistent("ev.group", window), 0, "a refused admission is no evidence");
+}
+
+/// ER38 (R11-05): a node restarted **without** a locality kept the `cap/{self}/locality/self` its last run wrote and
+/// never retracted (an ungraceful stop) — start only wrote the key when one was configured, so the old locality was
+/// read by every peer, and by this node's own cache, until something overwrote it; the key has no refresh to age
+/// out. Start now retracts it. The restored entry is put in the store before `start`, as a replayed snapshot is.
+/// Seen failing first: the key and the cached locality survived the start.
+#[tokio::test]
+async fn a_restart_without_a_locality_retracts_the_one_it_left_behind() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    assert!(agent.kv().set(key.clone(), old.encode()));
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_some(), "the restored entry is cached");
+    agent.start().await.unwrap();
+    assert!(agent.kv().get(&key).is_none(), "the stale locality is retracted at start");
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_none(), "and leaves the cache");
+    agent.shutdown().await;
+
+    // A configured locality is still written, and a changed one replaces the old.
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.locality_path = vec!["eu".into(), "depot-2".into()];
+    let agent = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    assert!(agent.kv().set(key.clone(), old.encode()));
+    agent.start().await.unwrap();
+    let now = agent.kv().get(&key).and_then(|b| crate::locality::LocalityPath::decode(&b));
+    assert_eq!(now, Some(crate::locality::LocalityPath::new(["eu", "depot-2"].map(String::from))));
+    agent.shutdown().await;
+}
+
 // ── Semantic correctness — LWW convergence ────────────────────────────────
 
 /// Verifies LWW convergence at the network level:

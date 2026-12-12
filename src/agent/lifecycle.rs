@@ -1300,12 +1300,23 @@ impl GossipAgent {
     /// Publishes this node's [`LocalityPath`](crate::locality::LocalityPath) under
     /// `cap/{node_id}/locality/self` so peers can discover its topology address.
     ///
-    /// Skipped when `config.locality_path` is empty — there is no point gossiping
-    /// "unspecified locality." Tombstoned at shutdown via [`Self::shutdown_with_timeout`].
+    /// When `config.locality_path` is empty nothing is published — and a live entry this node's
+    /// store still holds under its own key is **retracted** (ER38, R11-05): after an ungraceful stop a
+    /// restart with the locality removed from the configuration kept the old one, and the key has no
+    /// refresh to age out, so peers and this node's own cache read a locality it no longer has. A node
+    /// deleting its own record, not a guard on anyone's write. Tombstoned at shutdown by the
+    /// `cap/{self}/` sweep in [`Self::shutdown_with_timeout`].
     pub(crate) fn advertise_locality(&self) {
-        if self.config.locality_path.is_empty() { return; }
-        let loc = crate::locality::LocalityPath::new(self.config.locality_path.iter().cloned());
         let key = format!("cap/{}/locality/self", self.node_id);
+        if self.config.locality_path.is_empty() {
+            let held = self.kv_state.store.pin().get(key.as_str()).is_some_and(|e| e.data.is_some());
+            if held {
+                tracing::info!(%key, "no locality configured: retracting the one an earlier run published");
+                let _ = kv_delete(&self.task_ctx, Arc::from(key.as_str()));
+            }
+            return;
+        }
+        let loc = crate::locality::LocalityPath::new(self.config.locality_path.iter().cloned());
         let _ = kv_set(&self.task_ctx, Arc::from(key.as_str()), loc.encode());
     }
 

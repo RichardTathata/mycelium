@@ -51,6 +51,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Engineering review ER38, the core half: four small fixes and the pin of decision D5** (`deprecations.md` §213).
+  A mailbox watcher blocked on a full in-process channel now stops when its handle drops or the node shuts down,
+  leaving the undelivered event in the store (R7-04). `SpanCollector::collect` reads the journal before draining the
+  tap, so a journal read error loses no span and no drop count (R9-05). A signal a node delivers to itself writes its
+  `sys/quorum/{kind}/{self}` evidence, as a received one does, under the same gates, from every emitter (R10-10). A
+  node started without a `locality_path` retracts the `cap/{self}/locality/self` an earlier run left behind (R11-05,
+  rated High by the reviewer: after an ungraceful stop the old locality was never withdrawn). `max_turns`'s doc comments
+  (`AgentPolicy`, `mycelium-guardrails`' `Policy::max_turns` and its strength-report clause) now say what the code
+  does: turn N is the final answer and uses no tool, and `max_turns = 0` is the same as 1; a test pins it (R12-05, D5;
+  no behaviour change). Each behaviour fix has a test seen failing first.
 - **Small fixes in the companions and the `fluid_pipeline` example** (engineering review ER38, PR B; `deprecations.md`
   §214). mycelium-reason: a `ModelQuery` range on one attribute keeps both bounds (R9-04); an Ollama `/api/ps` error
   or a reply with no process list is a probe error, so the refresher keeps the last-good ad instead of advertising a

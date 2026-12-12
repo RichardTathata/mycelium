@@ -30,6 +30,10 @@ This feature is turned on in code: every node has it, from [`mesh`](../../src/ag
 - [`suppress`](../../mycelium-core/src/mesh_handle.rs) and [`unsuppress`](../../mycelium-core/src/mesh_handle.rs):
   drop a kind's signals at delivery for a duration — counted, never delivered later — while the sender log and the
   last-signal time still record them, so quorum counting sees them.
+- `quorum_persistent` (on the KV handle) and [`last_signal_persistent`](../../mycelium-core/src/mesh_handle.rs): read the
+  `sys/quorum/{kind}/{sender}` evidence a node writes when it delivers a signal of a kind it works on or was asked
+  about — one it received, or one it emitted and delivered to itself (ER38, R10-10;
+  `a_local_delivery_writes_its_quorum_evidence`). A relay writes none.
 - [`default_ttl`](../reference/configuration.md#default_ttl): how many hops a signal is forwarded — the hops this node
   gives a signal it emits, and the most it relays a received one: a signal that arrives asking for more is relayed
   with this node's own budget, as a KV write is (#960, [deprecations §212](../guide/deprecations.md)), counted in

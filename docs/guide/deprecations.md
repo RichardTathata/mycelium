@@ -9008,6 +9008,47 @@ peer with a larger budget.
   (`TransportBounds::signal_ttl_clamped`); `src/agent/http/node.rs` (`/stats`). Tests: `src/lib_tests.rs` (the #960
   block beside `test_inbound_ttl_clamped_to_max`).
 
+## 213. Four small behaviour fixes in the core crate: a mailbox watcher stops while blocked, a failed span collection keeps its batch, a local delivery writes quorum evidence, a restart retracts a locality it no longer has (unreleased, engineering review ER38)
+
+**What changes.**
+
+- **A mailbox watcher stops when its handle drops or the node shuts down, even while it waits for room in a full
+  channel** (R7-04). Each drain was awaited to completion before the watcher looked at its cancel, so a watcher
+  blocked handing an event to a full in-process receiver kept delivering — including entries written after the
+  handle was dropped — for as long as the receiver was read. The drain now races the cancel and the shutdown
+  (`src/agent/mailbox.rs`, `mailbox_task`): an event not yet handed over stays in the store for the next owner, and
+  one handed over is deleted as before. The acked (gateway) stream shares the loop.
+- **`SpanCollector::collect` reads the journal before it drains the tap** (R9-05). A journal read error returned
+  `Err` after the tap's copies and the sink's drop counts had been taken, so those spans and counts were lost. Now
+  the error is returned with nothing taken: the next successful `collect` returns them.
+- **A signal this node delivers to itself writes `sys/quorum/{kind}/{self}`, as a received one does** (R10-10).
+  Only the receive path wrote quorum evidence, so `quorum_persistent` and `last_signal_persistent` never counted a
+  node's own emissions unless a peer wrote them back. Every local delivery (`emit`, `emit_ordered`, `emit_async`,
+  `emit_request` and `emit_signal_control` to this node) now writes it under the same gates: the kind is worked on
+  here or was asked about, the per-pair one-second rate limit and the per-kind sender cap. The WAL rung is queued, not
+  awaited (`append_try`), so emit stays synchronous; the store is written first.
+- **A node started with no `locality_path` retracts a `cap/{self}/locality/self` it finds in its store** (R11-05).
+  After an ungraceful stop, a restart with the locality removed from the configuration kept the old entry — start
+  wrote the key only when one was configured, and the key has no refresh to age out — so peers and this node's own
+  cache read the old locality. (A graceful shutdown already removed it: the `cap/{self}/` sweep includes the key.)
+
+**What does not change.** No wire, key or format change. A mailbox delivers at most once to the in-process receiver,
+as before; quorum evidence is still soft state, and a relay still writes none. `max_turns` (R12-05, decision D5) is
+not changed: the doc comments now say what the code does — turn N is the final answer, `max_turns = 0` is the same
+as 1 — and a test pins it.
+
+**Will the compiler tell me?** No.
+
+**What you do.** Nothing, unless you relied on a dropped `MailboxHandle`'s watcher draining into a receiver you kept
+— hand the receiver over with the handle, or open a new mailbox. A `quorum_persistent` threshold that excluded the
+reading node now counts it when it emits the kind itself.
+
+- ***Check:*** `cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter -- a_dropped_handle_stops
+  shutdown_stops_a_watcher a_failed_journal_read a_local_delivery_writes a_restart_without_a_locality
+  max_turns_n_makes`.
+- **Code:** `src/agent/mailbox.rs`, `src/span_export.rs`, `mycelium-core/src/ops.rs`, `src/agent/lifecycle.rs`,
+  `src/agent/state_machine.rs` (doc), `mycelium-guardrails/src/policy.rs` (doc and clause text).
+
 ## 214. Small fixes in the companions: a model query's range keeps both bounds; an Ollama error reply keeps the last-good ad; a repeated profile key replaces in either order; a held empty artifact crosses the mesh; activation placeholders expand once; uninstall removes the rendered copy (unreleased, engineering review ER38, PR B)
 
 **What changes.** Each was a defect against the item's own doc; nothing is a new promise.

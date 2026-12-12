@@ -336,9 +336,16 @@ impl SpanCollector {
 
     /// The spans for every record kept since the last collection: the copies the sink's tap holds, then one journal
     /// page from the cursor, with what the sink dropped since the last call. A journal that does not exist yet reads as
-    /// empty.
+    /// empty. A journal read error returns `Err` **before** anything is taken: the tap's copies and the drop counts stay
+    /// for the next call (R9-05), and the journal cursor does not move.
     pub fn collect(&mut self) -> std::io::Result<Collected> {
         let mut out = Collected::default();
+        // The fallible read first: draining the tap and then failing lost the drained spans and the drop deltas.
+        #[cfg(all(feature = "gateway", feature = "tls"))]
+        let page = match &self.journal {
+            Some(path) => Some(read_evidence_journal_from(path, self.cursor, self.page_records, self.page_bytes)?),
+            None => None,
+        };
         if let Some((sink, rx)) = &mut self.sink {
             while let Ok(r) = rx.try_recv() {
                 out.spans.push(RecordSpan::from_decision(&r));
@@ -349,8 +356,7 @@ impl SpanCollector {
             (self.seen_dropped, self.seen_tap_dropped) = (dropped, tap);
         }
         #[cfg(all(feature = "gateway", feature = "tls"))]
-        if let Some(path) = &self.journal {
-            let page = read_evidence_journal_from(path, self.cursor, self.page_records, self.page_bytes)?;
+        if let Some(page) = page {
             for e in &page.entries {
                 match RecordSpan::from_evidence(e) {
                     Some(s) => out.spans.push(s),
@@ -819,6 +825,27 @@ mod tests {
         let got = c.collect().unwrap();
         assert_eq!((got.spans.len(), got.tap_dropped), (2, 3));
         assert_eq!(sink.snapshot().len(), 5, "the ring kept every record the tap could not");
+    }
+
+    /// R9-05: a journal read that failed returned `Err` after the tap was drained and the drop counts advanced, so
+    /// those spans and counts were gone for good. Seen failing first: the second call returned no span and no drop.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[test]
+    fn a_failed_journal_read_keeps_the_tap_and_the_drop_counts_for_the_next_call() {
+        let dir = std::env::temp_dir().join(format!("mycelium-span-export-r9-05-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A directory where the journal file should be: reading it is an I/O error, not "no journal yet".
+        let path = dir.join("evidence.log");
+        std::fs::create_dir_all(&path).unwrap();
+        let sink = Arc::new(DecisionSink::new(crate::decision::SinkConfig { max_records: 1, ..Default::default() }));
+        let mut c = SpanCollector::new().with_decision_sink(Arc::clone(&sink), 8).unwrap().with_evidence_journal(&path);
+        sink.record(decision()).unwrap();
+        let _ = sink.record(decision()); // dropped: the ring holds one
+        assert!(c.collect().is_err(), "the journal cannot be read");
+        std::fs::remove_dir(&path).unwrap();
+        let got = c.collect().unwrap();
+        assert_eq!((got.spans.len(), got.dropped.full), (1, 1), "the span and the drop survive the failed call");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(all(feature = "gateway", feature = "tls"))]
