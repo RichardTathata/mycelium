@@ -440,6 +440,11 @@ pub(super) fn required_scope(method: &axum::http::Method, matched_path: &str) ->
         // `mesh:write` here is closed (2.18.2).
         "/gateway/rpc/serve/{kind}" => "mesh:serve",
         "/gateway/rpc/respond"     => "mesh:serve",
+        // #974 (decision 1): offering an MCP tool from a client's stream — the node registers and serves it, and hands
+        // the stream only the calls it admitted. Not `mesh:serve`: providing a tool is a different power from serving
+        // raw kinds, and `mcp.invoke` is not servable on `rpc/serve` (§52).
+        "/gateway/mcp/provide/{name}"  => "mcp:provide",
+        "/gateway/mcp/provide/respond" => "mcp:provide",
         // Adopter-surface Y12: a client's schedule run stream makes this node a candidate in the schedule's holder
         // band and hands it the runs — its own scope, not `mesh:serve`, which serves calls and holds nothing.
         "/gateway/schedules/run"   => "schedule:run",

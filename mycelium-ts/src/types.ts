@@ -72,6 +72,28 @@ export interface ScheduleLast {
   phaseMs: number;
 }
 
+/**
+ * One call of a tool this agent provides, handed over by `serveTool` (#974). Every check has run before it reaches
+ * you: the gateway's scope, signature and preflight; the node's caller verification and provider enforcement.
+ */
+export interface ToolCall {
+  /** Answer it with `respondTool`; only the principal whose stream it was handed to can. */
+  callId: string;
+  tool: string;
+  /** Who is calling. */
+  principal: string;
+  /** The mandate the call carried, or `null` — carried, and already verified where enforcement is on. */
+  carriedMandate: Record<string, unknown> | null;
+  /** The arguments the call was decided on. */
+  arguments: unknown;
+  /**
+   * Set when the stream delivers a `cancel` event for this call: the node stopped waiting for it (its authority
+   * lapsed, or no answer came within 30 s). Read on the stream's next step.
+   */
+  cancelled: boolean;
+  cancelReason?: string;
+}
+
 export interface ScheduleRun {
   /** Answer it with `scheduleAck`; only the principal it was handed to can. */
   runId: string;

@@ -19,6 +19,7 @@ import {
   ScheduleLast,
   ScheduleRun,
   Signal,
+  ToolCall,
   CommitResult,
 } from "./types";
 
@@ -127,6 +128,64 @@ export class UnservedRunError extends Error {
     super(message);
     this.name = "UnservedRunError";
   }
+}
+
+/**
+ * The gateway refused to provide a tool (`serveTool`, #974): `status` 400 (`invalid_tool_name`, `invalid_schema`), 409
+ * (`tool_name_held`), 413 (`schema_too_large`) or 503 (`not_registered`); `error` names which, `detail` says why.
+ * Nothing was registered.
+ */
+export class ToolProvideRefusedError extends Error {
+  constructor(public readonly status: number, public readonly error: string, public readonly detail: string) {
+    super(`tool refused (${status} ${error}): ${detail}`);
+    this.name = "ToolProvideRefusedError";
+  }
+}
+
+/**
+ * `409 tool_name_held`: the tool's name is already registered on the connected node — by a Rust tool, a bridge or
+ * another stream. The node refuses a second registrant rather than let it take the first one's calls.
+ */
+export class ToolNameHeldError extends ToolProvideRefusedError {
+  constructor(error: string, detail: string) {
+    super(409, error, detail);
+    this.name = "ToolNameHeldError";
+  }
+}
+
+/**
+ * HTTP 403 on the provide routes (#974): the token lacks the scope `mcp:provide` (`requiredScope` names it), or
+ * `respondTool` answered a call handed to a stream another principal opened (`error` `not_your_stream`).
+ */
+export class ToolProvideForbiddenError extends Error {
+  readonly status = 403;
+  constructor(public readonly error: string, message: string, public readonly requiredScope?: string) {
+    super(message);
+    this.name = "ToolProvideForbiddenError";
+  }
+}
+
+/**
+ * `respondTool` was answered `404 unknown_call`: no call with that id is waiting — it was answered already, cancelled
+ * (the node stopped waiting for it), or its stream ended. Nothing was delivered.
+ */
+export class UnknownToolCallError extends Error {
+  readonly status = 404;
+  constructor(public readonly callId: string, message: string) {
+    super(message);
+    this.name = "UnknownToolCallError";
+  }
+}
+
+/** The typed error for a refused provide route, or `undefined` for one it does not type. */
+export function provideRefusal(status: number, body: unknown): Error | undefined {
+  const b = (body ?? {}) as { error?: string; detail?: string; message?: string; required_scope?: string };
+  const error = String(b.error ?? "refused");
+  const detail = String(b.detail ?? b.message ?? "");
+  if (status === 403) return new ToolProvideForbiddenError(error, detail || error, b.required_scope);
+  if (status === 409) return new ToolNameHeldError(error, detail);
+  if (status === 400 || status === 413 || status === 503) return new ToolProvideRefusedError(status, error, detail);
+  return undefined;
 }
 
 /** The `[[schedule]]` TOML a {@link ScheduleDeclaration} declares — what `scheduleRuns` sends. */
@@ -1100,6 +1159,81 @@ export class MyceliumAgent {
     for await (const run of events) {
       if (run) yield run;
     }
+  }
+
+  // ── Providing an MCP tool (#974) ────────────────────────────────────────────
+
+  /**
+   * Provide the MCP tool `name` from this process, for as long as you read the calls (#974). The connected node
+   * registers `tools/{name}/{node}` and serves the tool itself, so every check an in-process tool's call passes is
+   * passed first; it then hands you each call as a {@link ToolCall}. Answer each with {@link respondTool}. Ending the
+   * iteration (or `signal`) closes the stream: the node withdraws the tool, and a call you were handed and had not
+   * answered is answered an error.
+   *
+   * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`). `stopsOnCancel` declares that you stop a
+   * call's work when it is cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule.
+   * Calls come one at a time: the next is handed out once you answer this one. Scope `mcp:provide`. A name already
+   * registered on the node throws {@link ToolNameHeldError}; any other refusal {@link ToolProvideRefusedError} or, for
+   * a missing scope, {@link ToolProvideForbiddenError}.
+   */
+  async *serveTool(
+    name: string,
+    options: { schema?: Record<string, unknown>; description?: string; stopsOnCancel?: boolean; signal?: AbortSignal } = {},
+  ): AsyncGenerator<ToolCall> {
+    const params: Record<string, string> = { schema: JSON.stringify(options.schema ?? { type: "object" }) };
+    if (options.description !== undefined) params.description = options.description;
+    if (options.stopsOnCancel) params.stops_on_cancel = "true";
+    const url = this._sseUrl(`/gateway/mcp/provide/${encodeURIComponent(name)}`, params);
+    type Raw = { call_id: string; tool: string; principal: string; carried_mandate?: unknown; arguments?: unknown };
+    // Only the call in hand can still be cancelled: the node hands out the next once it has ended.
+    let held: ToolCall | undefined;
+    const events = sseStream<ToolCall | null>({ url, headers: this.auth }, (data, event) => {
+      if (event === "cancel") {
+        const c = JSON.parse(data) as { call_id?: string; reason?: string };
+        if (held && held.callId === c.call_id) {
+          held.cancelled = true;
+          held.cancelReason = c.reason;
+          held = undefined;
+        }
+        return null;
+      }
+      if (event !== "call") return null; // `provided`, the stream's first word
+      const r = JSON.parse(data) as Raw;
+      held = {
+        callId: r.call_id, tool: r.tool, principal: r.principal,
+        carriedMandate: (r.carried_mandate ?? null) as Record<string, unknown> | null,
+        arguments: r.arguments, cancelled: false,
+      };
+      return held;
+    }, { refusal: provideRefusal, signal: options.signal });
+    for await (const call of events) {
+      if (call) yield call;
+    }
+  }
+
+  /**
+   * Answer a call {@link serveTool} handed you: `result` (any JSON value) is the caller's `tools/call` result; with
+   * `error` set, that is its JSON-RPC error instead. Throws {@link UnknownToolCallError} for a call already answered,
+   * cancelled, or whose stream ended, and {@link ToolProvideForbiddenError} for one handed to another principal's
+   * stream.
+   */
+  async respondTool(call: ToolCall, result?: unknown, error?: string): Promise<void> {
+    const body = error !== undefined ? { call_id: call.callId, error } : { call_id: call.callId, result: result ?? null };
+    const resp = await fetch(`${this.base}/gateway/mcp/provide/respond`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...this.auth },
+      body: stringifyLossless(body),
+      signal: AbortSignal.timeout(this.timeout),
+    });
+    if (resp.ok) return;
+    const text = await resp.text().catch(() => "");
+    let parsed: unknown = undefined;
+    try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+    const b = (parsed ?? {}) as { error?: string; detail?: string };
+    if (resp.status === 404 && b.error === "unknown_call") {
+      throw new UnknownToolCallError(call.callId, String(b.detail ?? "unknown_call"));
+    }
+    throw provideRefusal(resp.status, parsed) ?? new Error(`POST /gateway/mcp/provide/respond: ${resp.status} ${text}`);
   }
 
   /**

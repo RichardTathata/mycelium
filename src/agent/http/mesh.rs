@@ -346,7 +346,13 @@ pub(super) fn stream_from_name(name: &str) -> Option<u128> {
 /// through the sim seam as an external input (recorded, and not redrawn, under a replay): from the operating system
 /// in a build with `tls` — the only build with principals and watchers — and from the seam's own generator otherwise.
 fn new_stream_id() -> Option<u128> {
-    let name = mycelium_core::sim_seam::input("rpc-serve/stream-id", "", || {
+    random_id("rpc-serve/stream-id")
+}
+
+/// **128 random bits, drawn on `seam`** as [`new_stream_id`] draws a stream's (and with its rule: the operating system's
+/// source in a `tls` build, `None` if it fails — never a predictable stand-in). Also a provided tool's call id (#974).
+pub(super) fn random_id(seam: &str) -> Option<u128> {
+    let name = mycelium_core::sim_seam::input(seam, "", || {
         #[cfg(feature = "tls")]
         let id = {
             let mut bytes = [0u8; 16];

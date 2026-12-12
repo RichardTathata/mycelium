@@ -299,6 +299,29 @@ const replies = await agent.scatterGather(
 
 ---
 
+### Providing an MCP tool (#974)
+
+Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
+so every check an in-process tool's call passes is passed first — the gateway's `mcp:invoke`, the
+client's signature, the evaluator preflight, the caller-context check and provider enforcement. Then
+it hands you each admitted call. Scope `mcp:provide`.
+
+```ts
+const schema = { type: "object", properties: { q: { type: "string" } } };
+for await (const call of agent.serveTool("lookup", { schema, description: "Look a thing up", stopsOnCancel: true })) {
+  if (call.cancelled) continue; // the node stopped waiting for it (read on the stream's next step)
+  await agent.respondTool(call, { found: find((call.arguments as { q: string }).q) });
+  // or: await agent.respondTool(call, undefined, "nothing found");
+}
+```
+
+Ending the loop (or `signal`) closes the stream: the node withdraws the tool, and a call you held is
+answered an error. Calls come one at a time. A name already registered on the node throws
+`ToolNameHeldError` (`409`); other refusals `ToolProvideRefusedError` (`400`, `413`, `503`) or
+`ToolProvideForbiddenError` (`403`: the scope missing, or another principal's call). `respondTool`
+throws `UnknownToolCallError` for a call answered, cancelled or ended. Without `stopsOnCancel`, a call
+under a cancellable rule is refused before it reaches you.
+
 ### KV store
 
 ```typescript
@@ -791,6 +814,8 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 | `rpcCall` | `POST /gateway/rpc/call` | |
 | `rpcServe` | `GET /gateway/rpc/serve/{kind}` | SSE stream |
 | `rpcRespond` | `POST /gateway/rpc/respond` | |
+| `serveTool` | `GET /gateway/mcp/provide/{name}` | SSE stream (`mcp:provide`) |
+| `respondTool` | `POST /gateway/mcp/provide/respond` | |
 | `scatterGather` | `POST /gateway/scatter` | |
 | `get` | `GET /gateway/kv?key=K` | |
 | `set` | `POST /gateway/kv` | |

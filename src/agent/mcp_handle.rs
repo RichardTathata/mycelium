@@ -15,6 +15,15 @@ use {
 };
 use crate::signal::signal_kind;
 
+/// Why [`McpHandle::register_tool_vacant`] registered nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Unregistered {
+    /// Another registration of the name is live on this node.
+    Held,
+    /// The write was refused: the schema too large for a gossip frame, the store at its cap, or the node shutting down.
+    NotWritten,
+}
+
 /// Domain handle for MCP (Model Context Protocol) tool registration and client bridging.
 /// Obtained via [`GossipAgent::mcp()`](crate::GossipAgent::mcp).
 ///
@@ -150,6 +159,46 @@ impl McpHandle {
         F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
+        // An unconditional registration is never refused (only a vacant one is): the inert handle is never returned.
+        self.register_tool_as(name, schema, handler, stops, false)
+            .unwrap_or_else(|_| McpToolHandle { _cancel: oneshot::channel().0 })
+    }
+
+    /// [`register_tool`](Self::register_tool), **only if no registration of the name is live on this node** — checked
+    /// and registered under one hold of the registrations' lock ([`HeldKey::register_written_vacant`]), so two
+    /// registrants racing for a vacant name cannot both take it. What a gateway-provided tool registers with (#974,
+    /// decision 2): without it the newest registration would serve the name (ER10), so a second registrant took the
+    /// first one's calls. `Err` when the name is held, or when nothing was registered (the schema too large for a
+    /// gossip frame, the store at its cap, or the node shutting down); nothing is left registered either way.
+    ///
+    /// [`HeldKey::register_written_vacant`]: mycelium_core::kv_persist::HeldKey::register_written_vacant
+    #[cfg(feature = "gateway")]
+    pub(crate) fn register_tool_vacant<F, Fut>(
+        &self,
+        name:    impl Into<Arc<str>>,
+        schema:  serde_json::Value,
+        handler: F,
+        stops:   bool,
+    ) -> Result<McpToolHandle, Unregistered>
+    where
+        F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+    {
+        self.register_tool_as(name, schema, handler, stops, true)
+    }
+
+    fn register_tool_as<F, Fut>(
+        &self,
+        name:    impl Into<Arc<str>>,
+        schema:  serde_json::Value,
+        handler: F,
+        stops:   bool,
+        vacant:  bool,
+    ) -> Result<McpToolHandle, Unregistered>
+    where
+        F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+    {
         let name: Arc<str>   = name.into();
         let kv_key: Arc<str> = Arc::from(
             format!("tools/{}/{}", name, self.ctx.node_id).as_str(),
@@ -164,14 +213,25 @@ impl McpHandle {
         super::gateway_caller::publish_caller_context_marker(&self.ctx);
         // One registration of the name on this node (ER10): the key carries the newest registration's schema, only
         // the newest one's loop serves the name, and dropping this handle withdraws only what this one promised.
-        let held = mycelium_core::kv_persist::HeldKey::register_written(
-            &self.ctx.core, kv_key, Bytes::from(schema.to_string().into_bytes()),
-        );
+        let value = Bytes::from(schema.to_string().into_bytes());
+        let held = if vacant {
+            // The receiver registered above goes with `rx` when this returns: dropped, it is pruned like any closed one.
+            let Some(held) = mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, &[]) else {
+                return Err(Unregistered::Held);
+            };
+            // Id 0: refused at the write (too large, the store full, the gate closed) — it holds nothing.
+            if held.registration_id() == 0 {
+                return Err(Unregistered::NotWritten);
+            }
+            held
+        } else {
+            mycelium_core::kv_persist::HeldKey::register_written(&self.ctx.core, kv_key, value)
+        };
 
         self.ctx.spawn_task(run_mcp_tool_task(
             ctx, cancel_rx, shutdown_rx, held, name, rx, handler, stops,
         ));
-        McpToolHandle { _cancel: cancel_tx }
+        Ok(McpToolHandle { _cancel: cancel_tx })
     }
 
     /// Connects to an external MCP server at `server_url`, discovers its tools,

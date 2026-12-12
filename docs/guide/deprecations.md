@@ -163,6 +163,7 @@ the notice.
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
+| 218 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `GET /gateway/mcp/provide/{name}` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; nothing refused before is admitted now |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9189,3 +9190,63 @@ stem started inside another sandbox on macOS shows its confinement as `not_confi
   `src/capability.rs` (`Display for CapFilter`); `src/wire_check.rs`; `src/agent/state_machine.rs`; `mycelium-guardrails/src/policy.rs`;
   `mycelium-wasm-host/src/{runtime.rs, host.rs, activation.rs, activation_sandbox.rs, activation_egress.rs,
   provisioner.rs, bin/mycelium-stem.rs}`.
+
+## 218. An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide` (unreleased, #974)
+
+**What changes.** A gateway client can provide an MCP tool again — the replacement for §19's closure of raw
+`tools/{name}/{node}` writes and for the tool case of §52's serve door, which refuses `rpc/serve/mcp.invoke`. Both
+closures stay: a raw `tools/` write is still `403 protected_key`, and `rpc/serve/mcp.invoke` still `403`. The new door
+is shaped as `mycelium-wasm-host` serves a hosted component: **the node registers and serves the tool itself**, and
+hands each call it has admitted to the one stream that provides it (the founder's decisions of 2026-12-12).
+
+- **`GET /gateway/mcp/provide/{name}?schema=…&description=…&stops_on_cancel=…`** (SSE) registers
+  `tools/{name}/{this node}` through the node's in-process MCP registration and keeps it while the stream is open.
+  Events: `provided` once, then `call` (`{call_id, tool, principal, carried_mandate, arguments}`; `call_id` is 128
+  random bits from the operating system) and `cancel` (`{call_id, reason, message}`) when the node stops waiting for a
+  call — its authority lapsed (`authority_lapsed`) or no answer came within 30 s (`timed_out`). When the stream ends,
+  the registration is withdrawn and a call it was handed and had not answered is answered a JSON-RPC error at once.
+- **A name already registered on this node is refused `409 tool_name_held`** — by a Rust tool, a bridge, a hosted
+  component or another stream. Checked and registered under one hold of the node's registration lock, so two streams
+  racing for a name cannot both take it. Without it the newest registration would serve the name (ER10, §137) and a
+  second registrant would take the first one's calls. Also refused: a name outside MCP's alphabet
+  (`A-Z a-z 0-9 _ - .`, 1–128 bytes) or `respond` (400 `invalid_tool_name`), a schema that is not a JSON object (400
+  `invalid_schema`), one too large for a gossip frame (413 `schema_too_large`), and a registration the node did not
+  make — its store full, or shutting down (503 `not_registered`).
+- **Every existing check runs before the stream sees a call**: at the gateway, `/mcp`'s `mcp:invoke`, the client's
+  signature, the evaluator preflight and grants (`tool:{name}@{node}`); at this node as provider, the caller-context
+  verification and provider enforcement (`Door::McpTool`). A stream that did not declare `stops_on_cancel` is a tool
+  that cannot stop, so a call under a cancellable rule is refused `door_cannot_stop` and never reaches it.
+- **`POST /gateway/mcp/provide/respond`** (`{call_id, result}` or `{call_id, error}`) answers only a call handed to a
+  stream **the same principal** opened: another principal's is `403 not_your_stream`; one answered, cancelled, ended
+  or never handed out is `404 unknown_call`.
+- **The scope `mcp:provide`** (decision 1) covers both routes. `mesh:serve` and `mcp:invoke` do not.
+- **SDKs** (decision 3): `mycelium-py` `MyceliumAgent.serve_tool(name, schema, description, stops_on_cancel)` (an async
+  iterator of `ToolCall`) and `respond_tool(call, result, error)`; `mycelium-ts` `serveTool(name, options)` and
+  `respondTool(call, result, error)`. Typed errors: `ToolNameHeldError` (409), `ToolProvideRefusedError` (400, 413,
+  503), `ToolProvideForbiddenError` (403: the scope, or `not_your_stream`), `UnknownToolCallError` (404).
+
+**Will the compiler tell me?** No — an addition. Nothing refused before is admitted now.
+
+**Migration.** An SDK application that registered a tool by writing `tools/{name}/{node}` (before 2.27.0) or served
+`mcp.invoke` on `rpc/serve` (before 2.36.0) opens `mcp/provide/{name}` instead, with a token holding `mcp:provide`, and
+answers each `call` with `provide/respond`. The schema is the `tools/` value it wrote; the arguments arrive decided,
+not as a raw JSON-RPC payload.
+
+**What it does not do.** Calls are handed one at a time per tool: the node's tool loop runs one call to its end before
+it takes the next, as for an in-process tool, so a slow answer delays the calls behind it (by at most 30 s each). A
+`cancel` is the node's own stop: it promises nothing about work in the SDK process, and the SDK reads it on the
+stream's next step. **A `GET` that changes state**, as `rpc/serve/{kind}` is: on an open gateway (loopback only,
+unless `gateway_allow_unauthenticated`) any local process can open one. A static token shared by several processes is
+one principal: any of them can answer a call handed to another's stream (the call id, 128 random bits, is the only
+thing that tells them apart) — give each its own token.
+
+- **Check:** `cargo test --lib --features compliance,a2a -- mcp_provide`
+  (`a_provided_tool_is_listed_and_called_through_mcp`, `the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answered`,
+  `a_name_held_on_this_node_is_refused_409`, `another_principal_cannot_answer_a_call`,
+  `a_call_the_preflight_refuses_never_reaches_the_stream`,
+  `provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel`,
+  `raw_tools_writes_and_serving_mcp_invoke_are_still_refused`, `mcp_provide_is_its_own_scope`,
+  `an_invalid_name_or_schema_is_refused`, `a_tool_name_is_mcps_alphabet_and_not_the_answer_routes_path`);
+  `mycelium-py/tests/test_serve_tool.py`; `mycelium-ts/tests/serve_tool.test.ts`.
+- **Code:** `src/agent/http/mcp_provide.rs`; `src/agent/mcp_handle.rs` (`register_tool_vacant`);
+  `src/agent/http/authz.rs` (`required_scope`).

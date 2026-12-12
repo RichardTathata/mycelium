@@ -190,6 +190,43 @@ OLLAMA_MODEL=llama3.2 VERIFIER_MODEL=llama3.1:8b ./start.sh
 60-second timeout. If your tool calls a slow external API or runs heavy
 computation, increase this in the `rpc_call` invocation in `planning_cycle`.
 
+## Providing a tool from an SDK application
+
+A Python or TypeScript application provides a tool through the gateway (#974). It cannot write
+`tools/{name}/{node}` itself (`deprecations.md` §19) or serve `mcp.invoke` on `rpc/serve` (§52): either
+would let one client forge another's registration or answer its calls first. Instead it opens a stream,
+and **the node registers and serves the tool for it**:
+
+```python
+async for call in agent.serve_tool("lookup", {"type": "object", "properties": {"q": {"type": "string"}}},
+                                   description="Look a thing up"):
+    agent.respond_tool(call, {"found": find(call.arguments["q"])})
+```
+
+```ts
+for await (const call of agent.serveTool("lookup", { schema, description: "Look a thing up" })) {
+  await agent.respondTool(call, { found: find(call.arguments) });
+}
+```
+
+`GET /gateway/mcp/provide/{name}` (scope `mcp:provide`) registers the tool through the node's own
+`register_mcp_tool` path, so every planner discovers it like any other. A call reaches the stream only
+after every check: the gateway's `mcp:invoke`, the client's signature, the evaluator preflight and
+grants, then the node's caller-context check and provider enforcement. The stream receives
+`{call_id, tool, principal, carried_mandate, arguments}`, and `POST /gateway/mcp/provide/respond`
+answers with `{call_id, result}` or `{call_id, error}`.
+
+- **One registrant per name per node.** A name already registered on the node — a Rust tool, a bridge,
+  another stream — is refused `409 tool_name_held` (`ToolNameHeldError`).
+- **Only your own calls.** An answer is taken only from the principal whose stream was handed the call
+  (`403 not_your_stream`); a call answered, cancelled or ended is `404 unknown_call`.
+- **The stream owns the tool.** Close it and the node withdraws the tool; a call it held is answered an
+  error at once.
+- **Cancel.** With `stops_on_cancel`, the stream is served calls under a cancellable rule and gets a
+  `cancel` event when a call's authority lapses (`ToolCall.cancelled`). Without it, such a call is
+  refused `door_cannot_stop`. The node also stops waiting after 30 s without an answer.
+- **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
+
 ## Bridging an external MCP server
 
 Everything above registers *your* tools for the mesh to discover. The **client** side is the

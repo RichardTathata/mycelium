@@ -394,6 +394,29 @@ replies = agent.scatter_gather(
 
 ---
 
+### Providing an MCP tool (#974)
+
+Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
+so every check an in-process tool's call passes is passed first — the gateway's `mcp:invoke`, the
+client's signature, the evaluator preflight, the caller-context check and provider enforcement. Then
+it hands you each admitted call. Scope `mcp:provide`.
+
+```python
+async for call in agent.serve_tool("lookup", {"type": "object", "properties": {"q": {"type": "string"}}},
+                                   description="Look a thing up", stops_on_cancel=True):
+    if call.cancelled:          # the node stopped waiting for it (read on the stream's next step)
+        continue
+    agent.respond_tool(call, {"found": find(call.arguments["q"])})
+    # or: agent.respond_tool(call, error="nothing found")
+```
+
+Leaving the loop closes the stream: the node withdraws the tool, and a call you held is answered an
+error. Calls come one at a time. A name already registered on the node raises `ToolNameHeldError`
+(`409`); other refusals `ToolProvideRefusedError` (`400`, `413`, `503`) or `ToolProvideForbiddenError`
+(`403`: the scope missing, or another principal's call). `respond_tool` raises `UnknownToolCallError`
+for a call answered, cancelled or ended. Without `stops_on_cancel`, a call under a cancellable rule
+is refused before it reaches you.
+
 ### KV store
 
 ```python
@@ -834,6 +857,8 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `rpc_call` | `POST /gateway/rpc/call` | |
 | `rpc_serve` | `GET /gateway/rpc/serve/{kind}` | SSE stream |
 | `rpc_respond` | `POST /gateway/rpc/respond` | |
+| `serve_tool` | `GET /gateway/mcp/provide/{name}` | SSE stream (`mcp:provide`) |
+| `respond_tool` | `POST /gateway/mcp/provide/respond` | |
 | `scatter_gather` | `POST /gateway/scatter` | |
 | `get` | `GET /gateway/kv?key=K` | |
 | `set` | `POST /gateway/kv` | |

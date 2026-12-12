@@ -11,6 +11,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §218). `GET
+  /gateway/mcp/provide/{name}` (SSE) and `POST /gateway/mcp/provide/respond`, under a new scope `mcp:provide`: the
+  node registers `tools/{name}/{node}` and serves the tool itself, as `mycelium-wasm-host` serves a hosted component,
+  and hands each call it admitted to the stream as a `call` event (`{call_id, tool, principal, carried_mandate,
+  arguments}`, the id 128 random bits). Every existing check runs first: `/mcp`'s `mcp:invoke`, the client's signature,
+  the evaluator preflight and grants, the caller-context check and provider enforcement (`Door::McpTool`; a stream that
+  did not declare `stops_on_cancel` is refused a call under a cancellable rule, `door_cannot_stop`). A `cancel` event
+  tells the stream when the node stops waiting — the call's authority lapsed, or no answer within 30 s. A name already
+  registered on the node is refused `409 tool_name_held` (no newest-registration takeover, ER10); an answer is taken
+  only from the principal whose stream was handed the call (`403 not_your_stream`, `404 unknown_call`); closing the
+  stream withdraws the tool and answers a call it held. The closures of §19 (raw `tools/` writes) and §52's tool case
+  (`rpc/serve/mcp.invoke`) stay. SDKs: `mycelium-py` `serve_tool` / `respond_tool` and `mycelium-ts` `serveTool` /
+  `respondTool`, with typed errors (`ToolNameHeldError`, `ToolProvideRefusedError`, `ToolProvideForbiddenError`,
+  `UnknownToolCallError`). Not built: calls are served one at a time per tool, as for an in-process tool; the answer
+  is bound to the principal, so processes sharing one token can answer each other's calls.
+
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each
   running copy of the procurement agent sends one `agent_card` record, and the fleet signs the batch with its own key,

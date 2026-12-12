@@ -25,6 +25,13 @@ Tools are registered in code; an external server can also be bridged from the co
 - [`register_mcp_tool`](../../src/agent/mcp_handle.rs): a name, a description, a JSON Schema and a handler;
   [`register_mcp_tool_with_principal`](../../src/agent/mcp_handle.rs) and
   [`register_mcp_tool_with_call`](../../src/agent/mcp_handle.rs) give the handler the verified caller or the whole call.
+- **From an SDK application** (#974, [§218](../guide/deprecations.md)): `GET /gateway/mcp/provide/{name}` under the
+  scope `mcp:provide` — `mycelium-py` `serve_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool`. The
+  node registers and serves the tool for the stream ([`src/agent/http/mcp_provide.rs`](../../src/agent/http/mcp_provide.rs)),
+  so a call reaches the stream only after every check an in-process tool's call passes, and hands it each admitted call
+  as a `call` event; `POST /gateway/mcp/provide/respond` answers it. A name already registered on the node is refused
+  `409 tool_name_held` (no newest-registration takeover); the stream owns the registration, so closing it withdraws the
+  tool and answers a call it held with an error. The raw `tools/` write and `rpc/serve/mcp.invoke` stay refused.
 - [`connect_mcp_server`](../../src/agent/mcp_handle.rs) (`gateway`): bridge an external MCP server's tools; its URL and
   every redirect are checked against the [egress allow-list](egress-allow-list.md).
 - `/mcp` under `mcp:invoke` — a scope checked only in a build with `compliance` (the published node has it); without it
@@ -40,7 +47,9 @@ Tools are registered in code; an external server can also be bridged from the co
   classed by how its call ended, never by its first bytes (R12-04). A bridged MCP server's tool registers the same
   shape: its `inputSchema`, with the server's own `description` for the tool at the top level, so `tools/list` shows it
   (`a_bridged_servers_tool_keeps_its_description`).
-- `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs).
+- `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs); the
+  provide stream's, in [`src/agent/http/mcp_provide_tests.rs`](../../src/agent/http/mcp_provide_tests.rs) (listed and
+  called, withdrawn, `409`, another principal, preflight, provider enforcement and cancel, the closures, the scope).
 
 ### Declare a bridge in configuration
 
@@ -141,6 +150,10 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   the server's decoded JSON strings carry them; an echo the server encoded otherwise (base64, percent-encoding,
   split across strings) is not masked. A name refused because another source held
   it is not registered later when that source lets it go, until the server's list changes or the bridge re-bridges.
+  **A tool provided from an SDK stream** is served one call at a time, like any tool: a slow answer delays the calls
+  behind it, by at most 30 s each, after which the node stops waiting (`cancel`, `timed_out`); a `cancel` is the node's
+  own stop and promises nothing about the SDK process's work; and an answer is bound to the principal, not the stream,
+  so processes sharing one token can answer each other's calls.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`
   among the doors.
@@ -150,7 +163,7 @@ grows a tool on demand ([hosted components](hosted-components.md)).
 - **Guide:** [06, tool discovery](../guide/06-tool-discovery.md), including
   [§ Bridging an external MCP server](../guide/06-tool-discovery.md#bridging-an-external-mcp-server);
   [20 § Which tools an agent may actually call](../guide/20-authorising-actions.md#which-tools-an-agent-may-actually-call).
-- **Runbook:** [rbac](../operations/rbac.md) for `mcp:invoke`.
+- **Runbook:** [rbac](../operations/rbac.md) for `mcp:invoke` and `mcp:provide`.
 - **Design:** no design record; the guide is the record.
 - **Code:** [`src/agent/mcp_handle.rs`](../../src/agent/mcp_handle.rs) and [`src/agent/mcp.rs`](../../src/agent/mcp.rs);
   the gateway's `/mcp` in [`src/agent/http/`](../../src/agent/http/mod.rs).
