@@ -1668,7 +1668,7 @@ mod tests {
         let kv = &*ctx.kv_state;
         let hlc = Hlc::new();
         let requirer = NodeId::new("127.0.0.1", 40000).unwrap();
-        seed_requirement(&kv, &hlc, &requirer, "ai", "llm");
+        seed_requirement(kv, &hlc, &requirer, "ai", "llm");
         // no cap/ provider for ai/llm
         let now = mycelium_core::hlc::physical_ms(hlc.tick()); // real now-ms, matches production now_ms()
         let gaps = detect_coverage_gaps(&ctx, now);
@@ -1683,8 +1683,8 @@ mod tests {
         let hlc = Hlc::new();
         let requirer = NodeId::new("127.0.0.1", 41000).unwrap();
         let provider = NodeId::new("127.0.0.1", 41001).unwrap();
-        seed_requirement(&kv, &hlc, &requirer, "ai", "llm");
-        seed_capability(&kv, &hlc, &provider, "ai", "llm");
+        seed_requirement(kv, &hlc, &requirer, "ai", "llm");
+        seed_capability(kv, &hlc, &provider, "ai", "llm");
         let now = mycelium_core::hlc::physical_ms(hlc.tick()).max(1);
         assert!(detect_coverage_gaps(&ctx, now).is_empty(), "a covered requirement is not a gap");
     }
