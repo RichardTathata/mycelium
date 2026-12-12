@@ -1060,10 +1060,11 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
             let could: BTreeSet<&String> = deployed.iter().chain(hosting.iter()).collect();
             // ER34 (R7-05): D17's count, kept by D11 — every unit that could host a matching artifact, whether or
             // not it declares this band. At runtime only a stem declaring the band fills it, so the finding names
-            // the hosts it counted that do not.
+            // the hosts it counted that do not. A deployed provider counts as one either way, so it is not named.
             let band = presence_identity(filter.clone());
             let undeclared: BTreeSet<&String> = hosting
                 .iter()
+                .filter(|h| !deployed.contains(*h))
                 .filter(|h| {
                     !units.iter().filter(|o| &o.name == *h).any(|o| {
                         o.config.presence.iter().any(|q| q.filter.to_filter().ok().map(presence_identity).as_ref() == Some(&band))
@@ -1736,8 +1737,17 @@ mod tests {
         assert!(m.contains("but other does not declare this band"), "{m}");
         // Three hosts, one declaring: the floor counts all three (D17), so nothing is reported.
         let third = unit("third", host);
-        let r = check(&[declaring, other, third], std::slice::from_ref(&art), &CheckOptions::default());
+        let r = check(&[declaring.clone(), other.clone(), third], std::slice::from_ref(&art), &CheckOptions::default());
         assert_eq!(unhostable(&r), None, "{}", r.render_text());
+
+        // #975 review round 1: a deployed provider that also hosts, with no band, counts as a provider whether or not
+        // it declares the band — so it is not named as a host that does not.
+        let provider = unit("provider", &format!("{host}[[capability]]\nns=\"route\"\nname=\"optimize\"\n"));
+        let four = "[[presence]]\nns=\"route\"\nname=\"optimize\"\nmin_providers=4\n";
+        let r = check(&[unit("declaring", &format!("{host}{four}")), other, provider], std::slice::from_ref(&art), &CheckOptions::default());
+        let m = unhostable(&r).unwrap_or_else(|| panic!("{}", r.render_text()));
+        assert!(m.contains("3 of 4 could exist") && m.contains("deployed: provider"), "{m}");
+        assert!(m.contains("but other does not declare this band"), "only `other` is named: {m}");
     }
 
     #[test]
