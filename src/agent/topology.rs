@@ -24,7 +24,25 @@ impl GossipAgent {
     /// which has to prove non-merger from *traces* as well as tables: a foreign node here is one
     /// bytes actually flowed to, whatever the membership table says. Data writers only: a control lane
     /// (B1) is not a peer connection here.
+    ///
+    /// A writer is listed while its task holds a connected socket (`WriterEntry::connected`, set after the
+    /// handshake). A writer still dialling, in its reconnect backoff, or whose task has ended is not: before
+    /// ER36 (R11-09) every entry of the writer table was listed, so a peer that never accepted a connection read
+    /// as connected (`deprecations.md` §217). `SystemStats::cached_connections` still counts live writers,
+    /// dialling ones included.
     pub fn connected_peers(&self) -> Vec<crate::node_id::NodeId> {
+        self.peer_writers.pin().iter()
+            .filter(|(_, e)| e.is_live() && e.connected.load(std::sync::atomic::Ordering::Acquire))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Every peer this node holds a data writer to — connected, dialling, in its reconnect backoff, or ended and not yet
+    /// reaped: the record of **whom it tried to reach**, beside [`connected_peers`](Self::connected_peers), whom it
+    /// reaches now. ER36 review: the federation gate's traces leg asserts on both, so a foreign node this node only
+    /// dialled — or wrote to and lost — still shows; it is what `connected_peers` listed before ER36 (R11-09).
+    #[cfg(test)]
+    pub(crate) fn writer_peers(&self) -> Vec<crate::node_id::NodeId> {
         self.peer_writers.pin().iter().map(|(k, _)| k.clone()).collect()
     }
 

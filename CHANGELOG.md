@@ -30,6 +30,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §217). Each is
+  a figure or a message; nothing runs differently except Seatbelt's availability. `connected_peers()` lists a peer only
+  while its data writer holds a connected socket — it listed every writer, so a peer that never accepted read as
+  connected (R11-09); `cached_connections` and `gossip_peers_connected` still count live writers, dialling ones
+  included, and their docs now say so. A cross-group timeout's `quorum_required` is the sum of each group's quorum, as
+  `votes_last_ballot` is the sum of each group's accepts — it was the number of groups, or `0` (R11-08).
+  `RequiredCapabilityMissing`, the guardrail `strength_report` and `wire-check`'s `unwired requirement` and `single
+  provider` findings name each required filter whole, its constraints (names and text quoted), `schema_id` and
+  `max_age` included, through a new `impl Display for CapFilter` (R12-09). The federation release gate asserts on the
+  new crate-internal `writer_peers` (every writer, connected or not) beside `connected_peers`. A component install's and a
+  placed blob's completion progress report the bytes in hand, not the catalogue's `size_bytes` hint (R12-08, R21).
+  `WasmHost::instantiations()` and `compiles()` no longer count a refused instantiation or a failed compile (R20). An
+  activation's `command_timed_out` and `reference_not_placed_yet` come from the runner's typed outcome, not from the
+  error's text, which carries the command's stderr or a path (R14-07 and its sibling). The unranked-departure warning
+  names a late `prov-shed` mark as a cause (R19). **Behaviour:** Seatbelt is available only where `sandbox-exec` can
+  apply a profile, so a stem inside another sandbox on macOS reads `not_configured` and refuses its confined
+  activations `confinement_unavailable` instead of reading `enforced` and failing each as `command_failed` (R15-02,
+  R16). The answer is kept only when definitive (the launch ran and exited); a timeout or a launch that could not start
+  reads unavailable for now and is probed again no sooner than 60 s later; the probe never runs on an async caller's
+  thread (`mycelium-stem` settles it with the new `activation_sandbox::settle_seatbelt()` before registering its
+  guarantees); and both stem guarantees resolve when read, from the answer `prepare_with` reads. Each failed first; the commits say how. R27's metrics items were delivered in v2.42.0
+  (#902).
+
 - **A received signal is relayed with at most this node's own `default_ttl` hops** (#960; `deprecations.md` §212).
   The connection reader clamped a received `Data` or `SignedData` write's hop budget to the node's `default_ttl`
   before forwarding it, but relayed a `Signal` at `ttl - 1` of whatever arrived, so a peer with a larger

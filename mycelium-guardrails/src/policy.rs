@@ -222,15 +222,13 @@ impl Policy {
             });
         }
         if !self.required_capabilities.is_empty() {
-            let names: Vec<String> = self
-                .required_capabilities
-                .iter()
-                .map(|f| format!("{}/{}", f.namespace, f.name))
-                .collect();
+            // ER36 (R12-09): each filter whole — its attribute constraints, `schema_id` and `max_age` — not only
+            // `ns/name`; planning is held until every one of them resolves.
+            let names: Vec<String> = self.required_capabilities.iter().map(|f| f.to_string()).collect();
             out.push(Clause {
                 name: "require_capabilities",
                 tier: Strength::SelfImposedTransition,
-                detail: format!("planning blocked until these resolve: {}", names.join(", ")),
+                detail: format!("planning blocked until these resolve: {}", names.join("; ")),
             });
         }
 
@@ -314,6 +312,24 @@ mod tests {
         assert_eq!(report.len(), 1);
         assert_eq!(report[0].name, "deny_tools");
         assert!(report[0].detail.contains("shell"));
+    }
+
+    /// ER36 (R12-09): **the report names each planning requirement whole.** Two requirements on one capability that
+    /// differ by a constraint are told apart. Seen failing first: the detail read `llm/chat, llm/chat`.
+    #[test]
+    fn report_names_each_required_capability_with_its_constraints() {
+        use mycelium::{CapConstraint, CapValue};
+        let report = Policy::new()
+            .require_capabilities([
+                CapFilter::new("llm", "chat").with("model", CapConstraint::Eq(CapValue::Text("qwen3".into()))),
+                CapFilter::new("llm", "chat").with_schema("chat/v2"),
+            ])
+            .strength_report();
+        assert_eq!(report.len(), 1);
+        assert_eq!(
+            report[0].detail,
+            "planning blocked until these resolve: llm/chat where \"model\" = \"qwen3\"; llm/chat where schema_id = \"chat/v2\"",
+        );
     }
 
     #[test]

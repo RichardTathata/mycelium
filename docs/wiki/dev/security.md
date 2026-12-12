@@ -840,7 +840,8 @@ link `Down`), keep working locally, change the grant mid-partition, replace the 
 discovery refreshes, and what it refreshes to is the changed grant), retire the dead gateway
 (`FederationClient::retire_gateway`), honour authority issued before the partition to its expiry and not past
 it; non-merger asserted from the membership tables, the `consensus/` namespace (keys and values) and the
-**connection tables** (`GossipAgent::connected_peers`, the traces leg) before, during and after; a node holding
+**connection tables** (the traces leg: `GossipAgent::connected_peers`, held connections, and the crate-internal
+`writer_peers`, every attempt — ER36, `deprecations.md` §217) before, during and after; a node holding
 B's CA cannot join A (`lib_tests.rs` → `the_release_gates_choreography_over_the_transport`). **The catalogue
 reply is signed (PR 10a, 2026-09-18):** `CatalogReply` is signed under the domain's key over a tagged canonical
 form that covers the domain **and the partner it was filtered for**, so a reply cannot be replayed to another

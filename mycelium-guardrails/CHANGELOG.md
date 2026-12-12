@@ -8,6 +8,17 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
+**Requires `mycelium` newer than v2.42.0** — the release that carries `impl Display for CapFilter` (engineering review
+ER36; `deprecations.md` §217); none is cut yet. No API change.
+
+- **`strength_report()` names each `require_capabilities` filter whole** (ER36, R12-09). The clause's detail named only
+  `ns/name`, so two requirements on one capability read alike and the constraint that held planning was not shown. It
+  now reads each filter through `CapFilter`'s `Display` — its attribute constraints, `schema_id` and `max_age`, e.g.
+  `planning blocked until these resolve: llm/chat where "model" = "qwen3"; llm/chat where schema_id = "chat/v2"`.
+  **The separator between filters changed** from `, ` to `; `, because a filter's own constraints are separated by
+  `, `. Code that parsed the detail text reads it anew. Seen failing first:
+  `report_names_each_required_capability_with_its_constraints` (`src/policy.rs`).
+
 ## [1.1.1] — 2026-11-12
 
 On mycelium v2.40.0. A fix and a dependency floor; no API change.

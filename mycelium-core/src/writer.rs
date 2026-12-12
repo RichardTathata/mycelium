@@ -829,7 +829,8 @@ pub struct WriterEntry {
     /// Whether the task holds a connected socket now — set after its handshake, cleared when the socket
     /// is dropped and when the task ends. One flag for the entry's whole life (the pending sentinel and
     /// the live entry share it). Read by the control lane's rules (B1, M1): no lane opens to a peer whose
-    /// data writer exists unconnected, and an open lane yields when it becomes so.
+    /// data writer exists unconnected, and an open lane yields when it becomes so; and by
+    /// `GossipAgent::connected_peers`, which lists a peer only while its data writer's flag is set (ER36, R11-09).
     pub connected:     Arc<AtomicBool>,
     /// A control lane's: whether its ending is accounted for (#944). Claimed once, by the first of: its task's yield
     /// (tick or per-batch check, counted in `yielded`); its task stopping for any other reason (idle, a failed connect or
@@ -1065,8 +1066,10 @@ pub(crate) fn reap_writers_only(
 }
 
 /// Zero-gaps Z9 (D9): `gossip_peers_connected` is the number of **live writers** in `writers` —
-/// sockets, not the view (`mycelium_emergent_peers_known` is the view) — published where the map
-/// changes (a claim won, a reap) so it mirrors `/stats` `cached_connections` without a poll.
+/// the transport's writers, not the view (`mycelium_emergent_peers_known` is the view) — published where the map
+/// changes (a claim won, a reap) so it mirrors `SystemStats::cached_connections` without a poll. A live writer may
+/// be dialling or in its reconnect backoff, not holding a socket (ER36, R11-09); `connected_peers` lists only the
+/// ones that hold one.
 pub fn publish_connected_gauge(writers: &papaya::HashMap<NodeId, WriterEntry>) {
     #[cfg(feature = "metrics")]
     {
