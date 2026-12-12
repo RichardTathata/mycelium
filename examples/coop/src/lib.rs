@@ -11,4 +11,5 @@
 
 #![deny(unsafe_code)]
 
+pub mod card_feed;
 pub mod common;
