@@ -20,7 +20,8 @@
 //! | `group requires unmet` | a group's `requires` filter binds to nothing | error |
 //! | `orphan lane` | a lane consumed and never produced, or produced and never consumed | error |
 //! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint | error |
-//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact, **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, and a floor met only by counting them is not reported (ER34, R7-05) | error |
+//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact, **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, other than deployed providers (ER34, R7-05); a floor met only by counting them is `presence met by undeclared hosts` | error |
+//! | `presence met by undeclared hosts` | a `[[presence]]` floor is met only by counting hosting units that do not declare the band; at run time only a stem that declares a band fills it (#975's review, D11: it blocks nothing) | warning |
 //! | `presence bands overlap` | two `[[presence]]` bands, at least one capped, over the same capability and not provably disjoint, can trade a provider back and forth — a capped band sheds against its ceiling while the other's floor or ceiling brings a provider back | warning |
 //! | `schedule without holders` | no unit that runs a `[[schedule]]` — declares it, with no `runtime` and no `[hosts]` — declares a capability its `holders` filter matches: no host can hold it, so it never runs | error |
 //! | `schedule declared two ways` | two units declare one schedule id with a different period, phase, missed-run policy or holders; one id is one schedule fleet-wide, and its candidates refuse to hold while they disagree | error |
@@ -1104,6 +1105,24 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
                         }
                     ),
                 });
+            } else if could.len() - undeclared.len() < p.min_providers {
+                // #975's review, decision 4: the floor is met only by counting hosts that never declared the band —
+                // hosts that made no promise to fill it. D17's count stands, so this blocks nothing (D11).
+                findings.push(Finding {
+                    severity: Severity::Warning,
+                    kind:     "presence met by undeclared hosts".into(),
+                    unit:     Some(u.name.clone()),
+                    message:  format!(
+                        "presence {}/{} needs {} providers; {} could exist only by counting {}, which {} not declare this band — only a stem that declares a band fills it, so at run time {} could",
+                        p.filter.ns,
+                        p.filter.name,
+                        p.min_providers,
+                        could.len(),
+                        undeclared.iter().map(|h| h.as_str()).collect::<Vec<_>>().join("|"),
+                        if undeclared.len() == 1 { "does" } else { "do" },
+                        could.len() - undeclared.len()
+                    ),
+                });
             }
         }
     }
@@ -1756,10 +1775,20 @@ mod tests {
         assert!(m.contains("2 of 3 could exist"), "{m}");
         assert!(m.contains("hosting: declaring|other"), "{m}");
         assert!(m.contains("but other does not declare this band"), "{m}");
-        // Three hosts, one declaring: the floor counts all three (D17), so nothing is reported.
+        // Three hosts, one declaring: the floor counts all three (D17), so it is not unhostable — but it is met only
+        // by counting hosts that never declared the band, which is a warning naming them (#975's review, decision 4).
         let third = unit("third", host);
-        let r = check(&[declaring.clone(), other.clone(), third], std::slice::from_ref(&art), &CheckOptions::default());
+        let r = check(&[declaring.clone(), other.clone(), third.clone()], std::slice::from_ref(&art), &CheckOptions::default());
         assert_eq!(unhostable(&r), None, "{}", r.render_text());
+        let w: Vec<&Finding> = r.findings.iter().filter(|f| f.kind == "presence met by undeclared hosts").collect();
+        assert_eq!(w.len(), 1, "{}", r.render_text());
+        assert_eq!(w[0].severity, Severity::Warning);
+        assert!(w[0].message.contains("other|third"), "{}", w[0].message);
+        assert_eq!(r.exit_code(), 0, "a warning blocks nothing: {}", r.render_text());
+        // Three declaring hosts: no warning.
+        let decl = |n: &str| unit(n, &format!("{host}{band}"));
+        let r = check(&[decl("a"), decl("b"), decl("c")], std::slice::from_ref(&art), &CheckOptions::default());
+        assert!(r.findings.iter().all(|f| !f.kind.starts_with("presence")), "{}", r.render_text());
 
         // #975 review round 1: a deployed provider that also hosts, with no band, counts as a provider whether or not
         // it declares the band — so it is not named as a host that does not.
