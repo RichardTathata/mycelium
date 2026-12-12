@@ -239,8 +239,13 @@ impl RecordSpan {
         hex_prefix::<8>(&self.record_sha256).unwrap_or([0u8; 8])
     }
 
-    /// The parent span's id — the first 8 bytes of `parent` — when the record has a parent and shares a trace with
-    /// it, which it does only through a correlation: a parent named without one is an attribute, not a link.
+    /// The parent span's id — the first 8 bytes of `parent` — whenever the record has both a parent and a
+    /// correlation; a record with no correlation names its parent only as the `mycelium.parent` attribute.
+    ///
+    /// **The parent is not checked to be in this trace** (ER35, R9-09): a span holds its parent's hash, not the
+    /// parent's correlation, and the collector keeps nothing across batches, so a parent from another run, or one
+    /// with no correlation, is still exported as this trace's parent span — an id this trace does not hold, which a
+    /// trace viewer shows as a missing parent. `mycelium.parent` carries the full hash either way.
     pub fn parent_span_id(&self) -> Option<[u8; 8]> {
         self.correlation.as_ref()?;
         hex_prefix::<8>(self.parent.as_deref()?)

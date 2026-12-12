@@ -146,10 +146,7 @@ impl CapabilitiesHandle {
                 continue;
             };
             if !entry.is_fresh(hlc_ts, now_ms_val) { continue; }
-            if let Some(max_age) = filter.max_age {
-                let entry_physical_ms = crate::hlc::physical_ms(hlc_ts);
-                if now_ms_val.saturating_sub(entry_physical_ms) > max_age.as_millis() as u64 { continue; }
-            }
+            if super::capability_ops::past_max_age(filter, hlc_ts, now_ms_val) { continue; }
             let cap = entry.capability;
             // WS-F / Schema-Evo (E2): detect a schema-version mismatch — the provider matches the
             // requested (ns, name) + attributes but advertises a different schema_id than the
@@ -211,13 +208,18 @@ impl CapabilitiesHandle {
         let tx_initial = tx.clone();
         let initial_owned = initial;
         self.ctx.spawn_task(async move {
+            // Every send is raced against shutdown, shutdown polled first: with the receiver full an un-raced send
+            // parked the task past the node's shutdown (the R7-04 sibling found while reviewing #967).
             for (node_id, cap) in initial_owned {
-                if tx_initial.send(CapabilityEvent::Added { node_id, capability: cap }).await.is_err() {
-                    return;
+                tokio::select! { biased;
+                    _ = await_shutdown(&mut shutdown_rx) => return,
+                    r = tx_initial.send(CapabilityEvent::Added { node_id, capability: cap }) => if r.is_err() { return; },
                 }
             }
+            // The filter's `max_age` is applied below as `resolve` applies it, so its boundary wakes the loop too (ER35).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), None, now_ms())
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
             };
             let mut wake_at = next_change(&kv_state);
             loop {
@@ -245,6 +247,8 @@ impl CapabilitiesHandle {
                     let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
                     else { continue; };
                     if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
+                    // The caller's `max_age` bound, the rule `resolve` reads for it (D12; ER35, R10-04).
+                    if super::capability_ops::past_max_age(&filter, hlc_ts, now_ms_v) { continue; }
                     let cap = entry.capability;
                     if !filter.matches(&cap) { continue; }
                     current.insert((node_id, ns, name), cap);
@@ -252,13 +256,21 @@ impl CapabilitiesHandle {
                 let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
                 for k in &removed {
                     known.remove(k);
-                    let _ = tx.send(CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) }).await;
+                    let ev = CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) };
+                    tokio::select! { biased;
+                        _ = await_shutdown(&mut shutdown_rx) => return,
+                        _ = tx.send(ev) => {}
+                    }
                 }
                 for (k, cap) in &current {
                     let changed = match known.get(k) { None => true, Some(old) => old != cap };
                     if changed {
                         known.insert(k.clone(), cap.clone());
-                        let _ = tx.send(CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() }).await;
+                        let ev = CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() };
+                        tokio::select! { biased;
+                            _ = await_shutdown(&mut shutdown_rx) => return,
+                            _ = tx.send(ev) => {}
+                        }
                     }
                 }
                 if tx.is_closed() { return; }
@@ -518,12 +530,14 @@ impl CapabilitiesHandle {
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
-            // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or crosses the
+            // filter's `max_age`, which `wiring_snapshot` applies (ER35, R10-04).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);
@@ -613,13 +627,15 @@ impl CapabilitiesHandle {
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kv_state = Arc::clone(&self.ctx.kv_state);
         self.ctx.spawn_task(async move {
-            // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or an
+            // advertisement crosses the filter's `max_age`, which `demand_snapshot` applies to providers only (ER35).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
                     next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), None, now),
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);

@@ -226,14 +226,17 @@ agent.llm().update_prompt("demo", "echo", PromptTemplate {
 // Any node reads the current template from its KV snapshot — no RPC:
 let tpl = agent.llm().get_prompt("demo", "echo");   // Option<PromptTemplate>
 let all = agent.llm().list_prompts();               // Vec<(ns, name)>
-agent.llm().delete_prompt("demo", "echo");          // retract it
+agent.llm().delete_prompt("demo", "echo");          // delete the template (the skill stays advertised)
 ```
 
 Because the template is *configuration* in KV (not a heartbeat), it does **not**
 evaporate — it persists until overwritten or deleted, while the *capability*
 advertisement is the heartbeat that evaporates when the node dies. This is the
 durable-state-vs-presence separation the [concepts chapter](00-concepts.md)
-draws: tune prompts live in production without touching the serving binary.
+draws: tune prompts live in production without touching the serving binary. The
+two are retracted separately too: deleting the template leaves the skill advertised
+while a serving node holds its handle, and a call routed there is answered
+`template_not_found`; dropping the handle withdraws the advertisement.
 
 → Next: [06-tool-discovery.md](06-tool-discovery.md) — the MCP-style alternative where tools are functions, not agents.
 
