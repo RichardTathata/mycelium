@@ -228,13 +228,19 @@ pub(crate) struct SeatbeltGate {
     /// Seatbelt is macOS's: elsewhere the answer is a refusal, with no probe.
     platform: bool,
     state:   std::sync::Mutex<SeatbeltState>,
+    /// Signalled when a probe's outcome is recorded: a blocking [`settle`](Self::settle) waits on it for a probe
+    /// another caller is running, rather than read *being probed*.
+    done:    std::sync::Condvar,
+    /// Callers waiting in `settle` (a test observes a waiter instead of sleeping).
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
     probe:   std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>,
     backoff: u64,
 }
 
 impl SeatbeltGate {
     pub(crate) fn new(platform: bool, probe: std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>, backoff_ns: u64) -> Self {
-        Self { platform, state: std::sync::Mutex::new(SeatbeltState::default()), probe, backoff: backoff_ns }
+        Self { platform, state: std::sync::Mutex::new(SeatbeltState::default()), done: std::sync::Condvar::new(), #[cfg(test)] waiters: Default::default(), probe, backoff: backoff_ns }
     }
 
     /// [`answer`](Self::answer), starting the probe it asks for on its own thread — never on the caller's, so an async
@@ -295,16 +301,25 @@ impl SeatbeltGate {
             SeatbeltProbe::Definitive(a) => st.definitive = Some(a),
             SeatbeltProbe::Transient(why) => st.last_transient = Some((mycelium::sim_seam::mono_now_ns(), why)),
         }
+        drop(st);
+        self.done.notify_all();
     }
 
-    /// Blocking: probe now if the gate allows one, then answer.
+    /// Blocking: probe now if the gate allows one — or wait for the probe another caller is running — then answer.
     pub(crate) fn settle(&self) -> Result<(), String> {
         let (answer, start) = self.answer();
-        if !start {
+        if start {
+            let outcome = (self.probe)();
+            self.record(outcome);
+            return self.peek();
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.in_flight {
             return answer;
         }
-        let outcome = (self.probe)();
-        self.record(outcome);
+        #[cfg(test)]
+        self.waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(self.done.wait_while(st, |s| s.in_flight).unwrap_or_else(|e| e.into_inner()));
         self.peek()
     }
 }
@@ -1236,6 +1251,41 @@ mod tests {
             assert!(gate.answer_spawning().is_err());
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the probe ran once");
+    }
+
+    /// ER36 review: **a second caller of `settle` waits for the probe in flight** and reads its answer, rather than
+    /// *being probed*. Seen failing first in CI's macOS Seatbelt job: the live suites settle in parallel, and every
+    /// test but the one that started the probe read unavailable and failed under `MYCELIUM_CONFINE_LIVE_REQUIRED`.
+    #[test]
+    fn a_second_settle_waits_for_the_probe_in_flight() {
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let probe = std::sync::Arc::new(move || {
+            let _ = started_tx.send(());
+            release_rx.lock().unwrap().recv().unwrap();
+            SeatbeltProbe::Definitive(Ok(()))
+        });
+        let gate = std::sync::Arc::new(SeatbeltGate::new(true, probe, u64::MAX));
+        let first = { let g = std::sync::Arc::clone(&gate); std::thread::spawn(move || g.settle()) };
+        started_rx.recv().unwrap();
+        // The releaser lets the probe finish once the second caller is waiting for it — never before, so the second
+        // caller (this thread) sees the probe in flight. Code that does not wait returns at once; the releaser is then
+        // told to stop watching, and releases.
+        let g2 = std::sync::Arc::clone(&gate);
+        let (gave_up_tx, gave_up_rx) = std::sync::mpsc::channel::<()>();
+        let releaser = std::thread::spawn(move || {
+            while g2.waiters.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                if gave_up_rx.try_recv().is_ok() { break; }
+                std::thread::yield_now();
+            }
+            release_tx.send(()).unwrap();
+        });
+        let second = gate.settle();
+        let _ = gave_up_tx.send(());
+        releaser.join().unwrap();
+        assert_eq!(first.join().unwrap(), Ok(()));
+        assert_eq!(second, Ok(()), "the second settle read the probe's answer, not *being probed*");
     }
 
     /// ER36 review (c): **the guarantee and `prepare` read one answer.** While Seatbelt's answer is unsettled the
