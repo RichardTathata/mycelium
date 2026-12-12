@@ -5551,6 +5551,32 @@ async fn a_signal_clamped_to_one_hop_is_delivered_and_not_relayed() {
     assert_eq!(handlers.relays_hops_spent(), 1, "relayed to no one, so counted as a spent budget (#953's count)");
 }
 
+/// **A frame addressed to this node is not counted as clamped** (#960's review, M1). An `Individual` frame to this node
+/// ends here — routing at the terminal (#162): the gossip shard terminates it and relays it to no one — so its budget,
+/// however large, limits no reach, and a count of it would name an RPC reply or a vote from a larger-TTL peer as a
+/// clamp. Sent asking for 255 hops at a node whose `default_ttl` is 5: delivered, and `signal_ttl_clamped` stays 0. Seen
+/// failing first with the count taken before the relay decision: it read 1.
+#[tokio::test]
+async fn a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, _rx) = mpsc::channel(64);
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let mut delivered = handlers.register(Arc::from("ttl960"));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
+    let bounds = Arc::clone(&opts.bounds);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
+
+    // The handler's own node id (`spawn_handler_on`).
+    let this_node = NodeId::new("127.0.0.1", 0).unwrap();
+    send_wire(&mut writer, &ttl960_signal(255, 96_061, SignalScope::Individual(this_node))).await;
+    ttl960_fence(&mut writer, &store, 96_096).await;
+
+    assert_eq!(delivered.try_recv().map(|s| s.nonce).ok(), Some(96_061), "delivered here");
+    assert_eq!(bounds.signal_ttl_clamped(), 0, "a frame that ends here limits no reach: not a clamp");
+}
+
 /// **A previous-version `Data` write is re-encoded for its forward with its TTL clamped** (#960's enumeration: the
 /// `Data` arm's second relay, beside the zero-copy forward `test_inbound_ttl_clamped_to_max` pins). The write arrives
 /// on a v11 frame asking for 255 hops at a node whose `default_ttl` is 5, and is forwarded at 4. It clamped before

@@ -607,7 +607,7 @@ Admission is scoped (Cluster · Group · Individual) and shed under load — exc
 
 ## `signal.forwarding`
 
-rev 2 · `mycelium-core::ops` · Propagation · trace: catalogue only
+rev 2 · `mycelium-core::ops / connection` · Propagation · trace: catalogue only
 
 Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. A received signal's hop budget is clamped to this node's own `default_ttl` before it is relayed, as a received write's is, and counted (`signal_ttl_clamped`) — revision 2 (#960); revision 1 relayed whatever budget arrived. The clamp limits reach at every scope alike; it filters none.
 
@@ -619,7 +619,7 @@ Forwarding is unconditional (flood fallback); only admission is scoped, and a fr
   - NoAction: `ttl_exhausted`, `terminates_here`, `seen`
 - **Effects:** the gossip shards
 - **May trigger:** [`signal.admission`](#signaladmission)
-- **Code:** `ops::emit_signal / forward_hint` · **Docs:** docs/wiki/dev/architecture/runtime-invariants.md · **Tests:** `forwarding_is_unconditional_through_non_member_relay`, `a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl`, `a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`
+- **Code:** `ops::emit_signal / forward_hint / connection::handle_connection` · **Docs:** docs/wiki/dev/architecture/runtime-invariants.md · **Tests:** `forwarding_is_unconditional_through_non_member_relay`, `a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl`, `a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`, `a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped`
 
 ## `signal.suppression`
 

@@ -8958,6 +8958,7 @@ if you need a decided answer, or read the call's own result where you hold one. 
   `src/agent/gateway_authority.rs` (`call_stop_may_be_forgotten`, `stops_pushed`, `stops_evicted`,
   `CallWindow::stops_at_registration`); `src/agent/call_issuer.rs` (`PendingRevoke::repeat`); `src/agent/a2a.rs`
   (`handle_tasks_cancel`).
+
 ## 212. A received signal is relayed with at most this node's own `default_ttl` hops, as a received write is (unreleased, #960)
 
 **What changes.** A node's connection reader clamps a received `Data` or `SignedData` write's hop budget to the node's
@@ -8967,7 +8968,8 @@ could make a signal flood further than the node would let a write go. Now the `S
 (`mycelium-core/src/connection.rs`, `handle_connection`): a signal arriving with more hops than this node's
 `default_ttl` is relayed at `default_ttl - 1`, and at `default_ttl = 1` is delivered (if admitted) and relayed to no
 one — counted, as a signal that arrived with its budget spent is, in `signal_relays_hops_spent` (§210). Each clamp is counted: `/stats` `signal_ttl_clamped`, metric `gossip_signal_ttl_clamped_total` (detection, not
-prevention: the clamp is what limits the relay).
+prevention: the clamp is what limits the relay) — never a frame addressed to this node, which ends here (#162) and
+whose budget limits no reach.
 
 **Why.** A node's `default_ttl` is its own promise about how far it relays. A peer's TTL is the peer's request, which
 the node is free to limit; it does not bind the node. This is the reading the write path already had.
@@ -8984,8 +8986,12 @@ there the signal travels at most the relay's `default_ttl - 1` further hops. An 
 away than that, with no direct route, is no longer carried by the flood fallback past that horizon — it was before, on
 the sender's budget — so an RPC or a consensus promise across such a fleet can now fail to arrive where it did. A KV
 write was already bounded this way and is repaired by anti-entropy; a signal has no repair. The default is `5`, and
-`GossipConfig::auto()` derives `max(5, ⌈log2(N+1)⌉)` from the size of the node's own bootstrap list, so nodes given different
-lists can differ.
+`GossipConfig::auto()` (or a `default_ttl` of 0 set in code) derives `max(5, ⌈log2(N+1)⌉)` per node from the node's
+own bootstrap list (`N = bootstrap_peers.len() + 1`), so identical config gives a mixed fleet once any node lists 31 or
+more bootstrap peers (it derives 6 or more; a node with a shorter list derives 5) — set `default_ttl` explicitly there
+(`docs/operations/tuning.md`, invariant 4). No example or companion config in the tree makes such a mix: the one
+`auto()` outside tests, `examples/federation_node.rs`'s PKI issuer, starts a node that mints the CA and never joins a
+mesh.
 
 **Will the compiler tell me?** No. New: `TransportBounds::count_signal_ttl_clamped` and `signal_ttl_clamped`
 (`mycelium_core::bounds`, additive).

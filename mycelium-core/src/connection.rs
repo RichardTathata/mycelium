@@ -1124,9 +1124,11 @@ pub async fn handle_connection(
                 // in-place at a fixed offset (unlike Data frames). Full re-encode required.
                 // The hop budget is clamped to this node's own `default_ttl`, as a received write's is (#960): a
                 // peer's TTL is its request, and how far this node relays is this node's promise. The clamp limits
-                // reach for every scope alike and filters none — forwarding stays unconditional. Counted when it binds.
+                // reach for every scope alike and filters none — forwarding stays unconditional. Counted when it binds,
+                // and only for a frame that goes on: one addressed to this node ends here (#162, the shard terminates
+                // it), so its budget limits no reach and is not counted (#960's review, M1).
                 let fwd_ttl = ttl.min(max_ttl);
-                if fwd_ttl < ttl {
+                if fwd_ttl < ttl && !matches!(&scope, SignalScope::Individual(peer) if *peer == node_id) {
                     task_ctx.transport_bounds.count_signal_ttl_clamped();
                 }
                 if fwd_ttl > 1 {

@@ -74,7 +74,7 @@ just the one knob you care about.
 
 | Field | Auto formula | Notes |
 |---|---|---|
-| `default_ttl` | `max(5, ⌈log₂(N+1)⌉)` | covers the gossip diameter (invariant 4) |
+| `default_ttl` | `max(5, ⌈log₂(N+1)⌉)` | covers the gossip diameter (invariant 4). Derived per node from its own bootstrap list, so nodes with lists of different lengths can differ — and a fleet's reach is its smallest value (invariant 4, *one value fleet-wide*) |
 | `writer_channel_depth` | `max(1024, N × 4)` | per-peer **node-count** fan-in floor (invariant 5). The *entry-volume* axis is orthogonal — a single node bulk-writing thousands of keys still wants a deeper channel; size that from the write burst, not N. |
 | `max_seen_entries` | `max(100_000, N × 1000)` | dedup horizon scales with origin count |
 | `ping_peer_sample_size` | `min(N, max(20, ⌊√N⌋))` | bounds Ping fan-in at large N |
@@ -353,6 +353,20 @@ The default of **5** is safe up to ~32 nodes.  Large TTL values do not cause
 oscillation (the seen-set deduplicates copies), but they do increase the total
 message volume.  A broadcast storm cannot happen: each nonce is forwarded at
 most once per node regardless of TTL.
+
+**Use one value fleet-wide.** A node relays a received frame with at most its *own* `default_ttl` hops — a KV write
+always, a signal since #960 ([deprecations §212](../guide/deprecations.md)) — so a fleet's reach is its smallest
+`default_ttl`, not its largest. A sender with a larger value loses reach at the first smaller hop: a signal travels at
+most that node's `default_ttl − 1` further hops, and an `Individual` frame (an RPC, a consensus promise or vote) to a
+node past that horizon with no direct route does not arrive. A write past it is repaired by anti-entropy; a signal is
+not. The node counts each signal it clamps in `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`); 0
+when the fleet agrees.
+
+**`auto()` can make a mixed fleet from identical config.** `GossipConfig::auto()` leaves `default_ttl = 0`, and
+`derive_unset` fills it per node from that node's own bootstrap list: `max(5, ⌈log₂(N+1)⌉)` with
+`N = bootstrap_peers.len() + 1`. Nodes given bootstrap lists of different lengths can therefore derive different
+values — once any node lists 31 or more bootstrap peers (it derives 6 or more, the others 5). Set `default_ttl`
+explicitly, to the same value on every node, in a fleet that large or whose bootstrap lists differ.
 
 **Ringing / amplification.**  The total message copies for one write is bounded
 by `N × fanout` (not `fanout^TTL`) because the seen-set stops re-forwarding.

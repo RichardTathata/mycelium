@@ -131,7 +131,7 @@ pub struct TransportBounds {
     /// is what limits the relay; this makes a peer asking for more reach visible. In a fleet that shares one
     /// `default_ttl` no originator sends more, so a non-zero count names a peer configured with a larger one (a
     /// mixed fleet, `deprecations.md` §212) or a frame built by hand. Signals, not peers; counted before the
-    /// relay, whether or not the clamped budget leaves a hop.
+    /// relay, whether or not the clamped budget leaves a hop; never a frame addressed to this node, which ends here.
     /// `GET /stats` `signal_ttl_clamped`, metric `gossip_signal_ttl_clamped_total`.
     signal_ttl_clamped: AtomicU64,
 }
