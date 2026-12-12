@@ -148,6 +148,9 @@ fn sighup(child: &std::process::Child) {
 #[test]
 fn sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_keeps_the_old_one() {
     const T: &str = "sighup_applies_a_rewritten_egress_allow_list_and_a_file_that_does_not_load_keeps_the_old_one";
+    // ER36: settle Seatbelt's answer before reading it — an unsettled `assess` reads *unavailable for now*.
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+        .block_on(mycelium_wasm_host::activation_sandbox::settle_seatbelt());
     match mycelium_wasm_host::activation_sandbox::assess(Some(&mycelium::ConfineDecl::default())) {
         mycelium_wasm_host::Confinement::Confined { .. } => {}
         other => {

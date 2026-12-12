@@ -9150,7 +9150,10 @@ both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
   registers its guarantees, and an unsettled
   `assess` starts it on its own thread and reads unavailable for now. **The guarantees and the behaviour read the same
   answer:** both guarantees now resolve when they are read, not once at construction, from the answer `prepare_with`
-  reads. Code that embeds a stem calls `settle_seatbelt().await` before `Stem::start`.
+  reads. Code that embeds a stem calls `settle_seatbelt().await` before `Stem::start`. **`Stem::activation_confinement()`**
+  is assessed when it is read, from the same answer, and returns a `Vec` (it returned `&[…]`, the reading taken at
+  start, which kept a refusal read before the answer settled for the stem's life) — **a source break**: a slice pattern
+  over it adds `.as_slice()`.
 
 **Why.** Each figure was compared with another, or read as a cause, by an operator or a test: a connection list that
 names peers bytes never reached, a "required" that counts groups beside a sum of votes, a refusal that does not say
@@ -9159,7 +9162,8 @@ which constraint held, a reason read from a command's own stderr.
 **What does not change.** What resolves, what commits, which activations run and what they may reach. The federation
 gate's *traces* leg reads both records: `connected_peers` (held connections) and `writer_peers` (every attempt).
 
-**Will the compiler tell me?** No. New, additive: `impl Display for CapFilter`, `activation_sandbox::settle_seatbelt`. Changed in meaning: `connected_peers()`,
+**Will the compiler tell me?** Only for `Stem::activation_confinement()`, which returns `Vec` where it returned a slice.
+New, additive: `impl Display for CapFilter`, `activation_sandbox::settle_seatbelt`. Changed in meaning: `connected_peers()`,
 `Timeout::quorum_required` on the cross path, the `RequiredCapabilityMissing` text, the `strength_report` detail,
 `instantiations()` / `compiles()`, the two recorded reasons, Seatbelt's `assess`.
 
