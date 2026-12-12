@@ -232,6 +232,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             .load(std::sync::atomic::Ordering::Relaxed),
         "cap_authz_violations": ctx.agent_ctx.cap_authz_violations
             .load(std::sync::atomic::Ordering::Relaxed),
+        "cap_authz_unsigned_policies": ctx.agent_ctx.cap_authz_unsigned_policies
+            .load(std::sync::atomic::Ordering::Relaxed),
         "schema_mismatch": ctx.agent_ctx.schema_mismatch
             .load(std::sync::atomic::Ordering::Relaxed),
         "governance_changes": ctx.agent_ctx.governance_changes

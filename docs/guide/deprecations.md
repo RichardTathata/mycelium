@@ -164,6 +164,7 @@ the notice.
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
 | 215 | a caller that set `CapFilter::max_age` (`with_max_age`) and read wiring, a wired dispatch, demand or a standing watch expecting providers past the bound — that is, relied on `max_age` binding only `resolve` | unreleased (engineering review ER35, R10-04, decision D12) | nothing, if the bound was meant as stated; otherwise drop `max_age` from the filter you pass to those entry points | **No** — a behaviour change at run time; a filter without `max_age` reads as before ([§215](#215-a-filters-max_age-bounds-every-local-entry-point-that-takes-it-not-only-resolve-unreleased-engineering-review-er35)) |
+| 216 | an application that set a capability-authorization policy (`set_capability_authz`, `sys/capauthz/{ns}/{name}`) and relied on an unauthorised advertiser still being wired, dispatched to, counted as demand, resolved by the gateway or `/a2a`, offered on the A2A card, counted eligible for a governed group or covering a requirement; a policy written by an older node or a node without `tls` (unsigned); a dashboard on `cap_authz_violations`; a `SystemStats` struct literal | unreleased (engineering review ER35 PR B) | nothing by default (with no capauthz authorities configured every policy applies at `resolve` only, as before); to widen a policy's reach, configure authorities (`with_capauthz_authorities`) and re-issue each policy signed by one once the fleet runs this release (any other policy applies at `resolve` only and is counted on `cap_authz_unsigned_policies`); re-baseline `cap_authz_violations` (caller-facing reads only); add the new field to a literal | **Yes** for a `SystemStats` literal; otherwise **no** — a behaviour change at run time; nothing changes without a policy ([§216](#216-a-capability-authorization-policy-signed-by-a-configured-authority-is-enforced-at-every-resolver-door-not-only-resolve-unreleased-engineering-review-er35-pr-b)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9140,6 +9141,82 @@ wiring, dispatch or demand call expecting the wider view, pass a filter without 
   `src/agent/demand.rs` (`demand_snapshot`), `src/agent/capability_handle.rs` (`watch_capabilities`, `watch_wiring`,
   `watch_demand`), `src/agent/emergent_groups.rs` (the `requires` wake); the contract on `CapFilter::max_age`
   (`src/capability.rs`).
+
+## 216. A capability-authorization policy signed by a configured authority is enforced at every resolver door, not only `resolve` (unreleased, engineering review ER35 PR B)
+
+**What changes.** A `sys/capauthz/{ns}/{name}` policy (set with `set_capability_authz` or
+`set_capability_authz_via_consensus`) was enforced only in `resolve` / `resolve_for_caller`, though `capauthz`'s module
+doc, `set_capability_authz`'s doc and the shared-responsibility matrix said every resolver routes around an
+unauthorised advertiser. Now:
+
+- **A policy reaches beyond `resolve` only when signed by a configured capauthz authority.** A node names its
+  authorities with `with_capauthz_authorities(authorities, external)` — the shape of `with_membership_authorities`:
+  issuers verified through configured keys only (`verify_signed_by`, `Authenticity::Current`), never a client's and
+  never the writer's own. The signature binds the path (`ns`, `name`), the roles, the issuer and the time. An operator
+  holding an authority's key writes with `set_capability_authz_signed`; `set_capability_authz` (and the consensus path)
+  signs only where an authority is this node's own member issuer (`member:{this node}`), and otherwise writes the
+  unsigned record, as before. **With no authorities configured — the default — every door behaves as before:** every
+  policy applies at `resolve` / `resolve_for_caller` only. One difference, a fix: `watch_capabilities`' re-read now
+  has `resolve`'s reach, so it agrees with its first snapshot instead of re-adding, as `Added`, an advertiser `resolve`
+  left out.
+- **An authority-signed policy is applied at every door** through one gate (`AuthzRead`, `src/agent/capability_ops.rs`):
+  the shared resolver behind the gateway's lookups (`/gateway/cap/resolve`, `shard/*`, `llm/call`, `llm/stream`),
+  `/a2a` `tasks/send` and its agent card, sharding (`shard_for`, `emit_sharded`), `watch_requirement` and a
+  requirement's opacity, `suggest_leader_with_requirements`, the state machine; wiring (`resolve_wiring`,
+  `watch_wiring`, `signal_wired_via` and the locality variants, a group's `requires`), where a group's contributor is
+  judged as an advertiser; demand (`demand`, `watch_demand`, `GET /gateway/demand`, so the provisioner);
+  `watch_capabilities`' re-reads; the membership governor's eligibility, this node's own included; and the
+  coverage-gap detector (a requirement served only by refused advertisers is a gap).
+- **Any other policy keeps exactly its old reach** — `resolve` / `resolve_for_caller` only: an unsigned record; one
+  signed by an issuer this node has not configured as an authority (an ordinary member's own key included); a bad
+  signature or a copied path; one dated past the clock-drift bound (`max_clock_drift_ms`, else 300 s) in the future,
+  refused here. A caller-facing read that meets one counts it on the new `cap_authz_unsigned_policies` (`/stats`,
+  `SystemStats`), once per policy per read. So a forged record — which any member can write — reaches no further
+  than before, and no upgrade or mixed-fleet step weakens what is enforced today.
+- **Accounting** (`cap_authz_violations`): counted only at caller-facing reads — `resolve`, `resolve_for_caller`,
+  `resolve_wiring`, a wired dispatch, the gateway's lookups and `/gateway/demand`, `/a2a` `tasks/send`, sharding and
+  `demand`, `suggest_leader_with_requirements` and the state machine's Planning gate (one read across each loop) —
+  each refused advertiser once per read, and warned at most once per 10 s per process. In the wasm host,
+  `MeshRangedFetcher::candidates` and the `[[serve]]` tick read through `resolve`, so they count as callers too. The
+  watches (whose re-read keeps `resolve`'s reach, so it matches its first snapshot), opacity, the group `requires`
+  loop, the governor, the coverage-gap detector and the card apply the rule silently.
+
+**Why.** The documented promise (WS-D / M6, D4–D5): enforce at resolve, detect at write. And the owner-signed-records
+rule: a security-bearing record is signed by its owner and verified at read — an unsigned record is anyone's
+imposition, not the operator's promise, so its reach is not widened (round 2 of #971's review, B1).
+
+**What does not change.** Without a policy, without configured authorities, or in a build without `compliance`,
+nothing. The advertisement still propagates (never a Layer I write guard).
+
+**Not built, stated** (neither is a regression from before this change: every door beyond `resolve` was ungated, and
+`resolve` behaves as before). **R2-1, replay:** an older authority-signed policy can be written back over a newer one.
+**R2-2, tombstone:** deleting the policy opens every door again (absent means open). The fix for both: keep the last
+verified value per path with a monotonic `issued_at_ms`, so a tombstone or junk changes nothing, journalled under
+persistence. Built here: a policy dated past the drift bound in the future is refused and counted. `/mcp`
+tools are outside capauthz: an MCP tool is not a `cap/` advertisement. **A fleet that mixes builds with and without
+`compliance` routes differently per node**: a node without it reads no policy.
+
+**Will the compiler tell me?** Yes for a `SystemStats` struct literal (it gains `cap_authz_unsigned_policies`); no
+otherwise.
+
+**What you do.** To widen a policy's reach, configure capauthz authorities on every node
+(`with_capauthz_authorities`) and **re-issue every policy signed by one** (`set_capability_authz_signed`, or
+`set_capability_authz` on a node whose member issuer is an authority), once every node runs this release; until then
+a policy applies at `resolve` only, and `cap_authz_unsigned_policies` rises wherever a caller-facing read meets it. Re-baseline
+dashboards on `cap_authz_violations` (now counted at caller-facing doors only, once per refused advertiser per read)
+and expect `capability_coverage_gaps` to rise where a requirement's only providers are refused: that gap was real.
+**Planned** (one MINOR later, the count-then-refuse precedent of identity-and-lifecycle §9 O3, O5, O6): on a node
+**with authorities configured**, an unverified record is refused at `resolve` too — read as no record and counted.
+Because an absent policy means open, that step needs its own decision on what an unverified record fails to (stated
+in `owner-signed-records.md`); it is not taken here. A node with none configured keeps today's behaviour.
+
+- ***Check:*** `curl -s $NODE/stats | jq .cap_authz_unsigned_policies` — `0` once every policy is re-issued. In the
+  tree: `cargo test --lib --features compliance,a2a -- capauthz_door_tests`.
+- **Code:** `src/capability.rs` (`CapAuthzAuthorities`), `src/agent/capauthz.rs` (`policy_record`, `read_policy`,
+  `PolicyRead`), `src/agent/capability_ops.rs`
+  (`AuthzRead`, `Door`), `src/agent/wiring.rs`, `src/agent/demand.rs`, `src/agent/capability_handle.rs`
+  (`capability_watch_view`), `src/agent/membership_governor.rs`, `src/agent/emergent.rs`, `src/agent/a2a.rs`
+  (`card_skill_ids`), `src/agent/http/caps.rs`.
 
 ## 217. Diagnostics that misled an operator say what happened: `connected_peers`, a cross-group timeout's `quorum_required`, a required capability's name, install progress, the wasm host's counters, an activation's recorded reason, Seatbelt's availability (unreleased, engineering review ER36)
 
