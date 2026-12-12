@@ -1131,7 +1131,7 @@ mod tests {
         assert!(matches!(err, PolicyViolation::RequiredCapabilityMissing(_)), "{err}");
         assert_eq!(
             err.to_string(),
-            "required capability missing: llm/chat where context >= 8000, schema_id = \"chat/v2\"",
+            "required capability missing: llm/chat where \"context\" >= 8000, schema_id = \"chat/v2\"",
         );
     }
 

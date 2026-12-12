@@ -610,17 +610,25 @@ fn assert_never_merged(a: &[&GossipAgent], b: &[&GossipAgent]) {
 
         // 3. The transport's own record (PR 9: the gate's *traces* leg): every connection a node
         //    holds is to a node of its own mesh. Distinct from leg 1 — membership is what a node
-        //    believes, `connected_peers` is where its bytes actually went.
+        //    believes, `connected_peers` is where its bytes go now, and `writer_peers` whom it tried to reach — dialled,
+        //    connected or lost (ER36: `connected_peers` lists a held connection only, so the attempts are asserted too).
         for (mine, theirs, label) in
             [(a, &b_ids, "A"), (b, &a_ids, "B")]
         {
             for node in mine {
                 let connected: Vec<String> = node.connected_peers().iter().map(|p| p.to_string()).collect();
+                let attempted: Vec<String> = node.writer_peers().iter().map(|p| p.to_string()).collect();
                 for foreign in theirs {
                     assert!(
                         !connected.contains(foreign),
                         "domain {label} node {} holds a connection to foreign node {foreign} — \
                          bytes flowed between the meshes",
+                        node.node_id()
+                    );
+                    assert!(
+                        !attempted.contains(foreign),
+                        "domain {label} node {} has a writer to foreign node {foreign} — it tried to reach \
+                         the other mesh",
                         node.node_id()
                     );
                 }
@@ -14216,6 +14224,7 @@ mod federation_transport {
         tokio::time::sleep(Duration::from_millis(1_500)).await;
         assert!(rogue.peers().is_empty(), "a node admitted by B's CA joined A's mesh: {:?}", rogue.peers());
         assert!(!a1.peers().contains(rogue.node_id()) && !a1.connected_peers().contains(rogue.node_id()));
+        assert!(!a1.writer_peers().contains(rogue.node_id()), "A never tried to reach the rogue node");
 
         drop(listeners);
         rogue.shutdown().await;

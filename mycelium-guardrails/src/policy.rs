@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(report.len(), 1);
         assert_eq!(
             report[0].detail,
-            "planning blocked until these resolve: llm/chat where model = \"qwen3\"; llm/chat where schema_id = \"chat/v2\"",
+            "planning blocked until these resolve: llm/chat where \"model\" = \"qwen3\"; llm/chat where schema_id = \"chat/v2\"",
         );
     }
 

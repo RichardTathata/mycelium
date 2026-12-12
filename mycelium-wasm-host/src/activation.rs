@@ -117,13 +117,16 @@ fn run_under(argv: &[String], timeout: Duration, profile: Option<&Profile>) -> R
 pub(crate) struct RunFailure {
     /// The runner killed the command at its deadline.
     pub(crate) timed_out: bool,
+    /// The command ran and exited (non-zero) — as opposed to never starting (a spawn failure: `EAGAIN`, `EMFILE`, a
+    /// missing program), being killed at its deadline, or a failed wait. Only an exit is an answer about the command.
+    pub(crate) exited: bool,
     /// What the error names: the command and why (its stderr tail, for an exit).
     pub(crate) message: String,
 }
 
 impl RunFailure {
     pub(crate) fn failed(message: impl Into<String>) -> Self {
-        Self { timed_out: false, message: message.into() }
+        Self { timed_out: false, exited: false, message: message.into() }
     }
 }
 
@@ -188,12 +191,12 @@ pub(crate) fn run_typed(argv: &[String], timeout: Duration, env: Option<&[(Strin
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
                 let err = read_tail(tail);
-                return Err(RunFailure::failed(format!("{cmd} exited {status}: {}", err.trim())));
+                return Err(RunFailure { timed_out: false, exited: true, message: format!("{cmd} exited {status}: {}", err.trim()) });
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(RunFailure { timed_out: true, message: format!("{cmd} {DID_NOT_FINISH} {}s", timeout.as_secs()) });
+                return Err(RunFailure { timed_out: true, exited: false, message: format!("{cmd} {DID_NOT_FINISH} {}s", timeout.as_secs()) });
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
