@@ -1,0 +1,358 @@
+//! Example — **card feed**: a fleet's copies report the card their agent runs.
+//!
+//! The co-op's procurement agent runs as several copies, and copies come and go. There is no
+//! fixed address to fetch its card from, so the fleet reports it: one `agent_card` record per
+//! copy, in one batch signed with the fleet's key, in the shape NovusLens reads (Agent Evidence
+//! contract 1.6; Novus-i2/lens#425).
+//!
+//! Run with no arguments, it is the demo: it builds the report in both card formats NovusLens
+//! reads, checks it, and explains what the receiver does with it. Nothing is sent.
+//!
+//!   cargo run -p mycelium-coop-examples --bin card_feed
+//!
+//! Run with arguments, it is the reporter. Name each running copy with `--instance`: NovusLens
+//! counts the copies that report a card, so name only copies that run.
+//!
+//!   cargo run -p mycelium-coop-examples --bin card_feed -- \
+//!     --format a2a --org <org> --source <enrolled source> --subject <placement name> \
+//!     --instance <copy> [--instance <copy>]... \
+//!     --key <file holding the source's private key, base64> \
+//!     (--out batch.json | --url <NovusLens reasoning service> --viewer <operator>)
+//!
+//! `--unsigned` leaves the card itself unsigned; the batch is always signed. To retry a send,
+//! resend the same batch: `--batch batch.json --url … --viewer …` (a new run is a new batch).
+//!
+//! Before NovusLens takes a card, the operator enrols the source for the `agent_card` record type,
+//! and a person turns on "Take cards from this source". `--url` reaches a development install,
+//! where the reasoning service takes the viewer from the request. A customer install takes
+//! requests only through the NovusLens UI: write the batch with `--out`, and the operator submits it.
+
+use coop::card_feed::{self, CardFormat, Reporter};
+use ed25519_dalek::SigningKey;
+use serde_json::Value;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+
+/// The demo's fixed key. Never enrol it anywhere but a sandbox: anyone can read it here.
+const DEMO_KEY: [u8; 32] = [7u8; 32];
+/// How long a send waits for NovusLens's answer.
+const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn demo_copies(n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("buyer-copy-{i}")).collect()
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_millis() as u64
+}
+
+/// The checks the demo asserts, and the reporter runs before it writes or sends anything.
+fn check(card: &card_feed::CardFile, batch: &Value, copies: &[String]) -> Result<(), String> {
+    if !card_feed::verifies(batch) {
+        return Err("the batch signature does not verify under the key it carries".into());
+    }
+    let records = batch["document"]["records"].as_array().ok_or("the batch has no records")?;
+    if records.len() != copies.len() {
+        return Err(format!("{} records for {} copies", records.len(), copies.len()));
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for record in records {
+        let p = &record["payload"];
+        if p["card_digest"] != card.digest.as_str() {
+            return Err(format!("record {} names another card", record["id"]));
+        }
+        let file = B64
+            .decode(p["card"].as_str().ok_or("a record carries no card")?)
+            .map_err(|e| format!("record {}: the card is not base64 ({e})", record["id"]))?;
+        if file != card.bytes {
+            return Err(format!("record {} carries other bytes than the card", record["id"]));
+        }
+        if !ids.insert(record["id"].to_string()) {
+            return Err(format!("record id {} is used twice", record["id"]));
+        }
+    }
+    let parsed: Value =
+        serde_json::from_slice(&card.bytes).map_err(|e| format!("the card is not JSON ({e})"))?;
+    let document = if card.signed {
+        if !card_feed::verifies(&parsed) {
+            return Err("the card's signature does not verify under the key it carries".into());
+        }
+        &parsed["document"]
+    } else {
+        &parsed
+    };
+    if card_feed::digest(document)? != card.digest {
+        return Err("the digest is not the digest of the card document".into());
+    }
+    // NovusLens tells the formats apart by their fields: an AgentFacts document has agent_id at the
+    // top; an A2A card has name and skills or capabilities, and never agent_id at the top.
+    let is_facts = document.get("agent_id").is_some();
+    let is_a2a = document.get("name").is_some()
+        && (document.get("skills").is_some() || document.get("capabilities").is_some());
+    match card.format {
+        CardFormat::A2a if is_a2a && !is_facts => {
+            let extensions = document["capabilities"]["extensions"]
+                .as_array()
+                .ok_or("the A2A card has no extensions")?;
+            let ours = extensions.iter().filter(|e| e["uri"] == card_feed::NOVUSLENS_EXTENSION).count();
+            if ours != 1 {
+                return Err(format!("the A2A card carries {ours} NovusLens sections; it needs one"));
+            }
+        }
+        CardFormat::AgentFacts if is_facts && !is_a2a => {}
+        format => return Err(format!("the card does not read as {format}")),
+    }
+    Ok(())
+}
+
+fn demo() {
+    println!("\n── card feed ──────────────────────────────────────────────────────────\n");
+    println!("The co-op's procurement agent runs as three copies. They have no fixed address,");
+    println!("so nobody can fetch the agent's card. The fleet reports it instead.\n");
+
+    let agent = card_feed::procurement_agent();
+    let key = SigningKey::from_bytes(&DEMO_KEY);
+    let reporter = Reporter {
+        org: "coop".into(),
+        source: "coop-fleet".into(),
+        subject: "coop-buyer".into(),
+        at_ms: now_ms(),
+    };
+    let running = demo_copies(3);
+    let mut digests = Vec::new();
+    for format in [CardFormat::A2a, CardFormat::AgentFacts] {
+        let (card, batch) = card_feed::report(&agent, format, Some(&key), &reporter, &running, &key)
+            .expect("the report builds");
+        check(&card, &batch, &running).expect("the report checks");
+        let records = batch["document"]["records"].as_array().expect("records");
+        let one: std::collections::BTreeSet<&str> =
+            records.iter().filter_map(|r| r["payload"]["card_digest"].as_str()).collect();
+        println!("  {format} card, signed by the fleet");
+        println!("      records    : {} (one per copy)", records.len());
+        println!("      card       : {} bytes, digest {}…", card.bytes.len(), &card.digest[..16]);
+        println!("      digests    : {} across {} copies", one.len(), records.len());
+        println!("      batch      : signed by {}, verifies: {}", reporter.source, card_feed::verifies(&batch));
+        println!();
+        assert_eq!(one.len(), 1, "every copy names the same card");
+        assert_eq!(records.len(), running.len(), "one record per copy");
+        digests.push(card.digest);
+    }
+    assert_ne!(digests[0], digests[1]);
+    println!("  The two formats describe the same agent with different digests, so a fleet");
+    println!("  sends one format. Mixing them would report two cards for one agent.\n");
+
+    let (card, batch) = card_feed::report(&agent, CardFormat::A2a, None, &reporter, &running, &key)
+        .expect("an unsigned card still travels in a signed batch");
+    check(&card, &batch, &running).expect("the report checks");
+    assert_eq!(card.digest, digests[0], "a card and its signed copy share a digest");
+    println!("  Unsigned, the same card keeps its digest: {}…", &card.digest[..16]);
+    println!("  A receiver set to take signed cards only refuses it; the batch stays signed.\n");
+
+    // A card that is valid but large: many declared calls, each within NovusLens's name bounds.
+    let many: Vec<String> =
+        (0..400).map(|i| format!("tool:supplier_{i:03}_{}@procurement", "x".repeat(150))).collect();
+    let big = card_feed::Agent { calls: many, ..agent.clone() };
+    let refused = card_feed::report(&big, CardFormat::A2a, None, &reporter, &running, &key)
+        .expect_err("a card over the record bound is refused");
+    assert!(refused.contains("upload it"), "the refusal names the fix: {refused}");
+    println!("  A card over the 64 KiB record bound is refused here, before it is sent:");
+    println!("      {refused}\n");
+
+    let twice = vec!["buyer-copy-1".to_string(), "buyer-copy-1".to_string()];
+    let refused = card_feed::report(&agent, CardFormat::A2a, None, &reporter, &twice, &key)
+        .expect_err("a copy named twice is refused");
+    assert!(refused.contains("named twice"), "{refused}");
+
+    println!("── what the receiver does with it ──────────────────────────────────────\n");
+    println!("  • It records every card report from an enrolled source.");
+    println!("  • It takes the card only when that source's switch is on; otherwise the");
+    println!("    report is recorded as not taken.");
+    println!("  • A card it takes is held until a person accepts or declines it: one held");
+    println!("    card, however many copies report it.");
+    println!("  • It never changes the card in force because a fleet said so.\n");
+    println!("── what this does not establish ───────────────────────────────────────\n");
+    println!("  • That a copy behaves as its card says. The card is the fleet's own statement.");
+    println!("  • That the receiver took or accepted it. A report is recorded, never applied.\n");
+    println!("All assertions passed — one card from many copies, signed by the fleet, never applied by a report.\n");
+}
+
+struct Args {
+    format: CardFormat,
+    signed: bool,
+    instances: Vec<String>,
+    org: String,
+    source: String,
+    subject: String,
+    key: Option<String>,
+    out: Option<String>,
+    url: Option<String>,
+    viewer: Option<String>,
+    batch: Option<String>,
+}
+
+fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        format: CardFormat::A2a,
+        signed: true,
+        instances: Vec::new(),
+        org: String::new(),
+        source: String::new(),
+        subject: String::new(),
+        key: None,
+        out: None,
+        url: None,
+        viewer: None,
+        batch: None,
+    };
+    while let Some(flag) = argv.next() {
+        let mut value = || argv.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--format" => a.format = value()?.parse()?,
+            "--unsigned" => a.signed = false,
+            "--instance" => a.instances.push(value()?),
+            "--org" => a.org = value()?,
+            "--source" => a.source = value()?,
+            "--subject" => a.subject = value()?,
+            "--key" => a.key = Some(value()?),
+            "--out" => a.out = Some(value()?),
+            "--url" => a.url = Some(value()?),
+            "--viewer" => a.viewer = Some(value()?),
+            "--batch" => a.batch = Some(value()?),
+            other => return Err(format!("unknown argument {other}; see the file's header for usage")),
+        }
+    }
+    if let Some(url) = &a.url {
+        local_or_https(url)?;
+        if a.viewer.is_none() {
+            return Err("--url needs --viewer: the operator NovusLens takes evidence from".into());
+        }
+    }
+    if a.batch.is_some() {
+        if a.url.is_none() {
+            return Err("--batch resends a written batch: give --url and --viewer".into());
+        }
+        return Ok(a);
+    }
+    for (name, v) in [("--org", &a.org), ("--source", &a.source), ("--subject", &a.subject)] {
+        if v.trim().is_empty() {
+            return Err(format!("{name} is required when reporting"));
+        }
+    }
+    if a.instances.is_empty() {
+        return Err("name each running copy with --instance: NovusLens counts the copies that report".into());
+    }
+    if a.out.is_none() && a.url.is_none() {
+        return Err("say where the batch goes: --out <file>, or --url <address> with --viewer".into());
+    }
+    if a.key.is_none() {
+        return Err("--key is required: the file holding the source's private key (base64), \
+                    whose public key the source's enrolment names"
+            .into());
+    }
+    Ok(a)
+}
+
+fn read_key(path: &str) -> Result<SigningKey, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes: [u8; 32] = B64
+        .decode(text.trim())
+        .map_err(|e| format!("{path}: not base64 ({e})"))?
+        .try_into()
+        .map_err(|_| format!("{path}: a private key is 32 bytes"))?;
+    Ok(SigningKey::from_bytes(&bytes))
+}
+
+/// An https address, or http only to this machine. Read from the parsed host, so an address such
+/// as `http://localhost:80@elsewhere.example/` is refused.
+fn local_or_https(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url}: not an address ({e})"))?;
+    let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" if local => Ok(()),
+        _ => Err(format!("{url}: use an https address, or http only for this machine")),
+    }
+}
+
+async fn send(url: &str, viewer: &str, batch: &Value) -> Result<(), String> {
+    let org = batch["document"]["org"].as_str().ok_or("the batch names no organisation")?;
+    let address = format!("{}/agent-evidence/ingest", url.trim_end_matches('/'));
+    let body = serde_json::json!({ "viewer": viewer, "org": org, "signed": batch });
+    let client = reqwest::Client::builder()
+        .timeout(SEND_TIMEOUT)
+        .build()
+        .map_err(|e| format!("could not build the HTTP client: {e}"))?;
+    let answer = client
+        .post(&address)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("{address} could not be reached: {e}"))?;
+    let status = answer.status();
+    let said = answer
+        .text()
+        .await
+        .map_err(|e| format!("{address} answered HTTP {status}, unreadable: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("{address} answered HTTP {status}: {said}"));
+    }
+    println!("{address} answered: {said}");
+    println!("That answer says the batch is stored. NovusLens records every card report;");
+    println!("a card it takes is held until a person accepts or declines it.");
+    Ok(())
+}
+
+async fn run(a: Args) -> Result<(), String> {
+    let (url, viewer) = (a.url.as_deref(), a.viewer.as_deref());
+    if let Some(path) = &a.batch {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let batch: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: not JSON ({e})"))?;
+        if !card_feed::verifies(&batch) {
+            return Err(format!("{path}: the batch signature does not verify; resend it unchanged"));
+        }
+        return send(url.expect("checked in parse"), viewer.expect("checked in parse"), &batch).await;
+    }
+    let key = read_key(a.key.as_deref().expect("checked in parse"))?;
+    let reporter = Reporter { org: a.org, source: a.source, subject: a.subject, at_ms: now_ms() };
+    let agent = card_feed::procurement_agent();
+    let (card, batch) =
+        card_feed::report(&agent, a.format, a.signed.then_some(&key), &reporter, &a.instances, &key)?;
+    check(&card, &batch, &a.instances)?;
+    println!(
+        "{} {} card from {} {}, digest {}",
+        if card.signed { "signed" } else { "unsigned" },
+        card.format,
+        a.instances.len(),
+        if a.instances.len() == 1 { "copy" } else { "copies" },
+        card.digest
+    );
+    if let Some(out) = &a.out {
+        std::fs::write(out, card_feed::canonical(&batch)?).map_err(|e| format!("{out}: {e}"))?;
+        println!("wrote the signed batch to {out}");
+    }
+    if let (Some(url), Some(viewer)) = (url, viewer) {
+        send(url, viewer, &batch).await?;
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() {
+    let mut argv = std::env::args().skip(1).peekable();
+    if argv.peek().is_none() {
+        demo();
+        return;
+    }
+    let outcome = match parse(argv) {
+        Ok(a) => run(a).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = outcome {
+        eprintln!("card_feed: {e}");
+        std::process::exit(1);
+    }
+}

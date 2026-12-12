@@ -34,12 +34,12 @@ tool) is marked **manual** in the table below.
 
 ## How to run
 
-**Fifteen demos are shipped: thirteen run Docker-free in CI, two are manual** (they need real
+**Sixteen demos are shipped: fourteen run Docker-free in CI, two are manual** (they need real
 model weights). An earlier version of this line said twelve while `ci_smoke.sh` ran thirteen —
 the count is now checked against the script, not remembered. Everything shares the [repo setup](../README.md#shared-setup); then:
 
 ```bash
-./ci_smoke.sh          # the thirteen CI demos, in order, with assertions (also the CI job)
+./ci_smoke.sh          # the fourteen CI demos, in order, with assertions (also the CI job)
 # or any single demo:
 cargo run -p mycelium-coop-examples --bin stigmergy
 ```
@@ -82,6 +82,7 @@ curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json
 | 11 | `catalog` | ✅ shipped | the **cluster-wide artifact catalogue** — register a deployable, discover it via gossip, pull bytes over the mesh, provision & invoke (no registry server) |
 | 12 | `diagnostics` | ✅ shipped | **diagnosing an emergent condition** from a node's own local view — an intent-vs-reality mismatch induced on one depot, named by a *different* depot with no collector |
 | 13 | `procurement_authority` ⭐ | ✅ shipped | **what a gateway can promise about an agent's actions, and what it cannot** — six acts: permitted, denied, *authority not established*, an authorised intervention, a bypass the evidence names, a correction that cites what it replaces |
+| 14 | `card_feed` | ✅ shipped | **a fleet reports the card its agent runs** — three copies of the procurement agent, one `agent_card` record each, in one batch signed by the fleet, in both card formats NovusLens reads; NovusLens records every report and holds a card it takes until a person accepts or declines it |
 | M | `model_deploy` | ✅ shipped (manual) | **a real LLM model deployed through the artifact library** — weights (GGUF) **and** their deployment **profile** as two signed artifacts, profile → weights by content address → library → catalogue → resource-checked election → streamed with live percent → resolved + `ollama create` → probe-gated → real tokens under the governed profile. Needs Ollama; not in `ci_smoke` |
 
 ## Browser showcases
@@ -403,6 +404,42 @@ cloud integration or a completed consumer acceptance journey — the fixture con
 **Adapt:** swap the co-op's operations for your tool names and the remit for your policy; the
 evaluator seam and the evidence shape are what you keep. **Business translation:** see the table
 under *Reading the co-op as your business* above.
+
+### 14 — `card_feed` (a fleet reports the card its agent runs)
+
+**Purpose.** A fleet has no fixed address per agent, and its copies come and go, so a governance
+tool cannot fetch an agent's card from one place. The fleet reports it instead: each running copy
+of the procurement agent sends one `agent_card` record, and the fleet signs the batch with its own
+key. The shape is NovusLens's Agent Evidence contract 1.6 (Novus-i2/lens#425). Run with no
+arguments it is the demo: it builds the report in both card formats NovusLens reads (an A2A card
+with the NovusLens extension, and NovusLens's extended AgentFacts document), checks it, and sends
+nothing.
+
+```bash
+cargo run -p mycelium-coop-examples --bin card_feed
+```
+
+With arguments it is the reporter: `--format a2a|agentfacts`, `--org`, `--source`, `--subject`,
+one `--instance` per running copy (NovusLens counts the copies that report, so name only copies
+that run), `--key` (the source's private key, base64), `--unsigned` to leave the card itself
+unsigned, and `--out <file>` or `--url <reasoning service> --viewer <operator>` to write or send
+the signed batch. `--batch <file> --url … --viewer …` resends a written batch unchanged, which is
+how to retry. Before NovusLens takes a card, its operator enrols the source for the `agent_card`
+record type and a person turns on *Take cards from this source*. `--url` reaches a development
+install; a customer install takes requests only through the NovusLens UI, so write the batch with
+`--out` and the operator submits it.
+
+**Expect:** `All assertions passed`; one digest across three copies in each format; a different
+digest per format; a card over the 64 KiB record bound (measured as NovusLens measures it, after
+intake sets the receipt time) refused with `upload it`; a copy named twice refused. **Key code:**
+`coop::card_feed` — the canonical form and digest (pinned against NovusLens's own values in its
+doctests), the signed envelope, one record per copy. **Proves:** many copies report one card, under
+one digest, signed by the fleet; a card and its signed copy share a digest. **Does not prove:** that
+a copy behaves as its card says (the card is the fleet's own statement), or that the receiver
+took or accepted it. NovusLens records every report; a card it takes is held until a person
+accepts or declines it, and a report never changes the card in force.
+**Adapt:** read the copies from your fleet's membership and the card from your agent's
+configuration; the record and batch shape stay.
 
 ### M — `model_deploy` (manual — a real LLM through the library)
 
