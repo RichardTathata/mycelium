@@ -134,6 +134,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same defect as R11-12). Each Rust library fix has a test seen failing first; CI's `afn-smoke` now runs the coordinator
   twice per mode and checks that each run counted only its own markers (not run locally: it starts nodes).
 
+- **A capability-authorization policy signed by a configured authority is enforced at every resolver door**
+  (engineering review ER35 PR B; rounds 1–3 of the reviews of #969 and #971; `deprecations.md` §216).
+  `sys/capauthz/` was enforced only in `resolve`, though its docs promised every resolver. A node now names its capauthz
+  authorities (`with_capauthz_authorities`, the shape of `with_membership_authorities`); a policy signed by one,
+  verifying through configured keys only, is applied through one gate, `AuthzRead`, at every door — the gateway's
+  lookups, `/a2a` and its card, sharding, the requirement watch and opacity, wiring and wired dispatch (a group's
+  contributors too), demand (so the provisioner), `watch_capabilities`' re-reads, `suggest_leader_with_requirements`,
+  the state machine's Planning gate, the membership governor's eligibility (this node's own too) and the coverage-gap
+  detector. **Any other policy keeps its old reach — `resolve` only —** (unsigned, a member's own signature, a copied
+  path, one dated past the drift bound) and is counted on the new `cap_authz_unsigned_policies` (`/stats`,
+  `SystemStats`); **with no authorities configured, the default, every door behaves as before.** New:
+  `set_capability_authz_signed`, `CapAuthzAuthorities`. `cap_authz_violations` now counts at caller-facing reads only,
+  each refused advertiser once per read, with the warning rate-limited; background re-evaluations are silent. Not
+  built, stated: replay of an older authority-signed policy, and a tombstone reopening the doors. Tests
+  (`src/agent/capauthz_door_tests.rs`, under `compliance`), each seen failing first.
+
 - **Every door between a received frame and a peer writer's queue is counted** (#953; `deprecations.md` §210). In #954's `group`-mode
   failures a member received a relayed vote and did not relay it on, with `forward_full`, `dropped_frames` and
   `frames_fate_unknown` all at 0, though `SignalDropDoor::ForwardFull`'s doc called it "the one place a relayed signal
