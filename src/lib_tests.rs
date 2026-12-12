@@ -5494,6 +5494,13 @@ async fn a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default
 /// this node's: the clamp never binds. Signals arriving at 5 (this node's `default_ttl`) and 3 — Cluster and an
 /// Individual frame addressed elsewhere — are relayed at 4 and 2, as before the clamp; one at 1 is delivered and not
 /// relayed, as before. A floor, not a fix: it passes on main too.
+///
+/// A Cluster signal is shed with the larger of its kind's handler fill and the gossip shard's fill as its probability,
+/// and is certain to be delivered only when both are 0. Delivering one leaves both non-zero: the signal itself waits in
+/// this test's subscriber queue (1/256), and the quorum evidence its delivery writes (`sys/quorum/ttl960/…`, a kind
+/// with a worker) waits on the shard (1/64). Sent back to back, the second Cluster signal was shed about once in 64
+/// runs (CI on #969). So the last hop's signal goes alone, behind a fence that is not relayed, and both queues are
+/// drained before the rest are sent: the next Cluster signal is read at fill 0 by construction.
 #[tokio::test]
 async fn a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted() {
     let (mut writer, reader) = loopback_pair().await;
@@ -5506,10 +5513,17 @@ async fn a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted() {
     let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
                                Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
 
-    // The two Cluster signals first, while the gossip channel is empty: a Cluster signal is shed with the shard's fill
-    // as its probability, and an empty shard sheds nothing, so both are delivered.
+    // The last hop's Cluster signal alone, read at fill 0; then a fence with a one-hop budget, so it puts nothing on
+    // the shard: once it is applied, everything 96_014 left queued is queued.
     let target = NodeId::new("127.0.0.1", 9603).unwrap();
     send_wire(&mut writer, &ttl960_signal(1, 96_014, SignalScope::Cluster)).await;
+    send_wire(&mut writer, &WireMessage::Data(GossipUpdate { ttl: 1, ..data_update("ttl960/fence-first", b"f", 96_095, false) })).await;
+    { let s = Arc::clone(&store); poll_until(|| s.pin().contains_key("ttl960/fence-first"), 5_000).await; }
+    assert!(ttl960_relayed(&mut rx).is_empty(), "the last hop's signal relayed to no one");
+    let mut nonces = vec![delivered.try_recv().expect("the last hop's signal is delivered here").nonce];
+    assert!(rx.try_recv().is_err() && delivered.try_recv().is_err(), "both queues drained");
+    assert_eq!(handlers.fill_ratio(&Arc::from("ttl960")), 0.0, "the next Cluster signal is read at fill 0");
+
     send_wire(&mut writer, &ttl960_signal(5, 96_011, SignalScope::Cluster)).await;
     send_wire(&mut writer, &ttl960_signal(5, 96_012, SignalScope::Individual(target.clone()))).await;
     send_wire(&mut writer, &ttl960_signal(3, 96_013, SignalScope::Individual(target.clone()))).await;
@@ -5521,7 +5535,6 @@ async fn a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted() {
         (96_013, 2, format!("individual:{target}")),
     ], "relayed at ttl - 1; the last hop's signal relayed to no one");
     assert_eq!(bounds.signal_ttl_clamped(), 0, "nothing clamped");
-    let mut nonces = Vec::new();
     while let Ok(sig) = delivered.try_recv() { nonces.push(sig.nonce); }
     assert_eq!(nonces, vec![96_014, 96_011], "the Cluster signals are delivered here, the last hop's included");
 }
