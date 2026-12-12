@@ -36,7 +36,7 @@ Schema `mycelium.rules/1` · 32 rules.
 | [`sched.missed`](#schedmissed) | Response | instrumented | A gap is decided, not replayed: skipped, run late each under its own key (at most 64), or run once for the gap under its newest slot's key; a schedule with no recorded run starts at the slot due. |
 | [`sched.run`](#schedrun) | Response | partial — every run, failure and overrun; a change to not_holder, not_eligible, warming_up, last_ahead, ignored_last_far_ahead, stood_down or declaration_mismatch, once; a tick that changes nothing records nothing | After a warm-up, the rendezvous winner among the live candidates that declare the same period and phase holds and runs the slot due, under the key `sched/{id}/{slot}`, within one period; a partition has a holder on each side, and only a destination that deduplicates makes that one effect — the voluntary singleton, not a lock. |
 | [`signal.admission`](#signaladmission) | Admission | partial — refusals and sheds only; an admitted signal is the hot path and records nothing | Admission is scoped (Cluster · Group · Individual) and shed under load — except Individual and the boundary transitions; shedding happens before the sender is recorded. |
-| [`signal.forwarding`](#signalforwarding) | Propagation | catalogue only | Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. |
+| [`signal.forwarding`](#signalforwarding) | Propagation | catalogue only | Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. A received signal's hop budget is clamped to this node's own `default_ttl` before it is relayed, as a received write's is, and counted (`signal_ttl_clamped`) — revision 2 (#960); revision 1 relayed whatever budget arrived. The clamp limits reach at every scope alike; it filters none. |
 | [`signal.suppression`](#signalsuppression) | Admission | catalogue only | A kind can be suppressed until a time: until then its signals are dropped at delivery, not held, while quorum counting and the last-signal time still see them. Suppression never changes forwarding. |
 
 ## `a2a.admission`
@@ -607,9 +607,9 @@ Admission is scoped (Cluster · Group · Individual) and shed under load — exc
 
 ## `signal.forwarding`
 
-rev 1 · `mycelium-core::ops` · Propagation · trace: catalogue only
+rev 2 · `mycelium-core::ops / connection` · Propagation · trace: catalogue only
 
-Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here.
+Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. A received signal's hop budget is clamped to this node's own `default_ttl` before it is relayed, as a received write's is, and counted (`signal_ttl_clamped`) — revision 2 (#960); revision 1 relayed whatever budget arrived. The clamp limits reach at every scope alike; it filters none.
 
 - **Trigger:** a signal emitted or received with TTL left
 - **Reads:**
@@ -619,7 +619,7 @@ Forwarding is unconditional (flood fallback); only admission is scoped, and a fr
   - NoAction: `ttl_exhausted`, `terminates_here`, `seen`
 - **Effects:** the gossip shards
 - **May trigger:** [`signal.admission`](#signaladmission)
-- **Code:** `ops::emit_signal / forward_hint` · **Docs:** docs/wiki/dev/architecture/runtime-invariants.md · **Tests:** `forwarding_is_unconditional_through_non_member_relay`
+- **Code:** `ops::emit_signal / forward_hint / connection::handle_connection` · **Docs:** docs/wiki/dev/architecture/runtime-invariants.md · **Tests:** `forwarding_is_unconditional_through_non_member_relay`, `a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl`, `a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`, `a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped`
 
 ## `signal.suppression`
 

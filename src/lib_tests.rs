@@ -5408,6 +5408,259 @@ async fn test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one() {
     assert!(rx.try_recv().is_err(), "no forward when clamped ttl == 1");
 }
 
+// ── #960: every relay's hop budget is clamped to this node's `default_ttl` ──────
+//
+// The relays a received frame takes out of the read loop (`handle_connection`): the `Signal` arm, the `Data` arm's
+// zero-copy forward (`test_inbound_ttl_clamped_to_max` above) and its previous-version re-encode, and the `SignedData`
+// arm. The gossip shard forwards the encoded bytes it is handed and never reads a TTL.
+
+/// Writes `msg` as a frame stamped with the previous wire version (v11), as a peer still on it sends — the
+/// reader takes the `FrameVersion::Previous` path. v11's `Data` and `Signal` layouts are v12's.
+async fn send_wire_v11(writer: &mut TcpStream, msg: &WireMessage) {
+    use tokio::io::AsyncWriteExt;
+    let data = wire_to_bytes(msg);
+    let mut header = ((data.len() + 1) as u32).to_be_bytes().to_vec();
+    header.push(crate::framing::PREV_WIRE_VERSION);
+    writer.write_all(&header).await.unwrap();
+    writer.write_all(&data).await.unwrap();
+}
+
+/// A `Signal` frame of kind `ttl960`, from a peer this test makes up.
+fn ttl960_signal(ttl: u8, nonce: u64, scope: SignalScope) -> WireMessage {
+    WireMessage::Signal {
+        ttl, nonce, sender: NodeId::new("127.0.0.1", 9601).unwrap(), scope,
+        kind: Arc::from("ttl960"), payload: Bytes::from_static(b"p"), hlc_seq: None,
+    }
+}
+
+/// Sends a `Data` write after the frames under test and waits for it: the reader handles frames in order, so every
+/// relay of an earlier frame is on the gossip channel by then.
+async fn ttl960_fence(writer: &mut TcpStream, store: &Arc<papaya::HashMap<Arc<str>, StoreEntry>>, nonce: u64) {
+    send_wire(writer, &WireMessage::Data(data_update("ttl960/fence", b"f", nonce, false))).await;
+    let s = Arc::clone(store);
+    poll_until(|| s.pin().contains_key("ttl960/fence"), 5_000).await;
+}
+
+/// The relayed `Signal` frames on the gossip channel, as (nonce, ttl, hint); other frames (the fence's forward) skipped.
+fn ttl960_relayed(rx: &mut mpsc::Receiver<(Bytes, u64, crate::framing::ForwardHint)>) -> Vec<(u64, u8, String)> {
+    use crate::framing::ForwardHint;
+    let mut out = Vec::new();
+    while let Ok((frame, _, hint)) = rx.try_recv() {
+        let hint = match hint {
+            ForwardHint::All => "all".to_string(),
+            ForwardHint::Group(g) => format!("group:{g}"),
+            ForwardHint::Individual(n) => format!("individual:{n}"),
+        };
+        if let Ok(WireMessage::Signal { nonce, ttl, .. }) = decode_wire(&frame) { out.push((nonce, ttl, hint)); }
+    }
+    out.sort_by_key(|(n, _, _)| *n);
+    out
+}
+
+/// **A received signal is relayed with its hop budget clamped to this node's `default_ttl`, at every scope and from
+/// either wire version, and each clamp is counted** (#960). The node's `default_ttl` is 5; signals arrive asking for
+/// 255 hops — Cluster, Group (a group this node is not in: relayed, not admitted) and Individual (addressed to another
+/// node), and one Cluster signal on a v11 frame. Each is relayed at 4 with its scope's hint — the clamp limits reach,
+/// it filters no scope — and `signal_ttl_clamped` reads 4. Seen failing first on main: relayed at 254, counted 0.
+#[tokio::test]
+async fn a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, mut rx) = mpsc::channel(64);
+    let opts = HandlerOpts::default();
+    let bounds = Arc::clone(&opts.bounds);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
+
+    let target = NodeId::new("127.0.0.1", 9602).unwrap();
+    send_wire(&mut writer, &ttl960_signal(255, 96_001, SignalScope::Cluster)).await;
+    send_wire(&mut writer, &ttl960_signal(255, 96_002, SignalScope::Group(Arc::from("not-joined")))).await;
+    send_wire(&mut writer, &ttl960_signal(255, 96_003, SignalScope::Individual(target.clone()))).await;
+    send_wire_v11(&mut writer, &ttl960_signal(255, 96_004, SignalScope::Cluster)).await;
+    ttl960_fence(&mut writer, &store, 96_099).await;
+
+    let relayed = ttl960_relayed(&mut rx);
+    assert_eq!(relayed, vec![
+        (96_001, 4, "all".to_string()),
+        (96_002, 4, "group:not-joined".to_string()),
+        (96_003, 4, format!("individual:{target}")),
+        (96_004, 4, "all".to_string()),
+    ], "every scope relayed, each at this node's default_ttl - 1");
+    assert_eq!(bounds.signal_ttl_clamped(), 4, "each clamp counted");
+}
+
+/// **In a fleet that shares one `default_ttl`, a relay is unchanged and nothing is counted** (#960's invariant check).
+/// Every originator emits at its own `default_ttl` (`mycelium-core/src/ops.rs`), so a received signal's TTL is at most
+/// this node's: the clamp never binds. Signals arriving at 5 (this node's `default_ttl`) and 3 — Cluster and an
+/// Individual frame addressed elsewhere — are relayed at 4 and 2, as before the clamp; one at 1 is delivered and not
+/// relayed, as before. A floor, not a fix: it passes on main too.
+#[tokio::test]
+async fn a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, mut rx) = mpsc::channel(64);
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let mut delivered = handlers.register(Arc::from("ttl960"));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
+    let bounds = Arc::clone(&opts.bounds);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
+
+    // The two Cluster signals first, while the gossip channel is empty: a Cluster signal is shed with the shard's fill
+    // as its probability, and an empty shard sheds nothing, so both are delivered.
+    let target = NodeId::new("127.0.0.1", 9603).unwrap();
+    send_wire(&mut writer, &ttl960_signal(1, 96_014, SignalScope::Cluster)).await;
+    send_wire(&mut writer, &ttl960_signal(5, 96_011, SignalScope::Cluster)).await;
+    send_wire(&mut writer, &ttl960_signal(5, 96_012, SignalScope::Individual(target.clone()))).await;
+    send_wire(&mut writer, &ttl960_signal(3, 96_013, SignalScope::Individual(target.clone()))).await;
+    ttl960_fence(&mut writer, &store, 96_098).await;
+
+    assert_eq!(ttl960_relayed(&mut rx), vec![
+        (96_011, 4, "all".to_string()),
+        (96_012, 4, format!("individual:{target}")),
+        (96_013, 2, format!("individual:{target}")),
+    ], "relayed at ttl - 1; the last hop's signal relayed to no one");
+    assert_eq!(bounds.signal_ttl_clamped(), 0, "nothing clamped");
+    let mut nonces = Vec::new();
+    while let Ok(sig) = delivered.try_recv() { nonces.push(sig.nonce); }
+    assert_eq!(nonces, vec![96_014, 96_011], "the Cluster signals are delivered here, the last hop's included");
+}
+
+/// **A signal whose budget clamps to one hop is delivered here and relayed to no one** (#960), as a write clamped to one
+/// is (`test_inbound_ttl_above_max_not_forwarded_when_clamped_to_one`). A node with `default_ttl = 1` relays nothing,
+/// whatever a peer asks; the clamp is counted, and so is the relay it did not make (`relays_hops_spent`, #953). Seen
+/// failing first on main: relayed at 99.
+#[tokio::test]
+async fn a_signal_clamped_to_one_hop_is_delivered_and_not_relayed() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, mut rx) = mpsc::channel(64);
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let mut delivered = handlers.register(Arc::from("ttl960"));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
+    let bounds = Arc::clone(&opts.bounds);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 1, opts);
+
+    send_wire(&mut writer, &ttl960_signal(100, 96_021, SignalScope::Cluster)).await;
+    ttl960_fence(&mut writer, &store, 96_097).await;
+
+    assert!(ttl960_relayed(&mut rx).is_empty(), "a one-hop budget relays nothing");
+    assert_eq!(delivered.try_recv().map(|s| s.nonce).ok(), Some(96_021), "delivered here");
+    assert_eq!(bounds.signal_ttl_clamped(), 1);
+    assert_eq!(handlers.relays_hops_spent(), 1, "relayed to no one, so counted as a spent budget (#953's count)");
+}
+
+/// **A frame addressed to this node is not counted as clamped** (#960's review, M1). An `Individual` frame to this node
+/// ends here — routing at the terminal (#162): the gossip shard terminates it and relays it to no one — so its budget,
+/// however large, limits no reach, and a count of it would name an RPC reply or a vote from a larger-TTL peer as a
+/// clamp. Sent asking for 255 hops at a node whose `default_ttl` is 5: delivered, and `signal_ttl_clamped` stays 0. Seen
+/// failing first with the count taken before the relay decision: it read 1.
+#[tokio::test]
+async fn a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, _rx) = mpsc::channel(64);
+    let handlers = Arc::new(crate::signal::SignalHandlers::new(Duration::from_secs(600)));
+    let mut delivered = handlers.register(Arc::from("ttl960"));
+    let opts = HandlerOpts { signal_handlers: Some(Arc::clone(&handlers)), ..Default::default() };
+    let bounds = Arc::clone(&opts.bounds);
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
+
+    // The handler's own node id (`spawn_handler_on`).
+    let this_node = NodeId::new("127.0.0.1", 0).unwrap();
+    send_wire(&mut writer, &ttl960_signal(255, 96_061, SignalScope::Individual(this_node))).await;
+    ttl960_fence(&mut writer, &store, 96_096).await;
+
+    assert_eq!(delivered.try_recv().map(|s| s.nonce).ok(), Some(96_061), "delivered here");
+    assert_eq!(bounds.signal_ttl_clamped(), 0, "a frame that ends here limits no reach: not a clamp");
+}
+
+/// **A previous-version `Data` write is re-encoded for its forward with its TTL clamped** (#960's enumeration: the
+/// `Data` arm's second relay, beside the zero-copy forward `test_inbound_ttl_clamped_to_max` pins). The write arrives
+/// on a v11 frame asking for 255 hops at a node whose `default_ttl` is 5, and is forwarded at 4. It clamped before
+/// #960; seen failing first with the clamp taken out of that branch (`update.ttl` for `fwd_ttl`): forwarded at 254.
+#[tokio::test]
+async fn a_previous_version_write_is_forwarded_with_its_ttl_clamped() {
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, mut rx) = mpsc::channel(64);
+    let _ = spawn_handler(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                          Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5);
+
+    let mut update = data_update("ttl960/v11", b"v", 96_031, false);
+    update.ttl = 255;
+    send_wire_v11(&mut writer, &WireMessage::Data(update)).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("ttl960/v11"), 5_000).await;
+
+    let (frame, _, _) = rx.try_recv().expect("forwarded once");
+    match decode_wire(&frame).unwrap() {
+        WireMessage::Data(u) => assert_eq!((&*u.key, u.ttl), ("ttl960/v11", 4), "clamped to default_ttl - 1"),
+        other => panic!("forwarded as {other:?}"),
+    }
+}
+
+/// **A `SignedData` write is forwarded with its TTL clamped and its signature intact** (#960's enumeration: the third
+/// write relay). A TLS node whose `default_ttl` is 5 takes a tagged signed write asking for 255 hops and forwards it at
+/// 4 (the TTL is outside the signed bytes). It clamped before #960; seen failing first with the clamp taken out of the
+/// `SignedData` arm: forwarded at 254.
+#[cfg(feature = "tls")]
+#[tokio::test]
+async fn a_signed_write_is_forwarded_with_its_ttl_clamped() {
+    use ed25519_dalek::SigningKey;
+    let (mut writer, reader) = loopback_pair().await;
+    let store: Arc<papaya::HashMap<Arc<str>, StoreEntry>> = Arc::new(papaya::HashMap::new());
+    let (tx, mut rx) = mpsc::channel(64);
+    let peer = NodeId::new("127.0.0.1", 9604).unwrap();
+    let sk = SigningKey::from_bytes(&[96u8; 32]);
+    let opts = HandlerOpts { peer_keys: vec![(peer.clone(), vec![sk.verifying_key().to_bytes()])], ..Default::default() };
+    let _ = spawn_handler_with(reader, Arc::clone(&store), Arc::new(papaya::HashMap::new()), tx,
+                               Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), 5, opts);
+
+    let mut u = data_update("ttl960/signed", b"v", 96_041, false);
+    u.sender = peer.id_hash();
+    u.ttl = 255;
+    let canonical = crate::framing::canonical_sign_bytes(&u);
+    send_wire(&mut writer, &signed_data_over(u, peer.id_hash(), &sk, &crate::framing::kv_signing_message(&canonical))).await;
+    let s = Arc::clone(&store);
+    poll_until(|| s.pin().contains_key("ttl960/signed"), 5_000).await;
+
+    let (frame, _, _) = rx.try_recv().expect("forwarded once");
+    match decode_wire(&frame).unwrap() {
+        WireMessage::SignedData { update, signer, .. } => {
+            assert_eq!((&*update.key, update.ttl, signer), ("ttl960/signed", 4, peer.id_hash()), "clamped to default_ttl - 1");
+        }
+        other => panic!("forwarded as {other:?}"),
+    }
+}
+
+/// **The signal clamp count is on `GET /stats`** (#960): a running node with `default_ttl = 2` takes a signal asking
+/// for 9 hops on its gossip port, and `/stats` `signal_ttl_clamped` reads 1. Seen failing first on main's relay: the
+/// count never rose (the poll timed out).
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn the_signal_ttl_clamp_count_is_on_stats() {
+    let (port, http_port) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.http_port = Some(http_port);
+    cfg.default_ttl = 2;
+    let a = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    a.start().await.unwrap();
+
+    let mut writer = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    send_wire(&mut writer, &ttl960_signal(9, 96_051, SignalScope::Cluster)).await;
+    let b = Arc::clone(&a.task_ctx.transport_bounds);
+    poll_until(|| b.signal_ttl_clamped() == 1, 10_000).await;
+
+    let client = reqwest::Client::new();
+    let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stats["signal_ttl_clamped"], 1, "{stats}");
+    a.shutdown().await;
+}
+
 // ── Two-node integration test ─────────────────────────────────────────────
 
 #[tokio::test]

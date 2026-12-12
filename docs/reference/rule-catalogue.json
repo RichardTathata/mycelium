@@ -2046,8 +2046,8 @@
     },
     {
       "id": "signal.forwarding",
-      "revision": 1,
-      "subsystem": "mycelium-core::ops",
+      "revision": 2,
+      "subsystem": "mycelium-core::ops / connection",
       "responsibilities": [
         "propagation"
       ],
@@ -2084,13 +2084,16 @@
       ],
       "may_inhibit": [],
       "depends_on": [],
-      "symbol": "ops::emit_signal / forward_hint",
+      "symbol": "ops::emit_signal / forward_hint / connection::handle_connection",
       "docs": "docs/wiki/dev/architecture/runtime-invariants.md",
       "tests": [
-        "forwarding_is_unconditional_through_non_member_relay"
+        "forwarding_is_unconditional_through_non_member_relay",
+        "a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl",
+        "a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted",
+        "a_frame_addressed_to_this_node_is_delivered_and_not_counted_as_clamped"
       ],
       "trace": "catalogue_only",
-      "summary": "Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here."
+      "summary": "Forwarding is unconditional (flood fallback); only admission is scoped, and a frame addressed to this node terminates here. A received signal's hop budget is clamped to this node's own `default_ttl` before it is relayed, as a received write's is, and counted (`signal_ttl_clamped`) — revision 2 (#960); revision 1 relayed whatever budget arrived. The clamp limits reach at every scope alike; it filters none."
     },
     {
       "id": "signal.suppression",

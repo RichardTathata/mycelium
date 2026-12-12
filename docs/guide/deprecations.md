@@ -162,6 +162,7 @@ the notice.
 | 209 | an operator who sized a provider's `max_connections` or `max_connections_per_source`, a firewall or a conntrack table on a gateway's second (control lane) connection opening only while a cancel is forwarded; a dashboard reading `control_lanes_open` (or `gossip_control_lanes_connected`) as cancels in progress | unreleased (#952) | nothing, where §169's requirement already holds (`max_connections_per_source` allows 2 per node behind one source address, or `control_lane = false`); read the lane gauge as the providers this gateway has dispatched cancellable calls to and not been idle toward for 30 s | **No** ([§209](#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) |
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
+| 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8957,3 +8958,52 @@ if you need a decided answer, or read the call's own result where you hold one. 
   `src/agent/gateway_authority.rs` (`call_stop_may_be_forgotten`, `stops_pushed`, `stops_evicted`,
   `CallWindow::stops_at_registration`); `src/agent/call_issuer.rs` (`PendingRevoke::repeat`); `src/agent/a2a.rs`
   (`handle_tasks_cancel`).
+
+## 212. A received signal is relayed with at most this node's own `default_ttl` hops, as a received write is (unreleased, #960)
+
+**What changes.** A node's connection reader clamps a received `Data` or `SignedData` write's hop budget to the node's
+own `default_ttl` before forwarding it (`update.ttl.min(max_ttl)`). It did not clamp a `Signal`: it relayed one at
+`ttl - 1` of whatever TTL arrived, so a peer — a node configured with a larger `default_ttl`, or a frame built by hand —
+could make a signal flood further than the node would let a write go. Now the `Signal` arm clamps the same way
+(`mycelium-core/src/connection.rs`, `handle_connection`): a signal arriving with more hops than this node's
+`default_ttl` is relayed at `default_ttl - 1`, and at `default_ttl = 1` is delivered (if admitted) and relayed to no
+one — counted, as a signal that arrived with its budget spent is, in `signal_relays_hops_spent` (§210). Each clamp is counted: `/stats` `signal_ttl_clamped`, metric `gossip_signal_ttl_clamped_total` (detection, not
+prevention: the clamp is what limits the relay) — never a frame addressed to this node, which ends here (#162) and
+whose budget limits no reach.
+
+**Why.** A node's `default_ttl` is its own promise about how far it relays. A peer's TTL is the peer's request, which
+the node is free to limit; it does not bind the node. This is the reading the write path already had.
+
+**What does not change.** The clamp limits reach; it filters nothing by scope. Every signal with hops left is still
+relayed, whatever its scope and whether or not this node admits it, with the same forward hint; Individual-scope
+forwarding stays unconditional (`docs/wiki/dev/architecture/runtime-invariants.md`). Admission, shedding and delivery
+are unchanged. **In a fleet where every node has the same `default_ttl` nothing changes**: every originator emits at
+its own `default_ttl` (`mycelium-core/src/ops.rs`), so a received signal never carries more hops than the receiver's
+budget, and the clamp never binds (`signal_ttl_clamped` stays 0).
+
+**The mixed fleet.** A sender with a larger `default_ttl` than a relay loses reach at the first smaller-TTL hop: from
+there the signal travels at most the relay's `default_ttl - 1` further hops. An `Individual` frame to a node more hops
+away than that, with no direct route, is no longer carried by the flood fallback past that horizon — it was before, on
+the sender's budget — so an RPC or a consensus promise across such a fleet can now fail to arrive where it did. A KV
+write was already bounded this way and is repaired by anti-entropy; a signal has no repair. The default is `5`, and
+`GossipConfig::auto()` (or a `default_ttl` of 0 set in code) derives `max(5, ⌈log2(N+1)⌉)` per node from the node's
+own bootstrap list (`N = bootstrap_peers.len() + 1`), so identical config gives a mixed fleet once any node lists 31 or
+more bootstrap peers (it derives 6 or more; a node with a shorter list derives 5) — set `default_ttl` explicitly there
+(`docs/operations/tuning.md`, invariant 4). No example or companion config in the tree makes such a mix: the one
+`auto()` outside tests, `examples/federation_node.rs`'s PKI issuer, starts a node that mints the CA and never joins a
+mesh.
+
+**Will the compiler tell me?** No. New: `TransportBounds::count_signal_ttl_clamped` and `signal_ttl_clamped`
+(`mycelium_core::bounds`, additive).
+
+**What you do.** Give every node of a fleet the same `default_ttl`, or raise the smaller ones to the reach the fleet
+needs. Read `signal_ttl_clamped` on each node: a non-zero, rising count names a node that receives signals from a
+peer with a larger budget.
+
+- ***Check:*** `curl -s $NODE/stats | jq .signal_ttl_clamped` — `0` in a fleet that shares one `default_ttl`. In the
+  tree: `cargo test --lib -- a_received_signal_is_relayed_with_its_ttl_clamped a_signal_within_this_nodes_ttl
+  a_signal_clamped_to_one_hop a_previous_version_write_is_forwarded a_signed_write_is_forwarded_with_its_ttl_clamped`
+  (the last under `--features tls`), and `--features gateway -- the_signal_ttl_clamp_count_is_on_stats`.
+- **Code:** `mycelium-core/src/connection.rs` (the `Signal` arm); `mycelium-core/src/bounds.rs`
+  (`TransportBounds::signal_ttl_clamped`); `src/agent/http/node.rs` (`/stats`). Tests: `src/lib_tests.rs` (the #960
+  block beside `test_inbound_ttl_clamped_to_max`).

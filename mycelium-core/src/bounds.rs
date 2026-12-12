@@ -126,6 +126,14 @@ pub struct TransportBounds {
     /// that frame is not processed. A session without TLS has no authenticated peer and is never closed so.
     /// `GET /stats` `sessions_closed_by_removal`, `SystemStats::sessions_closed_by_removal`.
     sessions_closed_by_removal: AtomicU64,
+    /// Received signals whose hop budget (`ttl`) exceeded this node's own `default_ttl`, relayed with the budget
+    /// clamped to it (#960) — as a received KV write's has always been. **Detection, not prevention**: the clamp
+    /// is what limits the relay; this makes a peer asking for more reach visible. In a fleet that shares one
+    /// `default_ttl` no originator sends more, so a non-zero count names a peer configured with a larger one (a
+    /// mixed fleet, `deprecations.md` §212) or a frame built by hand. Signals, not peers; counted before the
+    /// relay, whether or not the clamped budget leaves a hop; never a frame addressed to this node, which ends here.
+    /// `GET /stats` `signal_ttl_clamped`, metric `gossip_signal_ttl_clamped_total`.
+    signal_ttl_clamped: AtomicU64,
 }
 
 // One counter per door: a door added to `StampDoor::ALL` without one fails the build here.
@@ -377,6 +385,19 @@ impl TransportBounds {
         self.sessions_closed_by_removal.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
         metrics::counter!("gossip_sessions_closed_by_removal_total").increment(1);
+    }
+
+    /// Counts one received signal whose `ttl` exceeded this node's `default_ttl` and was clamped to it (#960).
+    pub fn count_signal_ttl_clamped(&self) {
+        self.signal_ttl_clamped.fetch_add(1, Ordering::Relaxed);
+        #[cfg(feature = "metrics")]
+        metrics::counter!("gossip_signal_ttl_clamped_total").increment(1);
+    }
+
+    /// Received signals relayed with their hop budget clamped to this node's `default_ttl`
+    /// ([`Self::count_signal_ttl_clamped`]): `GET /stats` `signal_ttl_clamped`.
+    pub fn signal_ttl_clamped(&self) -> u64 {
+        self.signal_ttl_clamped.load(Ordering::Relaxed)
     }
 
     /// Counts one inbound connection closed because a frame in progress stalled.

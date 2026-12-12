@@ -234,6 +234,18 @@ silent drop, which broke RPC and ballot voting in partial meshes. Only *admissio
 `a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it` and
 `ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer` (`src/consensus_votes_to_proposer_tests.rs`).
 
+**The hop budget is the relaying node's own, and that is not a scope rule (#960, 2026-12-11).** The reader clamps a
+received frame's TTL to this node's `default_ttl` before relaying it — `Data` and `SignedData` always, `Signal` since
+#960 (`let fwd_ttl = ttl.min(max_ttl)` in each arm of `handle_connection`, `mycelium-core/src/connection.rs`; counted
+for signals in `signal_ttl_clamped`). A node's `default_ttl` is its promise about how far it relays; a peer's TTL is a
+request it may limit. The clamp bounds *reach* at every scope alike, with the same forward hint, and never asks what
+the scope is — so it is not conditional forwarding and not precedent for it. In a fleet that shares one `default_ttl`
+it never binds (every originator emits at its own `default_ttl`, `mycelium-core/src/ops.rs`); in a mixed fleet an
+Individual frame past the smaller nodes' horizon with no direct route no longer arrives (`deprecations.md` §212).
+The gossip shard forwards the bytes it is handed and reads no TTL. Gates:
+`a_received_signal_is_relayed_with_its_ttl_clamped_to_this_nodes_default_ttl`,
+`a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted` (`src/lib_tests.rs`).
+
 **The first of two carve-outs, routing at the terminal: the frame's own target (2026-07-10, #162).** An Individual
 frame addressed to *this* node has nowhere further to route — admission already delivered it
 locally. Pre-fix it still entered the forward path (both self-emits like mailbox
