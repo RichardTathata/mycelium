@@ -234,13 +234,16 @@ pub(crate) struct SeatbeltGate {
     /// Callers waiting in `settle` (a test observes a waiter instead of sleeping).
     #[cfg(test)]
     waiters: std::sync::atomic::AtomicUsize,
+    /// Run in `settle` between its first read and its own lock (a test records an outcome there, deterministically).
+    #[cfg(test)]
+    between: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
     probe:   std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>,
     backoff: u64,
 }
 
 impl SeatbeltGate {
     pub(crate) fn new(platform: bool, probe: std::sync::Arc<dyn Fn() -> SeatbeltProbe + Send + Sync>, backoff_ns: u64) -> Self {
-        Self { platform, state: std::sync::Mutex::new(SeatbeltState::default()), done: std::sync::Condvar::new(), #[cfg(test)] waiters: Default::default(), probe, backoff: backoff_ns }
+        Self { platform, state: std::sync::Mutex::new(SeatbeltState::default()), done: std::sync::Condvar::new(), #[cfg(test)] waiters: Default::default(), #[cfg(test)] between: std::sync::Mutex::new(None), probe, backoff: backoff_ns }
     }
 
     /// [`answer`](Self::answer), starting the probe it asks for on its own thread — never on the caller's, so an async
@@ -251,7 +254,7 @@ impl SeatbeltGate {
             let g = std::sync::Arc::clone(self);
             let spawned = std::thread::Builder::new()
                 .name("seatbelt-probe".into())
-                .spawn(move || { let outcome = (g.probe)(); g.record(outcome); });
+                .spawn(move || { let outcome = g.run_probe(); g.record(outcome); });
             if let Err(e) = spawned {
                 self.record(SeatbeltProbe::Transient(format!("the probe's thread could not start: {e}")));
             }
@@ -293,6 +296,23 @@ impl SeatbeltGate {
         (Err("backend seatbelt: whether it can apply a profile here is being probed — unavailable for now".into()), true)
     }
 
+    /// Run the probe. Review round 2 (N2): a probe that unwinds records a transient outcome on the way out, so no probe
+    /// is left in flight for good (every answer *being probed*, a `settle` waiting forever).
+    fn run_probe(&self) -> SeatbeltProbe {
+        struct Unwound<'a>(&'a SeatbeltGate, bool);
+        impl Drop for Unwound<'_> {
+            fn drop(&mut self) {
+                if !self.1 {
+                    self.0.record(SeatbeltProbe::Transient("the probe panicked".into()));
+                }
+            }
+        }
+        let mut guard = Unwound(self, false);
+        let outcome = (self.probe)();
+        guard.1 = true;
+        outcome
+    }
+
     /// Keep a probe's outcome: a definitive one for good, a transient one as the start of the backoff.
     pub(crate) fn record(&self, outcome: SeatbeltProbe) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -307,15 +327,21 @@ impl SeatbeltGate {
 
     /// Blocking: probe now if the gate allows one — or wait for the probe another caller is running — then answer.
     pub(crate) fn settle(&self) -> Result<(), String> {
-        let (answer, start) = self.answer();
+        let (_, start) = self.answer();
         if start {
-            let outcome = (self.probe)();
+            let outcome = self.run_probe();
             self.record(outcome);
             return self.peek();
         }
+        #[cfg(test)]
+        if let Some(hook) = self.between.lock().unwrap().take() {
+            hook();
+        }
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.in_flight {
-            return answer;
+            // Review round 2 (N1): a probe may have finished since the first read — read the answer now.
+            drop(st);
+            return self.peek();
         }
         #[cfg(test)]
         self.waiters.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1286,6 +1312,53 @@ mod tests {
         releaser.join().unwrap();
         assert_eq!(first.join().unwrap(), Ok(()));
         assert_eq!(second, Ok(()), "the second settle read the probe's answer, not *being probed*");
+    }
+
+    /// ER36 review round 2 (N1): **a probe that finishes between `settle`'s first read and its own lock is read, not
+    /// the stale *being probed*.** The test claims the probe, and records its outcome in that gap. Seen failing first:
+    /// `settle` returned the answer from its first read.
+    #[test]
+    fn settle_reads_a_probe_that_finished_after_its_first_read() {
+        let (gate, _calls) = scripted_gate(u64::MAX, vec![]);
+        let (_, start) = gate.answer();
+        assert!(start, "the test holds the probe");
+        let g = std::sync::Arc::clone(&gate);
+        *gate.between.lock().unwrap() = Some(Box::new(move || g.record(SeatbeltProbe::Definitive(Ok(())))));
+        assert_eq!(gate.settle(), Ok(()), "the recorded answer, not *being probed*");
+    }
+
+    /// ER36 review round 2 (N2): **a probe that panics leaves no probe in flight.** Its outcome is transient, and a
+    /// later `settle` answers at once (bounded: it runs on a thread this test waits for with a deadline). Seen failing
+    /// first: the flag stayed set, every answer read *being probed* and the later `settle` waited forever.
+    #[test]
+    fn a_panicking_probe_leaves_no_probe_in_flight() {
+        let probe = std::sync::Arc::new(|| -> SeatbeltProbe { panic!("no thread for the stderr reader") });
+        let gate = std::sync::Arc::new(SeatbeltGate::new(true, probe, u64::MAX));
+        let g = std::sync::Arc::clone(&gate);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| g.settle())).is_err(), "precondition: the probe panicked");
+        let (answer, start) = gate.answer();
+        assert!(!start, "inside its backoff no probe starts");
+        let why = answer.unwrap_err();
+        assert!(!why.contains("being probed") && why.contains("unavailable for now"), "a transient outcome, not a probe in flight: {why}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let g = std::sync::Arc::clone(&gate);
+        std::thread::spawn(move || { let _ = tx.send(g.settle()); });
+        let later = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("a later settle returns");
+        assert!(later.is_err());
+    }
+
+    /// ER36 review round 2 (N3): **a launch killed by a signal is no answer.** Only an exit with a status code is kept;
+    /// a signal (here the command kills itself) is transient. Seen failing first: `exited` was set for any non-zero
+    /// status, so the gate kept a signal-killed launch as the process's answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_killed_launch_is_not_an_exit() {
+        let f = crate::activation::run_typed(&["sh".into(), "-c".into(), "kill -9 $$".into()], std::time::Duration::from_secs(10), None)
+            .expect_err("killed");
+        assert!(!f.exited && !f.timed_out, "{f:?}");
+        let f = crate::activation::run_typed(&["sh".into(), "-c".into(), "exit 3".into()], std::time::Duration::from_secs(10), None)
+            .expect_err("exited 3");
+        assert!(f.exited, "{f:?}");
     }
 
     /// ER36 review (c): **the guarantee and `prepare` read one answer.** While Seatbelt's answer is unsettled the

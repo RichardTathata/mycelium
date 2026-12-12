@@ -9142,9 +9142,9 @@ both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
   A stem that is itself inside a Seatbelt sandbox, where `sandbox-exec` fails `sandbox_apply: Operation not permitted`
   (status 71), read `enforced` and recorded each confined activation as `command_failed`; it now reads `not_configured`
   and refuses each `confinement_unavailable`, before anything runs (R15-02, R16). Either way nothing ran unconfined.
-  **One answer per process, kept only when definitive:** a launch that ran and exited (zero or not), or a missing
-  launcher, is kept for the process's life; a launch that ran out its 30 s or never started (`EAGAIN`, `EMFILE`) is *no
-  answer* — Seatbelt reads unavailable for now and is probed again no sooner than 60 s later (measured through
+  **One answer per process, kept only when definitive:** a launch that ran and exited with a status code (zero or not),
+  or a missing launcher, is kept for the process's life; a launch that ran out its 30 s, never started (`EAGAIN`,
+  `EMFILE`), was killed by a signal, or whose probe panicked is *no answer* — Seatbelt reads unavailable for now and is probed again no sooner than 60 s later (measured through
   `sim_seam::mono_now_ns`). The probe never runs on an async caller's thread: `mycelium-stem` settles it with
   `activation_sandbox::settle_seatbelt()` (`spawn_blocking`; a second caller waits for the probe in flight) before it
   registers its guarantees, and an unsettled
@@ -9178,6 +9178,8 @@ stem started inside another sandbox on macOS shows its confinement as `not_confi
   a_render_io_failure_under_a_path_saying_not_placed the_seatbelt_probe_tells_an_answer_from_no_answer
   a_spawn_failure_is_not_kept_as_the_answer a_timed_out_probe_is_not_rerun_inside_its_backoff
   the_guarantee_and_prepare_read_one_seatbelt_answer a_second_settle_waits_for_the_probe_in_flight
+  settle_reads_a_probe_that_finished_after_its_first_read a_panicking_probe_leaves_no_probe_in_flight
+  a_signal_killed_launch_is_not_an_exit
   the_unranked_departure_warning_names_a_late_mark`.
 - **Code:** `src/agent/topology.rs` (`connected_peers`, `writer_peers`); `src/consensus.rs` (`cross_propose_inner`);
   `src/capability.rs` (`Display for CapFilter`); `src/wire_check.rs`; `src/agent/state_machine.rs`; `mycelium-guardrails/src/policy.rs`;

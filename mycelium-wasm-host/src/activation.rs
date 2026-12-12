@@ -117,7 +117,7 @@ fn run_under(argv: &[String], timeout: Duration, profile: Option<&Profile>) -> R
 pub(crate) struct RunFailure {
     /// The runner killed the command at its deadline.
     pub(crate) timed_out: bool,
-    /// The command ran and exited (non-zero) — as opposed to never starting (a spawn failure: `EAGAIN`, `EMFILE`, a
+    /// The command ran and exited with a non-zero status code — as opposed to being killed by a signal, never starting (a spawn failure: `EAGAIN`, `EMFILE`, a
     /// missing program), being killed at its deadline, or a failed wait. Only an exit is an answer about the command.
     pub(crate) exited: bool,
     /// What the error names: the command and why (its stderr tail, for an exit).
@@ -166,9 +166,11 @@ pub(crate) fn run_typed(argv: &[String], timeout: Duration, env: Option<&[(Strin
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| RunFailure::failed(format!("{cmd}: {e}")))?;
-    let tail = child.stderr.take().map(|mut pipe| {
+    let pipe = child.stderr.take();
+    let tail = match pipe.map(|mut pipe| {
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        // Review round 2 (N2): a thread the OS cannot create (`EAGAIN`) is a failure to run, not a panic.
+        std::thread::Builder::new().name("activation-stderr".into()).spawn(move || {
             use std::io::Read;
             let mut kept: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
             let mut buf = [0u8; 8192];
@@ -179,9 +181,15 @@ pub(crate) fn run_typed(argv: &[String], timeout: Duration, env: Option<&[(Strin
                 kept.drain(..excess);
             }
             let _ = tx.send(String::from_utf8_lossy(kept.make_contiguous()).into_owned());
-        });
-        rx
-    });
+        }).map(|_| rx)
+    }).transpose() {
+        Ok(tail) => tail,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunFailure::failed(format!("{cmd}: its stderr reader could not start: {e}")));
+        }
+    };
     let read_tail = |rx: Option<std::sync::mpsc::Receiver<String>>| -> String {
         rx.and_then(|rx| rx.recv_timeout(Duration::from_secs(1)).ok()).unwrap_or_default()
     };
@@ -191,7 +199,8 @@ pub(crate) fn run_typed(argv: &[String], timeout: Duration, env: Option<&[(Strin
             Some(status) if status.success() => return Ok(()),
             Some(status) => {
                 let err = read_tail(tail);
-                return Err(RunFailure { timed_out: false, exited: true, message: format!("{cmd} exited {status}: {}", err.trim()) });
+                // Review round 2 (N3): an exit is a status code; a signal kill is no answer about the command.
+                return Err(RunFailure { timed_out: false, exited: status.code().is_some(), message: format!("{cmd} exited {status}: {}", err.trim()) });
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();

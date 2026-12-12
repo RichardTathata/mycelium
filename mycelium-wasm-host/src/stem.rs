@@ -576,6 +576,9 @@ impl Stem {
             match c {
                 Unconfined => tracing::info!(activation = %at, "activation unconfined: its commands run with this stem's privileges (no [activation.confine])"),
                 Confined { backend } => tracing::info!(activation = %at, backend = backend.as_str(), "activation confined"),
+                // ER36 review: Seatbelt's answer not settled yet (`activation_sandbox::settle_seatbelt` not called, or a
+                // transient probe): refused for now, not "cannot be applied".
+                Refused { reason } if reason.contains("unavailable for now") => tracing::info!(activation = %at, %reason, "activation confinement not yet probed: refused until this node's answer settles, never run unconfined"),
                 Refused { reason } => tracing::warn!(activation = %at, %reason, "activation refused: its [activation.confine] profile cannot be applied on this node, and it will not run unconfined"),
             }
         }
