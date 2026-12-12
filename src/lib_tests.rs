@@ -8276,7 +8276,7 @@ async fn a_stale_locality_stamped_ahead_of_this_nodes_clock_is_still_withdrawn()
     agent.start().await.unwrap();
     let key = format!("cap/{id}/locality/self");
     let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
-    let ahead = agent.task_ctx.hlc.current() + (60_000u64 << crate::hlc::LOGICAL_BITS);
+    let ahead = agent.task_ctx.hlc.tick() + (60_000u64 << crate::hlc::LOGICAL_BITS); // a minute past the clock
     let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
     crate::store::apply_and_notify(&agent.kv_state, &u);
     poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
