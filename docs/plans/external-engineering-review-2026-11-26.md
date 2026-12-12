@@ -1055,7 +1055,7 @@ on the unchanged code first. `deprecations.md` §214.
 #### ER36, closed on evidence (2026-12-12; branch `er36-diagnostics`; rule 2, each promise beside what delivers it)
 
 Each test below failed first — on the code before the fix, or with the fix planted out where the test needs a new
-item to compile; the commit says which. Compatibility: `docs/guide/deprecations.md` §213; CHANGELOG *Unreleased*.
+item to compile; the commit says which. Compatibility: `docs/guide/deprecations.md` §215; CHANGELOG *Unreleased*.
 
 | Promise | Delivered by |
 |---|---|

@@ -22,5 +22,5 @@
 - **R19:** the unranked-departure warning names a late `prov-shed` mark as a third cause.
 - **R27's metrics items** (into ER36) were already delivered by #902 in v2.42.0; closed on that evidence.
 - Pages: `docs/operations/metrics.md`, `docs/operations/diagnostics.md`, `docs/operations/capability-lifecycle.md`,
-  `docs/features/{confined-activations,declared-activation,guardrails}.md`, `deprecations.md` §213, the plan's ER36
+  `docs/features/{confined-activations,declared-activation,guardrails}.md`, `deprecations.md` §215, the plan's ER36
   closure.

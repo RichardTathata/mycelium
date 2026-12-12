@@ -252,7 +252,7 @@ pub enum ConsensusResult {
         ///
         /// Compare to `votes_last_ballot` to understand how far off quorum was. In `cross_propose` it is the sum of
         /// each group's quorum, as `votes_last_ballot` is the sum of each group's accepts — a total, so it does not
-        /// say which group fell short (before ER36 it was the number of groups; `deprecations.md` §213).
+        /// say which group fell short (before ER36 it was the number of groups; `deprecations.md` §215).
         quorum_required: usize,
     },
     /// The slot was decided for **another** value: another proposer committed first, or (2.30.0) this
