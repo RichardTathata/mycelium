@@ -163,6 +163,7 @@ the notice.
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
+| 213 | a caller that set `CapFilter::max_age` (`with_max_age`) and read wiring, a wired dispatch, demand or a standing watch expecting providers past the bound — that is, relied on `max_age` binding only `resolve` | unreleased (engineering review ER35, R10-04, decision D12) | nothing, if the bound was meant as stated; otherwise drop `max_age` from the filter you pass to those entry points | **No** — a behaviour change at run time; a filter without `max_age` reads as before ([§213](#213-a-filters-max_age-bounds-every-local-entry-point-that-takes-it-not-only-resolve-unreleased-engineering-review-er35)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9007,3 +9008,39 @@ peer with a larger budget.
 - **Code:** `mycelium-core/src/connection.rs` (the `Signal` arm); `mycelium-core/src/bounds.rs`
   (`TransportBounds::signal_ttl_clamped`); `src/agent/http/node.rs` (`/stats`). Tests: `src/lib_tests.rs` (the #960
   block beside `test_inbound_ttl_clamped_to_max`).
+
+## 213. A filter's `max_age` bounds every local entry point that takes it, not only `resolve` (unreleased, engineering review ER35)
+
+**What changes.** `CapFilter::max_age` (set with `with_max_age`) was applied by `resolve`, `resolve_for_caller`, the
+requirement paths (`watch_requirement`, a requirement's opacity, `suggest_leader_with_requirements`) and everything
+else that resolves through them — but not by the wiring and demand surfaces, nor by `watch_capabilities`' own
+re-reads (its first snapshot is `resolve`'s, so it disagreed with itself). Now every local entry point that takes the
+filter drops a `cap/` or `gcap/` advertisement older than it: `resolve_wiring`, `resolve_wiring_with_locality`,
+`watch_wiring`, `signal_wired_via`, `signal_wired_via_locality`, `demand`, `watch_demand` (its providers) and
+`watch_capabilities`. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
+(§148), so a provider that goes quiet is reported gone once it is past the bound, with nothing written. One function,
+`past_max_age` (`src/agent/capability_ops.rs`), is now the rule every one of them reads.
+
+**Why.** Decision D12: the bound is the caller's own acceptance criterion — the promisee assessing the promises it
+reads — so it holds wherever that caller reads, and it is not imposed on peers. Before, a caller that resolved,
+then dispatched, could dispatch to a provider `resolve` had just refused (R10-04).
+
+**What does not change.** `max_age` is still not gossiped (`#[serde(skip)]`): a stored requirement (`req/`), a
+group's `requires` (read from `cap-group/{group}` as gossiped) and a filter decoded from a gateway request carry
+none, so a group member judges its `requires` by the `kv.expiry` window alone — unchanged, and now stated on
+`CapabilityGroupDef::requires`. Demand's *demanding* side is a requirement, not an advertisement, and keeps its own
+freshness. A filter without `max_age` reads exactly as before, and every reader still drops an advertisement older
+than three refresh intervals.
+
+**Will the compiler tell me?** No.
+
+**What you do.** Nothing, if you meant the bound. If you set `max_age` for `resolve` and passed the same filter to a
+wiring, dispatch or demand call expecting the wider view, pass a filter without it there.
+
+- ***Check:*** `cargo test --lib -- watch_expiry_tests` — `every_snapshot_entry_point_honours_the_filters_max_age`,
+  `every_standing_watch_follows_its_filters_max_age`, and the contract pin
+  `a_groups_requires_carries_no_max_age_to_its_members`.
+- **Code:** `src/agent/capability_ops.rs` (`past_max_age`), `src/agent/wiring.rs` (`wiring_snapshot`),
+  `src/agent/demand.rs` (`demand_snapshot`), `src/agent/capability_handle.rs` (`watch_capabilities`, `watch_wiring`,
+  `watch_demand`), `src/agent/emergent_groups.rs` (the `requires` wake); the contract on `CapFilter::max_age`
+  (`src/capability.rs`).

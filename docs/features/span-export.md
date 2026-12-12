@@ -79,8 +79,11 @@ is a hand-kept copy; no test reads it.
 - **The correlation is the caller's.** `mycelium.correlation` is the id the request carried, sent as given — the
   substrate checks only its shape. One holding personal data puts it in every span of the run: choose an opaque id.
 - A decision's `reason` is one of its rule's typed codes by convention — every shipped decision point passes a code
-  from its descriptor — not by the type, which is a `String`. A parent named across runs is an attribute, not a link;
-  two byte-identical evidence records are one record by content, so they share a span id.
+  from its descriptor — not by the type, which is a `String`. A record with a correlation names its parent as its span's parent in **its own**
+  trace, unchecked: the exporter holds the parent's hash, not its correlation, so a parent from another run (or one
+  with no correlation) becomes a parent id this trace does not hold — a missing parent in a viewer; the full hash is
+  in `mycelium.parent` either way, and a record with no correlation names its parent only there (ER35, R9-09). Two
+  byte-identical evidence records are one record by content, so they share a span id.
 - The skill runner's own spans (`skillrunner`, also under `otel`) are **outside** `trace.spans_not_evidence`: they
   carry the caller.
 - **The record a span names is read on the node, by its hash** — `GET /gateway/records/decision/{sha256}` and

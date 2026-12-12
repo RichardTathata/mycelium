@@ -139,6 +139,11 @@ pub fn serve_artifacts(
 /// [`DiskStagedSource`](crate::DiskStagedSource) and a blob past the frame cap stages to disk in
 /// pieces, hashed as it lands, exactly as it would from an object store. Holders come from a fixed
 /// list, the capability ring (`librarian_filter()`), or both, as for [`MeshArtifactSource`].
+///
+/// **It answers no `Err`** (ER35, R13-04): a candidate that replies empty, times out or fails at
+/// transport is passed over alike, and once none answered each method answers `Ok(None)` — *no
+/// holder answered*, which the stem retries on its next round without backing off. A
+/// zero-length `fetch_range` answers `Ok(Some(empty))` without asking anyone (R13-08).
 pub struct MeshRangedFetcher {
     agent:           Arc<GossipAgent>,
     providers:       Vec<NodeId>,

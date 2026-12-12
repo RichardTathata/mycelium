@@ -204,7 +204,10 @@ intervals. What to expect and do:
   upgrade a band's stems together; or raise the band's `max_providers` by the number of old stems for the roll and
   lower it after. **See it:** when a band that was above its ceiling falls below it and the providers that left
   had no `prov-shed` mark (and had been unmarked for two advertise intervals), a stem counts (2.28.0) `mycelium_artifact_presence_unranked_departures_total` and logs a
-  warning naming the band and the providers (an old stem's draw — or a crash, which looks the same from here).
+  warning naming the band and the providers (an old stem's draw — or a crash, which looks the same from here). Each
+  stem counts what **it** saw, and only when its last round above the ceiling was within 20 s (four advertise
+  intervals) of the dip: a stem whose rounds are further apart (a long `--tick-ms`, a stalled round) counts nothing,
+  so read the counter per stem and correlate by band, provider and time (ER35, R18-01).
 - **Overlapping bands** (say one unattributed, one attribute-restricted, over the same capability, at least one with
   a ceiling) can trade a provider back and forth — the capped one sheds against its ceiling while the other's floor
   or ceiling brings one back. `mycelium wire-check` names the pair (`presence bands overlap`, a warning) unless they

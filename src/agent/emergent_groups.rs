@@ -494,15 +494,18 @@ async fn run_group_membership_task(
 
     // Each requirement's satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` or
     // `gcap/` entry of a required name changes freshness — a member whose only provider goes quiet turns opaque once
-    // its window passes, with nothing written (ER15's sibling). No requirement, no timer.
+    // its window passes, with nothing written (ER15's sibling). No requirement, no timer. `is_satisfied` reads through
+    // `wiring_snapshot`, which applies a filter's `max_age`; a filter read from `cap-group/` never carries one (it is
+    // not gossiped, D12), but the wake takes the least of any so the two agree (ER35, R10-04) — an early wake re-reads.
+    let max_age = requires.iter().filter_map(|f| f.max_age).min();
     let next_change = || {
         if requires.is_empty() { return None; }
         let now = super::capability_ops::now_ms();
         let ends: Vec<String> = requires.iter().map(|f| format!("/{}/{}", f.namespace, f.name)).collect();
         let contains: Vec<String> = requires.iter().map(|f| format!("/{}/{}/", f.namespace, f.name)).collect();
         [
-            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "cap/", |k| ends.iter().any(|n| k.ends_with(n.as_str())), None, now),
-            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), None, now),
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "cap/", |k| ends.iter().any(|n| k.ends_with(n.as_str())), max_age, now),
+            super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), max_age, now),
         ].into_iter().flatten().min()
     };
     let mut wake_at = next_change();

@@ -30,6 +30,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A filter's `max_age` bounds every local entry point that takes it, not only `resolve`** (engineering review
+  ER35, R10-04, decision D12; `deprecations.md` §213). `resolve_wiring` (with or without locality),
+  `signal_wired_via` (with or without locality), `demand`, `watch_demand`, `watch_wiring` and `watch_capabilities`'
+  re-reads now skip a `cap/` or `gcap/` advertisement older than the caller's `CapFilter::max_age`, as `resolve` and
+  the requirement paths did, so a caller no longer dispatches to a provider `resolve` just refused; the three watches
+  also wake at the bound. Demand's demanding side keeps its requirement's own freshness. `max_age` is still not
+  gossiped, so a group's `requires`, a stored requirement and a gateway filter carry none — now stated on the field
+  and on `CapabilityGroupDef::requires`. A filter without `max_age` reads as before. Tests
+  (`src/agent/watch_expiry_tests.rs`): `every_snapshot_entry_point_honours_the_filters_max_age` and
+  `every_standing_watch_follows_its_filters_max_age`, each seen failing first (`resolve_wiring` was `Wired` past the
+  bound; `watch_capabilities` reported no `Removed`); the pin `a_groups_requires_carries_no_max_age_to_its_members`.
+
 - **A received signal is relayed with at most this node's own `default_ttl` hops** (#960; `deprecations.md` §212).
   The connection reader clamped a received `Data` or `SignedData` write's hop budget to the node's `default_ttl`
   before forwarding it, but relayed a `Signal` at `ttl - 1` of whatever arrived, so a peer with a larger
@@ -196,6 +208,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first; and `the_inbound_lead_is_given_back_after_the_sync_and_when_the_writer_is_gone`. New: `WalHandle::inbound_lead_waits()`
   and `inbound_lead_cap()`, and the counter `gossip_wal_inbound_lead_waits_total`. `WalMsg::Append` gains a `lead` field
   (§207). For a dependent crate's tests, `WalHandle::from_parts` is available under `test-support` (hidden).
+
+### Documentation
+
+- **Sentences that over-claim, corrected** (engineering review ER35; each checked against the code, no behaviour
+  changed). R7-10: a condensation's *verdict class* stays its sources', but its standing expires on its own `at_ms`
+  or its oldest source's, whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:
+  `domain.json`'s `max-age` bounds the cache, not its fields' age — a cached board can hold a field nearly twice
+  `ttl_secs` old (`mycelium-agentfacts`). R9-09: a correlated record's parent is exported as a parent in its own
+  trace, unchecked, so a cross-run parent is a missing parent in a viewer (`span_export.rs`, `span-export.md`, guide
+  19). R13-04: the mesh fetchers answer no `Err`; a holder that times out is *no holder answered*
+  (`mycelium-wasm-host` `http_source.rs`, `mesh_source.rs`, `stem.rs`). R13-08 and its R19 extension: a zero-length
+  `fetch_range` is no presence check on the HTTP, mesh and object-store fetchers. R18-01: the unranked-departure
+  counter is per stem and kept only by a stem that saw the band above its ceiling within 20 s (`metrics.md`,
+  `capability-lifecycle.md`). R22: `delete_prompt` does not withdraw a served skill — calls answer
+  `template_not_found` until the serving handles drop (Rust, `mycelium-ts`, `mycelium-py` docs; guide 5,
+  `llm-prompt-skills.md`).
 
 ## [2.42.0] — 2026-12-09
 

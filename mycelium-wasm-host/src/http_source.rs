@@ -50,6 +50,12 @@ pub const DEFAULT_RANGE_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 /// Async remote fetch by content address — the extension point for vendor object-store SDKs.
 /// `Ok(None)` = the remote doesn't hold it (a miss, not a failure); `Err` = the attempt failed
 /// (unreachable, denied, 5xx) and is worth logging.
+///
+/// **The mesh fetchers answer no `Err`** (ER35, R13-04): [`MeshRangedFetcher`](crate::MeshRangedFetcher)
+/// asks each candidate holder in turn and answers `Ok(None)` once none answered — whether each
+/// said *not held* or the call timed out or failed at transport — so on the mesh `Ok(None)` means
+/// *no holder answered*, and a caller that backs off on `Err` (the stem's staging) re-asks a silent
+/// holder on its next round. The HTTP and object-store fetchers keep the split above.
 #[async_trait::async_trait]
 pub trait BlobFetcher: Send + Sync {
     async fn fetch_remote(&self, id: &ArtifactId) -> Result<Option<Bytes>, String>;
@@ -59,6 +65,11 @@ pub trait BlobFetcher: Send + Sync {
 /// `size` answers `Ok(None)` for a miss; `fetch_range` returns at most `len` bytes from `offset`
 /// (a short read at the tail is normal) and `Ok(None)` for a miss. A remote that cannot serve
 /// ranges answers `Err`, never a whole body under a range request.
+///
+/// **A zero-length range is no presence check** (ER35, R13-08 and its R19 extension): the HTTP,
+/// mesh and object-store fetchers answer `Ok(Some(empty))` for `len == 0` without asking the
+/// remote, held or not. Ask [`size`](Self::size) to learn whether an artifact is held. No caller in
+/// this crate asks for zero bytes.
 #[async_trait::async_trait]
 pub trait RangedBlobFetcher: BlobFetcher {
     async fn size(&self, id: &ArtifactId) -> Result<Option<u64>, String>;
@@ -413,8 +424,9 @@ fn sweep_parts(dir: &std::path::Path) -> usize {
 pub enum StageOutcome {
     /// The artifact is in the stage, verified (now, or already).
     Staged,
-    /// No holder answered for it — nothing was attempted. Not a failure: a catalogue line can
-    /// gossip ahead of the bytes.
+    /// No holder answered for it — the fetcher's `size` answered `Ok(None)`, so nothing was
+    /// staged. Not a failure: a catalogue line can gossip ahead of the bytes. Over the mesh this
+    /// includes a listed holder that did not answer in time (ER35, R13-04).
     NoHolder,
     /// An attempt was made and refused or failed (size past the ceiling, a failed piece, a hash
     /// mismatch); nothing partial is kept.
@@ -485,7 +497,7 @@ impl DiskStagedSource {
     }
 
     /// [`stage_artifact_bounded`](Self::stage_artifact_bounded), saying why not: no holder
-    /// answered for `id` yet ([`StageOutcome::NoHolder`] — nothing was attempted) is told apart
+    /// answered for `id` yet ([`StageOutcome::NoHolder`] — nothing was staged) is told apart
     /// from an attempt that failed ([`StageOutcome::Failed`]), so a caller backing off retries
     /// can back off only the second.
     pub async fn try_stage(&self, id: &ArtifactId, size_hint: u64) -> StageOutcome {

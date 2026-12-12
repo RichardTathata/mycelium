@@ -722,8 +722,10 @@ impl Drop for Stem {
 
 /// The stem tick's retry discipline for staging. A failed stage is not retried every tick: after
 /// the n-th consecutive failure the next attempt is due `2^min(n,6)` ticks after the failure
-/// (2, 4, … at most 64). No holder answering is not a failure — nothing was attempted, and a
-/// catalogue line can gossip ahead of its bytes — so it is retried on the next tick. Counted in
+/// (2, 4, … at most 64). No holder answering is not a failure — nothing was staged, and a
+/// catalogue line can gossip ahead of its bytes — so it is retried on the next tick. Over the mesh
+/// a listed holder that does not answer in time is *no holder answering* too, so it is re-asked
+/// each tick, each ask costing the fetcher's timeout, until its advertisement lapses (ER35, R13-04). Counted in
 /// ticks, so it needs no clock of its own.
 #[derive(Default)]
 struct StageBackoff {

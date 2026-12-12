@@ -286,6 +286,15 @@ fn is_stale(hlc_ts: u64, now_ms: u64, max_age: std::time::Duration) -> bool {
     now_ms.saturating_sub(entry_physical_ms) > max_age.as_millis() as u64
 }
 
+/// Is an advertisement stamped `hlc_ts` past the caller's `filter.max_age` at `now_ms`? The one rule every local
+/// entry point that takes a filter reads — `resolve`, wiring, a wired dispatch, demand, the standing watches (decision
+/// D12: the bound is the caller's, at every local entry point, and never gossiped; ER35, R10-04). `false` without a
+/// bound. A standing watch wakes at its boundary through [`next_freshness_change_ms`]'s `max_age`.
+#[inline]
+pub(super) fn past_max_age(filter: &CapFilter, hlc_ts: u64, now_ms: u64) -> bool {
+    filter.max_age.is_some_and(|max_age| is_stale(hlc_ts, now_ms, max_age))
+}
+
 /// **Test helper: wait until this node's own advertisement of `ns/name` resolves**, as the gateway's lookup reads it
 /// (`resolve_cap_providers`, the line `/gateway/llm/call` and `/gateway/llm/stream` answer `404 no_provider` on).
 /// `advertise_capability` hands the first write to a spawned task, so a capability is not resolvable when it returns
@@ -328,8 +337,7 @@ pub(super) fn resolve_filter_at(
             continue;
         };
         if !entry.is_fresh(hlc_ts, now_ms) { continue; }
-        if let Some(max_age) = filter.max_age
-            && is_stale(hlc_ts, now_ms, max_age) { continue; }
+        if past_max_age(filter, hlc_ts, now_ms) { continue; }
         let cap = entry.capability;
         if filter.matches(&cap) {
             out.push((node_id, cap));

@@ -60,14 +60,21 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   nothing changes: `cap-group/{group}` is not node-scoped, so two nodes defining one group still withdraw each other.
 - **A standing watch hears of an expiry** (ER15): `watch_capabilities`, `watch_requirement`, `watch_wiring` and
   `watch_demand` re-read on a key change and when the next entry they read changes freshness, so a provider that goes
-  quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. Where the loop
-  also drops an entry past the filter's `max_age` (`watch_requirement`, a requirement's opacity), that boundary wakes
-  it too (`a_requirement_watch_follows_its_filters_max_age`). One timer per
+  quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. The filter's
+  `max_age` boundary wakes every one of them too, and a requirement's opacity
+  (`a_requirement_watch_follows_its_filters_max_age`, `every_standing_watch_follows_its_filters_max_age`). One timer per
   watch, through the sim seam, at least 10 ms apart (`watch_expiry_tests`, in
   [`src/agent/watch_expiry_tests.rs`](../../src/agent/watch_expiry_tests.rs)). A requirement's opacity
   (`declare_requirement`'s watcher) and an emergent group's `requires` opacity wake the same way, so a need whose last
   provider goes quiet turns opaque once its window passes
   (`a_requirements_opacity_follows_its_last_providers_expiry`, `a_groups_requirement_opacity_follows_its_providers_expiry`).
+- **A filter's `max_age` is the caller's bound at every local entry point** (decision D12; ER35, R10-04,
+  [§213](../guide/deprecations.md)): `resolve`, `resolve_wiring` and `signal_wired_via` (with or without locality),
+  `demand` (its providers — a demanding node keeps its requirement's own freshness), the requirement paths and the four
+  watches all skip a `cap/` or `gcap/` advertisement older than it, by one rule (`past_max_age`,
+  `src/agent/capability_ops.rs`); `every_snapshot_entry_point_honours_the_filters_max_age`. It is **not gossiped**: a
+  stored requirement, a group's `requires` and a filter from a gateway request carry none, so a group member judges
+  its `requires` by the three-interval window alone (`a_groups_requires_carries_no_max_age_to_its_members`).
 - **Ranking** (ER14): a filter's ranking orders the matches totally — numbers by value, an `Integer` beside a
   `Float` included, in the requested direction; values of other types after them in a fixed order (versions, text,
   booleans); a `NaN` after every comparable value; a missing attribute last; ties in scan order. A constraint never

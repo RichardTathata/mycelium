@@ -62,9 +62,11 @@ has no row for this feature. The tests, in [`src/knowledge/selection.rs`](../../
 - A condensation is refused unless it is signed by its own issuer under a key not revoked, a claim (never evidence), in
   scope, dated no later than the reader's clock plus the drift bound, linked only by `DerivedFrom` to readable sources
   that are all about its own subject, none retracted or expired, all in one class — re-derived when it is written. One
-  subject per condensation is what keeps its class its sources' at every later read, so `InsufficientEvidence` and
+  subject per condensation is what keeps its verdict class its sources' at every later read while it is current, so `InsufficientEvidence` and
   `Rejected` (two subjects' verdicts) never meet in one; a `BasisWithdrawn` record is never in a live one's class.
-  Withdrawn records collapse into one class whatever verdict they were about. **Not built:** a condensation across
+  Withdrawn records collapse into one class whatever verdict they were about. Its standing is never fresher than its
+  sources' — it expires on its own `at_ms` or its oldest source's, whichever is first — so one dated before its sources
+  (accepted, inside the window) expires before they do (ER35, R7-10). **Not built:** a condensation across
   subjects — a summary over several subjects is a selection.
 - A selected record's verdict is the **selection's**: computed over the records it admits whose standing is current,
   so it can differ from a whole-store `classify_eligible`, where a withheld, withdrawn, expired or unchecked record

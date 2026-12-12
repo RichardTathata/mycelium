@@ -3,6 +3,12 @@
 //! built, self-signed [`SignedFacts`](crate::SignedFacts) document. The NANDA-style quilt **pulls**
 //! it at the domain boundary; the `Cache-Control: max-age` realises the TTL-scoped `facts_url`.
 //!
+//! **What `max-age` bounds** (ER35, R8-08): on `agent-facts.json` the document is built at the request, so
+//! `max-age={ttl_secs}` is its age bound. On `domain.json` it is not: the board admits each field while it is
+//! under `ttl_secs` old *at the request*, then is cacheable for `ttl_secs` more, so a cached board can hold a field
+//! up to twice `ttl_secs` old. Each field carries its own signed `issued_at_ms`; a puller that needs the bound ages
+//! the fields itself.
+//!
 //! Deliberately **outside the `/gateway` scope wall** — AgentFacts are meant to be *publicly
 //! fetchable and cryptographically verified*, never token-gated (ROADMAP §16 precursor criterion).
 //!
@@ -41,6 +47,8 @@ pub fn agent_facts_router(agent: Arc<GossipAgent>, opts: FactsOptions) -> axum::
         .with_state(FactsState { agent, opts: Arc::new(opts) })
 }
 
+/// The domain board, with `max-age={ttl_secs}` — the time a cache may keep the board, not the age of its fields:
+/// a field admitted just under `ttl_secs` old can be served from a cache for `ttl_secs` more (see the module doc).
 async fn serve_domain(State(s): State<FactsState>) -> Response {
     let nodes = crate::domain_facts(&s.agent, s.opts.ttl_secs.saturating_mul(1000));
     (
