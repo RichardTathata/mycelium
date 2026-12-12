@@ -71,8 +71,11 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
 - **A filter's `max_age` is the caller's bound at every local entry point** (decision D12; ER35, R10-04,
   [§215](../guide/deprecations.md)): `resolve`, `resolve_wiring` and `signal_wired_via` (with or without locality),
   `demand` (its providers — a demanding node keeps its requirement's own freshness), the requirement paths and the four
-  watches all skip a `cap/` or `gcap/` advertisement older than it, by one rule (`past_max_age`,
-  `src/agent/capability_ops.rs`); `every_snapshot_entry_point_honours_the_filters_max_age`. It is **not gossiped**: a
+  watches all skip a `cap/` advertisement older than it, by one rule (`past_max_age`,
+  `src/agent/capability_ops.rs`); `every_snapshot_entry_point_honours_the_filters_max_age`. A group projection (`gcap/`)
+  is judged against `max(max_age, 2 × its refresh interval)` (`past_group_max_age`): the library rewrites it every
+  60 s, so its age inside that cycle is not a judgement on the member
+  (`a_group_projection_is_judged_against_twice_its_own_cadence`). It is **not gossiped**: a
   stored requirement, a group's `requires` and a filter from a gateway request carry none, so a group member judges
   its `requires` by the three-interval window alone (`a_groups_requires_carries_no_max_age_to_its_members`).
 - **Ranking** (ER14): a filter's ranking orders the matches totally — numbers by value, an `Integer` beside a

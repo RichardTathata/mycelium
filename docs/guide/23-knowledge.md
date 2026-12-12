@@ -196,7 +196,7 @@ source, with every source in **one class** — `Rejected` and `InsufficientEvide
 verdict class stays its sources' at every later read. A retracted or expired source is refused (a summary does not
 refresh it), and so is an `at_ms` ahead of your clock beyond the drift bound; a record derived from an expired one is
 expired. A summary is never fresher than its sources, but it is not always as fresh: it expires on its own `at_ms` or
-its oldest source's, whichever is first, so one you date before its sources expires before they do. A summary over several subjects stays a selection. The class is re-derived when you write, and a later retraction of a source reaches the
+its oldest ancestor's (down `DerivedFrom`), whichever is first, so one you date before its sources expires before they do. A summary over several subjects stays a selection. The class is re-derived when you write, and a later retraction of a source reaches the
 condensation as `BasisWithdrawn`, as it reaches anything derived. The feature page is
 [context selection](../features/context-selection.md).
 

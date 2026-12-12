@@ -9017,7 +9017,12 @@ else that resolves through them — but not by the wiring and demand surfaces, n
 re-reads (its first snapshot is `resolve`'s, so it disagreed with itself). Now every local entry point that takes the
 filter drops a `cap/` or `gcap/` advertisement older than it: `resolve_wiring`, `resolve_wiring_with_locality`,
 `watch_wiring`, `signal_wired_via`, `signal_wired_via_locality`, `demand`, `watch_demand` (its providers) and
-`watch_capabilities`. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
+`watch_capabilities`. **A group projection (`gcap/`) is judged against `max(max_age, 2 × its own refresh
+interval)`**: the library rewrites a projection every 60 s (`GCAP_REASSERT_INTERVAL`), a cadence the caller does not
+set, so its age inside that cycle says nothing about the member's health — with a 20 s `max_age` a healthy group would
+otherwise drop out for about 40 s of every minute; twice the interval tolerates gossip delay and one late tick. A `cap/`
+advertisement is judged against `max_age` as given, since its interval is the advertiser's, matched by the 4–6×
+guidance. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
 (§148), so a provider that goes quiet is reported gone once it is past the bound, with nothing written. One function,
 `past_max_age` (`src/agent/capability_ops.rs`), is now the rule every one of them reads.
 

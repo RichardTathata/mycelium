@@ -35,7 +35,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `signal_wired_via` (with or without locality), `demand`, `watch_demand`, `watch_wiring` and `watch_capabilities`'
   re-reads now skip a `cap/` or `gcap/` advertisement older than the caller's `CapFilter::max_age`, as `resolve` and
   the requirement paths did, so a caller no longer dispatches to a provider `resolve` just refused; the three watches
-  also wake at the bound. Demand's demanding side keeps its requirement's own freshness. `max_age` is still not
+  also wake at the bound. A group projection (`gcap/`), rewritten by the library every 60 s, is judged against
+  `max(max_age, 2 × its refresh interval)`, so a short `max_age` does not drop a healthy group for most of every
+  cycle (`a_group_projection_is_judged_against_twice_its_own_cadence`, `a_group_projections_wake_is_at_its_widened_bound`,
+  each seen failing first). A `max_age` too large for `u64` milliseconds now saturates instead of wrapping
+  (`a_huge_max_age_saturates_and_drops_nothing`, seen failing first). `watch_capabilities` with a full receiver now ends
+  at node shutdown instead of waiting in its send (the R7-04 sibling found reviewing #967;
+  `a_full_capability_watch_ends_at_shutdown_and_sends_nothing_more`, seen failing first). Demand's demanding side keeps its requirement's own freshness. `max_age` is still not
   gossiped, so a group's `requires`, a stored requirement and a gateway filter carry none — now stated on the field
   and on `CapabilityGroupDef::requires`. A filter without `max_age` reads as before. Tests
   (`src/agent/watch_expiry_tests.rs`): `every_snapshot_entry_point_honours_the_filters_max_age` and
@@ -213,7 +219,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Sentences that over-claim, corrected** (engineering review ER35; each checked against the code, no behaviour
   changed). R7-10: a condensation's *verdict class* stays its sources', but its standing expires on its own `at_ms`
-  or its oldest source's, whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:
+  or its oldest ancestor's (down `DerivedFrom`), whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:
   `domain.json`'s `max-age` bounds the cache, not its fields' age — a cached board can hold a field nearly twice
   `ttl_secs` old (`mycelium-agentfacts`). R9-09: a correlated record's parent is exported as a parent in its own
   trace, unchecked, so a cross-run parent is a missing parent in a viewer (`span_export.rs`, `span-export.md`, guide

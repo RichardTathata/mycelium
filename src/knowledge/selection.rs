@@ -42,9 +42,9 @@
 //! - **about one subject — every source's**: a condensation's *verdict class* is then its sources'
 //!   class at every later read while it is current, whatever the verdict for that subject becomes and
 //!   whoever reads it, since both take the one subject's verdict. Its *standing* is not its sources':
-//!   it expires on its own `at_ms` or on its oldest source's, whichever comes first — never fresher
-//!   than its sources, but one dated before them (which the write accepts, inside the window) expires
-//!   before they do (ER35, R7-10). A summary over several subjects is a selection, returned as one;
+//!   it expires on its own `at_ms` or on its oldest ancestor's (sources, and theirs, down
+//!   `DerivedFrom`), whichever comes first — never fresher than its ancestry, but one dated before its
+//!   sources (which the write accepts, inside the window) expires before they do (ER35, R7-10). A summary over several subjects is a selection, returned as one;
 //!   written as a record it is not built;
 //! - with **no retracted source**: a condensation of it would be basis-withdrawn, not retracted, and
 //!   only its issuer retracts. Basis-withdrawn sources give a basis-withdrawn condensation — and
