@@ -188,9 +188,13 @@ impl LlmHandle {
             .collect()
     }
 
-    /// Tombstone the prompt template KV entry. The skill becomes unreachable
-    /// once all serving nodes' capability entries expire (≤30s). A name that cannot be a prompt
-    /// skill's (empty, or containing `/`) deletes nothing.
+    /// Tombstone the prompt template KV entry. **It does not withdraw the skill** (ER35, R22): a node
+    /// holding a [`PromptSkillHandle`](prompt::PromptSkillHandle) for the name — a `[[serve]]` declaration's included — keeps
+    /// advertising it, re-asserted every 30 s, for as long as the handle lives, and a call routed
+    /// there is answered `template_not_found` once the tombstone reaches that node; nothing reaches the
+    /// model. The advertisement goes when the last serving handle drops (its drop tombstones it), or,
+    /// on a node that died, once readers judge it stale (three refresh intervals, 90 s). A name that
+    /// cannot be a prompt skill's (empty, or containing `/`) deletes nothing.
     pub fn delete_prompt(&self, ns: &str, name: &str) {
         let Ok(key) = prompt::prompt_key(ns, name) else {
             tracing::warn!(ns, name, "delete_prompt: not a prompt skill name (empty, or contains '/'); nothing deleted");

@@ -23,7 +23,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::helpers::emit_signal;
 use super::capability_ops::{
-    is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_prefix_kv_with_ts,
+    is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_max_age, scan_prefix_kv_with_ts,
 };
 
 /// Free-function variant of `dispatch_to_providers` for callers that hold
@@ -88,7 +88,8 @@ pub(super) fn signal_wired_via_ctx(
 // ── Free helpers ─────────────────────────────────────────────────────────────
 
 /// Computes the current [`WiringStatus`] for `filter` by scanning both
-/// `cap/` (standalone providers) and `gcap/` (group projections). The
+/// `cap/` (standalone providers) and `gcap/` (group projections), each entry
+/// fresh and inside the filter's `max_age` as `resolve` reads it (ER35, R10-04). The
 /// `shared_locality_depth` field is left as `0` here; locality is layered
 /// on by `resolve_wiring_with_locality`.
 ///
@@ -116,6 +117,7 @@ pub(super) fn wiring_snapshot(
             continue;
         };
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
+        if past_max_age(filter, hlc_ts, now) { continue; }
         let cap = cap_entry.capability;
         if !filter.matches(&cap) { continue; }
         let sort_value = filter.ranking.as_ref()
@@ -141,6 +143,7 @@ pub(super) fn wiring_snapshot(
             continue;
         };
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
+        if past_max_age(filter, hlc_ts, now) { continue; }
         let cap = cap_entry.capability;
         if !filter.matches(&cap) { continue; }
         let candidate = filter.ranking.as_ref()

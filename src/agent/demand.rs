@@ -10,7 +10,7 @@ use crate::node_id::NodeId;
 use ahash::AHashSet;
 use tracing::warn;
 
-use super::capability_ops::{is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
+use super::capability_ops::{is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_max_age, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
 use super::wiring::parse_gcap_key;
 
 /// The distinct filters of the fresh requirements declared for `(ns, name)` — `req/*/{ns}/{name}`, read as
@@ -36,7 +36,9 @@ pub(super) fn requirement_filters(kv_state: &crate::store::KvState, ns: &str, na
 /// Computes the current [`DemandStatus`] for `filter`. Deduplicates both
 /// demanding nodes and providers — a node contributing to multiple matching
 /// groups still counts once, and a node with both a direct match and a group
-/// contribution counts once.
+/// contribution counts once. A provider is counted as `resolve` reads it: fresh,
+/// and inside the filter's `max_age` (ER35, R10-04); a demanding node by its
+/// requirement's own freshness — the bound is on advertisements.
 pub(super) fn demand_snapshot(
     kv_state: &crate::store::KvState,
     filter:   &CapFilter,
@@ -70,7 +72,7 @@ pub(super) fn demand_snapshot(
             warn!(key = %key, "malformed Capability — peer sent bytes that did not decode");
             continue;
         };
-        if !cap_entry.is_fresh(hlc_ts, now) { continue; }
+        if !cap_entry.is_fresh(hlc_ts, now) || past_max_age(filter, hlc_ts, now) { continue; }
         if filter.matches(&cap_entry.capability) {
             providers.insert(node_id);
         }
@@ -83,7 +85,7 @@ pub(super) fn demand_snapshot(
             warn!(key = %key, "malformed Capability — peer sent bytes that did not decode");
             continue;
         };
-        if !cap_entry.is_fresh(hlc_ts, now) { continue; }
+        if !cap_entry.is_fresh(hlc_ts, now) || past_max_age(filter, hlc_ts, now) { continue; }
         if filter.matches(&cap_entry.capability) {
             providers.insert(contributor);
         }

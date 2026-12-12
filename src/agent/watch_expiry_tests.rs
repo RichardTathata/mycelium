@@ -245,3 +245,96 @@ fn the_freshness_boundary_agrees_with_is_fresh_on_a_grid() {
         }
     }
 }
+
+// ── ER35, R10-04: the caller's `max_age` at every local entry point (decision D12) ─────────────────────────────────
+
+/// Another node's projection of `compute/queue` into group `pool`, as this node holds it (written here, so quiet).
+fn seed_gcap(agent: &GossipAgent, contributor: &NodeId, interval_ms: u64) {
+    let entry = CapEntry { capability: Capability::new("compute", "queue"), refresh_interval_ms: interval_ms };
+    assert!(agent.kv().set(format!("gcap/pool/compute/queue/{contributor}"), entry.encode()));
+}
+
+/// The reviewer's sequence (R10-04): an advertisement inside its 30 s freshness window but past the caller's 300 ms
+/// `max_age`. `resolve` drops it; so does every other snapshot entry point that takes the filter — wiring with and
+/// without locality, a wired dispatch with and without locality, and demand's providers, `cap/` and `gcap/` alike.
+/// Demand's *demanding* side is a requirement, not a capability, so the bound does not touch it. Seen failing first:
+/// `resolve` was empty while wiring was `Wired`, the dispatch was `Emitted` and demand counted both providers.
+#[tokio::test]
+async fn every_snapshot_entry_point_honours_the_filters_max_age() {
+    use crate::capability::WiredEmitOutcome;
+    use crate::locality::LocalityPreference;
+    let agent = node().await;
+    let (direct, member, demander) = (peer(7201), peer(7202), peer(7203));
+    seed(&agent, &direct, 10_000); // a 30 s window
+    seed_gcap(&agent, &member, 10_000);
+    let req = ReqEntry { filter: CapFilter::new("compute", "queue"), refresh_interval_ms: 10_000 };
+    assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
+    let unbounded = CapFilter::new("compute", "queue");
+    let bounded = unbounded.clone().with_max_age(Duration::from_millis(300));
+    let caps = agent.capabilities();
+    assert_eq!(caps.resolve(&bounded).len(), 1, "inside max_age at first");
+    assert!(matches!(caps.resolve_wiring(&bounded), WiringStatus::Wired { providers } if providers.len() == 2));
+    assert_eq!(caps.demand(&bounded).providers.len(), 2);
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // The control: without a bound, every entry point still sees both providers.
+    assert!(matches!(caps.resolve_wiring(&unbounded), WiringStatus::Wired { providers } if providers.len() == 2));
+    assert_eq!(caps.demand(&unbounded).providers.len(), 2);
+    // With it, none does.
+    assert!(caps.resolve(&bounded).is_empty(), "resolve drops it past max_age");
+    assert!(matches!(caps.resolve_wiring(&bounded), WiringStatus::Unwired { .. }),
+        "resolve_wiring: {:?}", caps.resolve_wiring(&bounded));
+    assert!(matches!(caps.resolve_wiring_with_locality(&bounded, LocalityPreference::Any), WiringStatus::Unwired { .. }),
+        "resolve_wiring_with_locality");
+    assert!(matches!(caps.signal_wired_via(&bounded, "job", bytes::Bytes::new()), WiredEmitOutcome::Unwired { .. }),
+        "signal_wired_via dispatched to a provider past max_age");
+    assert!(matches!(caps.signal_wired_via_locality(&bounded, "job", bytes::Bytes::new(), LocalityPreference::Any),
+        WiredEmitOutcome::Unwired { .. }), "signal_wired_via_locality");
+    let demand = caps.demand(&bounded);
+    assert!(demand.providers.is_empty(), "demand counted a provider past max_age: {demand:?}");
+    assert_eq!(demand.demanding_nodes, vec![demander], "the demanding side is not a capability's age");
+    agent.shutdown().await;
+}
+
+/// The standing watches apply the bound the snapshot does, and wake at it with nothing written: `watch_capabilities`
+/// reports the provider `Removed`, `watch_wiring` goes `Unwired`, `watch_demand` counts no provider. Seen failing
+/// first: no watch applied `max_age`, so each kept the provider for its 30 s window.
+#[tokio::test]
+async fn every_standing_watch_follows_its_filters_max_age() {
+    let agent = node().await;
+    let p = peer(7211);
+    seed(&agent, &p, 10_000);
+    seed_gcap(&agent, &peer(7212), 10_000);
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_millis(300));
+    let caps = agent.capabilities();
+    let mut events = caps.watch_capabilities(filter.clone());
+    let wiring = caps.watch_wiring(filter.clone());
+    let demand = caps.watch_demand(filter.clone());
+    let first = tokio::time::timeout(Duration::from_secs(2), events.recv()).await.expect("the initial event").unwrap();
+    assert!(matches!(&first, CapabilityEvent::Added { node_id, .. } if *node_id == p), "{first:?}");
+    assert!(matches!(&*wiring.borrow(), WiringStatus::Wired { providers } if providers.len() == 2));
+    assert_eq!(demand.borrow().providers.len(), 2);
+
+    let removed = tokio::time::timeout(Duration::from_secs(3), events.recv()).await
+        .expect("watch_capabilities heard of the max_age expiry").unwrap();
+    assert!(matches!(&removed, CapabilityEvent::Removed { node_id, .. } if *node_id == p), "{removed:?}");
+    assert!(until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(3)).await,
+        "watch_wiring: {:?}", *wiring.borrow());
+    assert!(until(|| demand.borrow().providers.is_empty(), Duration::from_secs(3)).await,
+        "watch_demand: {:?}", *demand.borrow());
+    agent.shutdown().await;
+}
+
+/// A group's `requires` is read from `cap-group/{group}` as gossiped, and `max_age` is not gossiped (D12: it is the
+/// caller's own acceptance criterion, never imposed on peers), so a definition carries none to its members: they
+/// judge a requirement by the `kv.expiry` window alone. A pin of the stated contract, not a fail-first test.
+#[test]
+fn a_groups_requires_carries_no_max_age_to_its_members() {
+    use crate::capability::CapabilityGroupDef;
+    let def = CapabilityGroupDef {
+        filter: CapFilter::new("svc", "worker"), topology_policy: None, provides: vec![],
+        requires: vec![CapFilter::new("compute", "queue").with_max_age(Duration::from_millis(300))],
+    };
+    let read = CapabilityGroupDef::decode(&def.encode()).expect("decodes");
+    assert_eq!(read.requires[0].max_age, None);
+}

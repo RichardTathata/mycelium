@@ -171,8 +171,11 @@ export class PromptSkillClient {
   /**
    * Tombstone a prompt template in the cluster KV.
    *
-   * The skill becomes unreachable once all serving nodes' capability entries
-   * expire (within 30 s).
+   * This does not withdraw the skill: a node serving it keeps advertising it
+   * while its prompt-skill handle lives (re-asserted every 30 s), and a call
+   * routed there is answered `template_not_found` — nothing reaches the model.
+   * The advertisement goes when the serving node drops its handle, or 90 s
+   * after a serving node dies.
    */
   async deletePrompt(ns: string, name: string): Promise<void> {
     await this.fetch(`/gateway/prompts/${pathSegment(ns)}/${pathSegment(name)}`, { method: "DELETE" });

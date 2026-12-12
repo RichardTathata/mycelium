@@ -39,10 +39,13 @@
 //!   from the selection that proposed it — an `InsufficientEvidence` record and a `Rejected` one are
 //!   two classes, *we do not know* and *we looked and it is bad*, and a `Retracted` or
 //!   `BasisWithdrawn` record is never in the class of a live one;
-//! - **about one subject — every source's**: a condensation's class is then its sources' class at
-//!   every later read, whatever the verdict for that subject becomes and whoever reads it, since both
-//!   take the one subject's verdict and the condensation's standing follows its sources'. A summary
-//!   over several subjects is a selection, returned as one; written as a record it is not built;
+//! - **about one subject — every source's**: a condensation's *verdict class* is then its sources'
+//!   class at every later read while it is current, whatever the verdict for that subject becomes and
+//!   whoever reads it, since both take the one subject's verdict. Its *standing* is not its sources':
+//!   it expires on its own `at_ms` or on its oldest source's, whichever comes first — never fresher
+//!   than its sources, but one dated before them (which the write accepts, inside the window) expires
+//!   before they do (ER35, R7-10). A summary over several subjects is a selection, returned as one;
+//!   written as a record it is not built;
 //! - with **no retracted source**: a condensation of it would be basis-withdrawn, not retracted, and
 //!   only its issuer retracts. Basis-withdrawn sources give a basis-withdrawn condensation — and
 //!   withdrawn records collapse into one class, whatever the verdict they were about;
@@ -437,8 +440,9 @@ pub enum CondenseRefusal {
     /// A source is older than the reader's window. A condensation of expired records would be a
     /// fresh statement of stale ones — expired evidence refreshed, which the semantic gate forbids.
     ExpiredSource(RecordId),
-    /// A source's subject is not the condensation's. One subject per condensation, so its class is its
-    /// sources' class at every read; a summary over several subjects is a selection.
+    /// A source's subject is not the condensation's. One subject per condensation, so its verdict class
+    /// is its sources' class at every read while it is current (it can expire before them: see the
+    /// module doc); a summary over several subjects is a selection.
     SubjectMismatch(RecordId),
     /// A source was withdrawn by its issuer. A condensation of it would be basis-withdrawn, not
     /// retracted, and only its issuer retracts.
@@ -447,7 +451,8 @@ pub enum CondenseRefusal {
     AcrossVerdicts(Vec<(RecordId, VerdictClass)>),
     /// Its `at_ms` is later than the reader's clock plus the drift bound, or older than the window: a
     /// condensation dated in the future would outlive its sources, one dated past the window would be
-    /// expired while they are not.
+    /// expired while they are not. One dated inside the window but before its sources is accepted, and
+    /// expires before them: a condensation is never fresher than its sources, not always as fresh.
     UnusableTime {
         /// The condensation's `at_ms`.
         at_ms: u64,
@@ -1180,7 +1185,7 @@ mod tests {
 
     /// Confirmation A: a condensation filed under another subject took that subject's verdict at every
     /// later read, so a verdict drift after the write re-opened the two-write blend. One subject per
-    /// condensation makes its class its sources' class at every read.
+    /// condensation makes its verdict class its sources' class at every read.
     #[test]
     fn a_condensation_is_filed_under_its_sources_subject() {
         let mut w = World::new();
