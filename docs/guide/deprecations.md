@@ -9007,3 +9007,46 @@ peer with a larger budget.
 - **Code:** `mycelium-core/src/connection.rs` (the `Signal` arm); `mycelium-core/src/bounds.rs`
   (`TransportBounds::signal_ttl_clamped`); `src/agent/http/node.rs` (`/stats`). Tests: `src/lib_tests.rs` (the #960
   block beside `test_inbound_ttl_clamped_to_max`).
+
+## 214. Small fixes in the companions: a model query's range keeps both bounds; an Ollama error reply keeps the last-good ad; a repeated profile key replaces in either order; a held empty artifact crosses the mesh; activation placeholders expand once; uninstall removes the rendered copy (unreleased, engineering review ER38, PR B)
+
+**What changes.** Each was a defect against the item's own doc; nothing is a new promise.
+
+- **`ModelQuery::constraints` (mycelium-reason, R9-04).** The constraints were folded into one `CapFilter`, which keeps
+  one constraint per attribute, so a range on one attribute (`ctx_window ≥ 16384` and `≤ 1000000`) kept only its last
+  bound and admitted an 8192-token provider. The router now resolves `llm-meta/{model}` by name and keeps a provider
+  only when its ad satisfies **every** constraint; a constraint on an attribute the ad does not carry fails, as it did.
+- **`OllamaProbe::probe` (mycelium-reason, R9-07).** A non-2xx reply to `/api/ps` is `OllamaError::Http`, and a reply
+  with no `models` array is `OllamaError::Parse`; before, either read as "nothing loaded" — a warm model probed cold —
+  and `spawn_meta_refresher` re-advertised it cold. Now the refresher logs the failure and the last-good ad stands, as
+  its doc says. An empty `models` list is still a cold model.
+- **`ModelProfile::set` / `with` (mycelium-reason, R9-11).** A key is held in one place: a correctly typed
+  `ctx_window` / `family` clears an earlier value of that key in `extra`, and a value of another type clears the typed
+  field. The later value is the one advertised, in either order ("a repeated key replaces the earlier value").
+- **`ModelDependency::await_ready` (mycelium-reason, R6-07).** The last nap is what is left of the timeout, not a whole
+  250 ms period, so the wait ends at its deadline.
+- **`pull_artifact` and the mesh fetchers (mycelium-wasm-host, R13-06).** `artifact.fetch` answers empty both for "not
+  held" and for a held zero-byte artifact; for the one id whose bytes are empty, an empty reply is now checked with
+  `artifact.size` of the same peer, and a held empty artifact is returned. No reply changes: an older responder
+  answers `artifact.size` already.
+- **`SystemResourceProbe::available_disk_bytes` (mycelium-wasm-host, R12-07).** A relative path whose first component
+  does not exist — the stem's default placement root is the relative `artifacts` — read `None` (unmeasured, so the
+  headroom check was skipped until the first install created the directory). It is made absolute first, and measures
+  its nearest existing ancestor as an absolute path does.
+- **Activation placeholders (mycelium-wasm-host, R14-05).** `{path}`, `{dir}`, `{artifact}`, `{ns}`, `{name}` and
+  `{rendered}` are expanded in one left-to-right pass: text a placeholder inserts is never expanded again (a placement
+  directory named `{name}` stays as named).
+- **Uninstall of a blob (mycelium-wasm-host, R14-06).** `BlobInstalled::uninstall` removes the activation's
+  `{path}.rendered` copy with the placed file, under the same check that the install still owns the path. A stop
+  (`retire`) keeps both, as before.
+
+**Will the compiler tell me?** No. New: `mycelium_wasm_host::activation::rendered_path` (additive).
+
+**What you do.** Nothing, unless you relied on a defect: a query that passed two constraints on one attribute now gets
+both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
+
+- ***Check:*** `cargo test -p mycelium-reason --features llm,gateway,ollama -- the_wait_ends_at_its_deadline
+  a_repeated_reserved_key a_range_on_one_attribute_keeps_both_bounds an_error_from_the_process_list`;
+  `cargo test -p mycelium-wasm-host --lib -- a_relative_unborn_placement_path a_held_empty_artifact
+  a_placeholder_inside_an_expanded_value uninstall_removes_the_rendered_copy`.
+- **Code:** `mycelium-reason/src/{resume,route,ollama}.rs`; `mycelium-wasm-host/src/{resources,mesh_source,activation,runtime}.rs`.

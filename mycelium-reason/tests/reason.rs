@@ -228,6 +228,49 @@ async fn metadata_constraints_filter_candidates() {
     agent_b.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
 
+/// R9-04 (engineering review): the constraints were folded into one `CapFilter`, which keeps one constraint per
+/// attribute, so a range on one attribute kept only its last bound — `[Gte 16384, Lte 1_000_000]` admitted an
+/// 8192-token provider. Every constraint is now tested against the ad. Seen failing first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_range_on_one_attribute_keeps_both_bounds() {
+    use mycelium::{CapConstraint, CapValue};
+    let agent = {
+        let mut started = None;
+        for _ in 0..16 {
+            if let Some(a) = try_start(free_port(), vec![]).await {
+                started = Some(a);
+                break;
+            }
+        }
+        started.expect("single agent start")
+    };
+    // ctx_window 8192.
+    let _reg = serve_model(&agent, profile("fable-mini"), echo_template(), Arc::new(EchoBackend))
+        .await
+        .unwrap();
+    let router = InferenceRouter::new(Arc::clone(&agent), RouterConfig::default());
+    let range = |lo: i64, hi: i64| {
+        let mut q = ModelQuery::new("fable-mini");
+        q.constraints = vec![
+            ("ctx_window".into(), CapConstraint::Gte(CapValue::Integer(lo))),
+            ("ctx_window".into(), CapConstraint::Lte(CapValue::Integer(hi))),
+        ];
+        q
+    };
+    assert!(
+        poll_until(|| router.candidates(&range(8192, 8192)).len() == 1, Duration::from_secs(10)).await,
+        "a range holding 8192 keeps the provider"
+    );
+    assert!(router.candidates(&range(16_384, 1_000_000)).is_empty(), "the lower bound is kept");
+    assert!(router.candidates(&range(0, 4096)).is_empty(), "the upper bound is kept");
+    // A constraint on an attribute the ad does not carry fails, as a filter's does.
+    let mut absent = ModelQuery::new("fable-mini");
+    absent.constraints = vec![("quant".into(), CapConstraint::Eq(CapValue::Text("Q4".into())))];
+    assert!(router.candidates(&absent).is_empty(), "a missing attribute does not match");
+
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
 /// Wedge ②: events recorded on both nodes into one run gossip-converge; replay on
 /// either node sees all of them, HLC-ordered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

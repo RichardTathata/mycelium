@@ -1218,7 +1218,11 @@ impl Installed for BlobInstalled {
         let mut owners = self.placements.lock().unwrap_or_else(|e| e.into_inner());
         if owners.get(&self.path) == Some(&self.token) {
             owners.remove(&self.path);
-            std::fs::remove_file(&self.path).ok();
+            // The activation's rendered copy goes with the placed file (R14-06): it is derived from this path, so it
+            // has the same owner, and nothing else removes it.
+            for placed in [self.path.clone(), crate::activation::rendered_path(&self.path)] {
+                std::fs::remove_file(placed).ok();
+            }
         }
     }
 
@@ -1544,6 +1548,33 @@ mod tests {
         installed.uninstall();
         assert!(!dest.exists(), "uninstall removes the placed blob");
 
+        std::fs::remove_dir_all(&lib_dir).ok();
+        std::fs::remove_dir_all(&place_dir).ok();
+    }
+
+    /// R14-06 (engineering review): an activation with `resolve_artifact_refs` writes `{path}.rendered`, and uninstall
+    /// removed only the placed file, so one rendered copy per profile revision stayed behind. Seen failing first.
+    #[tokio::test]
+    async fn uninstall_removes_the_rendered_copy_with_the_placed_file() {
+        let lib_dir = scratch_dir("lib-rendered");
+        let place_dir = scratch_dir("place-rendered");
+        let lib = Arc::new(FsLibrarySource::open(&lib_dir).unwrap());
+        let profile = b"weights at none yet".to_vec();
+        let id = lib.store(&profile).unwrap();
+        let entry = InstallableEntry::new(Capability::new("data", "profile"), id)
+            .with_kind(ArtifactKind::Blob)
+            .with_cost(profile.len() as u64, 1);
+        let runtime = BlobRuntime::new(&place_dir).with_activation(|path| crate::activation::render(path).map(|_| ()));
+        let installed = runtime
+            .install(entry, Arc::clone(&lib) as Arc<_>, idle_ctx(), Arc::new(|_, _| {}))
+            .await
+            .expect("blob installs");
+        let dest = place_dir.join(id.to_hex());
+        let rendered = crate::activation::rendered_path(&dest);
+        assert!(rendered.exists(), "the activation rendered its copy");
+        installed.uninstall();
+        assert!(!dest.exists(), "uninstall removes the placed blob");
+        assert!(!rendered.exists(), "and its rendered copy");
         std::fs::remove_dir_all(&lib_dir).ok();
         std::fs::remove_dir_all(&place_dir).ok();
     }

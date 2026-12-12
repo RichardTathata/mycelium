@@ -48,8 +48,11 @@ impl ResourceProbe for SystemResourceProbe {
 
     fn available_disk_bytes(&self, at: &Path) -> Option<u64> {
         // Walk up to the nearest existing ancestor (the placement dir may not exist yet),
-        // canonicalize it, then pick the mount with the longest matching prefix.
-        let mut existing = at;
+        // canonicalize it, then pick the mount with the longest matching prefix. Absolute first
+        // (R12-07): a relative path whose first component does not exist walked up to `""`, which
+        // neither exists nor has a parent — the stem's default placement root is relative.
+        let at = std::path::absolute(at).ok()?;
+        let mut existing = at.as_path();
         while !existing.exists() {
             existing = existing.parent()?;
         }
@@ -85,6 +88,22 @@ mod tests {
             probe.available_disk_bytes(&ghost).is_some(),
             probe.available_disk_bytes(&std::env::temp_dir()).is_some(),
             "unborn placement dirs measure like their existing ancestor"
+        );
+    }
+
+    /// R12-07 (engineering review): a **relative** placement path whose first component does not exist yet — the
+    /// stem's default root is the relative `artifacts` — walked up to `""`, which neither exists nor has a parent, so
+    /// the disk read `None` (permissive) until the first install created the directory. Seen failing first.
+    #[test]
+    fn a_relative_unborn_placement_path_measures_its_existing_ancestor() {
+        let probe = SystemResourceProbe::new();
+        let cwd = std::env::current_dir().unwrap();
+        let relative = Path::new("mycelium-r12-07-does-not-exist").join("models");
+        assert!(!relative.exists());
+        assert_eq!(
+            probe.available_disk_bytes(&relative).is_some(),
+            probe.available_disk_bytes(&cwd).is_some(),
+            "a relative unborn path measures like the working directory it sits in"
         );
     }
 }

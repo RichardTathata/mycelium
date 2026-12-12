@@ -30,7 +30,12 @@ adapter ([knowledge layer](knowledge-layer.md)).
   [`RouterConfig`](../../mycelium-reason/src/route.rs) sets the ranking and failover.
 - [`reason_router`](../../mycelium-reason/src/http.rs) (`gateway`): mount the routes with `with_http_routes`;
   `reason_router_classified` adds the data-class door.
-- [`OllamaProbe`](../../mycelium-reason/src/ollama.rs) and `spawn_meta_refresher` (`ollama`).
+- [`OllamaProbe`](../../mycelium-reason/src/ollama.rs) and `spawn_meta_refresher` (`ollama`). A daemon that answers
+  `/api/ps` with an error, or with no process list, is a failed probe and the last-good ad stands — not a cold model
+  (R9-07, `an_error_from_the_process_list_is_a_probe_error_not_a_cold_model`).
+- `ModelQuery::constraints` are each tested against the `llm-meta` ad, so a range on one attribute keeps both bounds
+  (R9-04, `a_range_on_one_attribute_keeps_both_bounds`); a repeated `ModelProfile` key replaces the earlier value in
+  either order (R9-11).
 - **A reply with no `output` is a failed attempt** (ER24): the router fails over, and when every attempt failed so the
   routes answer `502 no_output` (`/gateway/reason/route`'s `error`, the OpenAI façade's `error.code`), as the gateway's
   LLM doors do — never a completion with empty content (`a_reply_with_no_output_is_not_an_empty_completion`).

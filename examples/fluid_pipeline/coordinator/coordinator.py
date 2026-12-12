@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from mycelium import MyceliumAgent
@@ -45,6 +46,10 @@ TUPLE_NS      = os.environ.get("MYCELIUM_TUPLE_NS", "pipeline")
 MIN_WORKERS   = int(os.environ.get("MIN_WORKERS", "3"))
 ITEM_COUNT    = int(os.environ.get("ITEM_COUNT", "200"))
 RUN_TIMEOUT   = int(os.environ.get("PIPELINE_TIMEOUT_SECS", "600"))
+# This run's id, in every article id: a second run against a gateway that kept the
+# first run's done markers counts only its own (R11-13). No "/": push mode reads an
+# item id as the last segment of its key.
+RUN_ID        = os.environ.get("PIPELINE_RUN_ID") or uuid.uuid4().hex[:8]
 
 # Push-mode stage table: (kv_in_prefix, kv_out_prefix, capability_ns, rpc_method)
 STAGES = [
@@ -90,15 +95,16 @@ ARTICLE_TEMPLATES = [
 ]
 
 
-def load_articles(count: int = ITEM_COUNT) -> list[dict]:
-    """Return `count` synthetic news article stubs (round-robin over templates)."""
+def load_articles(count: int = ITEM_COUNT, run_id: str = RUN_ID) -> list[dict]:
+    """Return `count` synthetic news article stubs (round-robin over templates),
+    each id prefixed with `run_id`."""
     articles: list[dict] = []
     variation = 0
     while len(articles) < count:
         for tag, s1, s2 in ARTICLE_TEMPLATES:
             if len(articles) >= count:
                 break
-            art_id = f"article-{len(articles):04d}"
+            art_id = f"{run_id}-article-{len(articles):04d}"
             source = SOURCES[len(articles) % len(SOURCES)]
             month  = (len(articles) % 12) + 1
             day    = (len(articles) % 28) + 1
@@ -111,6 +117,16 @@ def load_articles(count: int = ITEM_COUNT) -> list[dict]:
             })
         variation += 1
     return articles
+
+
+def count_done(keys: list[str], run_id: str = RUN_ID) -> int:
+    """How many of this run's articles carry a done marker, from the keys under
+    `pipeline/done/`. Another run's markers are not counted."""
+    return sum(1 for k in keys if k.startswith(f"pipeline/done/{run_id}-"))
+
+
+def done_so_far(agent: MyceliumAgent) -> int:
+    return count_done(agent.keys(prefix=f"pipeline/done/{RUN_ID}-"))
 
 
 # ── Startup helpers ────────────────────────────────────────────────────────────
@@ -160,7 +176,7 @@ async def run_pull(agent: MyceliumAgent) -> None:
     deadline = time.time() + RUN_TIMEOUT
     last_log = 0.0
     while time.time() < deadline:
-        done = len(agent.keys(prefix="pipeline/done/"))
+        done = done_so_far(agent)
         if done >= len(articles):
             break
         if time.time() - last_log >= 2.0:
@@ -178,7 +194,7 @@ async def run_pull(agent: MyceliumAgent) -> None:
         await asyncio.sleep(0.25)
 
     elapsed = time.time() - t0
-    done = len(agent.keys(prefix="pipeline/done/"))
+    done = done_so_far(agent)
     if done < len(articles):
         raise RuntimeError(f"pipeline incomplete: {done}/{len(articles)} after {RUN_TIMEOUT}s")
     log.info(
@@ -264,7 +280,7 @@ async def drain_stage(
         dispatched += 1
 
         if dispatched % 20 == 0:
-            done_count = len(agent.keys(prefix="pipeline/done/"))
+            done_count = done_so_far(agent)
             log.info("  progress: %d dispatched, %d/%d done", dispatched, done_count, ITEM_COUNT)
 
 
@@ -282,7 +298,7 @@ async def run_push(agent: MyceliumAgent) -> None:
         log.info("  pool shifting: %d workers now free for next stage", workers)
 
     elapsed = time.time() - t0
-    total_done = len(agent.keys(prefix="pipeline/done/"))
+    total_done = done_so_far(agent)
     if total_done < len(articles):
         raise RuntimeError(f"pipeline incomplete: {total_done}/{len(articles)}")
     log.info(
@@ -298,7 +314,7 @@ def main() -> None:
 
     wait_ready(agent)
     node_id = agent.health().get("node_id", "?")
-    log.info("node ready — id=%s mode=%s items=%d", node_id, MODE, ITEM_COUNT)
+    log.info("node ready — id=%s mode=%s items=%d run=%s", node_id, MODE, ITEM_COUNT, RUN_ID)
 
     # Outer watchdog so a stalled run exits non-zero instead of hanging the
     # CI harness (run_pull also enforces RUN_TIMEOUT internally on the sink).

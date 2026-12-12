@@ -30,6 +30,8 @@ This feature is turned on in code or by the stem's flags. `object_store` (on `my
   [`spawn_librarian`](../../mycelium-wasm-host/src/librarian.rs) with a
   [`LibrarianConfig`](../../mycelium-wasm-host/src/librarian.rs).
 - [`MeshArtifactSource`](../../mycelium-wasm-host/src/mesh_source.rs): pull from whoever serves the content address.
+  A held zero-byte artifact is fetched too: `artifact.fetch` answers empty for it as for a miss, so the puller asks
+  `artifact.size` for that one digest (R13-06, `a_held_empty_artifact_is_fetched_and_an_unheld_one_is_still_a_miss`).
 - [`artifact_router`](../../mycelium-wasm-host/src/gateway.rs) (`gateway`): `POST /gateway/artifacts/publish`, under
   `artifact:publish`; `mycelium-stem` mounts it when its `[hosts].trusted_publishers` is non-empty, served on its
   `http_port`. A written line is answered `200` with the write's receipt, as `POST /gateway/kv` answers: `operation_id`,
