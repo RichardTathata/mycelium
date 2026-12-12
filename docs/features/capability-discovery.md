@@ -33,6 +33,12 @@ This feature is turned on in code, on the agent's [`capabilities`](../../src/age
 - A unit file's `[[capability]]` declares the same advertisement for `wire-check` and a stem.
 - `test_wsd_capability_authz_routes_around_unauthorized_advertiser`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a second node resolves both providers' advertisements across the mesh before a policy narrows them.
+- **A capability-authorization policy** (`set_capability_authz`, `compliance`) is read at every resolver door —
+  `resolve`, the gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
+  contributors too), demand and `watch_capabilities` — through one gate, `capauthz_admits`, each refusal counted on
+  `cap_authz_violations` ([§216](../guide/deprecations.md); `capauthz_door_tests`, in
+  [`src/agent/capauthz_door_tests.rs`](../../src/agent/capauthz_door_tests.rs)). The membership governor's eligibility
+  and the coverage-gap detector read advertisements as gossiped.
 
 ## See it work
 

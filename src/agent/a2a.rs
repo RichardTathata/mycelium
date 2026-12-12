@@ -829,12 +829,13 @@ impl Unresolved {
 
 /// The providers `tasks/send` may route to: every *fresh* advertisement matching `filter` — the
 /// capability resolver's reading, so a crashed provider's ad, never tombstoned, is skipped once it is
-/// older than three refresh intervals (rule `kv.expiry`; the review of #730).
+/// older than three refresh intervals (rule `kv.expiry`; the review of #730), and an advertiser the
+/// capability-authorization policy does not admit is routed around (ER35 PR B).
 fn resolve_providers(
     ctx:    &TaskCtx,
     filter: &CapFilter,
 ) -> Vec<(crate::node_id::NodeId, crate::capability::Capability)> {
-    super::capability_ops::resolve_filter_against_kv(&ctx.kv_state, filter)
+    super::capability_ops::resolve_filter_against_kv(ctx, filter)
 }
 
 /// Builds a human/LLM-readable description for a skill from its gossiped
