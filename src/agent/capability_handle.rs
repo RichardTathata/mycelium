@@ -21,6 +21,7 @@ use tracing::warn;
 
 use super::TaskCtx;
 use super::capability_ops::{
+    Door,
     aggregate_fill, await_shutdown, expiry_sleep_ms, is_cap_locality_key, next_freshness_change_ms, now_ms,
     parse_cap_key_or_warn,
     resolve_filter_against_kv, scan_prefix_kv_with_ts, RegEntry,
@@ -62,6 +63,7 @@ pub struct CapabilitiesHandle {
 /// node and name, each advertiser admitted by the capability-authorization gate `resolve` applies — so a re-read
 /// never adds an advertiser the first snapshot (`resolve`) routed around (ER35 PR B).
 pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v: u64) -> AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> {
+    let read = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
     let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
     for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&ctx.kv_state, "cap/") {
         if is_cap_locality_key(&key) { continue; }
@@ -71,7 +73,7 @@ pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v:
         if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
         let cap = entry.capability;
         if !filter.matches(&cap) { continue; }
-        if !super::capability_ops::capauthz_admits(ctx, &node_id, &cap) { continue; }
+        if !read.admits(&node_id, &cap) { continue; }
         current.insert((node_id, ns, name), cap);
     }
     current
@@ -155,6 +157,8 @@ impl CapabilitiesHandle {
         use super::capability_ops::{scan_prefix_kv_with_ts, is_cap_locality_key, parse_cap_key_or_warn};
         use super::wiring::rank_node_matches;
         let now_ms_val = now_ms();
+        // Any policy, signed or not, as `resolve` has applied it since D4; counted (ER35 PR B).
+        let read = super::capability_ops::AuthzRead::for_resolve(&self.ctx);
         let mut out = Vec::new();
         for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&self.ctx.kv_state, "cap/") {
             if is_cap_locality_key(&key) { continue; }
@@ -189,7 +193,7 @@ impl CapabilitiesHandle {
                 // WS-D / M6 (D4 enforce, D5 detect): if a capauthz policy governs `ns/name`, route
                 // around an advertiser whose signed role does not satisfy it — and count the
                 // rejection (detection-not-prevention; the advertisement still propagated per LWW).
-                if !super::capability_ops::capauthz_admits(&self.ctx, &node_id, &cap) {
+                if !read.admits(&node_id, &cap) {
                     continue;
                 }
                 out.push((node_id, cap));
@@ -374,7 +378,7 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("requirement/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
-                let providers = resolve_filter_against_kv(&ctx, &filter);
+                let providers = resolve_filter_against_kv(&ctx, &filter, Door::Background);
                 let status = if providers.is_empty() {
                     RequirementStatus::Unsatisfied { filter: filter.clone() }
                 } else {
@@ -405,7 +409,7 @@ impl CapabilitiesHandle {
         let mut candidates: Vec<NodeId> = members.into_iter()
             .filter(|m| {
                 requirements.iter().all(|req| {
-                    resolve_filter_against_kv(&self.ctx, req).iter().any(|(provider, _)| provider == m)
+                    resolve_filter_against_kv(&self.ctx, req, Door::Background).iter().any(|(provider, _)| provider == m)
                 })
             })
             .collect();
@@ -467,7 +471,7 @@ impl CapabilitiesHandle {
 
     /// Resolves the wiring state for `filter` against the local KV view.
     pub fn resolve_wiring(&self, filter: &CapFilter) -> WiringStatus {
-        wiring_snapshot(&self.ctx, filter)
+        wiring_snapshot(&self.ctx, filter, Door::Caller)
     }
 
     /// Like `resolve` but annotates each provider with its shared locality depth.
@@ -495,7 +499,7 @@ impl CapabilitiesHandle {
         pref:   LocalityPreference,
     ) -> WiringStatus {
         let self_loc = self_locality_ctx(&self.ctx);
-        let raw = wiring_snapshot(&self.ctx, filter);
+        let raw = wiring_snapshot(&self.ctx, filter, Door::Caller);
         let WiringStatus::Wired { providers } = raw else { return raw; };
         let mut annotated: Vec<WiringProvider> = providers.into_iter()
             .map(|p| annotate_provider_with_locality(p, &self.ctx.kv_state, self_loc.as_ref()))
@@ -510,7 +514,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of the wiring state for `filter`.
     pub fn watch_wiring(&self, filter: CapFilter) -> watch::Receiver<WiringStatus> {
-        let initial  = wiring_snapshot(&self.ctx, &filter);
+        let initial  = wiring_snapshot(&self.ctx, &filter, Door::Background);
         let (tx, rx) = watch::channel(initial);
         let cap_needle  = format!("/{}/{}",  filter.namespace, filter.name);
         let gcap_needle = format!("/{}/{}/", filter.namespace, filter.name);
@@ -551,7 +555,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = wiring_snapshot(&ctx, &filter);
+                let next = wiring_snapshot(&ctx, &filter, Door::Background);
                 // Compare-and-publish inside one hold (lock-free-and-atomics rule: watch
                 // state is mutated only via send_if_modified) — a separate borrow()+send()
                 // is the shape the 2026-07-21 sweep flags, even when no lost update is possible.
@@ -588,7 +592,7 @@ impl CapabilitiesHandle {
 
     /// Snapshot count of declared demand vs. available providers for `filter`.
     pub fn demand(&self, filter: &CapFilter) -> DemandStatus {
-        demand_snapshot(&self.ctx, filter)
+        demand_snapshot(&self.ctx, filter, Door::Caller)
     }
 
     /// The distinct filters of the fresh requirements declared for `(ns, name)`, from every node — what is asked
@@ -601,7 +605,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of demand pressure for `filter`.
     pub fn watch_demand(&self, filter: CapFilter) -> watch::Receiver<DemandStatus> {
-        let initial  = demand_snapshot(&self.ctx, &filter);
+        let initial  = demand_snapshot(&self.ctx, &filter, Door::Background);
         let (tx, rx) = watch::channel(initial);
         let needle_endswith = format!("/{}/{}",  filter.namespace, filter.name);
         let needle_contains = format!("/{}/{}/", filter.namespace, filter.name);
@@ -650,7 +654,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = demand_snapshot(&ctx, &filter);
+                let next = demand_snapshot(&ctx, &filter, Door::Background);
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
                 wake_at = next_change(&kv_state);

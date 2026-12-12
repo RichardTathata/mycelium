@@ -297,46 +297,146 @@ fn is_stale(hlc_ts: u64, now_ms: u64, max_age: std::time::Duration) -> bool {
 pub(crate) async fn until_advertised(ctx: &super::TaskCtx, ns: &str, name: &str) {
     let filter = CapFilter::new(ns, name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !resolve_filter_against_kv(ctx, &filter).iter().any(|(node, _)| node == &ctx.node_id) {
+    while !resolve_filter_against_kv(ctx, &filter, Door::Background).iter().any(|(node, _)| node == &ctx.node_id) {
         assert!(std::time::Instant::now() < deadline, "{ns}/{name} was never advertised by this node (20 s)");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
 /// Snapshot resolve from this node's view, for callers that hold the task context (spawned tasks, the gateway,
-/// `/a2a`): [`resolve_filter_at`] now, then the capability-authorization gate ([`capauthz_admits`]), as
-/// `resolve` applies it (ER35 PR B).
+/// `/a2a`): [`resolve_filter_at`] now, then the capability-authorization gate ([`AuthzRead`]) (ER35 PR B).
 pub(super) fn resolve_filter_against_kv(
     ctx:    &TaskCtx,
     filter: &CapFilter,
+    door:   Door,
 ) -> Vec<(NodeId, Capability)> {
-    let mut out = resolve_filter_at(&ctx.kv_state, filter, age_now_ms());
-    out.retain(|(node, cap)| capauthz_admits(ctx, node, cap));
+    resolve_filter_admitted_at(ctx, filter, age_now_ms(), door)
+}
+
+/// [`resolve_filter_at`] at a `now_ms` the caller read, each advertiser then admitted by the capability-authorization
+/// gate — for a pass that reads the clock once (the membership governor, the coverage-gap detector).
+pub(super) fn resolve_filter_admitted_at(ctx: &TaskCtx, filter: &CapFilter, now_ms: u64, door: Door) -> Vec<(NodeId, Capability)> {
+    let read = AuthzRead::new(ctx, door);
+    let mut out = resolve_filter_at(&ctx.kv_state, filter, now_ms);
+    out.retain(|(node, cap)| read.admits(node, cap));
     out
 }
 
-/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): is `advertiser`
-/// admitted to provide `cap` under the cluster's `sys/capauthz/{ns}/{name}` policy — a signature-verified role claim
-/// holding one of the required roles? No policy, or a build without `compliance`: yes. A refusal is counted on
-/// `cap_authz_violations` and logged (detection, not prevention: the advertisement still propagates; the reader
-/// declines to act on it). Read by `resolve`/`resolve_for_caller`, [`resolve_filter_against_kv`] (the gateway's
-/// lookups, `/a2a`, the requirement paths, sharding), `wiring_snapshot`, `demand_snapshot` and `watch_capabilities`.
-/// Not by [`resolve_filter_at`] alone, which the membership governor's eligibility and the coverage-gap detector
-/// read as gossiped.
-pub(super) fn capauthz_admits(ctx: &TaskCtx, advertiser: &NodeId, cap: &Capability) -> bool {
-    #[cfg(feature = "compliance")]
-    if let Some(required) = super::capauthz::required_roles(ctx, &cap.namespace, &cap.name)
-        && !super::capauthz::advertiser_authorized(ctx, advertiser, &required)
-    {
-        warn!(node = %advertiser, ns = %cap.namespace, name = %cap.name,
-            "capauthz: advertiser lacks a required role — routing around it");
-        ctx.cap_authz_violations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return false;
-    }
-    #[cfg(not(feature = "compliance"))]
-    let _ = (ctx, advertiser, cap);
-    true
+/// Who is asking, for the capability-authorization gate's accounting (ER35 PR B, round 2 of #971's review, B2). A
+/// **caller-facing** read — `resolve`, `resolve_wiring`, a wired dispatch, the gateway's lookups, `/a2a`, sharding,
+/// `demand` and `GET /gateway/demand` — counts what it refused and warns (rate-limited); a **background**
+/// re-evaluation (the watches, opacity, the group `requires` loop, the governor, the coverage-gap detector, the state
+/// machine) applies the same rule silently, so a forged advertiser cannot amplify the log or the counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Door {
+    Caller,
+    Background,
 }
+
+/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): one read's view of
+/// the `sys/capauthz/{ns}/{name}` policies. An advertiser is admitted unless a policy governs its capability and its
+/// signature-verified role claim holds none of the required roles.
+///
+/// **Only a signed policy reaches the widened doors** (round 2, B1): a policy signed under a key this node trusts for
+/// its signer ([`super::capauthz::PolicyRead::Verified`]) applies at every door — wiring and wired dispatch, demand,
+/// the gateway's lookups, `/a2a`, sharding, the requirement paths, the watches, the membership governor (peers and
+/// this node itself) and the coverage-gap detector. A legacy unsigned policy, or one that does not verify, applies at
+/// `resolve` / `resolve_for_caller` only ([`AuthzRead::for_resolve`]) — what it decided before — and is counted on
+/// `cap_authz_unsigned_policies` at a caller-facing door. No policy, or a build without `compliance`: admitted.
+///
+/// Accounting ([`Door`]): a caller-facing read counts each refused advertiser once (`cap_authz_violations`) and each
+/// unverified policy it met once (`cap_authz_unsigned_policies`) when it ends, and warns at most once per 10 s per
+/// process; a background read counts nothing. Policies are read once per read.
+pub(super) struct AuthzRead<'a> {
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
+    ctx:        &'a TaskCtx,
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
+    door:       Door,
+    #[cfg_attr(not(feature = "compliance"), allow(dead_code))]
+    any_policy: bool,
+    #[cfg(feature = "compliance")]
+    tally:      std::cell::RefCell<AuthzTally>,
+}
+
+#[cfg(feature = "compliance")]
+#[derive(Default)]
+struct AuthzTally {
+    policies:   ahash::AHashMap<(Arc<str>, Arc<str>), super::capauthz::PolicyRead>,
+    refused:    ahash::AHashSet<NodeId>,
+    unverified: ahash::AHashSet<(Arc<str>, Arc<str>)>,
+}
+
+impl<'a> AuthzRead<'a> {
+    /// A read at `door`, applying signed policies only.
+    pub(super) fn new(ctx: &'a TaskCtx, door: Door) -> Self {
+        Self { ctx, door, any_policy: false, #[cfg(feature = "compliance")] tally: Default::default() }
+    }
+
+    /// `resolve` / `resolve_for_caller`'s read: caller-facing, applying any policy, signed or not — the behaviour an
+    /// unsigned policy has had since D4, kept so no upgrade step weakens what is enforced today.
+    pub(super) fn for_resolve(ctx: &'a TaskCtx) -> Self {
+        Self { ctx, door: Door::Caller, any_policy: true, #[cfg(feature = "compliance")] tally: Default::default() }
+    }
+
+    /// Is `advertiser` admitted to provide `cap` in this read?
+    pub(super) fn admits(&self, advertiser: &NodeId, cap: &Capability) -> bool {
+        #[cfg(feature = "compliance")]
+        {
+            use super::capauthz::PolicyRead;
+            let key = (Arc::clone(&cap.namespace), Arc::clone(&cap.name));
+            let policy = {
+                let mut t = self.tally.borrow_mut();
+                t.policies.entry(key.clone())
+                    .or_insert_with(|| super::capauthz::read_policy(self.ctx, &cap.namespace, &cap.name))
+                    .clone()
+            };
+            let required = match policy {
+                PolicyRead::Open => return true,
+                PolicyRead::Verified(r) => r,
+                PolicyRead::Unverified(r) => {
+                    self.tally.borrow_mut().unverified.insert(key);
+                    if !self.any_policy { return true; }
+                    r
+                }
+            };
+            if super::capauthz::advertiser_authorized(self.ctx, advertiser, &required) {
+                return true;
+            }
+            self.tally.borrow_mut().refused.insert(advertiser.clone());
+            false
+        }
+        #[cfg(not(feature = "compliance"))]
+        {
+            let _ = (advertiser, cap);
+            true
+        }
+    }
+}
+
+#[cfg(feature = "compliance")]
+impl Drop for AuthzRead<'_> {
+    fn drop(&mut self) {
+        if self.door != Door::Caller { return; }
+        let t = self.tally.borrow();
+        let (refused, unverified) = (t.refused.len() as u64, t.unverified.len() as u64);
+        if refused == 0 && unverified == 0 { return; }
+        use std::sync::atomic::Ordering::Relaxed;
+        self.ctx.cap_authz_violations.fetch_add(refused, Relaxed);
+        self.ctx.cap_authz_unsigned_policies.fetch_add(unverified, Relaxed);
+        // At most one warning per 10 s per process: a forged advertiser or policy cannot flood the log.
+        static LAST_WARN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let last = LAST_WARN_MS.load(Relaxed);
+        if now.saturating_sub(last) >= 10_000 && LAST_WARN_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            let refused_nodes: Vec<String> = t.refused.iter().map(|n| n.to_string()).collect();
+            let unverified_caps: Vec<String> = t.unverified.iter().map(|(ns, n)| format!("{ns}/{n}")).collect();
+            warn!(refused = ?refused_nodes, unverified_policies = ?unverified_caps,
+                "capauthz: routed around advertisers lacking a required role; an unsigned or unverified policy applies \
+                 at resolve only (re-issue it with set_capability_authz) — further warnings for 10 s suppressed");
+        }
+    }
+}
+
 
 /// [`resolve_filter_against_kv`] at a `now_ms` the caller read: a pass that resolves several filters reads the
 /// clock once, so a recording holds one wall read per pass rather than one per filter.
@@ -576,7 +676,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
                     l.cancelled = cancelled;
                 },
                 None => {
-                    let satisfied = !resolve_filter_against_kv(ctx, &filter).is_empty();
+                    let satisfied = !resolve_filter_against_kv(ctx, &filter, Door::Background).is_empty();
                     if !satisfied {
                         write_opacity_key(ctx, &opacity_key);
                     }
@@ -644,7 +744,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             // requirement wants and the store does not hold live — the start-time clear removed it, or it was never
             // written — is written; one it does not want and the store holds — a peer's stale copy repaired back — is
             // cleared. Read fresh on every pass; a change after the read wakes the next pass (`own_rx`).
-            let want = resolve_filter_against_kv(&ctx, &local[i].filter).is_empty();
+            let want = resolve_filter_against_kv(&ctx, &local[i].filter, Door::Background).is_empty();
             let live = ctx.kv_state.store.pin().get(local[i].opacity_key.as_ref()).is_some_and(|e| e.data.is_some());
             match (want, live) {
                 (true, false) => write_opacity_key(&ctx, &local[i].opacity_key),

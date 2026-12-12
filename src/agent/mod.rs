@@ -811,6 +811,13 @@ pub struct SystemStats {
     /// feature with a published policy.
     pub cap_authz_violations: u64,
 
+    /// Cumulative count of **unsigned or unverified** `sys/capauthz/{ns}/{name}` policies met by a caller-facing
+    /// read (ER35 PR B): a legacy unsigned record, or a signed one whose signer key, signature or path does not
+    /// verify. Such a policy applies at `resolve` / `resolve_for_caller` only, as before; the widened doors ignore it.
+    /// Re-issue it with `set_capability_authz` (signed). Counted once per policy per read. Planned: refused one MINOR
+    /// later (`deprecations.md` §216).
+    pub cap_authz_unsigned_policies: u64,
+
     /// Cumulative count of **schema-version mismatches** detected at resolve
     /// (WS-F / Schema-Evo · E2): a provider matched the requested `(ns, name)`
     /// (and attributes) but advertised a different `schema_id` than the
@@ -1253,6 +1260,10 @@ pub(crate) struct TaskCtx {
     /// Cumulative capability-authorization rejections at resolve (WS-D / M6 · D5;
     /// see `SystemStats::cap_authz_violations`). Relaxed — diagnostic.
     pub(crate) cap_authz_violations: Arc<AtomicU64>,
+
+    /// Unsigned or unverified capauthz policies met by caller-facing reads (ER35 PR B; see
+    /// `SystemStats::cap_authz_unsigned_policies`). Relaxed — diagnostic.
+    pub(crate) cap_authz_unsigned_policies: Arc<AtomicU64>,
 
     /// Cumulative schema-version mismatches at resolve (WS-F / Schema-Evo · E2;
     /// see `SystemStats::schema_mismatch`). Relaxed — diagnostic.
@@ -2012,6 +2023,7 @@ impl GossipAgent {
             opacity_releases_spaced: Arc::new(AtomicU64::new(0)),
             opacity_oscillations: Arc::new(AtomicU64::new(0)),
             cap_authz_violations: Arc::new(AtomicU64::new(0)),
+            cap_authz_unsigned_policies: Arc::new(AtomicU64::new(0)),
             schema_mismatch: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "gateway")]
             governance_changes: Arc::new(AtomicU64::new(0)),
@@ -3261,9 +3273,10 @@ impl GossipAgent {
     /// any-of list of roles an advertiser must hold (a *signature-verified* `sys/role/` claim) for
     /// resolvers to admit it. Writes `sys/capauthz/{ns}/{name}`; every node then **routes around**
     /// unauthorized advertisers of `ns/name` at every resolver door — `resolve`, the gateway's lookups,
-    /// `/a2a`, wiring and wired dispatch, demand, the watches (not the membership governor's
-    /// eligibility or the coverage-gap detector) — and counts each rejection on `/stats`
-    /// (`cap_authz_violations`). An empty `roles` opens the capability again. Enforce-at-resolve,
+    /// `/a2a` and its card, wiring and wired dispatch, demand, the watches, governed-group eligibility
+    /// and the coverage-gap detector — and counts each rejection a caller-facing read makes on `/stats`
+    /// (`cap_authz_violations`). **The policy is signed with this node's `tls` key** (ER35 PR B); a
+    /// node without one writes an unsigned policy, which applies at `resolve` only. An empty `roles` opens the capability again. Enforce-at-resolve,
     /// detect-at-write — never a Layer I write guard. Returns whether the write was queued.
     pub fn set_capability_authz(&self, ns: &str, name: &str, roles: Vec<String>) -> bool {
         capauthz::set_policy(&self.task_ctx, ns, name, roles)
@@ -3286,14 +3299,15 @@ impl GossipAgent {
         roles: Vec<String>,
         config: crate::consensus::ConsensusConfig,
     ) -> crate::consensus::ConsensusResult {
-        let policy = capauthz::CapAuthzPolicy { required_roles: roles }.encode();
+        let policy = capauthz::CapAuthzPolicy { required_roles: roles.clone() }.encode();
         let slot = format!("capauthz/{ns}/{name}");
         // A cluster-wide authorisation policy is an exclusive outcome (P2): marked safety-sensitive and decided
         // where the fleet decides those.
         let result = self.consensus().exclusive_propose(&slot, policy.clone(), config).await;
         if matches!(result, crate::consensus::ConsensusResult::Committed { .. }) {
-            // Apply the agreed policy to the key resolvers enforce on (D4). Idempotent under LWW.
-            let _ = self.kv().set(capauthz::capauthz_key(ns, name), policy);
+            // Apply the agreed policy to the key resolvers enforce on (D4), signed by this node (ER35 PR B): a signed
+            // policy reaches every resolver door, an unsigned one `resolve` only. Idempotent under LWW.
+            let _ = self.kv().set(capauthz::capauthz_key(ns, name), capauthz::policy_record(&self.task_ctx, ns, name, roles));
         }
         result
     }

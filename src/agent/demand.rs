@@ -10,7 +10,7 @@ use crate::node_id::NodeId;
 use ahash::AHashSet;
 use tracing::warn;
 
-use super::capability_ops::{capauthz_admits, is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
+use super::capability_ops::{AuthzRead, Door, is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
 use super::wiring::parse_gcap_key;
 
 /// The distinct filters of the fresh requirements declared for `(ns, name)` — `req/*/{ns}/{name}`, read as
@@ -37,12 +37,14 @@ pub(super) fn requirement_filters(kv_state: &crate::store::KvState, ns: &str, na
 /// demanding nodes and providers — a node contributing to multiple matching
 /// groups still counts once, and a node with both a direct match and a group
 /// contribution counts once. A provider is counted only when the capability-authorization
-/// gate admits it (`capauthz_admits`; ER35 PR B).
+/// gate admits it (`AuthzRead`; ER35 PR B).
 pub(super) fn demand_snapshot(
     ctx:    &super::TaskCtx,
     filter: &CapFilter,
+    door:   Door,
 ) -> DemandStatus {
     let kv_state = &ctx.kv_state;
+    let read = AuthzRead::new(ctx, door);
     // Demanders: nodes whose req/{node}/{ns}/{name} entry shares the filter's
     // (namespace, name). We don't deep-compare filter contents — the
     // namespace/name pair is the declared "need shape," and that's what we
@@ -73,7 +75,7 @@ pub(super) fn demand_snapshot(
             continue;
         };
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
-        if filter.matches(&cap_entry.capability) && capauthz_admits(ctx, &node_id, &cap_entry.capability) {
+        if filter.matches(&cap_entry.capability) && read.admits(&node_id, &cap_entry.capability) {
             providers.insert(node_id);
         }
     }
@@ -86,7 +88,7 @@ pub(super) fn demand_snapshot(
             continue;
         };
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
-        if filter.matches(&cap_entry.capability) && capauthz_admits(ctx, &contributor, &cap_entry.capability) {
+        if filter.matches(&cap_entry.capability) && read.admits(&contributor, &cap_entry.capability) {
             providers.insert(contributor);
         }
     }
@@ -133,7 +135,7 @@ mod tests {
         let cap = Capability::new("compute", "gpu");
         write(kv, &sender, "cap/127.0.0.1:3/compute/gpu", cap.encode());
         write(kv, &sender, "gcap/gpu-pool/compute/gpu/127.0.0.1:4", cap.encode());
-        let status = demand_snapshot(&ctx, &filter);
+        let status = demand_snapshot(&ctx, &filter, Door::Caller);
         assert_eq!(status.demanding_nodes.len(), 2);
         assert_eq!(status.providers.len(), 2);
         assert!((status.demand_pressure - 1.0).abs() < f32::EPSILON);
@@ -150,7 +152,7 @@ mod tests {
         write(kv, &sender, "req/127.0.0.1:1/ai/agent", filter.encode());
         write(kv, &sender, "req/127.0.0.1:2/ai/agent", filter.encode());
         write(kv, &sender, "req/127.0.0.1:3/ai/agent", filter.encode());
-        let status = demand_snapshot(&ctx, &filter);
+        let status = demand_snapshot(&ctx, &filter, Door::Caller);
         assert_eq!(status.demanding_nodes.len(), 3);
         assert_eq!(status.providers.len(), 0);
         assert!((status.demand_pressure - 3.0).abs() < f32::EPSILON);
@@ -165,7 +167,7 @@ mod tests {
         let cap = Capability::new("compute", "gpu");
         write(kv, &sender, "cap/127.0.0.1:7/compute/gpu", cap.encode());
         write(kv, &sender, "gcap/gpu-pool/compute/gpu/127.0.0.1:7", cap.encode());
-        let status = demand_snapshot(&ctx, &filter);
+        let status = demand_snapshot(&ctx, &filter, Door::Caller);
         assert_eq!(status.providers.len(), 1, "should dedupe by NodeId");
     }
 }

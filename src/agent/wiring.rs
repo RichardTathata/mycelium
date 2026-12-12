@@ -23,7 +23,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::helpers::emit_signal;
 use super::capability_ops::{
-    capauthz_admits, is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_prefix_kv_with_ts,
+    AuthzRead, Door, is_cap_locality_key, now_ms, parse_cap_key_or_warn, scan_prefix_kv_with_ts,
 };
 
 /// Free-function variant of `dispatch_to_providers` for callers that hold
@@ -60,7 +60,7 @@ pub(super) fn signal_wired_via_ctx(
 ) -> WiredEmitOutcome {
     let status = if let Some(pref) = pref {
         let self_loc = super::helpers::self_locality_ctx(ctx);
-        let raw = wiring_snapshot(ctx, filter);
+        let raw = wiring_snapshot(ctx, filter, Door::Caller);
         let providers = match raw {
             WiringStatus::Wired { providers } => providers,
             WiringStatus::Unwired { filter }  => return WiredEmitOutcome::Unwired { filter },
@@ -75,7 +75,7 @@ pub(super) fn signal_wired_via_ctx(
             WiringStatus::Wired { providers: annotated }
         }
     } else {
-        wiring_snapshot(ctx, filter)
+        wiring_snapshot(ctx, filter, Door::Caller)
     };
     let providers = match status {
         WiringStatus::Wired { providers } => providers,
@@ -89,7 +89,7 @@ pub(super) fn signal_wired_via_ctx(
 
 /// Computes the current [`WiringStatus`] for `filter` by scanning both
 /// `cap/` (standalone providers) and `gcap/` (group projections), each advertiser
-/// admitted by the capability-authorization gate (`capauthz_admits`; ER35 PR B). The
+/// admitted by the capability-authorization gate (`AuthzRead`; ER35 PR B). The
 /// `shared_locality_depth` field is left as `0` here; locality is layered
 /// on by `resolve_wiring_with_locality`.
 ///
@@ -100,8 +100,10 @@ pub(super) fn signal_wired_via_ctx(
 pub(super) fn wiring_snapshot(
     ctx:    &TaskCtx,
     filter: &CapFilter,
+    door:   Door,
 ) -> WiringStatus {
     let kv_state = &ctx.kv_state;
+    let read = AuthzRead::new(ctx, door);
     // (provider, sort_value_if_any) tuples — we keep the sort key alongside
     // each provider so the final sort doesn't need a second lookup.
     let mut keyed: Vec<(WiringProvider, Option<CapValue>)> = Vec::new();
@@ -120,7 +122,7 @@ pub(super) fn wiring_snapshot(
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
         let cap = cap_entry.capability;
         if !filter.matches(&cap) { continue; }
-        if !capauthz_admits(ctx, &node_id, &cap) { continue; }
+        if !read.admits(&node_id, &cap) { continue; }
         let sort_value = filter.ranking.as_ref()
             .and_then(|r| cap.attributes.get(&r.attribute).cloned());
         keyed.push((
@@ -147,7 +149,7 @@ pub(super) fn wiring_snapshot(
         let cap = cap_entry.capability;
         if !filter.matches(&cap) { continue; }
         // A group's contributor is an advertiser of `ns/name` too: the gate is per contributor (ER35 PR B).
-        if !capauthz_admits(ctx, &contributor, &cap) { continue; }
+        if !read.admits(&contributor, &cap) { continue; }
         let candidate = filter.ranking.as_ref()
             .and_then(|r| cap.attributes.get(&r.attribute).cloned());
         let entry = groups.entry(group).or_default();

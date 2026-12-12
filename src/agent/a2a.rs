@@ -835,7 +835,7 @@ fn resolve_providers(
     ctx:    &TaskCtx,
     filter: &CapFilter,
 ) -> Vec<(crate::node_id::NodeId, crate::capability::Capability)> {
-    super::capability_ops::resolve_filter_against_kv(ctx, filter)
+    super::capability_ops::resolve_filter_against_kv(ctx, filter, super::capability_ops::Door::Caller)
 }
 
 /// Builds a human/LLM-readable description for a skill from its gossiped
@@ -917,11 +917,15 @@ fn not_an_a2a_skill(kv: &crate::store::KvState, ns: &str, name: &str) -> Option<
 /// The skill ids an agent card lists: every *freshly* advertised capability that is not
 /// infrastructure, once — a skill whose only providers have crashed leaves the card when their ads
 /// go stale, as it stops resolving for `tasks/send` (rule `kv.expiry`; the review of #730).
-fn card_skill_ids(ctx: &TaskCtx) -> std::collections::HashSet<String> {
+pub(super) fn card_skill_ids(ctx: &TaskCtx) -> std::collections::HashSet<String> {
     let kv = &ctx.kv_state;
     let mut skill_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (node_id, ns, name, _cap) in super::capability_ops::scan_fresh_caps(kv) {
+    // A provider the capability-authorization policy refuses is not one `tasks/send` routes to, so the card does not
+    // offer its skill either (ER35 PR B, as #802 filters by the provider marker). Read in the background: silent.
+    let authz = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
+    for (node_id, ns, name, cap) in super::capability_ops::scan_fresh_caps(kv) {
         if not_an_a2a_skill(kv, &ns, &name).is_some() { continue; }
+        if !authz.admits(&node_id, &cap) { continue; }
         // #802: as `tasks/send` resolves it — a skill whose providers have not been seen to promise the caller context
         // is not yet one this gateway can send, so the card does not offer it.
         if !gateway_caller::gateway_sends_to(ctx, &node_id) { continue; }

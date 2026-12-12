@@ -435,7 +435,7 @@ pub(super) async fn gw_demand(
 /// skipped once older than three refresh intervals (rule `kv.expiry`; the review of #730), and the providers
 /// counting a group's contributors (`gcap/`), each node once (#734's review, finding 6).
 fn demand_counts(ctx: &super::TaskCtx, filter: &crate::capability::CapFilter) -> (usize, usize) {
-    let status = crate::agent::demand::demand_snapshot(ctx, filter);
+    let status = crate::agent::demand::demand_snapshot(ctx, filter, super::capability_ops::Door::Caller);
     (status.providers.len(), status.demanding_nodes.len())
 }
 
@@ -448,7 +448,7 @@ pub(super) fn resolve_cap_providers(
     ctx:    &super::TaskCtx,
     filter: &crate::capability::CapFilter,
 ) -> Vec<(crate::node_id::NodeId, crate::capability::Capability)> {
-    super::capability_ops::resolve_filter_against_kv(ctx, filter)
+    super::capability_ops::resolve_filter_against_kv(ctx, filter, super::capability_ops::Door::Caller)
 }
 
 #[cfg(test)]
@@ -500,7 +500,7 @@ mod tests {
         seed(kv, "gcap/pool/compute/gpu/127.0.0.1:9005", cap.clone(), now);
         seed(kv, "gcap/pool/compute/gpu/127.0.0.1:9001", cap, now); // the same node: counted once
         let filter = CapFilter::new("compute", "gpu");
-        let snap = crate::agent::demand::demand_snapshot(&ctx, &filter);
+        let snap = crate::agent::demand::demand_snapshot(&ctx, &filter, crate::agent::capability_ops::Door::Caller);
         assert_eq!(demand_counts(&ctx, &filter), (snap.providers.len(), snap.demanding_nodes.len()));
         assert_eq!(demand_counts(&ctx, &filter), (2, 0), "a group contributor was not counted");
     }

@@ -480,7 +480,7 @@ impl AgentStateMachine {
         if *from == ExecutionState::Idle
             && let ExecutionState::Planning = to {
                 for filter in &policy.required_capabilities {
-                    if resolve_filter_against_kv(&self.ctx, filter).is_empty() {
+                    if resolve_filter_against_kv(&self.ctx, filter, super::capability_ops::Door::Background).is_empty() {
                         return Err(PolicyViolation::RequiredCapabilityMissing(
                             format!("{}/{}", filter.namespace, filter.name),
                         ));

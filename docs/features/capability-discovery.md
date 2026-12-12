@@ -61,10 +61,19 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
 - **A capability-authorization policy is read at every resolver door** (ER35 PR B, [§216](../guide/deprecations.md)):
   `resolve`, the gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
   contributors too), demand and the capability watch's re-reads go through one gate
-  ([`capauthz_admits`](../../src/agent/capability_ops.rs)), each refusal counted on `cap_authz_violations`. The
-  membership governor's eligibility and the coverage-gap detector read advertisements as gossiped. Tests:
+  ([`AuthzRead`](../../src/agent/capability_ops.rs)); so do the A2A card, the membership governor's eligibility (this
+  node's own included) and the coverage-gap detector. **Only a signed policy** (`set_capability_authz` signs with this
+  node's key; verified against the signer's trusted keys) reaches those doors; an unsigned or unverified one applies at
+  `resolve` only, as before, and is counted on `cap_authz_unsigned_policies`. A caller-facing read counts each refused
+  advertiser once on `cap_authz_violations`; background re-evaluations count nothing. `/mcp` tools are outside
+  capauthz: an MCP tool is not a `cap/` advertisement. Tests:
   `the_shared_resolver_routes_around_an_unauthorised_advertiser`, `wiring_routes_around_an_unauthorised_advertiser_and_contributor`,
-  `demand_counts_no_unauthorised_provider`, `a_capability_watch_reread_routes_around_an_unauthorised_advertiser`.
+  `demand_counts_no_unauthorised_provider`, `a_capability_watch_reread_routes_around_an_unauthorised_advertiser`,
+  `a_refused_advertiser_is_not_eligible_for_a_governed_group`, `a_requirement_served_only_by_a_refused_advertiser_is_a_coverage_gap`,
+  `a_signed_policy_is_applied_at_every_door`, `an_unsigned_policy_applies_at_resolve_only_and_is_counted`,
+  `a_policy_signed_by_an_untrusted_key_applies_at_resolve_only`,
+  `a_background_read_counts_nothing_and_a_caller_read_counts_each_refusal_once`,
+  `this_node_without_the_role_is_not_eligible_for_a_governed_group`, `the_a2a_card_leaves_out_a_skill_only_a_refused_provider_serves`.
 - **A standing watch hears of an expiry** (ER15): `watch_capabilities`, `watch_requirement`, `watch_wiring` and
   `watch_demand` re-read on a key change and when the next entry they read changes freshness, so a provider that goes
   quiet is reported gone once its window passes, with nothing written; a refresh moves the boundary. Where the loop

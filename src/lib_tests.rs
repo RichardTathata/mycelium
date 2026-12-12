@@ -287,6 +287,7 @@ fn spawn_handler_on(
         opacity_releases_spaced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         opacity_oscillations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cap_authz_violations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        cap_authz_unsigned_policies: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         schema_mismatch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(feature = "gateway")]
         governance_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -5855,6 +5856,7 @@ async fn test_subscribe_notified_via_gossip() {
         opacity_releases_spaced: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             opacity_oscillations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cap_authz_violations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        cap_authz_unsigned_policies: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             schema_mismatch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "gateway")]
             governance_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),

@@ -466,7 +466,7 @@ async fn run_group_membership_task(
         key.reassert(payload);
     };
     let is_satisfied = |filter: &CapFilter| -> bool {
-        !matches!(wiring_snapshot(&ctx, filter), WiringStatus::Unwired { .. })
+        !matches!(wiring_snapshot(&ctx, filter, super::capability_ops::Door::Background), WiringStatus::Unwired { .. })
     };
 
     // Initial writes: project all provides and evaluate every requirement.
