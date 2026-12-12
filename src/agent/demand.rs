@@ -10,7 +10,7 @@ use crate::node_id::NodeId;
 use ahash::AHashSet;
 use tracing::warn;
 
-use super::capability_ops::{is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_max_age, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
+use super::capability_ops::{is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_group_max_age, past_max_age, scan_cap_by_ns_name, scan_prefix_kv_with_ts};
 use super::wiring::parse_gcap_key;
 
 /// The distinct filters of the fresh requirements declared for `(ns, name)` — `req/*/{ns}/{name}`, read as
@@ -85,7 +85,7 @@ pub(super) fn demand_snapshot(
             warn!(key = %key, "malformed Capability — peer sent bytes that did not decode");
             continue;
         };
-        if !cap_entry.is_fresh(hlc_ts, now) || past_max_age(filter, hlc_ts, now) { continue; }
+        if !cap_entry.is_fresh(hlc_ts, now) || past_group_max_age(filter, hlc_ts, cap_entry.refresh_interval_ms, now) { continue; }
         if filter.matches(&cap_entry.capability) {
             providers.insert(contributor);
         }

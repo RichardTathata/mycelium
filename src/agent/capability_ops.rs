@@ -154,7 +154,9 @@ pub(super) fn next_freshness_change_ms(
             };
             let written = crate::hlc::physical_ms(hlc_ts);
             let window = freshness_change_ms(written, interval, now_ms);
-            let aged = max_age.and_then(|ma| max_age_change_ms(written, ma.as_millis() as u64, now_ms));
+            // A group projection's bound is widened to its own cadence, as `past_group_max_age` reads it.
+            let bound = max_age.map(|ma| if prefix.starts_with("gcap/") { group_bound_ms(ma, interval) } else { duration_ms(ma) });
+            let aged = bound.and_then(|ma| max_age_change_ms(written, ma, now_ms));
             window.into_iter().chain(aged).min()
         })
         .min()
@@ -279,11 +281,33 @@ fn age_now_ms() -> u64 {
     now_ms()
 }
 
+/// A duration in whole milliseconds, saturating at `u64::MAX` rather than truncating (`as u64` on `as_millis()` wraps
+/// a duration past 584 million years to a small number, which made a huge `max_age` reject everything; ER35 review).
+#[inline]
+pub(super) fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// True if the capability entry is older than `max_age` based on its HLC timestamp.
 #[inline]
 fn is_stale(hlc_ts: u64, now_ms: u64, max_age: std::time::Duration) -> bool {
-    let entry_physical_ms = crate::hlc::physical_ms(hlc_ts);
-    now_ms.saturating_sub(entry_physical_ms) > max_age.as_millis() as u64
+    stale_ms(hlc_ts, now_ms, duration_ms(max_age))
+}
+
+#[inline]
+fn stale_ms(hlc_ts: u64, now_ms: u64, bound_ms: u64) -> bool {
+    now_ms.saturating_sub(crate::hlc::physical_ms(hlc_ts)) > bound_ms
+}
+
+/// The bound a group projection (`gcap/`) is judged by: the caller's `max_age`, but never less than twice the
+/// projection's own refresh interval. The library sets that cadence (`GCAP_REASSERT_INTERVAL`, 60 s), not the
+/// advertiser the caller configured, so a projection's age inside it says nothing about whether the member is healthy
+/// — rejecting it for where it sits in that cycle would be phase noise, not a judgement on the promise. Twice, to
+/// tolerate gossip delay and one late tick (ER35 review round 1). `cap/` stays strict: its interval is the caller's to
+/// match by the documented 4–6× guidance.
+#[inline]
+pub(super) fn group_bound_ms(max_age: Duration, refresh_interval_ms: u64) -> u64 {
+    duration_ms(max_age).max(refresh_interval_ms.saturating_mul(2))
 }
 
 /// Is an advertisement stamped `hlc_ts` past the caller's `filter.max_age` at `now_ms`? The one rule every local
@@ -293,6 +317,13 @@ fn is_stale(hlc_ts: u64, now_ms: u64, max_age: std::time::Duration) -> bool {
 #[inline]
 pub(super) fn past_max_age(filter: &CapFilter, hlc_ts: u64, now_ms: u64) -> bool {
     filter.max_age.is_some_and(|max_age| is_stale(hlc_ts, now_ms, max_age))
+}
+
+/// [`past_max_age`] for a group projection (`gcap/`) refreshed every `refresh_interval_ms`: judged against
+/// [`group_bound_ms`], the caller's `max_age` widened to twice the projection's own cadence.
+#[inline]
+pub(super) fn past_group_max_age(filter: &CapFilter, hlc_ts: u64, refresh_interval_ms: u64, now_ms: u64) -> bool {
+    filter.max_age.is_some_and(|max_age| stale_ms(hlc_ts, now_ms, group_bound_ms(max_age, refresh_interval_ms)))
 }
 
 /// **Test helper: wait until this node's own advertisement of `ns/name` resolves**, as the gateway's lookup reads it

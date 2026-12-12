@@ -248,39 +248,62 @@ fn the_freshness_boundary_agrees_with_is_fresh_on_a_grid() {
 
 // ── ER35, R10-04: the caller's `max_age` at every local entry point (decision D12) ─────────────────────────────────
 
-/// Another node's projection of `compute/queue` into group `pool`, as this node holds it (written here, so quiet).
-fn seed_gcap(agent: &GossipAgent, contributor: &NodeId, interval_ms: u64) {
-    let entry = CapEntry { capability: Capability::new("compute", "queue"), refresh_interval_ms: interval_ms };
-    assert!(agent.kv().set(format!("gcap/pool/compute/queue/{contributor}"), entry.encode()));
+/// Write `entry` at `key` into this node's store stamped `written_ms` on the wall clock — the record's age set
+/// explicitly, so a test does not depend on how long scheduling takes (ER35 review round 1, finding 3).
+fn put_stamped(agent: &GossipAgent, key: &str, value: bytes::Bytes, written_ms: u64) {
+    let upd = crate::framing::make_gossip_update_stamped(
+        &peer(7999), 5, std::sync::Arc::from(key), value, false, crate::hlc::pack(written_ms, 0));
+    crate::store::apply_and_notify(agent.kv_state_for_tests(), &upd);
 }
 
-/// The reviewer's sequence (R10-04): an advertisement inside its 30 s freshness window but past the caller's 300 ms
-/// `max_age`. `resolve` drops it; so does every other snapshot entry point that takes the filter — wiring with and
-/// without locality, a wired dispatch with and without locality, and demand's providers, `cap/` and `gcap/` alike.
-/// Demand's *demanding* side is a requirement, not a capability, so the bound does not touch it. Seen failing first:
-/// `resolve` was empty while wiring was `Wired`, the dispatch was `Emitted` and demand counted both providers.
+fn cap_entry(interval_ms: u64) -> bytes::Bytes {
+    CapEntry { capability: Capability::new("compute", "queue"), refresh_interval_ms: interval_ms }.encode()
+}
+
+/// Another node's `cap/` advertisement of `compute/queue`, refreshed every `interval_ms`, written at `written_ms`.
+fn seed_at(agent: &GossipAgent, node: &NodeId, interval_ms: u64, written_ms: u64) {
+    put_stamped(agent, &format!("cap/{node}/compute/queue"), cap_entry(interval_ms), written_ms);
+}
+
+/// Another node's projection of `compute/queue` into group `pool`, refreshed every `interval_ms`, written at
+/// `written_ms`.
+fn seed_gcap_at(agent: &GossipAgent, contributor: &NodeId, interval_ms: u64, written_ms: u64) {
+    put_stamped(agent, &format!("gcap/pool/compute/queue/{contributor}"), cap_entry(interval_ms), written_ms);
+}
+
+fn wall_now() -> u64 {
+    mycelium_core::sim_seam::wall_now_ms()
+}
+
+/// The reviewer's sequence (R10-04): advertisements inside their freshness windows but past the caller's 300 ms
+/// `max_age` — a `cap/` entry with a 30 s window and a group projection with a 3 s one, each 2.5 s old (the
+/// projection's bound is widened to twice its 1 s cadence, 2 s, which 2.5 s is also past). `resolve` drops them; so
+/// does every other snapshot entry point that takes the filter — wiring with and without locality, a wired dispatch
+/// with and without locality, and demand's providers. Demand's *demanding* side is a requirement, not a capability,
+/// so the bound does not touch it. Ages are stamped explicitly. Seen failing first: `resolve` was empty while wiring
+/// was `Wired`, the dispatch was `Emitted` and demand counted both providers.
 #[tokio::test]
 async fn every_snapshot_entry_point_honours_the_filters_max_age() {
     use crate::capability::WiredEmitOutcome;
     use crate::locality::LocalityPreference;
     let agent = node().await;
     let (direct, member, demander) = (peer(7201), peer(7202), peer(7203));
-    seed(&agent, &direct, 10_000); // a 30 s window
-    seed_gcap(&agent, &member, 10_000);
+    let written = wall_now().saturating_sub(2_500);
+    seed_at(&agent, &direct, 10_000, written); // a 30 s window
+    seed_gcap_at(&agent, &member, 1_000, written); // a 3 s window
     let req = ReqEntry { filter: CapFilter::new("compute", "queue"), refresh_interval_ms: 10_000 };
     assert!(agent.kv().set(format!("req/{demander}/compute/queue"), req.encode()));
     let unbounded = CapFilter::new("compute", "queue");
+    let loose = unbounded.clone().with_max_age(Duration::from_secs(20));
     let bounded = unbounded.clone().with_max_age(Duration::from_millis(300));
     let caps = agent.capabilities();
-    assert_eq!(caps.resolve(&bounded).len(), 1, "inside max_age at first");
-    assert!(matches!(caps.resolve_wiring(&bounded), WiringStatus::Wired { providers } if providers.len() == 2));
-    assert_eq!(caps.demand(&bounded).providers.len(), 2);
-
-    tokio::time::sleep(Duration::from_millis(600)).await;
-    // The control: without a bound, every entry point still sees both providers.
-    assert!(matches!(caps.resolve_wiring(&unbounded), WiringStatus::Wired { providers } if providers.len() == 2));
-    assert_eq!(caps.demand(&unbounded).providers.len(), 2);
-    // With it, none does.
+    // The controls: without a bound, or inside a loose one, every entry point sees both providers.
+    for f in [&unbounded, &loose] {
+        assert_eq!(caps.resolve(f).len(), 1);
+        assert!(matches!(caps.resolve_wiring(f), WiringStatus::Wired { providers } if providers.len() == 2));
+        assert_eq!(caps.demand(f).providers.len(), 2);
+    }
+    // Past the bound, none does.
     assert!(caps.resolve(&bounded).is_empty(), "resolve drops it past max_age");
     assert!(matches!(caps.resolve_wiring(&bounded), WiringStatus::Unwired { .. }),
         "resolve_wiring: {:?}", caps.resolve_wiring(&bounded));
@@ -297,15 +320,18 @@ async fn every_snapshot_entry_point_honours_the_filters_max_age() {
 }
 
 /// The standing watches apply the bound the snapshot does, and wake at it with nothing written: `watch_capabilities`
-/// reports the provider `Removed`, `watch_wiring` goes `Unwired`, `watch_demand` counts no provider. Seen failing
-/// first: no watch applied `max_age`, so each kept the provider for its 30 s window.
+/// reports the provider `Removed`, `watch_wiring` goes `Unwired`, `watch_demand` counts no provider. Both entries are
+/// stamped now, inside a 1 s `max_age` (the projection's widened bound, twice its 400 ms cadence, is under it) and a
+/// window longer than that, so the bound — not freshness — removes them. Seen failing first: no watch applied
+/// `max_age`, so each kept the provider for its window.
 #[tokio::test]
 async fn every_standing_watch_follows_its_filters_max_age() {
     let agent = node().await;
     let p = peer(7211);
-    seed(&agent, &p, 10_000);
-    seed_gcap(&agent, &peer(7212), 10_000);
-    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_millis(300));
+    let written = wall_now();
+    seed_at(&agent, &p, 10_000, written);
+    seed_gcap_at(&agent, &peer(7212), 400, written); // a 1.2 s window
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_secs(1));
     let caps = agent.capabilities();
     let mut events = caps.watch_capabilities(filter.clone());
     let wiring = caps.watch_wiring(filter.clone());
@@ -325,6 +351,69 @@ async fn every_standing_watch_follows_its_filters_max_age() {
     agent.shutdown().await;
 }
 
+/// **A group projection is judged against its own cadence** (ER35 review round 1, finding 1). `gcap/` is rewritten
+/// every `GCAP_REASSERT_INTERVAL` (60 s); a caller who follows the guidance and sets `max_age` 20 s must not lose a
+/// healthy group for most of every cycle. The bound for a projection is `max(max_age, 2 × its interval)`: one 40 s old
+/// stays wired and in demand; one 130 s old (still inside its 180 s freshness window) is past it and dropped. `cap/`
+/// stays strict: an advertisement with the same 60 s interval at 40 s is past a 20 s bound. Ages stamped explicitly.
+/// Seen failing first: the 40 s projection was `Unwired` and not in `demand.providers`.
+#[tokio::test]
+async fn a_group_projection_is_judged_against_twice_its_own_cadence() {
+    let agent = node().await;
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_secs(20));
+    let now = wall_now();
+    let member = peer(7221);
+    seed_gcap_at(&agent, &member, 60_000, now.saturating_sub(40_000));
+    let caps = agent.capabilities();
+    assert!(matches!(caps.resolve_wiring(&filter), WiringStatus::Wired { providers } if providers.len() == 1),
+        "a 40 s projection under a 20 s max_age: {:?}", caps.resolve_wiring(&filter));
+    assert_eq!(caps.demand(&filter).providers, vec![member.clone()]);
+    // Past twice its cadence, it goes: a second group's projection, 130 s old (a rewrite of the first key with an
+    // older stamp would lose to LWW), is dropped while the 40 s one stays.
+    let old = peer(7223);
+    put_stamped(&agent, &format!("gcap/stale/compute/queue/{old}"), cap_entry(60_000), now.saturating_sub(130_000));
+    assert!(matches!(caps.resolve_wiring(&filter), WiringStatus::Wired { providers } if providers.len() == 1),
+        "the 130 s projection is dropped: {:?}", caps.resolve_wiring(&filter));
+    assert_eq!(caps.demand(&filter).providers, vec![member.clone()]);
+    let unbounded = CapFilter::new("compute", "queue");
+    assert!(matches!(caps.resolve_wiring(&unbounded), WiringStatus::Wired { providers } if providers.len() == 2),
+        "the control: inside its freshness window, both are wired without a bound");
+    // `cap/` is strict.
+    seed_at(&agent, &peer(7222), 60_000, now.saturating_sub(40_000));
+    assert!(caps.resolve(&filter).is_empty());
+    assert!(matches!(caps.resolve_wiring(&filter), WiringStatus::Wired { providers } if providers.len() == 1),
+        "only the group, not the 40 s `cap/` advertisement: {:?}", caps.resolve_wiring(&filter));
+    assert_eq!(caps.demand(&filter).providers, vec![member]);
+    agent.shutdown().await;
+}
+
+/// A watch's wake agrees with the widened bound: a 40 s old projection with a 60 s cadence, under a 20 s `max_age`,
+/// next changes at twice its cadence (120 s after it was written), not at 20 s — a wake at 20 s would publish the
+/// flap. Seen failing first: the wake came at `written + 20 001`, already past, so `None`.
+#[test]
+fn a_group_projections_wake_is_at_its_widened_bound() {
+    use super::capability_ops::next_freshness_change_ms;
+    let kv = crate::store::KvState::new(0);
+    let now = 1_000_000_000u64;
+    let written = now - 40_000;
+    let upd = crate::framing::make_gossip_update_stamped(&peer(7231), 5,
+        std::sync::Arc::from("gcap/pool/compute/queue/127.0.0.9:7232"), cap_entry(60_000), false, crate::hlc::pack(written, 0));
+    crate::store::apply_and_notify(&kv, &upd);
+    let at = next_freshness_change_ms(&kv, "gcap/", |_| true, Some(Duration::from_secs(20)), now);
+    assert_eq!(at, Some(written + 120_001));
+}
+
+/// A `max_age` whose milliseconds exceed `u64` saturates rather than wrapping (finding 6): `as u64` turned
+/// `from_secs(u64::MAX / 1000 + 1)` into 384 ms, so a bound meant as "forever" dropped a 1 s old provider. Seen
+/// failing first.
+#[test]
+fn a_huge_max_age_saturates_and_drops_nothing() {
+    use super::capability_ops::past_max_age;
+    let filter = CapFilter::new("compute", "queue").with_max_age(Duration::from_secs(u64::MAX / 1000 + 1));
+    let now = 1_000_000_000u64;
+    assert!(!past_max_age(&filter, crate::hlc::pack(now - 1_000, 0), now));
+}
+
 /// A group's `requires` is read from `cap-group/{group}` as gossiped, and `max_age` is not gossiped (D12: it is the
 /// caller's own acceptance criterion, never imposed on peers), so a definition carries none to its members: they
 /// judge a requirement by the `kv.expiry` window alone. A pin of the stated contract, not a fail-first test.
@@ -337,4 +426,32 @@ fn a_groups_requires_carries_no_max_age_to_its_members() {
     };
     let read = CapabilityGroupDef::decode(&def.encode()).expect("decodes");
     assert_eq!(read.requires[0].max_age, None);
+}
+
+/// **A full receiver does not hold `watch_capabilities` past shutdown** (the R7-04 sibling found while reviewing #967).
+/// The loop's sends were awaited un-raced, so with the 64-slot receiver full the task sat in `send` and never saw the
+/// node shut down (shutdown then waited out its drain timeout and aborted it). 70 providers: the 65th initial `Added`
+/// blocks; the shutdown signal is raised (directly, so the drain's abort cannot mask the task's own behaviour); then,
+/// draining, the receiver gets the 64 already queued and then `None` — the task ended at the signal and sent nothing
+/// more. Seen failing first: all 70 arrived after the signal.
+#[tokio::test]
+async fn a_full_capability_watch_ends_at_shutdown_and_sends_nothing_more() {
+    let agent = node().await;
+    let now = wall_now();
+    for n in 0..70u16 {
+        seed_at(&agent, &peer(7300 + n), 10_000, now);
+    }
+    let mut events = agent.capabilities().watch_capabilities(CapFilter::new("compute", "queue"));
+    // The receiver holds 64; wait (structurally) until it is full, so the task is parked in its 65th send.
+    while events.len() < 64 {
+        tokio::task::yield_now().await;
+    }
+    let _ = agent.task_ctx_for_tests().shutdown_tx.send(true);
+    let mut received = 0usize;
+    while let Some(ev) = events.recv().await {
+        assert!(matches!(ev, CapabilityEvent::Added { .. }), "{ev:?}");
+        received += 1;
+    }
+    assert_eq!(received, 64, "events sent after shutdown");
+    agent.shutdown().await;
 }

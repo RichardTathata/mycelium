@@ -89,7 +89,11 @@ pub struct CapFilter {
     /// requirement's own freshness), the requirement paths, and the standing
     /// watches `watch_capabilities`, `watch_requirement`, `watch_wiring` and
     /// `watch_demand`, which also wake at the bound (decision D12, ER35,
-    /// R10-04). Useful for crash-detection: a node that dies without sending
+    /// R10-04). A group projection (`gcap/`) is judged against
+    /// `max(max_age, 2 × its own refresh interval)`: the library rewrites it on
+    /// its own 60 s cadence, so its age inside that cycle says nothing about the
+    /// member's health; a `cap/` advertisement is judged against `max_age` as
+    /// given. Useful for crash-detection: a node that dies without sending
     /// tombstones ages out after `max_age` rather than the three refresh
     /// intervals every reader applies anyway. Must be larger than the
     /// `interval` passed to `advertise_capability` to avoid false positives —

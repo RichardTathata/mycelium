@@ -23,7 +23,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::helpers::emit_signal;
 use super::capability_ops::{
-    is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_max_age, scan_prefix_kv_with_ts,
+    is_cap_locality_key, now_ms, parse_cap_key_or_warn, past_group_max_age, past_max_age, scan_prefix_kv_with_ts,
 };
 
 /// Free-function variant of `dispatch_to_providers` for callers that hold
@@ -143,7 +143,7 @@ pub(super) fn wiring_snapshot(
             continue;
         };
         if !cap_entry.is_fresh(hlc_ts, now) { continue; }
-        if past_max_age(filter, hlc_ts, now) { continue; }
+        if past_group_max_age(filter, hlc_ts, cap_entry.refresh_interval_ms, now) { continue; }
         let cap = cap_entry.capability;
         if !filter.matches(&cap) { continue; }
         let candidate = filter.ranking.as_ref()
