@@ -3,7 +3,7 @@
 Engineering review row ER35. Eight tickets, each a sentence that promised more than the code; one (R10-04) closed by
 changing the code to the stated contract, the rest by correcting the sentence against the code.
 
-- **R10-04, behaviour (`deprecations.md` §213).** `CapFilter::max_age` is the caller's bound at every local entry
+- **R10-04, behaviour (`deprecations.md` §215).** `CapFilter::max_age` is the caller's bound at every local entry
   point and is never gossiped (decision D12). One rule, `past_max_age` (`src/agent/capability_ops.rs`), now read by
   `resolve`, `resolve_filter_at`, `wiring_snapshot` (so `resolve_wiring`, `watch_wiring`, `signal_wired_via`, their
   locality variants and a group's `requires` evaluation), `demand_snapshot` (providers only) and

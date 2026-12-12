@@ -31,7 +31,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - **A filter's `max_age` bounds every local entry point that takes it, not only `resolve`** (engineering review
-  ER35, R10-04, decision D12; `deprecations.md` §213). `resolve_wiring` (with or without locality),
+  ER35, R10-04, decision D12; `deprecations.md` §215). `resolve_wiring` (with or without locality),
   `signal_wired_via` (with or without locality), `demand`, `watch_demand`, `watch_wiring` and `watch_capabilities`'
   re-reads now skip a `cap/` or `gcap/` advertisement older than the caller's `CapFilter::max_age`, as `resolve` and
   the requirement paths did, so a caller no longer dispatches to a provider `resolve` just refused; the three watches

@@ -69,7 +69,7 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   provider goes quiet turns opaque once its window passes
   (`a_requirements_opacity_follows_its_last_providers_expiry`, `a_groups_requirement_opacity_follows_its_providers_expiry`).
 - **A filter's `max_age` is the caller's bound at every local entry point** (decision D12; ER35, R10-04,
-  [§213](../guide/deprecations.md)): `resolve`, `resolve_wiring` and `signal_wired_via` (with or without locality),
+  [§215](../guide/deprecations.md)): `resolve`, `resolve_wiring` and `signal_wired_via` (with or without locality),
   `demand` (its providers — a demanding node keeps its requirement's own freshness), the requirement paths and the four
   watches all skip a `cap/` or `gcap/` advertisement older than it, by one rule (`past_max_age`,
   `src/agent/capability_ops.rs`); `every_snapshot_entry_point_honours_the_filters_max_age`. It is **not gossiped**: a
