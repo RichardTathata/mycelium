@@ -10,8 +10,9 @@
 //!
 //! - It is the **fleet's own statement** of which card its copies run, signed with the fleet's key.
 //!   It does not show that a copy behaves as its card says.
-//! - The receiver records every report. A card it takes is **held** until a person accepts or
-//!   declines it. A report never changes the card in force on the receiving side.
+//! - The receiver records every report in a batch it accepts, and refuses a whole batch if any
+//!   record fails its checks (a source not enrolled for `agent_card`, a subject bound to no
+//!   placement). A card it takes is **held** until a person accepts or declines it. A report never changes the card in force on the receiving side.
 //! - Many copies reporting one card are one card: every record carries the same `card_digest`.
 //!
 //! Canonical form and digest follow the receiver exactly: compact JSON, keys sorted, every
@@ -349,9 +350,15 @@ pub fn card_file(agent: &Agent, format: CardFormat, signer: Option<&SigningKey>)
 /// The longest a name may be in a record (the source, the subject, a copy's name), in characters.
 pub const MAX_TEXT: usize = 512;
 
+/// Whitespace as NovusLens's Python `str.strip` counts it: Rust's whitespace plus the four
+/// information separators (U+001C to U+001F), which Rust does not count.
+fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
 /// NovusLens's rule for a name in a record: not blank, at most [`MAX_TEXT`] characters.
 fn text(value: &str, what: &str) -> Result<(), String> {
-    if value.trim().is_empty() {
+    if value.chars().all(python_space) {
         return Err(format!("{what} is blank: name it"));
     }
     let n = value.chars().count();
@@ -392,28 +399,60 @@ pub struct Reporter {
     pub at_ms: u64,
 }
 
+/// The latest receipt time measured, in epoch milliseconds: the largest 13-digit value, as wide
+/// as any time NovusLens's intake writes before the year 2286.
+const LATEST_RECEIPT_MS: i64 = 9_999_999_999_999;
+
+/// The digest of the card file as it travels. It differs between formats, and between a signed
+/// card and its unsigned document, so ids built from it never name two different reports.
+fn file_key(card: &CardFile) -> String {
+    format!("{:x}", Sha256::digest(&card.bytes))
+}
+
 /// One `agent_card` record per copy, each carrying the same card and digest.
 ///
-/// A record's id is the source, then the digest of (subject, copy, time): fixed-length, so no
-/// subject or copy name can push it past NovusLens's bound, and unambiguous, so a copy named like
-/// `10.0.0.1:7946` never collides with another subject's copy.
+/// A record's id is the source, then the digest of (subject, copy, time, card file): fixed-length,
+/// so no subject or copy name can push it past NovusLens's bound; unambiguous, so a copy named like
+/// `10.0.0.1:7946` never collides with another subject's copy; and tied to the card, so two
+/// different reports built in the same millisecond never share an id, which NovusLens would refuse.
 ///
 /// The size bound is measured as NovusLens measures it: after intake replaces `received_at` with
 /// the server's time. A card too large for a record is refused here with the fix: upload it.
+///
+/// ```
+/// use coop::card_feed::{CardFormat, Reporter, card_file, procurement_agent, records};
+/// use ed25519_dalek::SigningKey;
+/// let agent = procurement_agent();
+/// let key = SigningKey::from_bytes(&[7u8; 32]);
+/// let r = Reporter { org: "coop".into(), source: "fleet".into(), subject: "buyer".into(), at_ms: 1 };
+/// let copies = vec!["copy-1".to_string()];
+/// let id = |format, signer| {
+///     let card = card_file(&agent, format, signer).unwrap();
+///     records(&card, &r, &copies).unwrap()[0]["id"].as_str().unwrap().to_string()
+/// };
+/// let signed = id(CardFormat::A2a, Some(&key));
+/// assert_eq!(signed, id(CardFormat::A2a, Some(&key)), "the same report keeps its id");
+/// assert_ne!(signed, id(CardFormat::A2a, None), "an unsigned card is another report");
+/// assert_ne!(signed, id(CardFormat::AgentFacts, Some(&key)), "another format is another report");
+/// // A name Python's str.strip finds blank is refused here, not by the receiver.
+/// let card = card_file(&agent, CardFormat::A2a, None).unwrap();
+/// assert!(records(&card, &r, &["\u{1f}".to_string()]).unwrap_err().contains("blank"));
+/// ```
 pub fn records(card: &CardFile, reporter: &Reporter, copies: &[String]) -> Result<Vec<Value>, String> {
     let encoded = B64.encode(&card.bytes);
+    let file = file_key(card);
     copies
         .iter()
         .map(|copy| {
             text(copy, "a copy's name")?;
             let mut record = json!({
                 "version": 1,
-                "id": identifier(&reporter.source, "card", json!([reporter.subject, copy, reporter.at_ms]))?,
+                "id": identifier(&reporter.source, "card", json!([reporter.subject, copy, reporter.at_ms, file]))?,
                 "type": RECORD_TYPE,
                 "source": reporter.source,
                 "subject": reporter.subject,
                 "at": reporter.at_ms,
-                "received_at": i64::MAX,
+                "received_at": LATEST_RECEIPT_MS,
                 "payload": {
                     "card": encoded,
                     "card_digest": card.digest,
@@ -470,7 +509,7 @@ pub fn report(
     document.insert("source".into(), json!(reporter.source));
     document.insert(
         "batch_id".into(),
-        json!(identifier(&reporter.source, "cards", json!([reporter.subject, reporter.at_ms, copies]))?),
+        json!(identifier(&reporter.source, "cards", json!([reporter.subject, reporter.at_ms, copies, file_key(&card)]))?),
     );
     document.insert("records".into(), Value::Array(records(&card, reporter, copies)?));
     let batch = sign(Value::Object(document), source_key)?;

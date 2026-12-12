@@ -17,10 +17,15 @@
 //!     --format a2a --org <org> --source <enrolled source> --subject <placement name> \
 //!     --instance <copy> [--instance <copy>]... \
 //!     --key <file holding the source's private key, base64> \
-//!     (--out batch.json | --url <NovusLens reasoning service> --viewer <operator>)
+//!     [--out batch.json] [--url <NovusLens reasoning service> --viewer <operator>]
 //!
-//! `--unsigned` leaves the card itself unsigned; the batch is always signed. To retry a send,
-//! resend the same batch: `--batch batch.json --url … --viewer …` (a new run is a new batch).
+//! `--unsigned` leaves the card itself unsigned; the batch is always signed. The batch is always
+//! written to a file (`--out`, or `card-batch-<time>.json` here), so a failed send can be retried.
+//! To retry, resend that same batch: `--batch <file> --url … --viewer …`. A new run is a new
+//! batch, and NovusLens would record it as a second report from the same copies.
+//!
+//! The reporter always reports the co-op's procurement agent: `--subject` is the placement name
+//! that agent runs under, not a choice of agent.
 //!
 //! Before NovusLens takes a card, the operator enrols the source for the `agent_card` record type,
 //! and a person turns on "Take cards from this source". `--url` reaches a development install,
@@ -168,7 +173,8 @@ fn demo() {
     assert!(refused.contains("named twice"), "{refused}");
 
     println!("── what the receiver does with it ──────────────────────────────────────\n");
-    println!("  • It records every card report from an enrolled source.");
+    println!("  • It records every card report in a batch it accepts. One failing record,");
+    println!("    or a source not enrolled for cards, refuses the whole batch.");
     println!("  • It takes the card only when that source's switch is on; otherwise the");
     println!("    report is recorded as not taken.");
     println!("  • A card it takes is held until a person accepts or declines it: one held");
@@ -230,10 +236,23 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
         if a.viewer.is_none() {
             return Err("--url needs --viewer: the operator NovusLens takes evidence from".into());
         }
+    } else if a.viewer.is_some() {
+        return Err("--viewer is used only with --url: give the address to send to, or drop --viewer".into());
     }
     if a.batch.is_some() {
         if a.url.is_none() {
             return Err("--batch resends a written batch: give --url and --viewer".into());
+        }
+        let building = !a.instances.is_empty()
+            || [&a.org, &a.source, &a.subject].iter().any(|v| !v.is_empty())
+            || a.key.is_some()
+            || a.out.is_some()
+            || !a.signed
+            || a.format != CardFormat::A2a;
+        if building {
+            return Err("--batch resends a written batch unchanged: give only --batch, --url and \
+                        --viewer; the other flags build a new batch"
+                .into());
         }
         return Ok(a);
     }
@@ -244,9 +263,6 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.instances.is_empty() {
         return Err("name each running copy with --instance: NovusLens counts the copies that report".into());
-    }
-    if a.out.is_none() && a.url.is_none() {
-        return Err("say where the batch goes: --out <file>, or --url <address> with --viewer".into());
     }
     if a.key.is_none() {
         return Err("--key is required: the file holding the source's private key (base64), \
@@ -267,9 +283,13 @@ fn read_key(path: &str) -> Result<SigningKey, String> {
 }
 
 /// An https address, or http only to this machine. Read from the parsed host, so an address such
-/// as `http://localhost:80@elsewhere.example/` is refused.
+/// as `http://localhost:80@elsewhere.example/` is refused. The address is the service's base: the
+/// ingest path is added to it, so a query or a fragment is refused.
 fn local_or_https(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("{url}: not an address ({e})"))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("{url}: give the service's base address, without ? or #"));
+    }
     let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     match parsed.scheme() {
         "https" => Ok(()),
@@ -278,12 +298,16 @@ fn local_or_https(url: &str) -> Result<(), String> {
     }
 }
 
-async fn send(url: &str, viewer: &str, batch: &Value) -> Result<(), String> {
+/// Sends the batch written at `file`. A failure names the retry: the same file, unchanged.
+async fn send(url: &str, viewer: &str, batch: &Value, file: &str) -> Result<(), String> {
+    let retry = format!("to retry, resend the same batch: --batch {file} --url {url} --viewer {viewer}");
     let org = batch["document"]["org"].as_str().ok_or("the batch names no organisation")?;
     let address = format!("{}/agent-evidence/ingest", url.trim_end_matches('/'));
     let body = serde_json::json!({ "viewer": viewer, "org": org, "signed": batch });
+    // No redirects: a redirect could move an https send to plain http, or off this machine.
     let client = reqwest::Client::builder()
         .timeout(SEND_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("could not build the HTTP client: {e}"))?;
     let answer = client
@@ -291,17 +315,24 @@ async fn send(url: &str, viewer: &str, batch: &Value) -> Result<(), String> {
         .json(&body)
         .send()
         .await
-        .map_err(|e| format!("{address} could not be reached: {e}"))?;
+        .map_err(|e| {
+            format!("{address} could not be reached, or did not answer in time ({e}). The batch may \
+                     or may not be stored; {retry}")
+        })?;
     let status = answer.status();
     let said = answer
         .text()
         .await
-        .map_err(|e| format!("{address} answered HTTP {status}, unreadable: {e}"))?;
+        .map_err(|e| format!("{address} answered HTTP {status}, unreadable: {e}; {retry}"))?;
+    if status.is_redirection() {
+        return Err(format!("{address} answered HTTP {status}, a redirect, which is not followed: \
+                            give the address it names with --url"));
+    }
     if !status.is_success() {
         return Err(format!("{address} answered HTTP {status}: {said}"));
     }
     println!("{address} answered: {said}");
-    println!("That answer says the batch is stored. NovusLens records every card report;");
+    println!("That answer says NovusLens stored the batch and recorded every report in it;");
     println!("a card it takes is held until a person accepts or declines it.");
     Ok(())
 }
@@ -312,9 +343,12 @@ async fn run(a: Args) -> Result<(), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let batch: Value = serde_json::from_str(&text).map_err(|e| format!("{path}: not JSON ({e})"))?;
         if !card_feed::verifies(&batch) {
-            return Err(format!("{path}: the batch signature does not verify; resend it unchanged"));
+            return Err(format!(
+                "{path}: the batch signature does not verify, so the file changed after it was \
+                 written; build a new batch instead of resending this one"
+            ));
         }
-        return send(url.expect("checked in parse"), viewer.expect("checked in parse"), &batch).await;
+        return send(url.expect("checked in parse"), viewer.expect("checked in parse"), &batch, path).await;
     }
     let key = read_key(a.key.as_deref().expect("checked in parse"))?;
     let reporter = Reporter { org: a.org, source: a.source, subject: a.subject, at_ms: now_ms() };
@@ -330,12 +364,12 @@ async fn run(a: Args) -> Result<(), String> {
         if a.instances.len() == 1 { "copy" } else { "copies" },
         card.digest
     );
-    if let Some(out) = &a.out {
-        std::fs::write(out, card_feed::canonical(&batch)?).map_err(|e| format!("{out}: {e}"))?;
-        println!("wrote the signed batch to {out}");
-    }
+    // Always written first, so a failed send can be retried with the same batch.
+    let out = a.out.clone().unwrap_or_else(|| format!("card-batch-{}.json", reporter.at_ms));
+    std::fs::write(&out, card_feed::canonical(&batch)?).map_err(|e| format!("{out}: {e}"))?;
+    println!("wrote the signed batch to {out}");
     if let (Some(url), Some(viewer)) = (url, viewer) {
-        send(url, viewer, &batch).await?;
+        send(url, viewer, &batch, &out).await?;
     }
     Ok(())
 }

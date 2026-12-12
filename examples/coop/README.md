@@ -82,7 +82,7 @@ curl http://127.0.0.1:<printed-port>/.well-known/agent-facts.json
 | 11 | `catalog` | ✅ shipped | the **cluster-wide artifact catalogue** — register a deployable, discover it via gossip, pull bytes over the mesh, provision & invoke (no registry server) |
 | 12 | `diagnostics` | ✅ shipped | **diagnosing an emergent condition** from a node's own local view — an intent-vs-reality mismatch induced on one depot, named by a *different* depot with no collector |
 | 13 | `procurement_authority` ⭐ | ✅ shipped | **what a gateway can promise about an agent's actions, and what it cannot** — six acts: permitted, denied, *authority not established*, an authorised intervention, a bypass the evidence names, a correction that cites what it replaces |
-| 14 | `card_feed` | ✅ shipped | **a fleet reports the card its agent runs** — three copies of the procurement agent, one `agent_card` record each, in one batch signed by the fleet, in both card formats NovusLens reads; NovusLens records every report and holds a card it takes until a person accepts or declines it |
+| 14 | `card_feed` | ✅ shipped | **a fleet reports the card its agent runs** — three copies of the procurement agent, one `agent_card` record each, in one batch signed by the fleet, in both card formats NovusLens reads; NovusLens records every report in a batch it accepts and holds a card it takes until a person accepts or declines it |
 | M | `model_deploy` | ✅ shipped (manual) | **a real LLM model deployed through the artifact library** — weights (GGUF) **and** their deployment **profile** as two signed artifacts, profile → weights by content address → library → catalogue → resource-checked election → streamed with live percent → resolved + `ollama create` → probe-gated → real tokens under the governed profile. Needs Ollama; not in `ci_smoke` |
 
 ## Browser showcases
@@ -422,9 +422,10 @@ cargo run -p mycelium-coop-examples --bin card_feed
 With arguments it is the reporter: `--format a2a|agentfacts`, `--org`, `--source`, `--subject`,
 one `--instance` per running copy (NovusLens counts the copies that report, so name only copies
 that run), `--key` (the source's private key, base64), `--unsigned` to leave the card itself
-unsigned, and `--out <file>` or `--url <reasoning service> --viewer <operator>` to write or send
-the signed batch. `--batch <file> --url … --viewer …` resends a written batch unchanged, which is
-how to retry. Before NovusLens takes a card, its operator enrols the source for the `agent_card`
+unsigned, and `--url <reasoning service> --viewer <operator>` to send the signed batch. The batch
+is always written to a file first (`--out <file>`, or `card-batch-<time>.json`), and a failed send
+names it: `--batch <file> --url … --viewer …` resends it unchanged, which is how to retry. The
+reporter always reports the procurement agent; `--subject` is the placement it runs under. Before NovusLens takes a card, its operator enrols the source for the `agent_card`
 record type and a person turns on *Take cards from this source*. `--url` reaches a development
 install; a customer install takes requests only through the NovusLens UI, so write the batch with
 `--out` and the operator submits it.
@@ -436,7 +437,8 @@ intake sets the receipt time) refused with `upload it`; a copy named twice refus
 doctests), the signed envelope, one record per copy. **Proves:** many copies report one card, under
 one digest, signed by the fleet; a card and its signed copy share a digest. **Does not prove:** that
 a copy behaves as its card says (the card is the fleet's own statement), or that the receiver
-took or accepted it. NovusLens records every report; a card it takes is held until a person
+took or accepted it. NovusLens records every report in a batch it accepts, and refuses a whole
+batch when one record fails its checks; a card it takes is held until a person
 accepts or declines it, and a report never changes the card in force.
 **Adapt:** read the copies from your fleet's membership and the card from your agent's
 configuration; the record and batch shape stay.
