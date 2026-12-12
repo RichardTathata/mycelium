@@ -11,8 +11,8 @@
 //! - It is the **fleet's own statement** of which card its copies run, signed with the fleet's key.
 //!   It does not show that a copy behaves as its card says.
 //! - The receiver records every report in a batch it accepts, and refuses a whole batch if any
-//!   record fails its checks (a source not enrolled for `agent_card`, a subject bound to no
-//!   placement). A card it takes is **held** until a person accepts or declines it. A report never changes the card in force on the receiving side.
+//!   record fails its checks (for example, a source not enrolled for `agent_card`). A card may
+//!   name a subject no placement holds yet. A card it takes is **held** until a person accepts or declines it. A report never changes the card in force on the receiving side.
 //! - Many copies reporting one card are one card: every record carries the same `card_digest`.
 //!
 //! Canonical form and digest follow the receiver exactly: compact JSON, keys sorted, every

@@ -21,7 +21,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   batch to a file (`--out`), and sends it with `--url` and `--viewer` (a development install — a customer install takes
   the batch through the NovusLens UI), one `--instance` per running copy; `--batch` resends a written batch unchanged,
   and a failed send names that retry. Record and batch ids are fixed-length digests that cover the card file, so two
-  different reports never share an id, and names are checked against NovusLens's bounds before sending. Not shown: that a copy
+  different reports built in the same millisecond never share an id, and names are checked against NovusLens's bounds before sending. Not shown: that a copy
   behaves as its card says, or that the receiver took or accepted the card — NovusLens records every report in a batch
   it accepts and holds a card it takes until a person accepts or declines it. Public API only; no substrate change.
 

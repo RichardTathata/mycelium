@@ -67,6 +67,6 @@ run_demo "12 · diagnostics"      diagnostics      "All assertions passed" "diag
 run_demo "13 · procurement_authority" procurement_authority "All assertions passed" "authority not established" "denied, and it ran anyway"
 # The card feed (Novus-i2/lens#425): many copies report one card, in each format NovusLens reads, and a
 # card too large for a record is refused with the fix rather than sent.
-run_demo "14 · card_feed"        card_feed        "All assertions passed" "digests    : 1 across 3 copies" "upload it"
+run_demo "14 · card_feed"        card_feed        "All assertions passed" "digests    : 1 across 3 copies" "upload it" "each naming its fix"
 
 echo "All co-op smokes passed."
