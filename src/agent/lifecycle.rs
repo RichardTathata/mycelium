@@ -1728,3 +1728,23 @@ pub(crate) fn withdraw_own_locality(ctx: &super::TaskCtx, key: &Arc<str>) {
         ctx.node_id.id_hash(), crate::framing::ForwardHint::All, &ctx.kv_state.dropped_frames,
     );
 }
+
+#[cfg(test)]
+mod er37_tests {
+    use crate::{GossipAgent, GossipConfig, NodeId};
+
+    /// **ER37 (R8-07): `start()` refuses a SWIM gossip budget below two, by name** — a config built in code reaches
+    /// `validate()` only through `start()`'s preflight (the file and environment doors are pinned in
+    /// `mycelium_core::config`). Seen failing first: the node started.
+    #[tokio::test]
+    async fn start_refuses_fewer_than_two_swim_gossip_updates() {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = crate::test_util::alloc_port();
+        cfg.swim_gossip_updates = 1;
+        let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+        let agent = GossipAgent::new(id, cfg);
+        let e = agent.start().await.err().map(|e| e.to_string()).unwrap_or_else(|| "started".into());
+        agent.shutdown().await;
+        assert!(e.contains("swim_gossip_updates") && e.contains("at least 2"), "{e}");
+    }
+}
