@@ -50,7 +50,7 @@ activations. The run inside a stem is `a_confined_activation_runs_in_a_stem_and_
   `not_applicable` with none. *Can apply* is asked of the platform: Landlock's arm asks the kernel; Seatbelt's launches
   `/usr/bin/true` under an allow-all profile once per process, so a stem that is itself inside a Seatbelt sandbox (an
   agent harness, an App Sandbox parent), where `sandbox-exec` cannot apply another, reads `not_configured` and refuses
-  its confined activations `confinement_unavailable` (ER36, R15-02; `deprecations.md` §213) (`confinement_guarantee` in
+  its confined activations `confinement_unavailable` (ER36, R15-02; `deprecations.md` §215) (`confinement_guarantee` in
   [`mycelium-wasm-host/src/activation_sandbox.rs`](../../mycelium-wasm-host/src/activation_sandbox.rs)).
 - **Rules:** a profile that cannot be applied is [`prov.activation`](../reference/rule-catalogue.md#provactivation)'s
   `confinement_unavailable` or `confinement_failed`. A re-probe re-resolves a declared path that was replaced, and the

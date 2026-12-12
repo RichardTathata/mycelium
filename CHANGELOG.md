@@ -30,7 +30,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §213). Each is
+- **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §215). Each is
   a figure or a message; nothing runs differently except Seatbelt's availability. `connected_peers()` lists a peer only
   while its data writer holds a connected socket — it listed every writer, so a peer that never accepted read as
   connected (R11-09); `cached_connections` and `gossip_peers_connected` still count live writers, dialling ones

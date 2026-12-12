@@ -28,7 +28,7 @@ impl GossipAgent {
     /// A writer is listed while its task holds a connected socket (`WriterEntry::connected`, set after the
     /// handshake). A writer still dialling, in its reconnect backoff, or whose task has ended is not: before
     /// ER36 (R11-09) every entry of the writer table was listed, so a peer that never accepted a connection read
-    /// as connected (`deprecations.md` §213). `SystemStats::cached_connections` still counts live writers,
+    /// as connected (`deprecations.md` §215). `SystemStats::cached_connections` still counts live writers,
     /// dialling ones included.
     pub fn connected_peers(&self) -> Vec<crate::node_id::NodeId> {
         self.peer_writers.pin().iter()
