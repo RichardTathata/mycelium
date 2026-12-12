@@ -5,6 +5,10 @@
 //! to **resolve time** on gossiped capabilities: a cluster policy says "only advertisers holding
 //! role R may provide `ns/name`", and every resolver **routes around** an advertiser whose
 //! *signed* role does not satisfy it — node-locally, emergently, with no admission coordinator.
+//! Every door reads one gate, `capability_ops::capauthz_admits` (ER35 PR B): `resolve`, the
+//! gateway's lookups, `/a2a`, sharding, the requirement paths, wiring and wired dispatch (a group's
+//! contributors too), demand and `watch_capabilities`. Two readers judge an advertisement as
+//! gossiped and are not gated: the membership governor's eligibility and the coverage-gap detector.
 //!
 //! The advertisement still propagates per LWW (Core Principle 4 — never a Layer I write guard); the
 //! resolver simply declines to *act* on it and bumps a tripwire counter

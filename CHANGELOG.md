@@ -51,6 +51,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A capability-authorization policy is enforced at every resolver door** (engineering review ER35 PR B, round 1 of
+  #969's review; `deprecations.md` §216). `sys/capauthz/` was enforced only in `resolve`, though its docs promised
+  every resolver: the gateway's lookups (`/gateway/cap/resolve`, `shard/*`, `llm/call`, `llm/stream`), `/a2a`,
+  sharding, the requirement watch and opacity, wiring and wired dispatch (a group's contributors included), demand and
+  `watch_capabilities`' re-reads (which re-added an advertiser its first snapshot left out) did not read it. One gate,
+  `capauthz_admits`, now serves them all, counting each refusal on `cap_authz_violations`. The membership governor's
+  eligibility and the coverage-gap detector still read advertisements as gossiped, stated. Tests
+  (`src/agent/capauthz_door_tests.rs`, under `compliance`): one per door, each seen failing with the gate off.
+
 - **Every door between a received frame and a peer writer's queue is counted** (#953; `deprecations.md` §210). In #954's `group`-mode
   failures a member received a relayed vote and did not relay it on, with `forward_full`, `dropped_frames` and
   `frames_fate_unknown` all at 0, though `SignalDropDoor::ForwardFull`'s doc called it "the one place a relayed signal

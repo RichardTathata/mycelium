@@ -377,7 +377,7 @@ pub(super) async fn gw_cap_resolve(
     };
 
     let mut results = Vec::new();
-    for (node_id, cap) in resolve_cap_providers(&ctx.agent_ctx.kv_state, &filter) {
+    for (node_id, cap) in resolve_cap_providers(&ctx.agent_ctx, &filter) {
         if caller_ctx.can_see(&cap) {
             let attrs: serde_json::Map<String, serde_json::Value> = cap.attributes.iter()
                 .map(|(k, v)| (k.as_ref().to_string(), capvalue_to_json(v)))
@@ -418,7 +418,7 @@ pub(super) async fn gw_demand(
     use crate::capability::CapFilter;
 
     let filter = CapFilter::new(q.ns.as_str(), q.name.as_str());
-    let (providers, requirers) = demand_counts(&ctx.agent_ctx.kv_state, &filter);
+    let (providers, requirers) = demand_counts(&ctx.agent_ctx, &filter);
     let pressure = (requirers as f64) / (providers.max(1) as f64);
 
     Json(json!({
@@ -434,20 +434,21 @@ pub(super) async fn gw_demand(
 /// They are `demand()`'s own (`demand_snapshot`): fresh entries only, a crashed node's `cap/` or `req/` entry
 /// skipped once older than three refresh intervals (rule `kv.expiry`; the review of #730), and the providers
 /// counting a group's contributors (`gcap/`), each node once (#734's review, finding 6).
-fn demand_counts(kv: &crate::store::KvState, filter: &crate::capability::CapFilter) -> (usize, usize) {
-    let status = crate::agent::demand::demand_snapshot(kv, filter);
+fn demand_counts(ctx: &super::TaskCtx, filter: &crate::capability::CapFilter) -> (usize, usize) {
+    let status = crate::agent::demand::demand_snapshot(ctx, filter);
     (status.providers.len(), status.demanding_nodes.len())
 }
 
 /// The gateway's provider lookup — `GET /gateway/cap/resolve`, `shard/owner`, `shard/emit`,
 /// `llm/call`, `llm/stream`: every *fresh* advertisement matching `filter`, the capability
 /// resolver's own reading. It once skipped the freshness check, so a crashed provider's ad, never
-/// tombstoned, was resolved and routed to indefinitely (rule `kv.expiry`; the review of #730).
+/// tombstoned, was resolved and routed to indefinitely (rule `kv.expiry`; the review of #730). An
+/// advertiser the capability-authorization policy does not admit is routed around (ER35 PR B).
 pub(super) fn resolve_cap_providers(
-    kv_state: &crate::store::KvState,
-    filter:   &crate::capability::CapFilter,
+    ctx:    &super::TaskCtx,
+    filter: &crate::capability::CapFilter,
 ) -> Vec<(crate::node_id::NodeId, crate::capability::Capability)> {
-    super::capability_ops::resolve_filter_against_kv(kv_state, filter)
+    super::capability_ops::resolve_filter_against_kv(ctx, filter)
 }
 
 #[cfg(test)]
@@ -471,34 +472,36 @@ mod tests {
     /// `CapFilter::decode` and never asked, so they routed to and counted dead nodes (the review of #730).
     #[test]
     fn the_gateways_readers_skip_a_stale_advertisement_and_a_stale_requirement() {
-        let kv = KvState::new(0);
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let now = mycelium_core::sim_seam::wall_now_ms();
         let cap = CapEntry { capability: Capability::new("compute", "gpu"), refresh_interval_ms: 1_000 }.encode();
         let req = ReqEntry { filter: CapFilter::new("compute", "gpu"), refresh_interval_ms: 1_000 }.encode();
-        seed(&kv, "cap/127.0.0.1:9001/compute/gpu", cap.clone(), now);
-        seed(&kv, "cap/127.0.0.1:9002/compute/gpu", cap, now - 60_000);
-        seed(&kv, "req/127.0.0.1:9003/compute/gpu", req.clone(), now);
-        seed(&kv, "req/127.0.0.1:9004/compute/gpu", req, now - 60_000);
+        seed(kv, "cap/127.0.0.1:9001/compute/gpu", cap.clone(), now);
+        seed(kv, "cap/127.0.0.1:9002/compute/gpu", cap, now - 60_000);
+        seed(kv, "req/127.0.0.1:9003/compute/gpu", req.clone(), now);
+        seed(kv, "req/127.0.0.1:9004/compute/gpu", req, now - 60_000);
         let filter = CapFilter::new("compute", "gpu");
 
-        let providers: Vec<String> = resolve_cap_providers(&kv, &filter).into_iter().map(|(n, _)| n.to_string()).collect();
+        let providers: Vec<String> = resolve_cap_providers(&ctx, &filter).into_iter().map(|(n, _)| n.to_string()).collect();
         assert_eq!(providers, vec!["127.0.0.1:9001".to_string()], "a stale provider resolved");
-        assert_eq!(demand_counts(&kv, &filter), (1, 1), "a stale provider or requirer counted");
+        assert_eq!(demand_counts(&ctx, &filter), (1, 1), "a stale provider or requirer counted");
     }
 
     /// **`GET /gateway/demand` agrees with `demand()`** (#734's review, finding 6): it counted `cap/` providers
     /// only, while `demand_snapshot` also counts a group's contributors (`gcap/`) and dedupes by node.
     #[test]
     fn the_gateways_demand_counts_group_contributors_as_demand_snapshot_does() {
-        let kv = KvState::new(0);
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let now = mycelium_core::sim_seam::wall_now_ms();
         let cap = CapEntry { capability: Capability::new("compute", "gpu"), refresh_interval_ms: 1_000 }.encode();
-        seed(&kv, "cap/127.0.0.1:9001/compute/gpu", cap.clone(), now);
-        seed(&kv, "gcap/pool/compute/gpu/127.0.0.1:9005", cap.clone(), now);
-        seed(&kv, "gcap/pool/compute/gpu/127.0.0.1:9001", cap, now); // the same node: counted once
+        seed(kv, "cap/127.0.0.1:9001/compute/gpu", cap.clone(), now);
+        seed(kv, "gcap/pool/compute/gpu/127.0.0.1:9005", cap.clone(), now);
+        seed(kv, "gcap/pool/compute/gpu/127.0.0.1:9001", cap, now); // the same node: counted once
         let filter = CapFilter::new("compute", "gpu");
-        let snap = crate::agent::demand::demand_snapshot(&kv, &filter);
-        assert_eq!(demand_counts(&kv, &filter), (snap.providers.len(), snap.demanding_nodes.len()));
-        assert_eq!(demand_counts(&kv, &filter), (2, 0), "a group contributor was not counted");
+        let snap = crate::agent::demand::demand_snapshot(&ctx, &filter);
+        assert_eq!(demand_counts(&ctx, &filter), (snap.providers.len(), snap.demanding_nodes.len()));
+        assert_eq!(demand_counts(&ctx, &filter), (2, 0), "a group contributor was not counted");
     }
 }

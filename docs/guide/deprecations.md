@@ -163,6 +163,7 @@ the notice.
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
+| 216 | an application that set a capability-authorization policy (`set_capability_authz`, `sys/capauthz/{ns}/{name}`) and relied on an unauthorised advertiser still being wired, dispatched to, counted as demand, resolved by the gateway (`/gateway/cap/resolve`, `shard/*`, `llm/call`, `llm/stream`) or `/a2a`, or reported by a standing watch; a dashboard on `cap_authz_violations` | unreleased (engineering review ER35 PR B) | nothing, if the policy was meant as documented; otherwise grant the advertiser its role or remove the policy. Re-baseline `cap_authz_violations`: every door now counts its refusals | **No** — a behaviour change at run time; nothing changes without a policy ([§216](#216-a-capability-authorization-policy-is-enforced-at-every-resolver-door-not-only-resolve-unreleased-engineering-review-er35-pr-b)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9007,3 +9008,34 @@ peer with a larger budget.
 - **Code:** `mycelium-core/src/connection.rs` (the `Signal` arm); `mycelium-core/src/bounds.rs`
   (`TransportBounds::signal_ttl_clamped`); `src/agent/http/node.rs` (`/stats`). Tests: `src/lib_tests.rs` (the #960
   block beside `test_inbound_ttl_clamped_to_max`).
+
+## 216. A capability-authorization policy is enforced at every resolver door, not only `resolve` (unreleased, engineering review ER35 PR B)
+
+**What changes.** A `sys/capauthz/{ns}/{name}` policy (set with `set_capability_authz` or
+`set_capability_authz_via_consensus`) was enforced only in `resolve` / `resolve_for_caller`, though `capauthz`'s module
+doc, `set_capability_authz`'s doc and the shared-responsibility matrix said every resolver routes around an
+unauthorised advertiser. Every door that takes the policy's capability now applies one gate, `capauthz_admits`
+(`src/agent/capability_ops.rs`): the shared resolver behind the gateway's lookups (`/gateway/cap/resolve`, `shard/*`,
+`llm/call`, `llm/stream`), `/a2a` `tasks/send`, sharding (`shard_for`, `emit_sharded`), `watch_requirement` and a
+requirement's opacity; wiring (`resolve_wiring`, `watch_wiring`, `signal_wired_via` and the locality variants, a
+group's `requires`), where a group's contributor is judged as an advertiser; demand (`demand`, `watch_demand`,
+`GET /gateway/demand`); and `watch_capabilities`' re-reads, which added back as `Added` an advertiser its first
+snapshot had routed around. Each refusal is counted on `cap_authz_violations` and logged, as `resolve`'s were.
+
+**Why.** The documented promise (WS-D / M6, D4–D5): enforce at resolve, detect at write — a reader declines to act
+on an advertiser whose signed role does not satisfy the policy. A door that did not read the policy routed work to an
+advertiser `resolve` refused (round 1 of #969's review, finding 2).
+
+**What does not change.** Without a policy, or in a build without `compliance`, nothing. The advertisement still
+propagates (never a Layer I write guard). Two readers judge the advertisement as gossiped and are not gated: the
+membership governor's eligibility (who may join a governed group) and the coverage-gap detector — both stated on
+`capauthz_admits`.
+
+**Will the compiler tell me?** No.
+
+**What you do.** Nothing, if the policy was meant. Re-baseline a dashboard or alert on `cap_authz_violations`: a
+watch or a gateway lookup now counts its refusals on every read.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- capauthz_door_tests`.
+- **Code:** `src/agent/capability_ops.rs` (`capauthz_admits`, `resolve_filter_against_kv`), `src/agent/wiring.rs`,
+  `src/agent/demand.rs`, `src/agent/capability_handle.rs` (`capability_watch_view`), `src/agent/http/caps.rs`.

@@ -188,6 +188,8 @@ mod schema_handle_tests;
 mod registration_tests;
 #[cfg(test)]
 mod watch_expiry_tests;
+#[cfg(all(test, feature = "compliance"))]
+mod capauthz_door_tests;
 #[cfg(feature = "a2a")]
 pub(crate) mod a2a;
 #[cfg(feature = "llm")]
@@ -3258,7 +3260,9 @@ impl GossipAgent {
     /// Set the **gossip-level capability-authorization policy** for `ns/name` (WS-D / M6 · D4): an
     /// any-of list of roles an advertiser must hold (a *signature-verified* `sys/role/` claim) for
     /// resolvers to admit it. Writes `sys/capauthz/{ns}/{name}`; every node then **routes around**
-    /// unauthorized advertisers of `ns/name` at resolve time and counts the rejection on `/stats`
+    /// unauthorized advertisers of `ns/name` at every resolver door — `resolve`, the gateway's lookups,
+    /// `/a2a`, wiring and wired dispatch, demand, the watches (not the membership governor's
+    /// eligibility or the coverage-gap detector) — and counts each rejection on `/stats`
     /// (`cap_authz_violations`). An empty `roles` opens the capability again. Enforce-at-resolve,
     /// detect-at-write — never a Layer I write guard. Returns whether the write was queued.
     pub fn set_capability_authz(&self, ns: &str, name: &str, roles: Vec<String>) -> bool {
@@ -3457,6 +3461,14 @@ pub(crate) fn gateway_member_keys(
     }
 }
 
+
+/// A task context over an empty store, unstarted — for unit tests of the readers that take one (`demand_snapshot`,
+/// the gateway's lookups) where a bare `KvState` once sufficed.
+#[cfg(test)]
+pub(crate) fn bare_task_ctx_for_tests() -> Arc<TaskCtx> {
+    let agent = GossipAgent::new(crate::node_id::NodeId::new("127.0.0.1", 0).expect("loopback"), crate::GossipConfig::default());
+    Arc::clone(&agent.task_ctx)
+}
 
 #[cfg(test)]
 impl GossipAgent {

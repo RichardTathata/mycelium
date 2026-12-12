@@ -162,7 +162,7 @@ pub(super) async fn gw_llm_call(
     }
     let timeout = gateway_rpc_timeout_ms(body.timeout_ms);
     let filter  = CapFilter::new(body.ns.as_str(), body.name.as_str());
-    let chosen = sendable_provider(&ctx.agent_ctx, resolve_cap_providers(&ctx.agent_ctx.kv_state, &filter));
+    let chosen = sendable_provider(&ctx.agent_ctx, resolve_cap_providers(&ctx.agent_ctx, &filter));
 
     let provider_str = chosen.node.as_ref().map(|id| id.to_string()).unwrap_or_default();
 
@@ -326,7 +326,7 @@ pub(super) async fn gw_llm_stream(
     // with gw_llm_call, which uses 404/502/504).
     let timeout = std::time::Duration::from_secs(30);
     let filter  = CapFilter::new(body.ns.as_str(), body.name.as_str());
-    let chosen = sendable_provider(&ctx.agent_ctx, resolve_cap_providers(&ctx.agent_ctx.kv_state, &filter));
+    let chosen = sendable_provider(&ctx.agent_ctx, resolve_cap_providers(&ctx.agent_ctx, &filter));
 
     let event = match chosen.node.clone() {
         // Identity-and-lifecycle I1: this door binds no client signature; one sent here is refused, never dropped.

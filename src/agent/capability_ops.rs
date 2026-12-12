@@ -297,18 +297,45 @@ fn is_stale(hlc_ts: u64, now_ms: u64, max_age: std::time::Duration) -> bool {
 pub(crate) async fn until_advertised(ctx: &super::TaskCtx, ns: &str, name: &str) {
     let filter = CapFilter::new(ns, name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !resolve_filter_against_kv(&ctx.kv_state, &filter).iter().any(|(node, _)| node == &ctx.node_id) {
+    while !resolve_filter_against_kv(ctx, &filter).iter().any(|(node, _)| node == &ctx.node_id) {
         assert!(std::time::Instant::now() < deadline, "{ns}/{name} was never advertised by this node (20 s)");
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
-/// Snapshot resolve from a `KvState` (used inside spawned tasks).
+/// Snapshot resolve from this node's view, for callers that hold the task context (spawned tasks, the gateway,
+/// `/a2a`): [`resolve_filter_at`] now, then the capability-authorization gate ([`capauthz_admits`]), as
+/// `resolve` applies it (ER35 PR B).
 pub(super) fn resolve_filter_against_kv(
-    kv_state: &crate::store::KvState,
-    filter:   &CapFilter,
+    ctx:    &TaskCtx,
+    filter: &CapFilter,
 ) -> Vec<(NodeId, Capability)> {
-    resolve_filter_at(kv_state, filter, age_now_ms())
+    let mut out = resolve_filter_at(&ctx.kv_state, filter, age_now_ms());
+    out.retain(|(node, cap)| capauthz_admits(ctx, node, cap));
+    out
+}
+
+/// **The capability-authorization gate every resolver door reads** (WS-D / M6, D4–D5; ER35 PR B): is `advertiser`
+/// admitted to provide `cap` under the cluster's `sys/capauthz/{ns}/{name}` policy — a signature-verified role claim
+/// holding one of the required roles? No policy, or a build without `compliance`: yes. A refusal is counted on
+/// `cap_authz_violations` and logged (detection, not prevention: the advertisement still propagates; the reader
+/// declines to act on it). Read by `resolve`/`resolve_for_caller`, [`resolve_filter_against_kv`] (the gateway's
+/// lookups, `/a2a`, the requirement paths, sharding), `wiring_snapshot`, `demand_snapshot` and `watch_capabilities`.
+/// Not by [`resolve_filter_at`] alone, which the membership governor's eligibility and the coverage-gap detector
+/// read as gossiped.
+pub(super) fn capauthz_admits(ctx: &TaskCtx, advertiser: &NodeId, cap: &Capability) -> bool {
+    #[cfg(feature = "compliance")]
+    if let Some(required) = super::capauthz::required_roles(ctx, &cap.namespace, &cap.name)
+        && !super::capauthz::advertiser_authorized(ctx, advertiser, &required)
+    {
+        warn!(node = %advertiser, ns = %cap.namespace, name = %cap.name,
+            "capauthz: advertiser lacks a required role — routing around it");
+        ctx.cap_authz_violations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
+    #[cfg(not(feature = "compliance"))]
+    let _ = (ctx, advertiser, cap);
+    true
 }
 
 /// [`resolve_filter_against_kv`] at a `now_ms` the caller read: a pass that resolves several filters reads the
@@ -549,7 +576,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
                     l.cancelled = cancelled;
                 },
                 None => {
-                    let satisfied = !resolve_filter_against_kv(&ctx.kv_state, &filter).is_empty();
+                    let satisfied = !resolve_filter_against_kv(&ctx, &filter).is_empty();
                     if !satisfied {
                         write_opacity_key(ctx, &opacity_key);
                     }
@@ -617,7 +644,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             // requirement wants and the store does not hold live — the start-time clear removed it, or it was never
             // written — is written; one it does not want and the store holds — a peer's stale copy repaired back — is
             // cleared. Read fresh on every pass; a change after the read wakes the next pass (`own_rx`).
-            let want = resolve_filter_against_kv(&ctx.kv_state, &local[i].filter).is_empty();
+            let want = resolve_filter_against_kv(&ctx, &local[i].filter).is_empty();
             let live = ctx.kv_state.store.pin().get(local[i].opacity_key.as_ref()).is_some_and(|e| e.data.is_some());
             match (want, live) {
                 (true, false) => write_opacity_key(&ctx, &local[i].opacity_key),

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::TaskCtx;
 use super::capability_ops::{
-    now_ms, parse_cap_key_or_warn, resolve_filter_against_kv, scan_prefix_kv, scan_prefix_kv_with_ts,
+    now_ms, parse_cap_key_or_warn, scan_prefix_kv, scan_prefix_kv_with_ts,
 };
 use super::membership_governor::{
     group_members, MembershipIntent, MEMBERSHIP_INTENT_TTL_MS, MEMBERSHIP_PREFIX,
@@ -183,7 +183,7 @@ pub fn detect_coverage_gaps(kv_state: &crate::store::KvState, now: u64) -> Vec<S
         if !req.is_fresh(hlc_ts, now) {
             continue; // only live requirements — a crashed requirer's declaration ages out
         }
-        if resolve_filter_against_kv(kv_state, &req.filter).is_empty() {
+        if super::capability_ops::resolve_filter_at(kv_state, &req.filter, now).is_empty() {
             gaps.insert(format!("{ns}/{name}"));
         }
     }

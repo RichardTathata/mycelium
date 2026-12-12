@@ -342,7 +342,7 @@ impl ServiceHandle {
     /// Uses a consistent-hash ring over `NodeId::id_hash()`.
     /// Returns `None` when no providers match the filter.
     pub fn shard_for(&self, shard_key: &str, filter: &CapFilter) -> Option<NodeId> {
-        let providers = resolve_filter_against_kv(&self.ctx.kv_state, filter);
+        let providers = resolve_filter_against_kv(&self.ctx, filter);
         shard_owner(shard_key, &providers)
     }
 

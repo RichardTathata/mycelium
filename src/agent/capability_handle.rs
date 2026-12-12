@@ -58,6 +58,25 @@ pub struct CapabilitiesHandle {
     pub(crate) ctx: Arc<TaskCtx>,
 }
 
+/// What `watch_capabilities` re-reads on each wake: every fresh `cap/` advertisement matching `filter`, keyed by
+/// node and name, each advertiser admitted by the capability-authorization gate `resolve` applies — so a re-read
+/// never adds an advertiser the first snapshot (`resolve`) routed around (ER35 PR B).
+pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v: u64) -> AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> {
+    let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
+    for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&ctx.kv_state, "cap/") {
+        if is_cap_locality_key(&key) { continue; }
+        let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
+        let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
+        else { continue; };
+        if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
+        let cap = entry.capability;
+        if !filter.matches(&cap) { continue; }
+        if !super::capability_ops::capauthz_admits(ctx, &node_id, &cap) { continue; }
+        current.insert((node_id, ns, name), cap);
+    }
+    current
+}
+
 impl CapabilitiesHandle {
     // ── Capability advertisement ─────────────────────────────────────────────
 
@@ -170,13 +189,7 @@ impl CapabilitiesHandle {
                 // WS-D / M6 (D4 enforce, D5 detect): if a capauthz policy governs `ns/name`, route
                 // around an advertiser whose signed role does not satisfy it — and count the
                 // rejection (detection-not-prevention; the advertisement still propagated per LWW).
-                #[cfg(feature = "compliance")]
-                if let Some(required) = super::capauthz::required_roles(&self.ctx, &cap.namespace, &cap.name)
-                    && !super::capauthz::advertiser_authorized(&self.ctx, &node_id, &required)
-                {
-                    warn!(node = %node_id, ns = %cap.namespace, name = %cap.name,
-                        "capauthz: advertiser lacks a required role — routing around it");
-                    self.ctx.cap_authz_violations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if !super::capability_ops::capauthz_admits(&self.ctx, &node_id, &cap) {
                     continue;
                 }
                 out.push((node_id, cap));
@@ -201,6 +214,7 @@ impl CapabilitiesHandle {
             move |k| k.ends_with(&needle),
         );
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
 
         let initial = self.resolve(&filter);
@@ -237,18 +251,7 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("capabilities/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
                 }
-                let now_ms_v = now_ms();
-                let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
-                for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&kv_state, "cap/") {
-                    if is_cap_locality_key(&key) { continue; }
-                    let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
-                    let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
-                    else { continue; };
-                    if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
-                    let cap = entry.capability;
-                    if !filter.matches(&cap) { continue; }
-                    current.insert((node_id, ns, name), cap);
-                }
+                let current = capability_watch_view(&ctx, &filter, now_ms());
                 let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
                 for k in &removed {
                     known.remove(k);
@@ -343,6 +346,7 @@ impl CapabilitiesHandle {
             move |k| k.ends_with(&needle),
         );
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
             // Also woken when the next advertisement it reads changes freshness (ER15, R10-07).
@@ -370,7 +374,7 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("requirement/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
-                let providers = resolve_filter_against_kv(&kv_state, &filter);
+                let providers = resolve_filter_against_kv(&ctx, &filter);
                 let status = if providers.is_empty() {
                     RequirementStatus::Unsatisfied { filter: filter.clone() }
                 } else {
@@ -401,7 +405,7 @@ impl CapabilitiesHandle {
         let mut candidates: Vec<NodeId> = members.into_iter()
             .filter(|m| {
                 requirements.iter().all(|req| {
-                    resolve_filter_against_kv(&self.ctx.kv_state, req).iter().any(|(provider, _)| provider == m)
+                    resolve_filter_against_kv(&self.ctx, req).iter().any(|(provider, _)| provider == m)
                 })
             })
             .collect();
@@ -463,7 +467,7 @@ impl CapabilitiesHandle {
 
     /// Resolves the wiring state for `filter` against the local KV view.
     pub fn resolve_wiring(&self, filter: &CapFilter) -> WiringStatus {
-        wiring_snapshot(&self.ctx.kv_state, filter)
+        wiring_snapshot(&self.ctx, filter)
     }
 
     /// Like `resolve` but annotates each provider with its shared locality depth.
@@ -491,7 +495,7 @@ impl CapabilitiesHandle {
         pref:   LocalityPreference,
     ) -> WiringStatus {
         let self_loc = self_locality_ctx(&self.ctx);
-        let raw = wiring_snapshot(&self.ctx.kv_state, filter);
+        let raw = wiring_snapshot(&self.ctx, filter);
         let WiringStatus::Wired { providers } = raw else { return raw; };
         let mut annotated: Vec<WiringProvider> = providers.into_iter()
             .map(|p| annotate_provider_with_locality(p, &self.ctx.kv_state, self_loc.as_ref()))
@@ -506,7 +510,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of the wiring state for `filter`.
     pub fn watch_wiring(&self, filter: CapFilter) -> watch::Receiver<WiringStatus> {
-        let initial  = wiring_snapshot(&self.ctx.kv_state, &filter);
+        let initial  = wiring_snapshot(&self.ctx, &filter);
         let (tx, rx) = watch::channel(initial);
         let cap_needle  = format!("/{}/{}",  filter.namespace, filter.name);
         let gcap_needle = format!("/{}/{}/", filter.namespace, filter.name);
@@ -516,6 +520,7 @@ impl CapabilitiesHandle {
         let mut gcap_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
             // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
@@ -546,7 +551,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = wiring_snapshot(&kv_state, &filter);
+                let next = wiring_snapshot(&ctx, &filter);
                 // Compare-and-publish inside one hold (lock-free-and-atomics rule: watch
                 // state is mutated only via send_if_modified) — a separate borrow()+send()
                 // is the shape the 2026-07-21 sweep flags, even when no lost update is possible.
@@ -583,7 +588,7 @@ impl CapabilitiesHandle {
 
     /// Snapshot count of declared demand vs. available providers for `filter`.
     pub fn demand(&self, filter: &CapFilter) -> DemandStatus {
-        demand_snapshot(&self.ctx.kv_state, filter)
+        demand_snapshot(&self.ctx, filter)
     }
 
     /// The distinct filters of the fresh requirements declared for `(ns, name)`, from every node — what is asked
@@ -596,7 +601,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of demand pressure for `filter`.
     pub fn watch_demand(&self, filter: CapFilter) -> watch::Receiver<DemandStatus> {
-        let initial  = demand_snapshot(&self.ctx.kv_state, &filter);
+        let initial  = demand_snapshot(&self.ctx, &filter);
         let (tx, rx) = watch::channel(initial);
         let needle_endswith = format!("/{}/{}",  filter.namespace, filter.name);
         let needle_contains = format!("/{}/{}/", filter.namespace, filter.name);
@@ -612,6 +617,7 @@ impl CapabilitiesHandle {
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         self.ctx.spawn_task(async move {
             // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
             let next_change = |kv: &crate::store::KvState| {
@@ -644,7 +650,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = demand_snapshot(&kv_state, &filter);
+                let next = demand_snapshot(&ctx, &filter);
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
                 wake_at = next_change(&kv_state);
