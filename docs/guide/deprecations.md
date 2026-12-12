@@ -9100,6 +9100,47 @@ both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
   a_placeholder_inside_an_expanded_value uninstall_removes_the_rendered_copy`.
 - **Code:** `mycelium-reason/src/{resume,route,ollama}.rs`; `mycelium-wasm-host/src/{resources,mesh_source,activation,runtime}.rs`.
 
+## 215. A filter's `max_age` bounds every local entry point that takes it, not only `resolve` (unreleased, engineering review ER35)
+
+**What changes.** `CapFilter::max_age` (set with `with_max_age`) was applied by `resolve`, `resolve_for_caller`, the
+requirement paths (`watch_requirement`, a requirement's opacity, `suggest_leader_with_requirements`) and everything
+else that resolves through them — but not by the wiring and demand surfaces, nor by `watch_capabilities`' own
+re-reads (its first snapshot is `resolve`'s, so it disagreed with itself). Now every local entry point that takes the
+filter drops a `cap/` or `gcap/` advertisement older than it: `resolve_wiring`, `resolve_wiring_with_locality`,
+`watch_wiring`, `signal_wired_via`, `signal_wired_via_locality`, `demand`, `watch_demand` (its providers) and
+`watch_capabilities`. **A group projection (`gcap/`) is judged against `max(max_age, 2 × its own refresh
+interval)`**: the library rewrites a projection every 60 s (`GCAP_REASSERT_INTERVAL`), a cadence the caller does not
+set, so its age inside that cycle says nothing about the member's health — with a 20 s `max_age` a healthy group would
+otherwise drop out for about 40 s of every minute; twice the interval tolerates gossip delay and one late tick. A `cap/`
+advertisement is judged against `max_age` as given, since its interval is the advertiser's, matched by the 4–6×
+guidance. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
+(§148), so a provider that goes quiet is reported gone once it is past the bound, with nothing written. One function,
+`past_max_age` (`src/agent/capability_ops.rs`), is now the rule every one of them reads.
+
+**Why.** Decision D12: the bound is the caller's own acceptance criterion — the promisee assessing the promises it
+reads — so it holds wherever that caller reads, and it is not imposed on peers. Before, a caller that resolved,
+then dispatched, could dispatch to a provider `resolve` had just refused (R10-04).
+
+**What does not change.** `max_age` is still not gossiped (`#[serde(skip)]`): a stored requirement (`req/`), a
+group's `requires` (read from `cap-group/{group}` as gossiped) and a filter decoded from a gateway request carry
+none, so a group member judges its `requires` by the `kv.expiry` window alone — unchanged, and now stated on
+`CapabilityGroupDef::requires`. Demand's *demanding* side is a requirement, not an advertisement, and keeps its own
+freshness. A filter without `max_age` reads exactly as before, and every reader still drops an advertisement older
+than three refresh intervals.
+
+**Will the compiler tell me?** No.
+
+**What you do.** Nothing, if you meant the bound. If you set `max_age` for `resolve` and passed the same filter to a
+wiring, dispatch or demand call expecting the wider view, pass a filter without it there.
+
+- ***Check:*** `cargo test --lib -- watch_expiry_tests` — `every_snapshot_entry_point_honours_the_filters_max_age`,
+  `every_standing_watch_follows_its_filters_max_age`, and the contract pin
+  `a_groups_requires_carries_no_max_age_to_its_members`.
+- **Code:** `src/agent/capability_ops.rs` (`past_max_age`), `src/agent/wiring.rs` (`wiring_snapshot`),
+  `src/agent/demand.rs` (`demand_snapshot`), `src/agent/capability_handle.rs` (`watch_capabilities`, `watch_wiring`,
+  `watch_demand`), `src/agent/emergent_groups.rs` (the `requires` wake); the contract on `CapFilter::max_age`
+  (`src/capability.rs`).
+
 ## 217. Diagnostics that misled an operator say what happened: `connected_peers`, a cross-group timeout's `quorum_required`, a required capability's name, install progress, the wasm host's counters, an activation's recorded reason, Seatbelt's availability (unreleased, engineering review ER36)
 
 **What changes.** Each item is a figure or a message; nothing the node does with its data changes, except the last.
@@ -9190,44 +9231,3 @@ stem started inside another sandbox on macOS shows its confinement as `not_confi
   `src/capability.rs` (`Display for CapFilter`); `src/wire_check.rs`; `src/agent/state_machine.rs`; `mycelium-guardrails/src/policy.rs`;
   `mycelium-wasm-host/src/{runtime.rs, host.rs, activation.rs, activation_sandbox.rs, activation_egress.rs,
   provisioner.rs, bin/mycelium-stem.rs}`.
-
-## 215. A filter's `max_age` bounds every local entry point that takes it, not only `resolve` (unreleased, engineering review ER35)
-
-**What changes.** `CapFilter::max_age` (set with `with_max_age`) was applied by `resolve`, `resolve_for_caller`, the
-requirement paths (`watch_requirement`, a requirement's opacity, `suggest_leader_with_requirements`) and everything
-else that resolves through them — but not by the wiring and demand surfaces, nor by `watch_capabilities`' own
-re-reads (its first snapshot is `resolve`'s, so it disagreed with itself). Now every local entry point that takes the
-filter drops a `cap/` or `gcap/` advertisement older than it: `resolve_wiring`, `resolve_wiring_with_locality`,
-`watch_wiring`, `signal_wired_via`, `signal_wired_via_locality`, `demand`, `watch_demand` (its providers) and
-`watch_capabilities`. **A group projection (`gcap/`) is judged against `max(max_age, 2 × its own refresh
-interval)`**: the library rewrites a projection every 60 s (`GCAP_REASSERT_INTERVAL`), a cadence the caller does not
-set, so its age inside that cycle says nothing about the member's health — with a 20 s `max_age` a healthy group would
-otherwise drop out for about 40 s of every minute; twice the interval tolerates gossip delay and one late tick. A `cap/`
-advertisement is judged against `max_age` as given, since its interval is the advertiser's, matched by the 4–6×
-guidance. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
-(§148), so a provider that goes quiet is reported gone once it is past the bound, with nothing written. One function,
-`past_max_age` (`src/agent/capability_ops.rs`), is now the rule every one of them reads.
-
-**Why.** Decision D12: the bound is the caller's own acceptance criterion — the promisee assessing the promises it
-reads — so it holds wherever that caller reads, and it is not imposed on peers. Before, a caller that resolved,
-then dispatched, could dispatch to a provider `resolve` had just refused (R10-04).
-
-**What does not change.** `max_age` is still not gossiped (`#[serde(skip)]`): a stored requirement (`req/`), a
-group's `requires` (read from `cap-group/{group}` as gossiped) and a filter decoded from a gateway request carry
-none, so a group member judges its `requires` by the `kv.expiry` window alone — unchanged, and now stated on
-`CapabilityGroupDef::requires`. Demand's *demanding* side is a requirement, not an advertisement, and keeps its own
-freshness. A filter without `max_age` reads exactly as before, and every reader still drops an advertisement older
-than three refresh intervals.
-
-**Will the compiler tell me?** No.
-
-**What you do.** Nothing, if you meant the bound. If you set `max_age` for `resolve` and passed the same filter to a
-wiring, dispatch or demand call expecting the wider view, pass a filter without it there.
-
-- ***Check:*** `cargo test --lib -- watch_expiry_tests` — `every_snapshot_entry_point_honours_the_filters_max_age`,
-  `every_standing_watch_follows_its_filters_max_age`, and the contract pin
-  `a_groups_requires_carries_no_max_age_to_its_members`.
-- **Code:** `src/agent/capability_ops.rs` (`past_max_age`), `src/agent/wiring.rs` (`wiring_snapshot`),
-  `src/agent/demand.rs` (`demand_snapshot`), `src/agent/capability_handle.rs` (`watch_capabilities`, `watch_wiring`,
-  `watch_demand`), `src/agent/emergent_groups.rs` (the `requires` wake); the contract on `CapFilter::max_age`
-  (`src/capability.rs`).
