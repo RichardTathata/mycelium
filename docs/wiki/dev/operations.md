@@ -282,8 +282,9 @@ and `JoinHandle::is_finished` — no `tokio::time::timeout`, which the seam gate
 `[persistence]` to the scaffold's `node.toml` (TLS material is generated under the run's directory). `wire-check`'s
 authority pass admits a grant-required rule at the edge (the grant is issued at run time) and warns `unissuable grant`
 when no rule admits anyone to `grant.issue` on it. `RuleDecl` and `MandateDecl` are `deny_unknown_fields` now (§65).
-As of ER37 (2026-12-12, §218) so are the top level, `[[activation]]` and its `confine`/`egress` tables, `[[schedule]]`,
-a rule's `exposure`, `[[serve]]` and `CapDecl` (`while_live`, `[[group.provides]]`, a description's `[provides]`); still
+Earlier work also made the top level, `[[activation]]` and its `confine`/`egress` tables, `[[schedule]]` and a rule's
+`exposure` refuse unknown keys (#636, §49, §65); ER37 (2026-12-12, §218) added `[[serve]]`, `CapDecl` (`while_live`,
+`[[group.provides]]`, a description's `[provides]`) and the artifact description with its `[requires]`. Still
 not: `[[capability]]`, `FilterDecl` (`[[requirement]]`, a group's filter and `requires`, `[schedule.holders]`), the
 `ranking` table, `[[group]]`, `[[lane]]`, `[hosts]` and `[[presence]]` (which flattens `FilterDecl`, where serde cannot
 deny).

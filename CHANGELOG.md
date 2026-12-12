@@ -49,13 +49,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   detector is on — from the file, `GOSSIP_SWIM_GOSSIP_UPDATES` or code (`start()`'s preflight): one slot leaves SWIM's
   random half empty, so the roster's tail is never re-gossiped (R8-07). A unit file refuses unknown keys in `[[serve]]`
   and in every capability table (`while_live`, `[[group.provides]]`, an artifact description's `[provides]`), as #636
-  did for `[[activation]]`, and a `schema_id` or `attrs` in `while_live`, which the stem never read (R14-08).
-  `wire-check`'s `type-cross constraint` is a warning naming the artifact when one a unit could host matches the filter,
-  and an error otherwise (D11, R7-06); `presence unhostable` names the counted hosts that do not declare the band — the
-  count is plan D17's, kept by D11 (R7-05). Tests `swim_gossip_updates_below_two_is_refused_at_every_door`,
+  did for `[[activation]]`, and a `schema_id` or `attrs` in `while_live`, which the stem never read (R14-08). An
+  artifact description refuses unknown keys at its top level and in `[requires]`: a misspelt `propsed` or `disk_byte`
+  was signed as absent, skipping D20's shadow lane or the install budget (#975's review).
+  `wire-check`'s `type-cross constraint` is a warning naming the artifact when one a unit could host matches the filter
+  (a proposed one only where a host names a reviewer), and an error otherwise (D11, R7-06); `presence unhostable` names
+  the counted hosts that do not declare the band — the count is plan D17's, kept by D11 — and the new warning `presence
+  met by undeclared hosts` reports a floor met only by counting them (R7-05). Tests `swim_gossip_updates_below_two_is_refused_at_every_door`,
   `start_refuses_fewer_than_two_swim_gossip_updates`, `keys_and_qualifiers_the_stem_ignores_are_refused`,
-  `a_type_cross_a_hostable_artifact_satisfies_is_a_warning` and
-  `the_presence_floor_counts_hosts_that_do_not_declare_the_band`, each seen failing first.
+  `a_type_cross_a_hostable_artifact_satisfies_is_a_warning`,
+  `the_presence_floor_counts_hosts_that_do_not_declare_the_band` and `an_artifact_description_refuses_an_unknown_key`,
+  each seen failing first.
 
 - **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §217). Each is
   a figure or a message; nothing runs differently except Seatbelt's availability. `connected_peers()` lists a peer only

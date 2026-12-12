@@ -165,7 +165,7 @@ the notice.
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
 | 215 | a caller that set `CapFilter::max_age` (`with_max_age`) and read wiring, a wired dispatch, demand or a standing watch expecting providers past the bound — that is, relied on `max_age` binding only `resolve` | unreleased (engineering review ER35, R10-04, decision D12) | nothing, if the bound was meant as stated; otherwise drop `max_age` from the filter you pass to those entry points | **No** — a behaviour change at run time; a filter without `max_age` reads as before ([§215](#215-a-filters-max_age-bounds-every-local-entry-point-that-takes-it-not-only-resolve-unreleased-engineering-review-er35)) |
 | 216 | an application that set a capability-authorization policy (`set_capability_authz`, `sys/capauthz/{ns}/{name}`) and relied on an unauthorised advertiser still being wired, dispatched to, counted as demand, resolved by the gateway or `/a2a`, offered on the A2A card, counted eligible for a governed group or covering a requirement; a policy written by an older node or a node without `tls` (unsigned); a dashboard on `cap_authz_violations`; a `SystemStats` struct literal | unreleased (engineering review ER35 PR B) | nothing by default (with no capauthz authorities configured every policy applies at `resolve` only, as before); to widen a policy's reach, configure authorities (`with_capauthz_authorities`) and re-issue each policy signed by one once the fleet runs this release (any other policy applies at `resolve` only and is counted on `cap_authz_unsigned_policies`); re-baseline `cap_authz_violations` (caller-facing reads only); add the new field to a literal | **Yes** for a `SystemStats` literal; otherwise **no** — a behaviour change at run time; nothing changes without a policy ([§216](#216-a-capability-authorization-policy-signed-by-a-configured-authority-is-enforced-at-every-resolver-door-not-only-resolve-unreleased-engineering-review-er35-pr-b)) |
-| 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live`, `[[group.provides]]` or an artifact description's `[provides]`, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
+| 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9324,14 +9324,22 @@ stem started inside another sandbox on macOS shows its confinement as `not_confi
   `[[serve]]`'s `while_live`, a `[[group.provides]]`, and an artifact description's `[provides]` — as #636 did for
   `[[activation]]` (R14-08). A misspelt `max_token` or `atrs` loaded as absent, without a word. `POST
   /gateway/units/declare` reads through the same loader, so it refuses them too.
+- **An artifact description refuses unknown keys**, at its top level and in `[requires]` (#975's review). A misspelt
+  `propsed = true` loaded as not proposed, and `disk_byte` as a zero footprint; `mycelium-artifact` signs the description
+  as read, so such an entry skipped D20's shadow lane and every `install_budget_bytes` check. Every description in the
+  repository loads unchanged.
 - **A `while_live` with a `schema_id` or `attrs` is refused** (`serve.while_live`): the stem waits on the install by `ns`
   and `name` alone (`mycelium-wasm-host`'s `serve::is_live_here`), so a qualifier there narrowed nothing.
 - **`mycelium wire-check`'s `type-cross constraint` is a warning** when an artifact a unit could host matches the
   requirement's filter — the edge binds by provisioning, and the warning names the artifact. It stays an error when no
-  such artifact exists (decision D11, R7-06). A run that failed only on such a type-cross now exits `0`.
-- **`presence unhostable`** names the hosting units it counted that do not declare the band. The count is unchanged:
-  plan D17's reading, kept by D11, counts every unit whose `[hosts]` could take a matching artifact, and at runtime only
-  a stem that declares a band fills it (R7-05).
+  such artifact exists (decision D11, R7-06). A proposed artifact counts only when one of its hosts names a
+  `trusted_reviewers` key — elsewhere a proposal never loads for real (D20). A run that failed only on such a type-cross
+  now exits `0`.
+- **`presence unhostable`** names the hosting units it counted that do not declare the band (a deployed provider is
+  not named: it counts as a provider either way). The count is unchanged: plan D17's reading, kept by D11, counts every
+  unit whose `[hosts]` could take a matching artifact, and at runtime only a stem that declares a band fills it (R7-05).
+  **New warning, `presence met by undeclared hosts`:** a floor met only by counting such hosts — hosts that made no
+  promise to fill the band — is reported, naming them; it blocks nothing.
 
 **Why.** Each was accepted and then did less than it said: a gossip budget that never samples at random, a key or a
 qualifier the stem never reads, an error where the fleet would bind.
@@ -9343,10 +9351,13 @@ counts a presence floor.
 
 **What you do.** Set `swim_gossip_updates` to `2` or more (or leave the default). Remove the unknown key, or correct its
 spelling, and remove a `schema_id` or `attrs` from `while_live` — name the install by a distinct `name` instead. A script
-that keyed on wire-check's exit code for a type-cross reads the finding's severity.
+that keyed on wire-check's exit code for a type-cross reads the finding's severity. Correct a misspelt key in an
+artifact description before publishing it. Declare the band on each host meant to fill it, or read the new warning as
+the count at run time.
 
 - ***Check:*** `cargo test -p mycelium-core --lib -- swim_gossip_updates_below_two_is_refused_at_every_door`;
   `cargo test --lib -- start_refuses_fewer_than_two_swim_gossip_updates keys_and_qualifiers_the_stem_ignores_are_refused
-  a_type_cross_a_hostable_artifact_satisfies_is_a_warning the_presence_floor_counts_hosts_that_do_not_declare_the_band`.
+  a_type_cross_a_hostable_artifact_satisfies_is_a_warning the_presence_floor_counts_hosts_that_do_not_declare_the_band
+  an_artifact_description_refuses_an_unknown_key`.
 - **Code:** `mycelium-core/src/config.rs` (`validate`); `src/capability_config.rs` (`ServeDecl`, `CapDecl`, `validate`);
   `src/wire_check.rs` (`Resolver::resolve`, the presence pass).
