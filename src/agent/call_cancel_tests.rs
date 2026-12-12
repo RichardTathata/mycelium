@@ -2540,3 +2540,173 @@ async fn child_sends_deeply_nested_raw_value_json_over_the_mesh() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+// ── #956: a stop the provider no longer keeps is never read as a completion ─────────────────────────────────────
+
+/// The term minted by `call`, the one `issued_terms` gains while it runs.
+async fn term_of<F: std::future::Future>(g: &N, call: F) -> (String, F::Output) {
+    let before: std::collections::HashSet<String> = g.ctx().call_issuer.issued_terms().into_iter().collect();
+    let out = call.await;
+    let term = g.ctx().call_issuer.issued_terms().into_iter().find(|t| !before.contains(t)).expect("a term was minted");
+    (term, out)
+}
+
+/// **#956, the provider: a stop it no longer keeps is answered `forgotten`, never `not_running`; a call that finished
+/// on its own is still `not_running`.** A client's `slow` call is cancelled and stopped at the provider (`stopped`), and
+/// the provider then evicts its stop records (`evict_stop_records`, as 1 024 newer stops would). A `quick` call admitted
+/// after that eviction completes on its own: a forward of its term is `not_running` — no record pushed since it was
+/// registered has aged out, so the provider knows. The stopped call's term forwarded again is `forgotten`: the provider
+/// saw the call and holds no record of how it ended. Seen failing first on 619a3752 with the fix planted out
+/// (`call_stop_may_be_forgotten` answering `false`, `read_repeat` returning its class): the stopped call was answered `not_running`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_provider_that_evicted_a_stop_answers_forgotten_never_not_running() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running(1).await;
+    p.began(1).await;
+    let slow = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    assert_eq!(g.a.cancel_call(&slow).await.expect("recorded").class, CancelClass::Stopped);
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered");
+    p.running(0).await;
+    let revoking = |term: &str| call_issuer::test_sign_checkpoint(g.ctx(), term, 2, g.now(), true);
+    assert_eq!(forward_from(g.ctx(), p.a.node_id(), &revoking(&slow)).await["class"], "stopped", "kept: answered from the record");
+    p.authority.evict_stop_records();
+
+    let (quick, reply) = term_of(&g, g.client_call("quick")).await;
+    assert!(reply.get("result").is_some(), "the quick call completed: {reply}");
+    p.running(0).await;
+    let v = forward_from(g.ctx(), p.a.node_id(), &revoking(&quick)).await;
+    assert_eq!(v["class"], "not_running", "evicted before it was registered: the provider still knows it finished on its own: {v}");
+
+    let v = forward_from(g.ctx(), p.a.node_id(), &revoking(&slow)).await;
+    assert_eq!(v["class"], "forgotten", "the stop aged out: not known, never 'finished on its own': {v}");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#956, `GossipAgent::cancel_call`: a repeated cancel's `not_running` is `Forgotten`, from a provider of either
+/// kind; a first forward's stands.** The `slow` call is cancelled (`Stopped`) and the provider evicts its stop records.
+/// Cancelled again, the receipt is `Forgotten` — the provider's own answer; cancelled a third time with the provider
+/// answering as one that predates `forgotten` (`not_running`), the gateway reads it `Forgotten` too: the term was
+/// revoked before this cancel, so the earlier forward may have stopped the work. A `quick` call that completed on its own
+/// and is cancelled once is `NotRunning`. Seen failing first on 619a3752 with the fix planted out (`call_stop_may_be_forgotten` answering `false`, `read_repeat` returning its class): the second
+/// and third receipts were `NotRunning`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeated_cancel_call_after_the_stop_was_evicted_is_forgotten_never_not_running() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let answered = tokio::spawn(async move { g2.client_call("slow").await });
+    p.running(1).await;
+    p.began(1).await;
+    let slow = g.ctx().call_issuer.issued_terms().pop().expect("minted");
+    assert_eq!(g.a.cancel_call(&slow).await.expect("recorded").class, CancelClass::Stopped);
+    let _ = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the client is answered");
+    p.running(0).await;
+    p.authority.evict_stop_records();
+    let again = g.a.cancel_call(&slow).await.expect("idempotent");
+    assert_eq!(again.class, CancelClass::Forgotten, "the provider no longer keeps the stop: {again:?}");
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().insert(p.a.node_id().to_string(), ());
+    let third = g.a.cancel_call(&slow).await.expect("idempotent");
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().remove(&p.a.node_id().to_string());
+    assert_eq!(third.class, CancelClass::Forgotten, "a predating provider's not_running to a repeat is not read as a completion: {third:?}");
+    assert_eq!(stat(&g, "receipts", "forgotten"), 2);
+
+    let (quick, _) = term_of(&g, g.client_call("quick")).await;
+    p.running(0).await;
+    let once = g.a.cancel_call(&quick).await.expect("recorded");
+    assert_eq!(once.class, CancelClass::NotRunning, "a first forward's not_running stands: {once:?}");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#956, a re-send within one forward: its `not_running` is `Forgotten`.** A `quick` call completes on its own; its
+/// cancel's first send is dropped before it leaves (`DROP_FIRST_SENDS`), and the re-send is answered `not_running`. The
+/// gateway cannot tell that from an earlier attempt that reached the provider, stopped the work and lost its answer, so
+/// the receipt is `Forgotten` — the cost of the rule is that a completion seen only on a re-send reads as not known.
+/// Seen failing first on 619a3752 with the fix planted out (`read_repeat` returning its class): the receipt was `NotRunning`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_not_running_answered_to_a_re_send_is_forgotten() {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (quick, _) = term_of(&g, g.client_call("quick")).await;
+    p.running(0).await;
+    call_cancel::test_hooks::DROP_FIRST_SENDS.pin().insert(g.a.node_id().to_string(), Arc::new(std::sync::atomic::AtomicU32::new(1)));
+    let receipt = g.a.cancel_call(&quick).await.expect("recorded");
+    call_cancel::test_hooks::DROP_FIRST_SENDS.pin().remove(&g.a.node_id().to_string());
+    assert_eq!(receipt.class, CancelClass::Forgotten, "{receipt:?}");
+    assert_eq!(forwards(&g)["answered_on_retry"].as_u64(), Some(1), "{}", forwards(&g));
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// #956's scenario at `/a2a`, with the provider answering as `predating` says.
+#[cfg(feature = "a2a")]
+async fn a2a_stop_evicted_then_cancelled_again(predating: bool) {
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
+    let g = Arc::new(g);
+    let g2 = Arc::clone(&g);
+    let send = serde_json::json!({"id": "t-1", "skillId": "depot/dispatch", "message": {"role": "user", "parts": [{"type": "text", "text": "go"}]}});
+    let answered = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/send", send).await });
+    p.running(1).await;
+    // 1–2. The first cancel's forward stops the skill and its answer is lost: the send's answer (the stop's text) is
+    // parked, the outcome unknown, the task kept.
+    let held = call_issuer::test_hooks::hold_revoke_writes(g.a.node_id());
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().insert(g.a.node_id().to_string(), ());
+    let g2 = Arc::clone(&g);
+    let cancel = tokio::spawn(async move { a2a(&g2, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await });
+    assert!(until(|| held.reached() == 1, Duration::from_secs(10)).await, "the cancel reached its durable write");
+    p.running(0).await;
+    assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the provider stopped the skill");
+    assert!(until(|| stat(&g, "receipts", "delivery_unknown") == 1, Duration::from_secs(10)).await, "the forward's answer was lost");
+    held.release(1);
+    let v = tokio::time::timeout(Duration::from_secs(15), cancel).await.expect("the cancel is answered").unwrap();
+    call_cancel::test_hooks::LOSE_FORWARD_ANSWER.pin().remove(&g.a.node_id().to_string());
+    assert_eq!(v["error"]["code"], -32603, "outcome unknown: {v}");
+    let sent = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("the send is answered").unwrap();
+    assert_eq!(sent["error"]["code"], -32603, "{sent}");
+    drop(held);
+    // 3. The provider evicts the stop's record.
+    p.authority.evict_stop_records();
+    if predating {
+        call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().insert(p.a.node_id().to_string(), ());
+    }
+    // 4–5. A second cancel forwards again; the provider holds no record of the stop.
+    let v = a2a(&g, "alice-secret", "tasks/cancel", serde_json::json!({"id": "t-1"})).await;
+    call_cancel::test_hooks::ANSWER_AS_PREDATING.pin().remove(&p.a.node_id().to_string());
+    assert_eq!(v["error"]["code"], -32603, "a stop the provider forgot is not known, never 'task already completed': {v}");
+    let v = a2a(&g, "alice-secret", "tasks/get", serde_json::json!({"id": "t-1"})).await;
+    let state = v["result"]["status"]["state"].as_str().unwrap_or_default().to_string();
+    assert!(state == "submitted" || state == "working", "kept as it stood, for another cancel: {v}");
+    assert!(!v.to_string().contains("stopped"), "the stop's text is no result: {v}");
+    assert_eq!(stat(&g, "receipts", "forgotten"), 1, "the second forward's answer, read as not known");
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#956 at `/a2a`: a repeated `tasks/cancel` that meets a provider which evicted the stop's record never reads the
+/// stopped task as `completed`.** The issue's scenario: the first cancel's forward stops the skill and its answer is lost
+/// (task kept, `-32603`); the provider evicts its stop records; a second cancel forwards again and the provider answers
+/// `forgotten`. The task is kept and the cancel answers `-32603`; `tasks/get` holds no `completed` and no stop text. Seen
+/// failing first on 619a3752 with the fix planted out (`call_stop_may_be_forgotten` answering `false`, `read_repeat` returning its class): the second cancel answered `-32002` *"task already
+/// completed"* and `tasks/get` read `completed` with "stopped: authority lapsed".
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a2a_a_repeated_cancel_after_the_stop_was_evicted_is_unknown_never_completed() {
+    a2a_stop_evicted_then_cancelled_again(false).await;
+}
+
+/// **#956 at `/a2a`, against a provider that predates `forgotten`:** the same scenario, the provider answering the
+/// second forward `not_running`. The gateway reads a repeated forward's `not_running` as not known, so the task is kept
+/// and the cancel answers `-32603`. Seen failing first on 619a3752 with the fix planted out (`call_stop_may_be_forgotten` answering `false`, `read_repeat` returning its class): `-32002` *"task already completed"*.
+#[cfg(feature = "a2a")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a2a_a_repeated_cancel_against_a_predating_provider_is_unknown_never_completed() {
+    a2a_stop_evicted_then_cancelled_again(true).await;
+}

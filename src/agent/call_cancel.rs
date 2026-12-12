@@ -155,8 +155,19 @@ pub enum CancelClass {
     /// The provider holds the revocation; a call under the term was admitted and registered there, nothing runs under
     /// it now, and no stop of it is recorded: it finished on its own. (A stop the revocation in the KV made a moment
     /// before the forward arrived is answered from its stop record — `Stopped`, or `Unbounded` for an unconfirmed
-    /// release — while the provider keeps it, among its newest 1 024.)
+    /// release — while the provider keeps it, among its newest 1 024; past that it answers [`Forgotten`](Self::Forgotten),
+    /// #956.) **Read at a gateway only from the first attempt of the term's first forward**: a `not_running` answered
+    /// to a cancel repeated after the term was revoked, or to a re-send, is read as `Forgotten` — a provider that
+    /// predates `forgotten` answers a stop it no longer keeps this way.
     NotRunning,
+    /// **Not known** (#956): the provider holds the revocation and saw a call under the term, nothing runs under it now,
+    /// and it no longer keeps what became of it — a stop of it may have aged out of its newest 1 024 stop records, so it
+    /// cannot say the call finished on its own. Never a negative and never a completion: at `/a2a` the task is kept and
+    /// the cancel answers `-32603`. A gateway also reads a `not_running` this way where it cannot tell it from this — the
+    /// answer to a cancel repeated after the term was revoked, or to a re-send of the forward (a provider that predates
+    /// `forgotten` answers `not_running` to a stop it has evicted). A gateway that predates it reads `forgotten` as
+    /// [`DeliveryUnknown`](Self::DeliveryUnknown).
+    Forgotten,
     /// The provider has **not registered** a call under the term, so it cannot say whether one runs (#799's review,
     /// M1). The call has not reached it, or it runs there unregistered: the provider does not enforce (it registers
     /// no work and holds nothing), or a rule that is not cancellable admitted the call with its `call:` slot not
@@ -186,6 +197,7 @@ impl CancelClass {
             Self::StopRequested => "stop_requested",
             Self::Unbounded => "unbounded",
             Self::NotRunning => "not_running",
+            Self::Forgotten => "forgotten",
             Self::NotHeld => "not_held",
             Self::NotRegistered => "not_registered",
             Self::Refused(_) => "refused",
@@ -200,6 +212,7 @@ impl CancelClass {
             "stop_requested" => Self::StopRequested,
             "unbounded" => Self::Unbounded,
             "not_running" => Self::NotRunning,
+            "forgotten" => Self::Forgotten,
             "not_held" => Self::NotHeld,
             "not_registered" => Self::NotRegistered,
             "refused" => Self::Refused(reason.unwrap_or("refused").to_string()),
@@ -282,14 +295,14 @@ impl From<super::call_issuer::RevokeRefusal> for CancelRefusal {
 pub(crate) async fn cancel(ctx: &Arc<TaskCtx>, term: &str) -> Result<CancelReceipt, CancelRefusal> {
     let pending = super::call_issuer::begin_revoke(ctx, term)?;
     let (tx, answered) = tokio::sync::oneshot::channel();
-    let (ctx2, checkpoint, target, window_end_ms, term2) = (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), pending.window_end_ms, term.to_string());
+    let (ctx2, checkpoint, target, window_end_ms, term2, repeat) = (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), pending.window_end_ms, term.to_string(), pending.repeat);
     ctx.spawn_task(async move {
         let settle = |class: CancelClass| {
             note_receipt(&ctx2, &class);
             let _ = tx.send(class);
         };
         match target {
-            Some(target) => forward_once(&ctx2, &term2, target, &checkpoint, window_end_ms, settle).await,
+            Some(target) => forward_once(&ctx2, &term2, target, &checkpoint, window_end_ms, repeat, settle).await,
             None => settle(CancelClass::NotForwarded),
         }
     });
@@ -454,7 +467,20 @@ impl ForwardStats {
 /// and is still re-sending unanswered replaces it (the old one stops, `superseded`) and starts afresh, so a cancel asked
 /// again is forwarded again, as before. So repeated door cancels and `cancel_call`s never run more than one forward, and
 /// its at most ten live attempts, per term.
-async fn forward_once(ctx: &Arc<TaskCtx>, term: &str, target: NodeId, checkpoint: &SignedRevocationCheckpoint, window_end_ms: u64, settle: impl FnOnce(CancelClass)) {
+///
+/// `repeat`: the term was revoked before this cancel (#956), so a `not_running` answered to this forward is read as
+/// [`CancelClass::Forgotten`] ([`read_repeat`]). A cancel that joins a forward in progress is given that forward's
+/// receipt, already so read.
+#[allow(clippy::too_many_arguments)]
+async fn forward_once(
+    ctx: &Arc<TaskCtx>,
+    term: &str,
+    target: NodeId,
+    checkpoint: &SignedRevocationCheckpoint,
+    window_end_ms: u64,
+    repeat: bool,
+    settle: impl FnOnce(CancelClass),
+) {
     let stats = &ctx.call_issuer.cancel_forwards;
     let mine = Arc::new(InFlight::default());
     // Bounded: each pass either takes the term, joins, or replaces a settled forward; a lost race goes round again.
@@ -487,6 +513,7 @@ async fn forward_once(ctx: &Arc<TaskCtx>, term: &str, target: NodeId, checkpoint
     // have every later cancel of the term join it, wait 6 s and send nothing.
     let _entry = Entry { map: &stats.in_flight, key: term.to_string(), mine: Arc::clone(&mine), on_drop: InFlight::abandon };
     let wrapped = |class: CancelClass| {
+        let class = read_repeat(class, repeat);
         mine.settled(&class);
         settle(class);
     };
@@ -595,7 +622,9 @@ async fn forward(ctx: &Arc<TaskCtx>, target: NodeId, checkpoint: &SignedRevocati
             }
             Some(done) = attempts.join_next(), if !attempts.is_empty() => {
                 if let Ok((i, Ok(bytes))) = done {
-                    let class = read_answer(&bytes);
+                    // #956: a re-send's answer follows an attempt that may have reached the provider and stopped the
+                    // work, its answer lost; a `not_running` to it cannot be told from a stop the provider evicted.
+                    let class = read_repeat(read_answer(&bytes), i > 0);
                     match settle.take() {
                         Some(settle) => {
                             stats.note_outcome(if i == 0 { "answered_first" } else { "answered_on_retry" });
@@ -650,6 +679,18 @@ async fn attempt(ctx: &TaskCtx, target: NodeId, framed: Bytes) -> Result<Bytes, 
         return Err(super::rpc::RpcError::Timeout);
     }
     reply
+}
+
+/// **How a gateway reads a `not_running` it cannot tell from a forgotten stop** (#956): the answer to a forward sent
+/// after an earlier one — a cancel repeated after the term was revoked, or a re-send within one forward. The earlier
+/// forward may have stopped the work, its answer lost; a provider that has since evicted that stop's record and
+/// predates [`CancelClass::Forgotten`] answers `not_running`, which would read a stop as a completion. Read
+/// `Forgotten`: not known. Every other class, and any class on a first forward, stands as answered.
+fn read_repeat(class: CancelClass, repeat: bool) -> CancelClass {
+    match class {
+        CancelClass::NotRunning if repeat => CancelClass::Forgotten,
+        other => other,
+    }
 }
 
 /// A provider's answer as a class: its `class`, or — a refusal at its receive boundary, which names a `reason` —
@@ -881,7 +922,8 @@ pub(crate) async fn cancel_at_door(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> 
         super::call_issuer::finish_revoke(ctx, &pending).await?;
         return Ok(DoorCancel::Revoked);
     }
-    let (ctx2, checkpoint, target, sink2, window_end_ms, term2) = (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), Arc::clone(sink), pending.window_end_ms, term.clone());
+    let (ctx2, checkpoint, target, sink2, window_end_ms, term2, repeat) =
+        (Arc::clone(ctx), pending.checkpoint.clone(), pending.target.clone(), Arc::clone(sink), pending.window_end_ms, term.clone(), pending.repeat);
     ctx.spawn_task(async move {
         let settle = |class: CancelClass| {
             tracing::debug!(term = %term, class = class.label(), "a door's cancel was forwarded");
@@ -889,7 +931,7 @@ pub(crate) async fn cancel_at_door(ctx: &Arc<TaskCtx>, sink: &Arc<CallSink>) -> 
             sink2.note_forwarded(&class);
         };
         match target {
-            Some(target) => forward_once(&ctx2, &term2, target, &checkpoint, window_end_ms, settle).await,
+            Some(target) => forward_once(&ctx2, &term2, target, &checkpoint, window_end_ms, repeat, settle).await,
             None => settle(CancelClass::NotForwarded),
         }
     });
@@ -1069,6 +1111,17 @@ fn admit(ctx: &TaskCtx, req: &super::rpc::RpcRequest) -> Result<Admitted, Vec<u8
     Ok((by, signed, via_is_sender))
 }
 
+/// A test's provider that answers as one predating `forgotten` (#956); never, outside tests.
+#[cfg(test)]
+fn predating(ctx: &TaskCtx) -> bool {
+    test_hooks::answers_as_predating(&ctx.node_id)
+}
+
+#[cfg(not(test))]
+fn predating(_ctx: &TaskCtx) -> bool {
+    false
+}
+
 /// Hold the revocation, ask the work to stop, and say what happened — waiting up to [`CANCEL_CONFIRM_WAIT_MS`] for
 /// work whose agent promised to stop to end, if `wait`.
 async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckpoint, wait: bool) -> Vec<u8> {
@@ -1093,12 +1146,16 @@ async fn answer(ctx: &TaskCtx, by: &PrincipalId, signed: &SignedRevocationCheckp
             match authority.call_registrations(by, scope) {
                 // Nothing registered runs under the term now. If it ran here and was stopped — by this sweep or, a
                 // moment earlier, by the revocation the KV carried — its stop record says how. Otherwise it ran here
-                // registered and ended (`not_running`), or this node never registered it (`not_registered`): it has not
+                // registered and ended (`not_running`) — unless a record may have aged out since it registered
+                // (`forgotten`, #956) — or this node never registered it (`not_registered`): it has not
                 // arrived, or it runs here unregistered — a plain rule's call whose `call:` slot did not establish —
                 // and this node cannot say which (#799's review, M1).
                 (0, 0) => match signed.checkpoint.scope.strip_prefix(crate::mandate::grant::CALL_SCOPE_PREFIX).and_then(|t| authority.call_stop_recorded(by, scope, t)) {
                     Some(true) => "stopped",
                     Some(false) => "unbounded",
+                    // #956: no record, and one pushed since the call's registration has aged out: a stop of it may
+                    // have been among them, so "it finished on its own" is not this provider's to say.
+                    None if registered && !predating(ctx) && authority.call_stop_may_be_forgotten(by, scope) => "forgotten",
                     None if registered => "not_running",
                     None => "not_registered",
                 },
@@ -1464,6 +1521,15 @@ pub(crate) mod test_hooks {
     pub(crate) static PANIC_IN_FORWARD: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
     pub(crate) static PANIC_IN_ANSWER: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
 
+    /// Per provider node (#956): answer a cancel-forward as a provider that predates `forgotten` does — `not_running`
+    /// for a registered call with no stop record, whatever it has evicted — so a test can drive the gateway's own reading
+    /// of a repeated forward's `not_running`.
+    pub(crate) static ANSWER_AS_PREDATING: std::sync::LazyLock<papaya::HashMap<String, ()>> = std::sync::LazyLock::new(papaya::HashMap::new);
+
+    pub(crate) fn answers_as_predating(node: &crate::node_id::NodeId) -> bool {
+        ANSWER_AS_PREDATING.pin().contains_key(&node.to_string())
+    }
+
     pub(super) fn take_panic(map: &papaya::HashMap<String, ()>, node: &crate::node_id::NodeId) -> bool {
         map.pin().remove(&node.to_string()).is_some()
     }
@@ -1540,7 +1606,7 @@ mod tests {
     /// `DeliveryUnknown` — never a negative.
     #[test]
     fn a_providers_answer_reads_as_its_class_and_nothing_else_as_a_negative() {
-        for class in ["stopped", "stop_requested", "unbounded", "not_running", "not_held"] {
+        for class in ["stopped", "stop_requested", "unbounded", "not_running", "forgotten", "not_held"] {
             let c = read_answer(json!({ "v": 1, "class": class }).to_string().as_bytes());
             assert_eq!(c.label(), class);
         }
@@ -1549,6 +1615,20 @@ mod tests {
         for other in [&b"not json"[..], br#"{"v":1}"#, br#"{"v":1,"class":"exploded"}"#, b"[]"] {
             assert_eq!(read_answer(other), CancelClass::DeliveryUnknown, "{:?}", String::from_utf8_lossy(other));
         }
+    }
+
+    /// **#956: a `not_running` answered to a repeated forward is read `Forgotten`, and nothing else is changed.** A
+    /// first forward's `not_running` stands; a repeat's — a cancel after the term was revoked, or a re-send — cannot be
+    /// told from a stop the provider evicted. `Forgotten` is not decisive, so it never ends a task's forwards or decides
+    /// its record. Seen failing first with `read_repeat` planted to return its class unchanged.
+    #[test]
+    fn a_repeated_forwards_not_running_reads_forgotten_and_nothing_else_changes() {
+        assert_eq!(read_repeat(CancelClass::NotRunning, false), CancelClass::NotRunning);
+        assert_eq!(read_repeat(CancelClass::NotRunning, true), CancelClass::Forgotten);
+        for c in [CancelClass::Stopped, CancelClass::StopRequested, CancelClass::Unbounded, CancelClass::NotRegistered, CancelClass::NotHeld, CancelClass::Forgotten, CancelClass::DeliveryUnknown, CancelClass::NotForwarded, CancelClass::Refused("x".into())] {
+            assert_eq!(read_repeat(c.clone(), true), c, "only not_running is re-read");
+        }
+        assert!(!is_decisive(&CancelClass::Forgotten), "forgotten is not known: it decides nothing");
     }
 
     /// **§9 O13, as O14 changed it: the re-send schedule.** The gap starts at 500 ms and doubles with each attempt to

@@ -427,6 +427,10 @@ pub(crate) struct PendingRevoke {
     /// Its sequence, and whether this process has written it durably already (then [`finish_revoke`] writes nothing).
     seq: u64,
     on_disk: bool,
+    /// The term was revoked already, by an earlier cancel (in this process, or read back from the KV after a restart),
+    /// so this cancel's forward is a repeat (#956): the earlier one may have stopped the work, and a provider that has
+    /// since evicted that stop's record answers a repeat as if the call had finished on its own.
+    pub(crate) repeat: bool,
 }
 
 /// **The revoke's first step** — no await in it: the call's next checkpoint, its term revoked, held as issued, signed,
@@ -488,7 +492,7 @@ pub(crate) fn begin_revoke(ctx: &TaskCtx, term: &str) -> Result<PendingRevoke, R
     // checkpoint because the re-assertion wrote it without an fsync.
     let on_disk = revoking.durable_seq >= revoking.seq;
     let window_end_ms = revoking.until_ms.saturating_add(2 * skew_ms(ctx));
-    Ok(PendingRevoke { term: term.to_string(), checkpoint: signed, target: revoking.target, window_end_ms, seq: revoking.seq, on_disk })
+    Ok(PendingRevoke { term: term.to_string(), checkpoint: signed, target: revoking.target, window_end_ms, seq: revoking.seq, on_disk, repeat: !won })
 }
 
 /// **The revoke's second step: the revoking checkpoint on disk** — the WAL's required-sync write, which applies it to

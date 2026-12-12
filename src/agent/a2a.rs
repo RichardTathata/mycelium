@@ -1328,7 +1328,11 @@ fn record_parked_completion(state: &A2aState, task_id: &str, parked: Task) {
 /// by what the provider answered the forward, three ways: `Stopped` — the answer was the stop's, and the task is
 /// cancelled (or kept, if the disk refused); `NotRunning` — the work ended with no stop of the provider's: the call
 /// completed, its result is recorded and readable, its send is answered it, and the cancel answers `-32002` *"task
-/// already completed"*; anything else, or no answer in the forward's 5 s and a second — **unknown**: nothing is
+/// already completed"*. **Only a first forward's `not_running` is read so** (#956): the answer to a cancel repeated
+/// after an earlier forward's answer was lost, or to a re-send, may come from a provider that stopped the work and has
+/// since evicted the stop's record — the gateway reads it `Forgotten`, as the provider itself now answers such a term.
+/// (The parked answer cannot say it either: the node's own stop bodies are refusals, never parked, and a skill's reply
+/// is its own bytes.) Anything else, `Forgotten` among them, or no answer in the forward's 5 s and a second — **unknown**: nothing is
 /// recorded, the task is kept as it stood for a second cancel, and the cancel and the send both answer `-32603`,
 /// neither *canceled* nor *completed* (ER26's round 1: #821's confirm round recorded the answer as the result, which
 /// read an unknown outcome as one). An answer that arrives after the cancel recorded `canceled` is discarded: its send
@@ -1380,7 +1384,8 @@ async fn handle_tasks_cancel(
             // The send answered while the cancel was recorded (#821's review, F1, and its confirm round): the provider's
             // stop, or a call that completed on its own. The provider's answer to the forward decides, three ways, and an
             // answer not seen is never read as a result: `Stopped` — the stop's; `NotRunning` — the work ended with no
-            // stop of the provider's, so it completed; anything else — unknown, and the task is kept as it stands.
+            // stop of the provider's, so it completed (a repeated forward's `not_running` already reads `Forgotten`,
+            // #956); anything else — unknown, and the task is kept as it stands.
             if let Some(parked) = call.parked().cloned() {
                 use super::call_cancel::CancelClass;
                 match call.forwarded_class(forwards_before, super::call_cancel::CANCEL_FORWARD_TIMEOUT_MS + 1_000).await {
