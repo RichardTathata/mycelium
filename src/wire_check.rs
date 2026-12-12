@@ -67,8 +67,10 @@ pub struct Unit {
 /// An artifact **description** — the reviewable input the plan's D10 defines (`artifacts/*.toml`):
 /// what the artifact would provide once installed, its kind, and its signed footprint. The
 /// checker reads descriptions, not the binary manifest, because the description is the design-time
-/// artefact and CI keeps the two equal.
+/// artefact and CI keeps the two equal. Unknown keys are refused (#975's review): a misspelt `proposed` or
+/// footprint field would otherwise be signed as absent.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArtifactDescription {
     /// `wasm-component` | `blob` (the wasm-host crate's kinds, by name).
     pub kind: String,
@@ -91,6 +93,7 @@ pub struct ArtifactDescription {
 /// The footprint an artifact declares (`artifacts.md` §2): disk at the placement root, memory
 /// once live. The checker's **hosting footprint** is their sum — the most a host must have room for.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct Footprint {
     #[serde(default)]
     pub disk_bytes: u64,
@@ -1656,6 +1659,22 @@ mod tests {
         assert!(text.contains("wants schema \"llm.v2\""), "{text}");
         assert!(text.contains("constrained as text but every offer carries it as integer"), "{text}");
         assert!(text.contains("0 of 2 could exist"), "{text}");
+    }
+
+    /// **#975 review round 1: an artifact description refuses an unknown key, at the top and in `[requires]`.** A
+    /// misspelt `propsed = true` loaded as not proposed, and `disk_byte` as a zero footprint; `mycelium-artifact`
+    /// signs the description as read (`mycelium-wasm-host/src/tools.rs` `build_entry`), so the entry skipped D20's
+    /// shadow lane and every `install_budget_bytes` check. Every description in the repository still loads
+    /// (`tests/wire_check_examples.rs` and the fixtures' own tests).
+    #[test]
+    fn an_artifact_description_refuses_an_unknown_key() {
+        let base = "kind=\"blob\"\n[provides]\nns=\"a\"\nname=\"b\"\n";
+        let e = ArtifactDescription::from_toml_str(&format!("propsed=true\n{base}")).expect_err("propsed").to_string();
+        assert!(e.contains("propsed"), "{e}");
+        let e = ArtifactDescription::from_toml_str(&format!("{base}[requires]\ndisk_byte=1\n")).expect_err("disk_byte").to_string();
+        assert!(e.contains("disk_byte"), "{e}");
+        let d = ArtifactDescription::from_toml_str(&format!("proposed=true\n{base}[requires]\ndisk_bytes=1\nmem_bytes=2\n")).unwrap();
+        assert!(d.proposed && d.footprint_bytes() == 3);
     }
 
     /// **ER34 (R7-06, D11): a type-cross constraint an artifact could satisfy is a warning, not an error.** Every
