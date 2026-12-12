@@ -9024,13 +9024,19 @@ peer with a larger budget.
 - **A signal this node delivers to itself writes `sys/quorum/{kind}/{self}`, as a received one does** (R10-10).
   Only the receive path wrote quorum evidence, so `quorum_persistent` and `last_signal_persistent` never counted a
   node's own emissions unless a peer wrote them back. Every local delivery (`emit`, `emit_ordered`, `emit_async`,
-  `emit_request` and `emit_signal_control` to this node) now writes it under the same gates: the kind is worked on
-  here or was asked about, the per-pair one-second rate limit and the per-kind sender cap. The WAL rung is queued, not
-  awaited (`append_try`), so emit stays synchronous; the store is written first.
-- **A node started with no `locality_path` retracts a `cap/{self}/locality/self` it finds in its store** (R11-05).
-  After an ungraceful stop, a restart with the locality removed from the configuration kept the old entry — start
-  wrote the key only when one was configured, and the key has no refresh to age out — so peers and this node's own
-  cache read the old locality. (A graceful shutdown already removed it: the `cap/{self}/` sweep includes the key.)
+  `emit_request` and `emit_signal_control` to this node) now writes it through the helpers the receive path uses
+  (`ops::apply_quorum_evidence`), under the same gates: the kind is worked on here or was asked about, the per-pair
+  one-second rate limit and the per-kind sender cap — including a reply the RPC interceptor claims, which the receive
+  path already counted. The store is written first; the WAL hand-off is the receive path's for a control kind or
+  `rpc.result` (a spawned append), and otherwise queued with `append_try`, since an emitter cannot wait.
+- **A node with no `locality_path` withdraws its own `cap/{self}/locality/self` wherever it appears** (R11-05). After
+  an ungraceful stop, a restart with the locality removed from the configuration kept the old entry — start wrote the
+  key only when one was configured, and the key has no refresh to age out — so peers and this node's own cache read
+  the old locality. The entry comes back from the node's own store when it persists, and from its peers by
+  anti-entropy after start when it does not (the default). The node now withdraws it at start and whenever one lands
+  in its store afterwards, with a tombstone stamped after the record it replaces (the record's stamp may be ahead of
+  the new run's clock). A peer's copy is applied, then superseded; nothing is refused. (A graceful shutdown already
+  removed the key: the `cap/{self}/` sweep includes it.)
 
 **What does not change.** No wire, key or format change. A mailbox delivers at most once to the in-process receiver,
 as before; quorum evidence is still soft state, and a relay still writes none. `max_turns` (R12-05, decision D5) is
@@ -9044,9 +9050,10 @@ as 1 — and a test pins it.
 reading node now counts it when it emits the kind itself.
 
 - ***Check:*** `cargo test --lib --features tls,metrics,a2a,llm,test-frame-filter -- a_dropped_handle_stops
-  shutdown_stops_a_watcher a_failed_journal_read a_local_delivery_writes a_restart_without_a_locality
-  max_turns_n_makes`.
-- **Code:** `src/agent/mailbox.rs`, `src/span_export.rs`, `mycelium-core/src/ops.rs`, `src/agent/lifecycle.rs`,
+  shutdown_stops_a_watcher shutdown_stops_an_acked_stream a_failed_journal_read a_local_delivery_writes
+  a_claimed_reply_delivered_here a_restart_without_a_locality a_stale_locality max_turns_n_makes`.
+- **Code:** `src/agent/mailbox.rs`, `src/span_export.rs`, `mycelium-core/src/ops.rs` and `connection.rs` (the shared
+  evidence helpers), `src/agent/lifecycle.rs`,
   `src/agent/state_machine.rs` (doc), `mycelium-guardrails/src/policy.rs` (doc and clause text).
 
 ## 214. Small fixes in the companions: a model query's range keeps both bounds; an Ollama error reply keeps the last-good ad; a repeated profile key replaces in either order; a held empty artifact crosses the mesh; activation placeholders expand once; uninstall removes the rendered copy (unreleased, engineering review ER38, PR B)

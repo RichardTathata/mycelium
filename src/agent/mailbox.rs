@@ -611,6 +611,39 @@ mod tests {
         assert!(next.is_none(), "a watcher outlived shutdown and handed over {:?}", next.map(|e| e.payload));
     }
 
+    /// R7-04, the acked (gateway) sink — #967's review round 1, item 5: a stream blocked on a full receiver stops at
+    /// shutdown, and the event it could not hand over stays in the store, un-acked and not in flight. Seen failing with
+    /// R7-04's fix taken out (planted): `second` was handed over after shutdown.
+    #[tokio::test]
+    async fn shutdown_stops_an_acked_stream_blocked_on_a_full_receiver() {
+        let agent = solo_agent().await;
+        let id = agent.node_id().clone();
+        for p in [b"first".as_slice(), b"second".as_slice()] {
+            assert!(agent.service().deliver_event(&id, "acked-halt", Bytes::copy_from_slice(p)));
+        }
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (_handle, mut rx) = open_mailbox_acked(Arc::clone(&agent.task_ctx), &id, Arc::from("acked-halt"), 1, shutdown_rx);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rx.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "the first event never reached the channel");
+            tokio::task::yield_now().await;
+        }
+        shutdown_tx.send(true).unwrap();
+        let AckedEvent { event, ack } = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(event.payload.as_ref(), b"first");
+        ack.ack();
+        let next = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.expect("the stream stopped");
+        assert!(next.is_none(), "an acked stream outlived shutdown and handed over {:?}", next.map(|e| e.event.payload));
+        // `second` was never handed out: still in the store, and a new stream gets it.
+        let (_tx2, rx2_shutdown) = tokio::sync::watch::channel(false);
+        let (h2, mut rx2) = open_mailbox_acked(Arc::clone(&agent.task_ctx), &id, Arc::from("acked-halt"), 4, rx2_shutdown);
+        let AckedEvent { event, ack } = tokio::time::timeout(Duration::from_secs(2), rx2.recv()).await.unwrap().unwrap();
+        assert_eq!(event.payload.as_ref(), b"second");
+        ack.ack();
+        drop(h2);
+        agent.shutdown().await;
+    }
+
     // ── ER1 (R7-01): a mailbox key names its sender ─────────────────────────────
 
     async fn solo_agent() -> Arc<GossipAgent> {

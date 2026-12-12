@@ -8239,6 +8239,83 @@ async fn a_local_delivery_writes_its_quorum_evidence() {
     assert_eq!(agent.kv().quorum_persistent("ev.group", window), 0, "a refused admission is no evidence");
 }
 
+/// ER38 (R11-05), #967's review round 1: with no `[persistence]` (the default) an ungraceful stop leaves the stale
+/// locality only on peers; the restarted node's store is empty at start, so the start-time check finds nothing, and
+/// the peer's copy (an old stamp) arrives by anti-entropy after start. The node withdraws it when it lands. Seen
+/// failing first (the reviewer's test, `review_967_stale_locality_from_a_peer_after_a_restart_without_persistence_stays`):
+/// the copy stayed.
+#[tokio::test]
+async fn a_stale_locality_arriving_after_a_restart_without_persistence_is_withdrawn() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    agent.start().await.unwrap();
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    // The copy a peer kept from this node's previous run: origin this node, an old stamp.
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, 1u64 << 20);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
+    assert!(agent.kv().get(&key).is_none(), "the stale locality from the previous run is withdrawn when it arrives");
+    assert!(agent.kv_state.peer_localities.pin().get(&id).is_none());
+    agent.shutdown().await;
+}
+
+/// ER38 (R11-05), #967's review round 1: the peer's copy carries a stamp **ahead of this node's clock** — the previous
+/// run's clock was ahead of the new run's wall clock — so a tombstone at the node's own clock would lose under
+/// last-writer-wins. The withdrawal is stamped after the record. Seen failing first: the copy stayed.
+#[tokio::test]
+async fn a_stale_locality_stamped_ahead_of_this_nodes_clock_is_still_withdrawn() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    agent.start().await.unwrap();
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    let ahead = agent.task_ctx.hlc.current() + (60_000u64 << crate::hlc::LOGICAL_BITS);
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
+    assert!(agent.kv().get(&key).is_none(), "a copy stamped ahead of this node's clock is still withdrawn");
+    let tomb = agent.kv_state.store.pin().get(key.as_str()).map(|e| (e.data.is_none(), e.timestamp));
+    assert!(matches!(tomb, Some((true, ts)) if ts > ahead), "the tombstone is stamped after the record: {tomb:?}");
+    agent.shutdown().await;
+}
+
+/// ER38 (R10-10), #967's review round 1, item 2(a): the receive path writes a signal's quorum evidence even when the
+/// reply interceptor claims it; the self path skipped a claimed reply altogether. A reply to this node's own RPC is
+/// claimed, and is now evidence of its sender as a received one is. Seen failing first: 0.
+#[tokio::test]
+async fn a_claimed_reply_delivered_here_writes_its_quorum_evidence() {
+    use crate::signal::signal_kind::RPC_RESULT;
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+    agent.start().await.unwrap();
+    let window = Duration::from_secs(60);
+    assert_eq!(agent.kv().quorum_persistent(RPC_RESULT, window), 0); // pins the kind
+    let mut rx = agent.service().rpc_rx("er38.echo");
+    let server = {
+        let agent = Arc::clone(&agent);
+        tokio::spawn(async move {
+            if let Some(req) = rx.recv().await {
+                agent.service().rpc_respond(&req, req.payload().clone());
+            }
+        })
+    };
+    let reply = agent.service().rpc_call(id.clone(), "er38.echo", Bytes::from_static(b"hi"), Duration::from_secs(5)).await;
+    assert_eq!(reply.as_deref().ok(), Some(&b"hi"[..]), "{reply:?}");
+    server.await.unwrap();
+    assert_eq!(agent.kv().quorum_persistent(RPC_RESULT, window), 1, "the claimed reply is evidence of its sender");
+    agent.shutdown().await;
+}
+
 /// ER38 (R11-05): a node restarted **without** a locality kept the `cap/{self}/locality/self` its last run wrote and
 /// never retracted (an ungraceful stop) — start only wrote the key when one was configured, so the old locality was
 /// read by every peer, and by this node's own cache, until something overwrote it; the key has no refresh to age
