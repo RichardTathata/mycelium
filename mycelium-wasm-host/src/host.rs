@@ -327,12 +327,12 @@ pub struct WasmHost {
     /// unless [`with_call_deadline`](Self::with_call_deadline). Enforced by epoch interruption,
     /// which every engine this host builds has on.
     call_deadline: Option<Duration>,
-    /// How many times this host has compiled component bytes (`Component::new`). A diagnostic, and
+    /// How many times this host has compiled component bytes (`Component::new`) successfully. A diagnostic, and
     /// row D's gate: a trapped instance is replaced from the install's compiled component, so a
     /// trapping guest costs one compile, not one per call.
     compiles:      AtomicU64,
-    /// How many instances this host has made (a store plus the guest's start-up code). A
-    /// diagnostic: the review's gate that an uninstalled install never makes another.
+    /// How many instances this host has made (a store plus the guest's start-up code, run to completion) — a
+    /// refused instantiation is not one. A diagnostic: the review's gate that an uninstalled install never makes another.
     instantiations: AtomicU64,
     /// How many guest calls a serve loop has begun on this host (counted as each enters its blocking
     /// thread, before the guest runs). Lets a test wait for a call to be in flight rather than sleep.
@@ -443,12 +443,13 @@ impl WasmHost {
         self.call_deadline
     }
 
-    /// How many times this host has compiled component bytes.
+    /// How many times this host has compiled component bytes (a failed compile is not counted).
     pub fn compiles(&self) -> u64 {
         self.compiles.load(Ordering::Relaxed)
     }
 
-    /// How many instances this host has made (each runs the guest's start-up code).
+    /// How many instances this host has made (each runs the guest's start-up code); a refused instantiation
+    /// made none and is not counted (ER36, R20).
     pub fn instantiations(&self) -> u64 {
         self.instantiations.load(Ordering::Relaxed)
     }
@@ -468,8 +469,10 @@ impl WasmHost {
     /// full Cranelift compile). The result is cheap to clone and instantiates any number of times
     /// ([`instantiate_compiled`](Self::instantiate_compiled)).
     pub(crate) fn compile(&self, component_bytes: &[u8]) -> Result<Component, WasmHostError> {
+        let component = Component::new(&self.engine, component_bytes).map_err(|e| WasmHostError::Instantiate(e.to_string()))?;
+        // ER36 (R20's sibling): a compile that failed made nothing, and is not counted.
         self.compiles.fetch_add(1, Ordering::Relaxed);
-        Component::new(&self.engine, component_bytes).map_err(|e| WasmHostError::Instantiate(e.to_string()))
+        Ok(component)
     }
 
     /// The shared engine (components are instantiated against it).
@@ -518,7 +521,6 @@ impl WasmHost {
         fuel_per_call: Option<u64>,
     ) -> Result<Instance, WasmHostError> {
         Self::refuse_unmetered_budget(self.metered, fuel_per_call)?;
-        self.instantiations.fetch_add(1, Ordering::Relaxed);
         let mut linker: Linker<HostState> = Linker::new(&self.engine);
         // Restricted WASI (std-based guests link wasi:* at init) + our scoped host imports.
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)
@@ -547,6 +549,9 @@ impl WasmHost {
                 _ => WasmHostError::Instantiate(e.to_string()),
             }
         })?;
+        // ER36 (R20): counted once the instance exists — a refused instantiation (the linker, the memory cap, a
+        // start-up that trapped or ran out its deadline) made no instance, and is not counted.
+        self.instantiations.fetch_add(1, Ordering::Relaxed);
         Ok(Instance { store, world, metered: self.metered, fuel_per_call, call_deadline: self.call_deadline, deadline_ticks })
     }
 
@@ -819,6 +824,30 @@ mod tests {
         let default = HostState::new(agent.node_id().clone(), "nlp", agent.kv(), agent.mesh());
         let mut inst = host.instantiate(ECHO_COMPONENT, default).expect("the default cap runs the component");
         assert_eq!(inst.invoke("greet", b"hello".to_vec()).unwrap().unwrap(), b"hello");
+        agent.shutdown().await;
+    }
+
+    /// ER36 (R20, and its sibling `compiles`): **a refused instantiation or a failed compile is not counted.** The
+    /// echo component under a 64 KiB memory cap is refused at start-up, and bytes that are not a component do not
+    /// compile; neither counter moves, and a successful instantiation moves each by one. Seen failing first: both
+    /// counters were incremented before the work they count, so the refusal read as an instance made.
+    #[tokio::test]
+    async fn a_refused_instantiation_and_a_failed_compile_are_not_counted() {
+        const ECHO_COMPONENT: &[u8] = include_bytes!("../tests/fixtures/echo_component.wasm");
+        let agent = live_agent().await;
+        let host = WasmHost::new().expect("engine");
+        assert!(host.compile(b"not a component").is_err(), "garbage does not compile");
+        assert_eq!(host.compiles(), 0, "a failed compile is counted");
+
+        let capped = HostState::new(agent.node_id().clone(), "nlp", agent.kv(), agent.mesh()).with_memory_limit(64 * 1024);
+        assert!(matches!(host.instantiate(ECHO_COMPONENT, capped), Err(WasmHostError::Instantiate(_))),
+            "precondition: under a 64 KiB cap the echo component's start-up is refused");
+        assert_eq!(host.instantiations(), 0, "a refused instantiation is counted as an instance made");
+        assert_eq!(host.compiles(), 1, "the compile before it succeeded");
+
+        let default = HostState::new(agent.node_id().clone(), "nlp", agent.kv(), agent.mesh());
+        host.instantiate(ECHO_COMPONENT, default).expect("the default cap instantiates");
+        assert_eq!((host.compiles(), host.instantiations()), (2, 1), "a successful compile and instance each count once");
         agent.shutdown().await;
     }
 

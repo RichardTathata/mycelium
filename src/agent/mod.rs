@@ -597,6 +597,9 @@ pub struct SystemStats {
     /// Tombstones this node holds, beside [`store_entries`](Self::store_entries), until the GC sweep collects them
     /// (`deprecations.md` §188).
     pub store_tombstones: usize,
+    /// Live data writers — a writer task per peer, whether it holds a connected socket, is still dialling, or is in
+    /// its reconnect backoff (mirrored by `gossip_peers_connected`). The peers whose writer holds a socket now are
+    /// [`connected_peers`](crate::GossipAgent::connected_peers) (ER36, R11-09).
     pub cached_connections: usize,
     /// Pending message count per gossip shard (index matches shard number).
     pub gossip_shard_queue_depths: Vec<usize>,

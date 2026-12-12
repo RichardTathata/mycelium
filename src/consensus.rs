@@ -250,7 +250,9 @@ pub enum ConsensusResult {
         votes_last_ballot: usize,
         /// Quorum size that was required (as computed at proposal time).
         ///
-        /// Compare to `votes_last_ballot` to understand how far off quorum was.
+        /// Compare to `votes_last_ballot` to understand how far off quorum was. In `cross_propose` it is the sum of
+        /// each group's quorum, as `votes_last_ballot` is the sum of each group's accepts — a total, so it does not
+        /// say which group fell short (before ER36 it was the number of groups; `deprecations.md` §213).
         quorum_required: usize,
     },
     /// The slot was decided for **another** value: another proposer committed first, or (2.30.0) this
@@ -3502,8 +3504,30 @@ impl ConsensusEngine {
         if let Err(refused) = self.electorate_door(&scope_groups, &slot, &value, &config, None) {
             return refused.into_result(slot);
         }
+
+        // Per-group state (rebuilt from KV once before the ballot loop).
+        let mut group_states: AHashMap<Arc<str>, CrossState> = AHashMap::new();
+        for gq in groups {
+            let prefix  = grp_prefix(&gq.group);
+            let entries = scan_kv_prefix(&self.task_ctx.kv_state, &prefix);
+            let members: ahash::AHashSet<NodeId> = entries.iter()
+                .filter_map(|(key, _)| key.strip_prefix(&prefix).and_then(|s| s.parse().ok()))
+                .collect();
+            group_states.insert(Arc::from(gq.group.as_str()), CrossState {
+                members,
+                quorum_frac: gq.quorum.clamp(0.001, 1.0),
+                accepts: 0,
+                seen: ahash::AHashSet::new(),
+            });
+        }
+        // ER36 (R11-08): what a timeout reports as required is the sum of each group's quorum — the figure its
+        // `votes_last_ballot` (the sum of each group's accepts) is compared with — not the number of groups.
+        let quorum_required: usize = group_states.values()
+            .map(|gs| cross_group_quorum(gs.members.len(), gs.quorum_frac))
+            .sum();
+
         if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-            return crate::agent::acceptor_guard::withheld_timeout(slot, 0, groups.len());
+            return crate::agent::acceptor_guard::withheld_timeout(slot, 0, quorum_required);
         }
 
         let ballot_key = format!("{}{}", consensus_ns::BALLOT,    &*slot);
@@ -3527,23 +3551,6 @@ impl ConsensusEngine {
                 return live_decision_refusal(slot, &existing, &value, ballot);
             }
 
-        // Per-group state (rebuilt from KV once before the ballot loop).
-
-        let mut group_states: AHashMap<Arc<str>, CrossState> = AHashMap::new();
-        for gq in groups {
-            let prefix  = grp_prefix(&gq.group);
-            let entries = scan_kv_prefix(&self.task_ctx.kv_state, &prefix);
-            let members: ahash::AHashSet<NodeId> = entries.iter()
-                .filter_map(|(key, _)| key.strip_prefix(&prefix).and_then(|s| s.parse().ok()))
-                .collect();
-            group_states.insert(Arc::from(gq.group.as_str()), CrossState {
-                members,
-                quorum_frac: gq.quorum.clamp(0.001, 1.0),
-                accepts: 0,
-                seen: ahash::AHashSet::new(),
-            });
-        }
-
         // Pre-compute voter → group membership for O(1) lookup during vote collection.
         let mut node_groups: AHashMap<NodeId, Vec<Arc<str>>> = AHashMap::new();
         for (gname, gs) in &group_states {
@@ -3564,7 +3571,7 @@ impl ConsensusEngine {
         );
 
         let Some(mut ballot) = next_ballot(self.read_ballot(&ballot_key).max(self.floor(&slot))) else {
-            return self.ballots_exhausted(slot, 0, 0);
+            return self.ballots_exhausted(slot, 0, quorum_required);
         };
         // Row A: the decision envelope (design §2.1), as in `propose`.
         let carry = self.build_carry(&slot, &value, lease_ms, ballot);
@@ -3573,7 +3580,7 @@ impl ConsensusEngine {
 
         for _attempt in 0..config.max_ballots {
             if crate::agent::acceptor_guard::withheld(&self.task_ctx, &slot) {
-                return crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, groups.len());
+                return crate::agent::acceptor_guard::withheld_timeout(slot, _attempt, quorum_required);
             }
             for gs in group_states.values_mut() { gs.begin_attempt(); }
 
@@ -3608,7 +3615,7 @@ impl ConsensusEngine {
                     last = LastAttempt::Contended;
                     Some(seen)
                 }
-                Phase1::Unrecorded => return self.unrecorded(slot, _attempt + 1, 0),
+                Phase1::Unrecorded => return self.unrecorded(slot, _attempt + 1, quorum_required),
                 // Unreachable: a cross-group proposal carries no electorate. Refused all the same.
                 Phase1::Stale(seen) => return stale_result(slot, &scope, None, seen),
                 Phase1::Closed => return gate_refused(slot, None),
@@ -3616,7 +3623,7 @@ impl ConsensusEngine {
             if let Some(floor) = retry_floor {
                 ballot_retry_pause(config.ballot_retry_jitter_ms).await;
                 let Some(next) = next_ballot(floor.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, 0);
+                    return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
                 };
                 ballot = next;
                 continue;
@@ -3635,13 +3642,13 @@ impl ConsensusEngine {
             if !claim_envelope_in(&self.task_ctx.consensus_accepted, &slot, ballot, &value, self.task_ctx.node_id.id_hash(), floor, self.made_in(None)) {
                 last = LastAttempt::Contended;
                 let Some(next) = next_ballot(ballot.max(self.read_ballot(&ballot_key))) else {
-                    return self.ballots_exhausted(slot, _attempt + 1, 0);
+                    return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
                 };
                 ballot = next;
                 continue;
             }
             if !self.persist_acceptor(&slot).await {
-                return self.unrecorded(slot, _attempt + 1, 0);
+                return self.unrecorded(slot, _attempt + 1, quorum_required);
             }
             self.raise_ballot(&ballot_key, ballot).await;
 
@@ -3749,7 +3756,7 @@ impl ConsensusEngine {
                     value = env;
                 }
             let Some(next) = next_ballot(nack_ballot.max(self.read_ballot(&ballot_key)).max(ballot)) else {
-                return self.ballots_exhausted(slot, _attempt + 1, 0);
+                return self.ballots_exhausted(slot, _attempt + 1, quorum_required);
             };
             ballot = next;
         }
@@ -3767,7 +3774,7 @@ impl ConsensusEngine {
             slot,
             ballots_tried:     config.max_ballots,
             votes_last_ballot,
-            quorum_required:   groups.len(),
+            quorum_required,
         }
     }
 

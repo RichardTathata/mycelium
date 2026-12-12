@@ -56,7 +56,9 @@ run. The run CI does is `a_declared_activation_runs_after_placement_and_its_prob
   `command_failed`, `command_timed_out`, `reference_not_placed_yet`, `render_failed`, `confinement_unavailable`,
   `confinement_failed` or `egress_proxy_unavailable`; [`prov.probe`](../reference/rule-catalogue.md#provprobe) —
   `healthy`, or refused `initial_probe_failed`, `probe_failed`, `confinement_unavailable`, `confinement_failed` or
-  `confinement_changed`.
+  `confinement_changed`. `command_timed_out` is the runner killing the command at its deadline and
+  `reference_not_placed_yet` a reference with no placed file, each read from the runner's typed outcome, never from the
+  error's text — which carries the command's stderr tail or a path (ER36, R14-07).
 - **Not built:** a sandbox by default — an unconfined command runs with the stem's privileges and inherits its
   environment; the probe's health is the command's own exit code, not an observation of the runtime's behaviour.
 - **Evidence:** the ledger row

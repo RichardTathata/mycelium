@@ -127,7 +127,8 @@ pub fn native_backend() -> Option<ConfineBackend> {
 }
 
 /// What applies to an activation with this `[activation.confine]` (or none) on this node, as built and
-/// as the kernel answers now. Checks the backend, not the paths (they are judged when the activation
+/// as the kernel answers (Landlock: now; Seatbelt: a launch under an allow-all profile, once per process — ER36,
+/// R15-02). Checks the backend, not the paths (they are judged when the activation
 /// runs, against the placed file).
 pub fn assess(confine: Option<&ConfineDecl>) -> Confinement {
     let Some(c) = confine else { return Confinement::Unconfined };
@@ -150,9 +151,7 @@ fn backend_for(c: &ConfineDecl) -> Result<ConfineBackend, String> {
             if !cfg!(target_os = "macos") {
                 return Err(format!("backend seatbelt is macOS's, and this is {}", std::env::consts::OS));
             }
-            if !Path::new(SANDBOX_EXEC).exists() {
-                return Err(format!("backend seatbelt needs {SANDBOX_EXEC}, which is not on this host"));
-            }
+            seatbelt_available()?;
         }
         ConfineBackend::Landlock => {
             if !cfg!(target_os = "linux") {
@@ -168,6 +167,52 @@ fn backend_for(c: &ConfineDecl) -> Result<ConfineBackend, String> {
         ConfineBackend::Auto => unreachable!("resolved above"),
     }
     Ok(backend)
+}
+
+/// Whether Seatbelt can apply a profile on this host — asked once per process, as Landlock's arm asks the kernel.
+/// ER36 (R15-02, R16): `sandbox-exec` present is not enough — a stem itself launched inside a Seatbelt sandbox (an
+/// agent harness, an App Sandbox parent) cannot apply another (`sandbox_apply: Operation not permitted`, status 71),
+/// so this node read `enforced` while every confined activation failed as `command_failed`. Now that host's
+/// activations are refused `confinement_unavailable` before anything runs, and the guarantee reads not configured.
+fn seatbelt_available() -> Result<(), String> {
+    static ANSWER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    if let Some(answer) = ANSWER.get() {
+        return answer.clone();
+    }
+    let (answer, timed_out) = seatbelt_probe(Path::new(SANDBOX_EXEC));
+    // A launch that ran out its time on a loaded host is no answer about the platform: refused now, asked again next
+    // time, never kept for the process's life.
+    if !timed_out {
+        let _ = ANSWER.set(answer.clone());
+    }
+    answer
+}
+
+/// The profile Seatbelt is asked to apply: it allows everything, so only the launcher's ability to apply a profile
+/// is tested.
+const SEATBELT_PROBE_PROFILE: &str = "(version 1)(allow default)";
+
+/// Launch `/usr/bin/true` under `exec` with a profile that allows everything: `Ok` only when it exits 0.
+fn seatbelt_launch(exec: &Path) -> Result<(), String> {
+    seatbelt_probe(exec).0
+}
+
+/// [`seatbelt_launch`], and whether the launch ran out its time.
+fn seatbelt_probe(exec: &Path) -> (Result<(), String>, bool) {
+    if !exec.exists() {
+        return (Err(format!("backend seatbelt needs {}, which is not on this host", exec.display())), false);
+    }
+    match crate::activation::run_typed(
+        &[exec.display().to_string(), "-p".into(), SEATBELT_PROBE_PROFILE.into(), "/usr/bin/true".into()],
+        std::time::Duration::from_secs(30),
+        None,
+    ) {
+        Ok(()) => (Ok(()), false),
+        Err(f) => (Err(format!(
+            "backend seatbelt cannot apply a profile on this host (an allow-all profile's launch failed: {}) — is this \
+             process already inside a sandbox?", f.message
+        )), f.timed_out),
+    }
 }
 
 /// A profile resolved against one placed file: every path expanded, present and resolved — resolved
@@ -646,10 +691,16 @@ fn canonical(p: &Path) -> std::io::Result<PathBuf> {
 /// Run `argv` under `profile` within `timeout`, through [`crate::activation::run`]'s runner (stderr
 /// drained, killed at the deadline). `Err` names the command and why, or the confinement that failed.
 pub fn run_confined(argv: &[String], timeout: std::time::Duration, profile: &Profile) -> Result<(), String> {
+    run_confined_typed(argv, timeout, profile).map_err(|f| f.message)
+}
+
+/// [`run_confined`], its failure typed — a command killed at its deadline is told from one that exited (ER36, R14-07).
+pub(crate) fn run_confined_typed(argv: &[String], timeout: std::time::Duration, profile: &Profile)
+    -> Result<(), crate::activation::RunFailure> {
     match profile.backend {
-        ConfineBackend::Seatbelt => crate::activation::run_with_env(&seatbelt_argv(profile, argv), timeout, profile.env.as_deref()),
+        ConfineBackend::Seatbelt => crate::activation::run_typed(&seatbelt_argv(profile, argv), timeout, profile.env.as_deref()),
         ConfineBackend::Landlock => linux::run(argv, timeout, profile),
-        ConfineBackend::Auto => Err("an unresolved backend — refused, not run unconfined".into()),
+        ConfineBackend::Auto => Err(crate::activation::RunFailure::failed("an unresolved backend — refused, not run unconfined")),
     }
 }
 
@@ -873,17 +924,18 @@ mod linux {
     /// Restrict a fresh thread, then run the command from it: the child inherits the thread's Landlock
     /// domain and seccomp filter; the stem's other threads are untouched, and the thread ends with the
     /// command.
-    pub(super) fn run(argv: &[String], timeout: Duration, profile: &Profile) -> Result<(), String> {
+    pub(super) fn run(argv: &[String], timeout: Duration, profile: &Profile) -> Result<(), crate::activation::RunFailure> {
+        use crate::activation::RunFailure;
         let (argv, profile) = (argv.to_vec(), profile.clone());
         std::thread::Builder::new()
             .name("activation-confined".into())
             .spawn(move || {
-                restrict(&profile).map_err(|e| format!("confinement could not be applied: {e} — refused, not run unconfined"))?;
-                crate::activation::run_with_env(&argv, timeout, profile.env.as_deref())
+                restrict(&profile).map_err(|e| RunFailure::failed(format!("confinement could not be applied: {e} — refused, not run unconfined")))?;
+                crate::activation::run_typed(&argv, timeout, profile.env.as_deref())
             })
-            .map_err(|e| format!("confined runner: {e}"))?
+            .map_err(|e| RunFailure::failed(format!("confined runner: {e}")))?
             .join()
-            .map_err(|_| "confined runner panicked".to_string())?
+            .map_err(|_| RunFailure::failed("confined runner panicked"))?
     }
 }
 
@@ -896,8 +948,10 @@ mod linux {
         Err(format!("backend landlock is Linux's, and this is {}", std::env::consts::OS))
     }
 
-    pub(super) fn run(_argv: &[String], _timeout: Duration, _profile: &Profile) -> Result<(), String> {
-        Err(format!("backend landlock is Linux's, and this is {} — refused, not run unconfined", std::env::consts::OS))
+    pub(super) fn run(_argv: &[String], _timeout: Duration, _profile: &Profile) -> Result<(), crate::activation::RunFailure> {
+        Err(crate::activation::RunFailure::failed(format!(
+            "backend landlock is Linux's, and this is {} — refused, not run unconfined", std::env::consts::OS
+        )))
     }
 }
 
@@ -982,6 +1036,22 @@ mod tests {
 
         let none = seatbelt_profile(&Profile { connect: Vec::new(), ..p });
         assert!(!none.contains("network"), "no `connect`: no network rule at all: {none}");
+    }
+
+    /// ER36 (R15-02, R16): **Seatbelt is available only when it can apply a profile, not when `sandbox-exec` is
+    /// present.** A launcher that exists and fails — as a nested `sandbox-exec` does, `sandbox_apply: Operation not
+    /// permitted`, status 71 — is unavailable, naming why; a missing one is too; one whose launch exits 0 is available.
+    /// Stand-ins from the system (`/usr/bin/false`, `/usr/bin/true`: a fresh script's first exec can take seconds on
+    /// macOS), so this runs on every Unix host. Seen failing first: with the existence check alone (the code before)
+    /// the failing launcher read available, and the node's guarantee `enforced`.
+    #[cfg(unix)]
+    #[test]
+    fn seatbelt_is_available_only_where_a_profile_can_be_applied() {
+        let e = seatbelt_launch(Path::new("/usr/bin/false")).expect_err("a launcher that cannot apply a profile is not available");
+        assert!(e.contains("cannot apply a profile"), "{e}");
+        let absent = seatbelt_launch(Path::new("/nonexistent/sandbox-exec")).expect_err("absent");
+        assert!(absent.contains("not on this host"), "{absent}");
+        assert_eq!(seatbelt_launch(Path::new("/usr/bin/true")), Ok(()));
     }
 
     /// No table: unconfined, the stated default. A backend not of this platform: refused, by name.

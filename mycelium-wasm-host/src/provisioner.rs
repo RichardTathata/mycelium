@@ -1554,10 +1554,7 @@ impl Provisioner {
                     let gone = self.departures.observe(&band, &providers, max, mycelium::sim_seam::mono_now_ns());
                     if !gone.is_empty() {
                         metrics::counter!("mycelium_artifact_presence_unranked_departures_total").increment(gone.len() as u64);
-                        tracing::warn!(band = %target, live, max, ?gone,
-                            "a presence band fell below its ceiling: providers without a prov-shed mark left — a stem older \
-                             than 2.26.0 withdraws by its own draw (upgrade a band's stems together, or raise the ceiling for \
-                             the roll), or they crashed");
+                        tracing::warn!(band = %target, live, max, ?gone, "{UNRANKED_DEPARTURE_WARNING}");
                     }
                 }
                 if let Some(t) = self.round_trace() {
@@ -1740,10 +1737,21 @@ impl DepartureWatch {
     }
 }
 
+/// What a stem logs when a band fell below its ceiling as providers it saw without a [`SHED_NS`] mark left. ER36 (R19
+/// delayed markers): three causes look alike from here — a stem older than 2.26.0 withdrawing by its own draw, a crash,
+/// and a current stem that did advertise its mark, ranked and withdrew, whose mark had not reached this node (within
+/// the documented bound: a view with *k* wrong entries can leave the band at `max − k` for a round). The warning named
+/// only the first two, so a late mark read as a crash.
+const UNRANKED_DEPARTURE_WARNING: &str = "a presence band fell below its ceiling: providers this node saw without a \
+    prov-shed mark left — a stem older than 2.26.0 withdraws by its own draw (upgrade a band's stems together, or raise \
+    the ceiling for the roll); a provider crashed; or a current stem's mark had not reached this node when it withdrew \
+    in rank (a late view, within the documented bound — the floor refills the band)";
+
 /// Which of a band's providers that did **not** advertise [`SHED_NS`] while it was above its ceiling have left,
 /// now that it is **below** the ceiling. A stem older than 2.26.0 advertises no mark and withdraws by its own
 /// draw, so while old and new stems share a band it can overshoot the ceiling downward; this names the providers
-/// whose leaving did it (or that crashed — the two look alike from here). Empty unless the band dipped.
+/// whose leaving did it (or that crashed, or whose mark this node had not yet seen — the three look alike from here;
+/// [`UNRANKED_DEPARTURE_WARNING`]). Empty unless the band dipped.
 fn unranked_departures(unmarked_above: &HashSet<mycelium::NodeId>, providers: &[mycelium::NodeId],
                        max: usize) -> Vec<mycelium::NodeId> {
     if providers.len() >= max {
@@ -1918,6 +1926,18 @@ mod tests {
         assert!(a.iter().all(|h| settled.sheds(h)), "providers unmarked for FIXED_AFTER are fixed");
         assert!(presumed_sheds(true, None) && presumed_sheds(false, None) && presumed_sheds(false, Some(Duration::ZERO)));
         assert!(!presumed_sheds(false, Some(FIXED_AFTER)));
+    }
+
+    /// ER36 (R19 delayed markers): **the departure warning names a late mark as a cause, not only an old stem or a
+    /// crash.** A current stem that ranked and withdrew, seen by this node before its `prov-shed` mark arrived, is
+    /// counted the same way. Seen failing first, with the warning's text from before: it named only an old stem's
+    /// draw and a crash.
+    #[test]
+    fn the_unranked_departure_warning_names_a_late_mark() {
+        let w = UNRANKED_DEPARTURE_WARNING;
+        assert!(w.contains("older than 2.26.0"), "an old stem's draw: {w}");
+        assert!(w.contains("crashed"), "a crash: {w}");
+        assert!(w.contains("mark had not reached this node"), "a current stem whose mark arrived late: {w}");
     }
 
     /// A rolling upgrade: an old stem sheds by its own draw and the band falls below its ceiling. The providers
