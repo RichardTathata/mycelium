@@ -1318,15 +1318,13 @@ pub fn egress_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::Gua
     use crate::activation_sandbox::{assess, Confinement};
     use mycelium::{ConfineBackend, GuaranteeDescriptor, GuaranteeKind, GuaranteeResolution as Resolution};
     let none = units.activations.is_empty();
-    let unconfined = units.activations.iter().any(|a| !matches!(assess(a.confine.as_ref()), Confinement::Confined { .. }));
+    // ER36 review: what the platform can apply is assessed when the guarantee is read, from the one Seatbelt answer
+    // `prepare_with` reads, so the guarantee and the behaviour agree (`activation_sandbox::SeatbeltGate`).
+    let declared: Vec<Option<mycelium::ConfineDecl>> = units.activations.iter().map(|a| a.confine.clone()).collect();
     let any_port = units.activations.iter().any(|a| a.confine.as_ref().is_some_and(|c| c.connect.iter().any(|e| e.starts_with("*:"))));
     // #644's review, finding 4: a local service a command may reach directly can forward it anywhere (another
     // proxy, a gateway), so a declared `localhost:<port>` is not "only through its egress proxy" either.
     let local_port = units.activations.iter().any(|a| a.confine.as_ref().is_some_and(|c| c.connect.iter().any(|e| e.starts_with("localhost:"))));
-    let by_port_only = units.activations.iter().any(|a| {
-        a.confine.as_ref().is_some_and(|c| c.egress.is_some())
-            && matches!(assess(a.confine.as_ref()), Confinement::Confined { backend: ConfineBackend::Landlock })
-    });
     GuaranteeDescriptor::new(
         "stem.activation_egress",
         1,
@@ -1338,6 +1336,11 @@ pub fn egress_guarantee(units: &mycelium::NodeCapabilityConfig) -> mycelium::Gua
         "docs/reference/unit-file.md",
         move |_| none.then_some("this unit declares no [[activation]]"),
         move |_| {
+            let unconfined = declared.iter().any(|c| !matches!(assess(c.as_ref()), Confinement::Confined { .. }));
+            let by_port_only = declared.iter().any(|c| {
+                c.as_ref().is_some_and(|c| c.egress.is_some())
+                    && matches!(assess(c.as_ref()), Confinement::Confined { backend: ConfineBackend::Landlock })
+            });
             if unconfined {
                 Resolution::NotConfigured { missing: "[activation.confine] on every [[activation]] that this node can apply — an unconfined activation reaches any host with the stem's privileges" }
             } else if local_port {

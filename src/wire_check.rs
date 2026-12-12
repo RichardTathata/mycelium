@@ -858,7 +858,8 @@ impl Resolver<'_> {
                 findings.push(finding(
                     Severity::Error,
                     "unwired requirement",
-                    format!("{label} {}/{}: no declared capability in any unit satisfies it", filter.namespace, filter.name),
+                    // ER36 (R12-09's sibling): the whole filter, so two requirements on one capability read apart.
+                    format!("{label} {filter}: no declared capability in any unit satisfies it"),
                 ));
             }
         } else {
@@ -883,7 +884,7 @@ impl Resolver<'_> {
                 findings.push(finding(
                     Severity::Warning,
                     "single provider",
-                    format!("{label} {}/{}: exactly one possible provider across the deployment", filter.namespace, filter.name),
+                    format!("{label} {filter}: exactly one possible provider across the deployment"),
                 ));
             }
         }
@@ -1517,6 +1518,21 @@ mod tests {
     }
     fn kinds(r: &Report) -> Vec<(&str, Severity)> {
         r.findings.iter().map(|f| (f.kind.as_str(), f.severity)).collect()
+    }
+
+    /// ER36 review (R12-09's sibling in wire-check): **two requirements on one capability that differ only by a
+    /// constraint give two findings that read apart.** Seen failing first: both read `requirement llm/chat: no
+    /// declared capability in any unit satisfies it`.
+    #[test]
+    fn two_unwired_requirements_on_one_capability_read_apart() {
+        let units = vec![
+            unit("chat", "[[capability]]\nns=\"llm\"\nname=\"chat\"\n[capability.attrs]\nmodel=\"small\"\n"),
+            unit("planner", "[[requirement]]\nns=\"llm\"\nname=\"chat\"\n[requirement.attrs]\nmodel=\"qwen3\"\n[[requirement]]\nns=\"llm\"\nname=\"chat\"\n[requirement.attrs]\nmodel=\"llama3.2\"\n"),
+        ];
+        let r = check(&units, &[], &CheckOptions::default());
+        let unwired: BTreeSet<&str> = r.findings.iter().filter(|f| f.kind == "unwired requirement").map(|f| f.message.as_str()).collect();
+        assert_eq!(unwired.len(), 2, "two findings that read apart: {unwired:?}\n{}", r.render_text());
+        assert!(unwired.iter().any(|m| m.contains("\"qwen3\"")) && unwired.iter().any(|m| m.contains("\"llama3.2\"")), "{unwired:?}");
     }
 
     #[test]

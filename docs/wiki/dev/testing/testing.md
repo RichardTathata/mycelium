@@ -642,7 +642,8 @@ three legs (below), then a rogue node holding B's CA bootstrapped at A.
 
 The harness (`assert_never_merged`, now a free function over `&[&GossipAgent]`) has **three legs**: the
 membership tables; the `cap/ grp/ sys/ consensus/` namespaces over keys *and* values; and the **connection
-tables** (`GossipAgent::connected_peers`, the transport's own record of whom it wrote to — the *traces* leg).
+tables** — the *traces* leg: `GossipAgent::connected_peers`, the writers that hold a connection now, and the crate-internal
+`writer_peers`, every writer — whom the node tried to reach, connected or not (since ER36, `deprecations.md` §217).
 Its non-vacuity test (a deliberately merged pair must fail) now also checks the merged pair shows up in the
 connection table, so leg 3 is checking a record a merge actually writes. The choreography adds explicit
 `consensus_get` cross-checks of each mesh's slots on the other mesh's nodes, because the generic namespace

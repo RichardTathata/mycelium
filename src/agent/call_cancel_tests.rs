@@ -1621,7 +1621,8 @@ async fn a_gateway_crash_between_the_forward_and_the_sync_leaves_no_record_and_a
     assert!(write_reaches(&p, &g, "o2/back", Duration::from_secs(20)).await, "a write at the restarted provider reaches the gateway");
     assert!(synced_from(&p, &gid, || p.kv(&cp).is_some(), Duration::from_secs(30)).await, "the restarted provider holds the gateway's records");
     // The provider's key for the gateway arrives on its own schedule, unordered with the checkpoint: waited for, bounded.
-    // (`connected_peers` is the writer map's keys, stale entries included, so it proves nothing and is not asserted.)
+    // (`connected_peers` lists a writer holding a socket now, which a stale connection to the old process can still be
+    // until its next failed write, so it proves nothing here and is not asserted.)
     assert!(until(|| knows(&p.a, &gid), Duration::from_secs(5)).await, "the restarted provider holds the gateway's key");
     let g = Arc::new(g);
     let (g2, pid2) = (Arc::clone(&g), pid.clone());

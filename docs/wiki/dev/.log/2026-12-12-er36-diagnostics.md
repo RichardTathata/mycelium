@@ -18,9 +18,19 @@
   names a required capability in `RequiredCapabilityMissing` and the guardrail report (R12-09).
 - **Progress reports bytes in hand,** not the catalogue's `size_bytes` hint (R12-08, R21).
 - **Ask the platform, not the filesystem.** Seatbelt's availability is a launch of `/usr/bin/true` under an allow-all
-  profile, once per process — `sandbox-exec` existing is not enough inside another sandbox (R15-02, R16).
+  profile — `sandbox-exec` existing is not enough inside another sandbox (R15-02, R16).
+- **Review round 1 — keep only a definitive answer, and read one answer everywhere.** The first build cached a spawn
+  failure for the process's life and re-ran the 30 s probe on every `assess` after a timeout, on a tokio worker
+  (`confinement_guarantee`, `egress_guarantee`, the stem's start). Now `SeatbeltGate` keeps an answer only when the
+  launch ran and exited; a timeout or a failed spawn is *unavailable for now*, re-probed no sooner than 60 s later
+  (`sim_seam::mono_now_ns`), on its own thread; `settle_seatbelt()` settles it via `spawn_blocking` before the stem
+  registers its guarantees; and both guarantees resolve when read, from the gate `prepare_with` reads — the rule: **a
+  guarantee about behaviour reads the same answer the behaviour reads, when it is read**, not a copy taken at
+  construction.
+- **Keep the gate's attempts record.** Narrowing `connected_peers` (R11-09) would have weakened the federation gate's
+  traces leg; it now also asserts on the crate-internal `writer_peers` (every writer entry).
 - **R19:** the unranked-departure warning names a late `prov-shed` mark as a third cause.
 - **R27's metrics items** (into ER36) were already delivered by #902 in v2.42.0; closed on that evidence.
 - Pages: `docs/operations/metrics.md`, `docs/operations/diagnostics.md`, `docs/operations/capability-lifecycle.md`,
-  `docs/features/{confined-activations,declared-activation,guardrails}.md`, `deprecations.md` §215, the plan's ER36
+  `docs/features/{confined-activations,declared-activation,guardrails}.md`, `deprecations.md` §217, the plan's ER36
   closure.

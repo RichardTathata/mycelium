@@ -439,7 +439,8 @@ impl CapFilter {
 }
 
 /// `ns/name`, then every constraint a provider must meet to match: each attribute constraint, the `schema_id`, and
-/// the `max_age` — e.g. `llm/chat where context >= 8000, model = "qwen3", schema_id = "chat/v2", max_age = 30s`.
+/// the `max_age` — e.g. `llm/chat where "context" >= 8000, "model" = "qwen3", schema_id = "chat/v2", max_age = 30s`.
+/// Attribute names and text values are quoted, so neither can make the text ambiguous.
 /// The ranking orders matches and does not decide one, so it is not shown. ER36 (R12-09): the guardrail report and
 /// `PolicyViolation::RequiredCapabilityMissing` named only `ns/name`, so two requirements on one capability read
 /// alike and a constraint that held planning was not shown.
@@ -456,7 +457,8 @@ impl std::fmt::Display for CapFilter {
                 CapConstraint::Lt(v)  => ("<", v),
                 CapConstraint::Lte(v) => ("<=", v),
             };
-            write!(f, "{sep}{attr} {op} ")?;
+            // Quoted (`{:?}`), so a name holding `, ` or ` where ` cannot make the text read as another filter.
+            write!(f, "{sep}{:?} {op} ", attr.as_ref())?;
             match v {
                 CapValue::Text(t)    => write!(f, "{:?}", t.as_ref())?,
                 CapValue::Integer(i) => write!(f, "{i}")?,
@@ -678,9 +680,22 @@ mod tests {
             .with_max_age(std::time::Duration::from_secs(30));
         assert_eq!(
             f.to_string(),
-            "llm/chat where api > 1.2.3, context >= 8000, gpu != false, model = \"qwen3\", temp < 1.0, \
-             schema_id = \"chat/v2\", max_age = 30s",
+            "llm/chat where \"api\" > 1.2.3, \"context\" >= 8000, \"gpu\" != false, \"model\" = \"qwen3\", \
+             \"temp\" < 1.0, schema_id = \"chat/v2\", max_age = 30s",
         );
+    }
+
+    /// ER36 review: **an attribute name cannot make the text ambiguous.** A name holding `, ` and ` where ` is quoted,
+    /// so one filter with such a name reads apart from two attributes. Seen failing first: unquoted, the first filter
+    /// read `ns/n where a = 1, b where c = 2`, which also reads as attributes `a` and `b where c`.
+    #[test]
+    fn an_attribute_name_is_quoted_in_a_filters_text() {
+        let tricky = CapFilter::new("ns", "n").with("a = 1, b where c", CapConstraint::Eq(CapValue::Integer(2)));
+        let plain = CapFilter::new("ns", "n")
+            .with("a", CapConstraint::Eq(CapValue::Integer(1)))
+            .with("b where c", CapConstraint::Eq(CapValue::Integer(2)));
+        assert_eq!(tricky.to_string(), "ns/n where \"a = 1, b where c\" = 2");
+        assert_ne!(tricky.to_string(), plain.to_string());
     }
 
     /// Regression gate for the M2 Run-19 HLC-drift finding (canary:
