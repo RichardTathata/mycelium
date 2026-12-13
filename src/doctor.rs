@@ -76,7 +76,10 @@ pub struct Persistence {
 
 /// The report. `report` and `confinement` are present whenever a node could be built from the
 /// configuration, even when `preflight` refused — a reader sees what the node would have said.
+/// `#[non_exhaustive]` since `unknown_keys` (`deprecations.md` §221): built only by [`run`] and [`run_attached`], so a
+/// field added later breaks no one.
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct Doctor {
     /// The JSON form's schema id; a field added later keeps the id, a field removed or renamed bumps it.
     pub schema: &'static str,

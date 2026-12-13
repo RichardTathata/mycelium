@@ -171,7 +171,7 @@ the notice.
 | 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
 | 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
 | 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
-| 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key the warning names; a newer release's key can stay; add `unknown_keys` to a `Doctor` literal | **No** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
+| 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key the warning names; a newer release's key can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9472,10 +9472,22 @@ warns. The `GOSSIP_*` environment overlay reads a fixed list of variables (`Goss
 variable is not detected (*not built*). In a build without `compliance` an `[oidc]` table is held whole and refused by
 `start()` by name, so its keys are not listed. No metric is added: the count is `mycelium doctor`'s.
 
-**Will the compiler tell me?** No, except for a `Doctor` struct literal, which gains `unknown_keys`.
+**Will the compiler tell me?** Yes for a `Doctor` struct literal or an exhaustive destructure (a `let Doctor { … }`
+pattern without `..`): `Doctor` gains `unknown_keys` and becomes `#[non_exhaustive]`, which breaks exactly what the new
+field already breaks and ends the series — a field added later breaks no one. Otherwise no: each key is a `warn!` at
+run time. Where the warning shows: a binary that installs a `tracing` subscriber (`mycelium`, `mycelium-stem`) prints it;
+a program without one (the templates install none) shows nothing, and `mycelium doctor <file>` is how its user sees the
+keys. "Logged once" holds per load: a program that loads the file more than once (the two-domains template loads each
+node's file more than once per process) logs each key once per load.
 
 **What you do.** Read the start-up log, or run `mycelium doctor <config.toml>`, and correct or remove each key it names.
 A key a newer release reads can stay in a file shared across versions; the older node warns about it and runs.
+
+**Not detected** (false negatives, by construction): a misspelt map-entry *name* — a group under `topology_policies`, a
+group under `oidc.group_scopes` — is a key the map accepts, so only the keys inside its table are checked; a value the
+configuration parses into something other than a table is not descended into; and if the parsed configuration fails to
+serialise back or the text to reparse, the list is empty (neither happens with today's types, which the
+full-configuration test holds).
 
 - ***Check:*** `cargo test -p mycelium-core --lib -- unknown_node_config_keys_are_named_with_their_dotted_paths
   a_correct_node_config_names_no_unknown_key a_node_config_key_from_a_newer_release_still_loads`;

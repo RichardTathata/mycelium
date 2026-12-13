@@ -10,8 +10,17 @@ the default), taken for the whole `GossipConfig`. One core PR (`node-config-unkn
   `GossipConfig` field (and its tables') serialises under the name it deserialises from — no `skip`, `rename`, `alias`
   or `flatten`; one exception handled by name, `[oidc]` held opaque (`OidcNotInBuild`) in a build without `compliance`.
 - **Entry points:** `load_from_file` (the `mycelium` binary's `-c`, `test --faults --config`, `mycelium-stem --config`,
-  the templates) through `parse_file_text`, which logs each key once; `mycelium doctor` parses through the same function
-  and reports `unknown_keys`. The `GOSSIP_*` overlay is a fixed list (a misspelt variable is not detected, *not built*);
+  the templates) through `parse_file_text`, which logs each key once per load; `mycelium doctor` parses through the same
+  function and reports `unknown_keys`. **The warning is only as visible as the program's `tracing` subscriber:** the
+  templates install none, so their users see the keys through `mycelium doctor node.toml`; and "once" is per load — the
+  two-domains template loads each node's file more than once per process, so it holds only for single-load binaries.
+- **False negatives, by construction:** a misspelt map-entry name (`topology_policies.<group>`,
+  `oidc.group_scopes.<group>`) is a key the map accepts; a value parsed into a non-table is not descended into; a
+  serialise-back or reparse failure yields an empty list (unreachable with today's types).
+- **The false-positive guard is complete by test** (#981's review): `a_correct_node_config_names_no_unknown_key` loads a
+  fully populated file and fails, by path, on any `Option` left `None` or empty array or map in what was parsed, so a
+  new field must be set there. CI runs `mycelium-core`'s lib tests without `compliance`, so its `[oidc]` half runs
+  field by field only locally. `Doctor` became `#[non_exhaustive]` in the same PR. The `GOSSIP_*` overlay is a fixed list (a misspelt variable is not detected, *not built*);
   KV readers of shared types stay lenient.
 - Pages touched: `dev/operations.md` (the ER37 paragraph's not-built line). Outside the wiki: `deprecations.md` §221,
   `CHANGELOG.md`, `docs/reference/configuration.md` (conventions), `docs/features/doctor.md`.

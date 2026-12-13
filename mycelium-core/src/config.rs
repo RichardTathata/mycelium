@@ -3844,7 +3844,7 @@ impl GossipConfig {
         let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
         let unknown = Self::unknown_keys(text, &config);
         for key in &unknown {
-            tracing::warn!(key = %key, "unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
+            tracing::warn!("unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
         }
         Ok((config, unknown))
     }
@@ -5034,31 +5034,147 @@ mod tests {
         assert_eq!(parsed.topology_policies["eu"], GroupTopologyPolicy::default(), "the misspelt policy key reads as the default");
     }
 
-    /// **A correct configuration names no unknown key** — the default written out in full, and a hand-written file
-    /// with a table, a map of tables, arrays of tables and an enum value, so no field reads as unknown because of how
-    /// it serialises.
+    /// **A correct configuration names no unknown key — every field and table populated** (#981's review). The file is
+    /// the default written out in full with a hand-written overlay that sets every `Option` to `Some`, every array (of
+    /// tables included) non-empty and every map non-empty: `[gateway_tls]`, `[persistence]`, `[tls]`, `[egress]`,
+    /// `[topology_policies.<group>]` with `spread_depth`, `[[egress_credentials]]` with every optional field,
+    /// `[[gateway_scoped_tokens]]`, `[[gateway_named_tokens]]`, `[[gateway_consent_principals]]`, `[[mcp_bridge]]`,
+    /// `[authority]`, and `[oidc]` with every field (read field by field only with `compliance`; held opaque without
+    /// it). The guard checks its own completeness: the parsed configuration, as JSON, holds no `null` (an `Option` left
+    /// `None`) and no empty array or map, so a field added later and not set here fails this test, by path. Seen failing
+    /// first with `#[serde(skip_serializing)]` on `McpBridgeConfig::probe_interval_secs`, a key the earlier text did
+    /// not cover.
     #[test]
     fn a_correct_node_config_names_no_unknown_key() {
-        let full = toml::to_string(&GossipConfig::default()).expect("the default serialises");
-        let parsed: GossipConfig = toml::from_str(&full).expect("parses");
-        assert_eq!(GossipConfig::unknown_keys(&full, &parsed), Vec::<String>::new(), "the default, every field written");
-        let text = "bind_address = \"0.0.0.0\"\nbind_port = 7000\nbootstrap_peers = [\"127.0.0.1:7001\"]\n\
-                    domain_profile = \"open\"\nlocality_path = [\"eu\", \"rack-1\"]\n\
-                    [persistence]\nbase_path = \"/var/lib/mycelium\"\nsync_mode = \"Flush\"\non_unreadable = \"refuse\"\n\
-                    [tls]\nauto_cert_dir = \"/etc/mycelium/tls\"\n\
-                    [egress]\nallow_hosts = [\"api.example.org\"]\n\
-                    [topology_policies.eu]\nspread_depth = 1\nspread_min_distinct = 2\nenforcement = \"Hard\"\n\
-                    [[egress_credentials]]\nname = \"k\"\nhost = \"api.example.org\"\nform = \"bearer\"\nvalue_env = \"K\"\n\
-                    [[gateway_scoped_tokens]]\ntoken = \"t\"\nscopes = [\"kv:read\"]\n";
-        let (parsed, unknown) = GossipConfig::parse_file_text(text).expect("parses");
-        assert_eq!(unknown, Vec::<String>::new(), "a correct configuration warns about nothing");
+        let overlay = r#"
+bind_address = "0.0.0.0"
+bind_port = 7000
+cluster_name = "c"
+bootstrap_peers = ["127.0.0.1:7001"]
+membership_cooldown_secs = 5
+swim_udp_port = 7002
+locality_path = ["eu", "rack-1"]
+http_port = 8080
+gateway_auth_token = "s"
+gateway_a2a = true
+gateway_a2a_default_skill = "ns/skill"
+gateway_cors_origins = ["https://a.example.org"]
+gateway_identity_issuer = "iss"
+protected_rpc_kinds = ["k"]
+profile = "dev"
+consensus_electorate = "g"
+domain_profile = "open"
+[gateway_tls]
+cert_pem_path = "/a"
+key_pem_path = "/b"
+bulk_ca_pem_path = "/c"
+[persistence]
+base_path = "/x"
+sync_mode = "Os"
+snapshot_wal_threshold = 5
+snapshot_interval_secs = 5
+on_unreadable = "quarantine"
+[tls]
+cert_pem = "/a"
+key_pem = "/b"
+ca_cert_pem = "/c"
+auto_cert_dir = "/d"
+[egress]
+allow_hosts = ["h.example.org"]
+[topology_policies.eu]
+prefer_shared_depth = 1
+spread_depth = 2
+spread_min_distinct = 2
+enforcement = "Hard"
+[[egress_credentials]]
+name = "k"
+host = "h.example.org"
+path_prefix = "/p"
+form = "header"
+header = "X-Key"
+username = "u"
+value_env = "E"
+value_file = "/f"
+allow_plaintext = true
+port = 8443
+[[gateway_scoped_tokens]]
+token = "t"
+scopes = ["kv:read"]
+[[gateway_named_tokens]]
+name = "n"
+token = "t2"
+scopes = ["kv:read"]
+[[gateway_consent_principals]]
+name = "p"
+scopes = ["grant:issue"]
+signed_with = "tty"
+[[mcp_bridge]]
+url = "http://127.0.0.1:1/mcp"
+credential = "k"
+probe_interval_secs = 3
+[authority]
+declarations = "/d"
+unit = "u"
+journal = "/j"
+tier = "advisory"
+freshness_ms = 1
+skew_ms = 1
+entitle_grants = "fleet"
+scope = "s"
+[oidc]
+issuer = "https://i.example.org"
+audience = "a"
+group_claim = "roles"
+jwks_uri = "https://j.example.org"
+exchange_audience = "x"
+exchange_client_id = "c"
+exchange_max_lifetime_secs = 60
+exchange_token_endpoint = "https://t.example.org"
+exchange_client_secret_env = "E"
+[oidc.group_scopes]
+ops = ["kv:read"]
+"#;
+        fn merge(base: &mut toml::Value, over: toml::Value) {
+            match (base, over) {
+                (toml::Value::Table(b), toml::Value::Table(o)) => {
+                    for (k, v) in o {
+                        match b.get_mut(&k) {
+                            Some(slot) if slot.is_table() && v.is_table() => merge(slot, v),
+                            _ => {
+                                b.insert(k, v);
+                            }
+                        }
+                    }
+                }
+                (b, o) => *b = o,
+            }
+        }
+        let mut file = toml::Value::try_from(GossipConfig::default()).expect("the default serialises");
+        merge(&mut file, overlay.parse::<toml::Value>().expect("the overlay is TOML"));
+        let text = toml::to_string(&file).expect("the merged file serialises");
+        let (parsed, unknown) = GossipConfig::parse_file_text(&text).expect("the full configuration parses");
+        assert_eq!(unknown, Vec::<String>::new(), "a correct, fully populated configuration warns about nothing");
         assert_eq!(parsed.bind_port, 7000);
-        // `[oidc]`: read field by field with `compliance`; held opaque without it (`OidcNotInBuild`, refused by
-        // `start()` by name), so its keys are not called unknown in either build.
-        let oidc = "[oidc]\nissuer = \"https://idp.example.org\"\naudience = \"mycelium\"\n[oidc.group_scopes]\nops = [\"kv:read\"]\n";
-        let (parsed, unknown) = GossipConfig::parse_file_text(oidc).expect("parses");
-        assert!(parsed.oidc.is_some());
-        assert_eq!(unknown, Vec::<String>::new(), "an [oidc] table, in this build");
+        assert!(parsed.authority.is_some() && !parsed.mcp_bridge.is_empty() && parsed.oidc.is_some());
+        // The guard's own completeness: nothing left `None`, empty or unset in what was parsed.
+        fn holes(path: &str, v: &serde_json::Value, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Null => out.push(format!("{path} (None)")),
+                serde_json::Value::Array(a) if a.is_empty() => out.push(format!("{path} (empty)")),
+                serde_json::Value::Array(a) => a.iter().enumerate().for_each(|(i, x)| holes(&format!("{path}[{i}]"), x, out)),
+                // Without `compliance` an `[oidc]` table is held whole (`OidcNotInBuild`) and writes back empty.
+                serde_json::Value::Object(m) if m.is_empty() && !(cfg!(not(feature = "compliance")) && path == "oidc") => {
+                    out.push(format!("{path} (empty)"))
+                }
+                serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| {
+                    holes(&if path.is_empty() { k.clone() } else { format!("{path}.{k}") }, x, out)
+                }),
+                _ => {}
+            }
+        }
+        let mut gaps = Vec::new();
+        holes("", &serde_json::to_value(&parsed).expect("json"), &mut gaps);
+        assert_eq!(gaps, Vec::<String>::new(), "set each of these in the overlay above, so the guard covers it");
     }
 
     /// **A key from a newer release still loads** — the rollback property §221 keeps by warning, not refusing: a node
