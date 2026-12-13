@@ -1056,7 +1056,15 @@ compaction skipped in `change_roots`. Four siblings in the file that wait on the
 concurrency moved to one thread too. Under a planted 6 s stall before the identity journal's first append, three of
 them failed on two workers (the fourth, `a_kept_anchor_survives_…`, passed there too), and all four pass on one. `an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget` stays on two workers: its
 subject includes the identity watcher's fold running beside the test's (the 2026-11-21 livelock) and the budget's
-spawned compaction, and a stalled disk can still fail it. Every one of these durability assertions prints the ledger's
+spawned compaction. A stalled disk failed it two ways, both fixed 2026-12-13: **a product defect** — appends held in
+flight while the peer rotated past them counted against its budget, the compaction sees only journaled records, and the
+budget refused eight anchors of a peer keeping sixteen (`journal_anchor` now refuses nothing while an append of a
+dropped certificate is in flight; `an_anchor_dropped_while_its_append_is_in_flight_refuses_nothing`; the bound, 32
+journaled and in flight per peer, is pinned by `a_peer_rotating_past_a_held_append_never_holds_more_than_the_budget`) —
+and a test that read `compaction.removed`, which counts only a rewrite whose answer came back in 5 s (it now counts the
+dropped anchors in the file, allowing one per append whose answer was lost, which the node by design does not count as
+journaled). It passes under a 6 s stall before the identity journal's first, twentieth or thirty-third append and
+before its rewrite. Every one of these durability assertions prints the ledger's
 journal counters, so a failure names a lost ack apart from a defect. Whether `change_roots` should answer `Ok` while a
 kept anchor is not durable is open, for I2's PR 2b.
 
