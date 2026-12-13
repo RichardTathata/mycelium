@@ -17,9 +17,15 @@ the default), taken for the whole `GossipConfig`. One core PR (`node-config-unkn
 - **False negatives, by construction:** a misspelt map-entry name (`topology_policies.<group>`,
   `oidc.group_scopes.<group>`) is a key the map accepts; a value parsed into a non-table is not descended into; a
   serialise-back or reparse failure yields an empty list (unreachable with today's types).
-- **The false-positive guard is complete by test** (#981's review): `a_correct_node_config_names_no_unknown_key` loads a
-  fully populated file and fails, by path, on any `Option` left `None` or empty array or map in what was parsed, so a
-  new field must be set there. CI runs `mycelium-core`'s lib tests without `compliance`, so its `[oidc]` half runs
+- **The false-positive guard's coverage, by test** (#981's review, rounds 1–2): `a_correct_node_config_names_no_unknown_key`
+  loads a fully populated file (the default serialised, plus an overlay) and checks it two ways. *Structurally, from the
+  deserialize side:* a test-only recording `Deserializer` (`field_recorder`) captures the `FIELDS` serde's derive passes
+  to `deserialize_struct` for `GossipConfig` and every table type it reaches (Options as `Some`, one sequence element,
+  one map entry), and every such field must be in the file at its path — so a field read but not serialised back
+  (`skip_serializing`, a skipped `skip_serializing_if` default), which `unknown_keys` would falsely report, fails by
+  name. *By value:* the parsed configuration as JSON holds no `null` and no empty array or map. Limits: an enum with
+  data variants, or a custom `Deserialize` that rejects the recorder's placeholders, fails the recorder loudly rather
+  than being skipped. CI runs `mycelium-core`'s lib tests without `compliance`, so its `[oidc]` half runs
   field by field only locally. `Doctor` became `#[non_exhaustive]` in the same PR. The `GOSSIP_*` overlay is a fixed list (a misspelt variable is not detected, *not built*);
   KV readers of shared types stay lenient.
 - Pages touched: `dev/operations.md` (the ER37 paragraph's not-built line). Outside the wiki: `deprecations.md` §221,

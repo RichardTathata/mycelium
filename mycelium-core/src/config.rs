@@ -5034,16 +5034,147 @@ mod tests {
         assert_eq!(parsed.topology_policies["eu"], GroupTopologyPolicy::default(), "the misspelt policy key reads as the default");
     }
 
-    /// **A correct configuration names no unknown key — every field and table populated** (#981's review). The file is
-    /// the default written out in full with a hand-written overlay that sets every `Option` to `Some`, every array (of
-    /// tables included) non-empty and every map non-empty: `[gateway_tls]`, `[persistence]`, `[tls]`, `[egress]`,
-    /// `[topology_policies.<group>]` with `spread_depth`, `[[egress_credentials]]` with every optional field,
-    /// `[[gateway_scoped_tokens]]`, `[[gateway_named_tokens]]`, `[[gateway_consent_principals]]`, `[[mcp_bridge]]`,
-    /// `[authority]`, and `[oidc]` with every field (read field by field only with `compliance`; held opaque without
-    /// it). The guard checks its own completeness: the parsed configuration, as JSON, holds no `null` (an `Option` left
-    /// `None`) and no empty array or map, so a field added later and not set here fails this test, by path. Seen failing
-    /// first with `#[serde(skip_serializing)]` on `McpBridgeConfig::probe_interval_secs`, a key the earlier text did
-    /// not cover.
+    /// A test-only `Deserializer` that records, for each struct `Deserialize` reaches, the field names serde's derive passes
+    /// to `deserialize_struct` (the type's `FIELDS`) at its path in the file — so the field list comes from the
+    /// **deserialize side**, not from what serialises back (#981's review, round 2). It feeds each field a placeholder
+    /// value and recurses: an `Option` is `Some`, a sequence holds one element (path segment `*`), a map one entry (`*`),
+    /// an enum its first variant, a string `"127.0.0.1:1"` (which `NodeId` also accepts), a number `1`.
+    mod field_recorder {
+        use serde::de::{self, value::Error as E, DeserializeSeed, IntoDeserializer, Visitor};
+        use std::{cell::RefCell, rc::Rc};
+
+        pub type Seen = Rc<RefCell<Vec<(Vec<String>, &'static [&'static str])>>>;
+
+        pub struct Rec {
+            pub path: Vec<String>,
+            pub seen: Seen,
+        }
+
+        impl Rec {
+            fn at(&self, seg: &str) -> Rec {
+                let mut path = self.path.clone();
+                path.push(seg.to_string());
+                Rec { path, seen: self.seen.clone() }
+            }
+        }
+
+        macro_rules! numbers {
+            ($($m:ident => $v:ident($($x:expr)?)),* $(,)?) => {
+                $(fn $m<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.$v($($x)?) })*
+            };
+        }
+
+        impl<'de> de::Deserializer<'de> for Rec {
+            type Error = E;
+            numbers! {
+                deserialize_u8 => visit_u64(1), deserialize_u16 => visit_u64(1), deserialize_u32 => visit_u64(1),
+                deserialize_u64 => visit_u64(1), deserialize_u128 => visit_u64(1),
+                deserialize_i8 => visit_i64(1), deserialize_i16 => visit_i64(1), deserialize_i32 => visit_i64(1),
+                deserialize_i64 => visit_i64(1), deserialize_i128 => visit_i64(1),
+                deserialize_f32 => visit_f64(1.0), deserialize_f64 => visit_f64(1.0),
+                deserialize_bool => visit_bool(true), deserialize_char => visit_char('a'),
+                deserialize_str => visit_str("127.0.0.1:1"), deserialize_string => visit_str("127.0.0.1:1"),
+                deserialize_bytes => visit_bytes(b"a"), deserialize_byte_buf => visit_bytes(b"a"),
+                deserialize_unit => visit_unit(), deserialize_any => visit_unit(), deserialize_ignored_any => visit_unit(),
+                deserialize_identifier => visit_str("a"),
+            }
+            fn deserialize_option<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.visit_some(self) }
+            fn deserialize_unit_struct<V: Visitor<'de>>(self, _: &'static str, v: V) -> Result<V::Value, E> { v.visit_unit() }
+            fn deserialize_newtype_struct<V: Visitor<'de>>(self, _: &'static str, v: V) -> Result<V::Value, E> {
+                v.visit_newtype_struct(self)
+            }
+            fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.visit_seq(One(Some(self.at("*")))) }
+            fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, v: V) -> Result<V::Value, E> { self.deserialize_seq(v) }
+            fn deserialize_tuple_struct<V: Visitor<'de>>(self, _: &'static str, _: usize, v: V) -> Result<V::Value, E> {
+                self.deserialize_seq(v)
+            }
+            fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
+                let value = self.at("*");
+                v.visit_map(Entries { keys: ["*"][..].iter().copied(), rec: self, value: Some(value), struct_: false })
+            }
+            fn deserialize_struct<V: Visitor<'de>>(self, _: &'static str, fields: &'static [&'static str], v: V) -> Result<V::Value, E> {
+                self.seen.borrow_mut().push((self.path.clone(), fields));
+                v.visit_map(Entries { keys: fields.iter().copied(), rec: self, value: None, struct_: true })
+            }
+            fn deserialize_enum<V: Visitor<'de>>(self, _: &'static str, variants: &'static [&'static str], v: V) -> Result<V::Value, E> {
+                v.visit_enum(FirstVariant(variants[0]))
+            }
+        }
+
+        struct One(Option<Rec>);
+        impl<'de> de::SeqAccess<'de> for One {
+            type Error = E;
+            fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, E> {
+                self.0.take().map(|r| seed.deserialize(r)).transpose()
+            }
+        }
+
+        struct Entries {
+            keys: std::iter::Copied<std::slice::Iter<'static, &'static str>>,
+            rec: Rec,
+            value: Option<Rec>,
+            struct_: bool,
+        }
+        impl<'de> de::MapAccess<'de> for Entries {
+            type Error = E;
+            fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, E> {
+                let Some(key) = self.keys.next() else { return Ok(None) };
+                if self.struct_ {
+                    self.value = Some(self.rec.at(key));
+                }
+                seed.deserialize(IntoDeserializer::<E>::into_deserializer(key)).map(Some)
+            }
+            fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, E> {
+                seed.deserialize(self.value.take().expect("a key first"))
+            }
+        }
+
+        struct FirstVariant(&'static str);
+        impl<'de> de::EnumAccess<'de> for FirstVariant {
+            type Error = E;
+            type Variant = Self;
+            fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self), E> {
+                Ok((seed.deserialize(IntoDeserializer::<E>::into_deserializer(self.0))?, self))
+            }
+        }
+        impl<'de> de::VariantAccess<'de> for FirstVariant {
+            type Error = E;
+            fn unit_variant(self) -> Result<(), E> { Ok(()) }
+            fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _: T) -> Result<T::Value, E> {
+                Err(de::Error::custom("a newtype variant: teach the recorder"))
+            }
+            fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, E> {
+                Err(de::Error::custom("a tuple variant: teach the recorder"))
+            }
+            fn struct_variant<V: Visitor<'de>>(self, _: &'static [&'static str], _: V) -> Result<V::Value, E> {
+                Err(de::Error::custom("a struct variant: teach the recorder"))
+            }
+        }
+
+        /// Every struct the node configuration's `Deserialize` reaches, with its fields, by path (`*` = any entry).
+        pub fn fields_by_path() -> Vec<(Vec<String>, &'static [&'static str])> {
+            let seen: Seen = Rc::default();
+            let parsed = <super::GossipConfig as serde::Deserialize>::deserialize(Rec { path: Vec::new(), seen: seen.clone() });
+            assert!(parsed.is_ok(), "the recorder reaches every field: {:?}", parsed.err());
+            seen.take()
+        }
+    }
+
+    /// **A correct configuration names no unknown key — every field of every table present** (#981's review, rounds 1
+    /// and 2). The file is the default written out in full with a hand-written overlay that sets every `Option` to
+    /// `Some`, every array (of tables included) non-empty and every map non-empty: `[gateway_tls]`, `[persistence]`,
+    /// `[tls]`, `[egress]`, `[topology_policies.<group>]` with `spread_depth`, `[[egress_credentials]]` with every optional
+    /// field, `[[gateway_scoped_tokens]]`, `[[gateway_named_tokens]]`, `[[gateway_consent_principals]]`,
+    /// `[[mcp_bridge]]`, `[authority]`, and `[oidc]` with every field (read field by field only with `compliance`; held
+    /// opaque without it).
+    ///
+    /// The guard's coverage is checked two ways. **Structurally, from the deserialize side:** `field_recorder` captures
+    /// the field list serde's derive gives `deserialize_struct` for `GossipConfig` and every table type it reaches, and
+    /// each of those fields must be in the file at its path — so a field the configuration reads but does not write back
+    /// (`skip_serializing`, a `skip_serializing_if` whose default is skipped), which `unknown_keys` would falsely report,
+    /// fails here by name. **By value:** the parsed configuration, as JSON, holds no `null` and no empty array or map.
+    /// Seen failing first with `#[serde(skip_serializing)]` on `McpBridgeConfig::probe_interval_secs` (round 1, the
+    /// value check) and on `GossipConfig::max_connections` (round 2, the structural check).
     #[test]
     fn a_correct_node_config_names_no_unknown_key() {
         let overlay = r#"
@@ -5175,6 +5306,48 @@ ops = ["kv:read"]
         let mut gaps = Vec::new();
         holes("", &serde_json::to_value(&parsed).expect("json"), &mut gaps);
         assert_eq!(gaps, Vec::<String>::new(), "set each of these in the overlay above, so the guard covers it");
+        // Structurally: every field the deserialize side names, at its path, is in the file (`*` = any entry).
+        let mut missing = Vec::new();
+        let recorded = field_recorder::fields_by_path();
+        assert!(recorded.iter().any(|(p, f)| p.is_empty() && f.contains(&"max_connections")), "the top level is recorded");
+        for nested in ["persistence", "tls", "gateway_tls", "egress", "authority", "topology_policies.*", "egress_credentials.*",
+            "gateway_scoped_tokens.*", "gateway_named_tokens.*", "gateway_consent_principals.*", "mcp_bridge.*"]
+        {
+            assert!(recorded.iter().any(|(p, _)| p.join(".") == nested), "the recorder reaches {nested}");
+        }
+        #[cfg(feature = "compliance")]
+        assert!(recorded.iter().any(|(p, _)| p.join(".") == "oidc"), "the recorder reaches oidc");
+        for (path, fields) in &recorded {
+            let mut at: Vec<&toml::Value> = vec![&file];
+            for seg in path {
+                at = at
+                    .into_iter()
+                    .flat_map(|v| -> Vec<&toml::Value> {
+                        match (v, seg.as_str()) {
+                            (toml::Value::Table(t), "*") => t.values().collect(),
+                            (toml::Value::Array(a), "*") => a.iter().collect(),
+                            (toml::Value::Table(t), k) => t.get(k).into_iter().collect(),
+                            _ => Vec::new(),
+                        }
+                    })
+                    .collect();
+            }
+            #[cfg(not(feature = "compliance"))]
+            if path.first().is_some_and(|p| p == "oidc") {
+                continue;
+            }
+            let dotted = path.join(".");
+            if at.is_empty() {
+                missing.push(format!("{dotted} (the table itself)"));
+                continue;
+            }
+            for f in *fields {
+                if !at.iter().any(|v| v.as_table().is_some_and(|t| t.contains_key(*f))) {
+                    missing.push(if dotted.is_empty() { (*f).to_string() } else { format!("{dotted}.{f}") });
+                }
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new(), "fields the configuration reads that the guard's file does not set (or that do not serialise back)");
     }
 
     /// **A key from a newer release still loads** — the rollback property §221 keeps by warning, not refusing: a node
