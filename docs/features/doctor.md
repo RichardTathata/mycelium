@@ -17,7 +17,9 @@ value already there is `env`; a tuning
 field at its auto value prints that value, the node derives the running one — and shows a secret as `set` or
 `unset`, never its value. It names the file's **unknown keys** — keys the configuration does not read, misspelt or a
 newer release's — by dotted path on an `unknown keys (N, ignored …)` line (JSON `unknown_keys`); they refuse nothing,
-as the node itself only warns about them at load (`deprecations.md` §221). `--format json` is one document on stdout,
+as the node itself only warns about them at load (`deprecations.md` §221). It names the set **unknown `GOSSIP_*`
+environment variables** the same way, on an `unknown environment variables (N, ignored …)` line (JSON
+`unknown_env_vars`). `--format json` is one document on stdout,
 schema `mycelium.doctor/1`, with the logs on stderr.
 
 ## When to use it, and when not
@@ -54,6 +56,10 @@ This feature is turned on in code.
 - [`GossipConfig::parse_file_text`](../../mycelium-core/src/config.rs) — the file layer, parsed as `load_from_file`
   parses it, with the keys [`GossipConfig::unknown_keys`](../../mycelium-core/src/config.rs) finds; `doctor` reports
   them as `unknown_keys` (`doctor_names_the_files_unknown_keys`).
+- [`GossipConfig::unknown_env_vars`](../../mycelium-core/src/config.rs) — the set `GOSSIP_*` variables no reader
+  consumes (`ENV_OVERRIDES` and `ENV_READ_ELSEWHERE` are the known set); `doctor` reports them as `unknown_env_vars`
+  (`doctor_names_the_unknown_env_vars`; `tests/cli_json.rs`' `doctor_names_an_unknown_gossip_env_var`), and
+  `every_gossip_env_var_read_in_the_workspace_is_known` holds the known set to the workspace's readers.
 - [`MATRIX_ROWS`](../../src/doctor.rs) and [`matrix_row`](../../src/doctor.rs) — each core guarantee's row of the
   shared-responsibility matrix, which every guarantee line names; `scripts/check-pilot-kit.py` holds it equal to the
   matrix page's table.

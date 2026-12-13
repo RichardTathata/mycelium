@@ -93,6 +93,10 @@ pub struct Doctor {
     /// `persistence.snapshot_intervall_secs`): misspelt, or a newer release's. The node warns about each and loads
     /// (`deprecations.md` §221); empty with no file. In the JSON form, `unknown_keys`.
     pub unknown_keys: Vec<String>,
+    /// The set `GOSSIP_*` environment variables no reader consumes (`GossipConfig::unknown_env_vars`): misspelt
+    /// (`GOSSIP_BIND_PROT`), or a newer release's. The node warns about each and loads (`deprecations.md` §221). In
+    /// the JSON form, `unknown_env_vars`.
+    pub unknown_env_vars: Vec<String>,
     pub refusal: Option<Refusal>,
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
@@ -186,6 +190,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         attached: attach.is_some(),
         effective: Vec::new(),
         unknown_keys: Vec::new(),
+        unknown_env_vars: GossipConfig::unknown_env_vars(),
         refusal: None,
         report: None,
         confinement: None,
@@ -512,6 +517,9 @@ impl Doctor {
         }
         if !self.unknown_keys.is_empty() {
             let _ = writeln!(s, "unknown keys ({}, ignored — misspelt, or a newer release's): {}", self.unknown_keys.len(), self.unknown_keys.join(", "));
+        }
+        if !self.unknown_env_vars.is_empty() {
+            let _ = writeln!(s, "unknown environment variables ({}, ignored — misspelt, or a newer release's): {}", self.unknown_env_vars.len(), self.unknown_env_vars.join(", "));
         }
         if let Some(c) = &self.confinement {
             let unmet = c.unmet();
@@ -898,6 +906,87 @@ mod tests {
         let clean = write_cfg("known", &format!("bind_port = {port}\n"));
         assert!(run(Some(&clean)).unknown_keys.is_empty(), "a correct file names none");
         assert!(!run(Some(&clean)).render().contains("unknown keys"), "and prints no line");
+    }
+
+    /// `deprecations.md` §221, the environment half: the run reports what `GossipConfig::unknown_env_vars` finds in this
+    /// process's environment, and both forms name each variable. (The environment is not set here — this crate's tests
+    /// do not write it; `tests/cli_json.rs`' `doctor_names_an_unknown_gossip_env_var` sets one in the child.)
+    #[tokio::test]
+    async fn doctor_names_the_unknown_env_vars() {
+        let port = crate::test_util::alloc_port();
+        let clean = write_cfg("env-known", &format!("bind_port = {port}\n"));
+        let mut d = run(Some(&clean));
+        assert_eq!(d.unknown_env_vars, GossipConfig::unknown_env_vars(), "the run reads the process's environment");
+        d.unknown_env_vars = vec!["GOSSIP_BIND_PROT".into(), "GOSSIP_FANOUTT".into()];
+        let text = d.render();
+        assert!(text.contains("unknown environment variables (2, ignored — misspelt, or a newer release's): GOSSIP_BIND_PROT, GOSSIP_FANOUTT"), "{text}");
+        let json = serde_json::to_value(&d).expect("json");
+        assert_eq!(json["unknown_env_vars"], serde_json::json!(["GOSSIP_BIND_PROT", "GOSSIP_FANOUTT"]));
+        d.unknown_env_vars.clear();
+        assert!(!d.render().contains("unknown environment variables"), "none, no line");
+    }
+
+    /// **The known set cannot drift from the readers.** Every `"GOSSIP_…"` name a non-test source in the workspace
+    /// spells out — the library crates (`src/`, `mycelium-core/`, every `mycelium-*/`), `examples/`, `benches/` and
+    /// `templates/`, each file above its `mod tests` and no `*_tests.rs` or `tests/` file — is read by
+    /// `apply_env_overrides` (`ENV_OVERRIDES`) or listed in `GossipConfig::ENV_READ_ELSEWHERE`, so
+    /// `GossipConfig::unknown_env_vars` never reports a variable some reader consumes. A name built at run time
+    /// (`"GOSSIP_{…}"`) cannot be checked and is refused here by its file. Seen failing first with a planted
+    /// `std::env::var("GOSSIP_PLANTED_READER")` in `src/main.rs`.
+    #[test]
+    fn every_gossip_env_var_read_in_the_workspace_is_known() {
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for e in entries.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    if !matches!(name.as_str(), "tests" | "target" | "node_modules" | ".git") {
+                        walk(&p, out);
+                    }
+                } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+                    out.push(p);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots: Vec<PathBuf> = ["src", "examples", "benches", "templates"].iter().map(|d| root.join(d)).collect();
+        for e in std::fs::read_dir(root).expect("the workspace root").flatten() {
+            if e.file_name().to_string_lossy().starts_with("mycelium-") && e.path().is_dir() {
+                roots.push(e.path());
+            }
+        }
+        let mut files = Vec::new();
+        for r in &roots {
+            walk(r, &mut files);
+        }
+        assert!(files.iter().any(|f| f.ends_with("mycelium-core/src/config.rs")), "the scan reaches the core's config");
+        assert!(files.iter().any(|f| f.ends_with("src/main.rs")), "the scan reaches the binary");
+        let (mut unknown, mut dynamic, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for f in &files {
+            let Ok(src) = std::fs::read_to_string(f) else { continue };
+            let code = src.find("#[cfg(test)]\nmod tests").map_or(src.as_str(), |i| &src[..i]);
+            for rest in code.split("\"GOSSIP_").skip(1) {
+                let len = rest.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+                match rest[len..].chars().next() {
+                    Some('"') if len > 0 => {
+                        let var = format!("GOSSIP_{}", &rest[..len]);
+                        if !GossipConfig::is_known_env_var(&var) {
+                            unknown.push(format!("{var} in {}", f.strip_prefix(root).unwrap_or(f).display()));
+                        }
+                        seen.insert(var);
+                    }
+                    Some('{') => dynamic.push(f.strip_prefix(root).unwrap_or(f).display().to_string()),
+                    _ => {}
+                }
+            }
+        }
+        assert!(seen.contains("GOSSIP_BIND_PORT") && seen.contains("GOSSIP_RECORD_SEED"), "the scan sees the readers: {seen:?}");
+        assert_eq!(unknown, Vec::<String>::new(), "a `GOSSIP_*` variable is read here but is in neither ENV_OVERRIDES nor ENV_READ_ELSEWHERE: add it to ENV_READ_ELSEWHERE (or to apply_env_overrides), or unknown_env_vars warns about a variable that is read");
+        assert_eq!(dynamic, Vec::<String>::new(), "a `GOSSIP_*` name built at run time cannot be held to the known set");
+        for var in GossipConfig::ENV_READ_ELSEWHERE {
+            assert!(seen.contains(*var), "ENV_READ_ELSEWHERE lists {var}, which no source reads: remove it");
+        }
     }
 
     /// A secret is shown as `set`, never its value — in the text and in the JSON form.

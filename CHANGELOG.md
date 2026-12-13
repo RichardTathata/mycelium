@@ -55,6 +55,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   added later breaks no one. A program with no `tracing` subscriber (the templates) shows no warning — run
   `mycelium doctor <file>`.
 
+- **An unknown `GOSSIP_*` environment variable is warned about, by name** (`deprecations.md` §221, its environment
+  half). A set variable starting `GOSSIP_` that no reader consumes — `GOSSIP_BIND_PROT`, or a newer release's — is
+  logged at `warn` each time `GossipConfig::apply_env_overrides` runs, where it was ignored silently; nothing is
+  refused. `mycelium doctor` names them (text line `unknown environment variables (N, ignored …)`, JSON
+  `unknown_env_vars`). New: `GossipConfig::ENV_PREFIX`, `ENV_READ_ELSEWHERE` (the binary's `GOSSIP_RECORD_BUNDLE_DIR`
+  and `GOSSIP_RECORD_SEED`), `is_known_env_var`, `unknown_env_vars` and `unknown_env_vars_in` (pure). A source scan of
+  the workspace (`every_gossip_env_var_read_in_the_workspace_is_known`) fails when a reader's name is in neither list.
+  The two-domains template's placeholder `GOSSIP_UNUSED` is now `FLEET_NO_NAMED_TOKENS`.
+
 - **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
   ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
   whose tombstone is applied counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and

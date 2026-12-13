@@ -24,8 +24,9 @@ cert_of() { echo "certs/$1/$(id_of "$1" | tr ':.' '__').cert.pem"; }
 gateways() { grep -l '^http_port' nodes/*.toml | xargs -n1 basename | sed 's/\.toml$//'; }
 partner_of() { for d in $DOMAINS; do [ "$d" = "$(domain_of "$1")" ] || echo "$d"; done; }
 # A gateway's named-token table comes from the environment the node binary and `doctor` both read, never from a
-# file in the project: `name|token|scope,scope`.
-tokens_env() { if [ -f "secrets/$1.tokens" ]; then echo "GOSSIP_GATEWAY_NAMED_TOKENS=$(cat "secrets/$1.tokens")"; else echo "GOSSIP_UNUSED=1"; fi; }
+# file in the project: `name|token|scope,scope`. With no table, a placeholder outside `GOSSIP_*`, which the node
+# would warn about as an unknown variable (`deprecations.md` §221).
+tokens_env() { if [ -f "secrets/$1.tokens" ]; then echo "GOSSIP_GATEWAY_NAMED_TOKENS=$(cat "secrets/$1.tokens")"; else echo "FLEET_NO_NAMED_TOKENS=1"; fi; }
 case "${1:-}" in
   setup)
     cargo build -q                         # first: a build that fails leaves nothing made, so setup can be run again

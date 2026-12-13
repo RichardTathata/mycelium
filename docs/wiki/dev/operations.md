@@ -295,7 +295,10 @@ and carries no keys). **The node configuration warns instead** (2026-12-13, §22
 is logged at `warn` at load with its dotted path, `topology_policies.<group>.*` included, and `mycelium doctor` lists
 them (`unknown_keys`) — warn, not refuse, so a node rolled back to an older release starts from a newer release's file.
 The known keys are what the parsed configuration serialises back (`GossipConfig::unknown_keys`), which holds because no
-field is skipped, renamed or aliased; adding such a field means teaching that function about it. **The rule:**
+field is skipped, renamed or aliased; adding such a field means teaching that function about it. A set `GOSSIP_*`
+variable no reader consumes is warned about the same way, by `apply_env_overrides` (`GossipConfig::unknown_env_vars`;
+doctor's `unknown_env_vars`): the known set is `ENV_OVERRIDES` plus `ENV_READ_ELSEWHERE`, and a workspace source scan
+(`every_gossip_env_var_read_in_the_workspace_is_known`) fails on a reader in neither. **The rule:**
 deny on the struct only when the unit file is its sole reader; a struct another version may have written into KV, or
 another file with its own policy reads, stays lenient, and the unit file reads it through a mirror whose conversion
 names every field (serde attributes on the shared struct do not carry over). In wire-check, an artifact that cannot
