@@ -38,7 +38,7 @@ every row below depends on them:
   (`hlc.observe_reporting`, `mycelium-core/src/connection.rs:976`, `:1198`, `:1373`; `mycelium-core/src/hlc.rs`
   § *Remote drift bound*), so it wins LWW against every later write until the wall clock passes it — for `u64::MAX`,
   never. A live frame is then forwarded by its TTL as any other; an anti-entropy entry is applied at TTL 1 and not
-  re-gossiped, though the node offers it at every later anti-entropy round. Two ways it serves a forger of
+  re-gossiped, though the node offers it at every later round in which its bucket differs. Two ways it serves a forger of
   `cap/{victim}/…`, both through `CapEntry::is_fresh` (`src/capability.rs:626`–`636`), whose window is three times the
   `refresh_interval_ms` **the entry itself carries**:
   - **de-advertise:** with an ordinary interval, the far-future entry is quarantined as stale (it is more than three
