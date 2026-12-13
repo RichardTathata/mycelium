@@ -348,10 +348,9 @@ mod shutdown_tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let pending = Arc::new(PendingRuns::new());
         let task = tokio::spawn(hand_run(run(), tx, Arc::clone(&pending), Arc::from("p"), Arc::from("hk"), shutdown_rx));
-        // Structurally: the run is registered, just before its send.
-        while pending.pin().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        // Structurally: the run is registered, just before its send (bounded only to fail, not to wait).
+        tokio::time::timeout(Duration::from_secs(10), async { while pending.pin().is_empty() { tokio::task::yield_now().await; } })
+            .await.expect("the run is registered");
         shutdown_tx.send(true).unwrap();
         let r = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the run ends at shutdown").unwrap();
         assert!(matches!(r, Err(RunFailure::Unacknowledged(_))), "{r:?}");

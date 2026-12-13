@@ -325,7 +325,9 @@ impl AgentStateMachine {
     /// overwritten — the transition is re-validated against it instead.
     pub async fn transition(&self, to: ExecutionState) -> Result<(), PolicyViolation> {
         // Fast-fail guards against a snapshot (cheap early exit before the
-        // approval round-trip; the commit re-validates authoritatively).
+        // approval round-trip; the commit re-validates authoritatively — the state, the budgets and the advertisers are
+        // re-read at the commit, while the capauthz policy text is read once per transition, memoised in the shared
+        // `AuthzRead` below).
         let from_snapshot = self.current.lock().clone();
         // One capauthz read for the whole transition: the guards run again at the commit (and on every retry), and a
         // read per run counted an unsigned policy or a refused advertiser once per run, not once per transition.

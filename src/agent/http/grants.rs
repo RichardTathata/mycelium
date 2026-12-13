@@ -759,7 +759,7 @@ pub(crate) async fn decide_grant(
 /// stream reported — issued, refused, revoked, by anyone at any node, since the records gossip; an issue followed by
 /// a revocation is two — and a `grant_expired` event once for one that lapses unanswered. Woken by writes under
 /// `grant/` and by the soonest reported expiry; a request already reported is reported once. The stream's task ends
-/// when the client goes.
+/// when the client goes or the node shuts down, a send to a client that has stopped reading included.
 pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::response::Response {
     let (out, _task) = grants_stream(Arc::clone(&ctx.agent_ctx), ctx.shutdown_rx.clone(), 256);
     Sse::new(tokio_stream::StreamExt::map(tokio_stream::wrappers::ReceiverStream::new(out), Ok::<_, std::convert::Infallible>)).keep_alive(KeepAlive::default()).into_response()
@@ -1518,10 +1518,9 @@ mod shutdown_tests {
         }
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let (mut out, task) = super::grants_stream(Arc::clone(&agent.task_ctx), shutdown_rx, 1);
-        // Structurally: the channel is full, so the task is parked in its second send.
-        while out.is_empty() {
-            tokio::task::yield_now().await;
-        }
+        // Structurally: the channel is full, so the task is parked in its second send (bounded only to fail, not to wait).
+        tokio::time::timeout(Duration::from_secs(10), async { while out.is_empty() { tokio::task::yield_now().await; } })
+            .await.expect("the first event is queued");
         shutdown_tx.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("the task ends at shutdown").unwrap();
         assert!(out.recv().await.is_some(), "the one event queued before shutdown");
