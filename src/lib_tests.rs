@@ -8424,7 +8424,9 @@ async fn the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export() {
     assert_eq!(a.system_stats().locality_withdrawals, 2);
     let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
     assert_eq!(stats["locality_withdrawals"], 2, "{stats}");
-    // The recorder is process-wide, so another test's count may be in the series: at least this one.
+    // The series is set to this node's running total at each withdrawal (#979's round 2), so the start-time one, which
+    // the recorder missed, is in it after the second. The recorder is process-wide: another test's node withdrawing
+    // in between would set its own total.
     #[cfg(feature = "metrics")]
     {
         let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
@@ -8432,7 +8434,7 @@ async fn the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export() {
             .find(|l| l.starts_with("mycelium_locality_withdrawals_total"))
             .and_then(|l| l.split_whitespace().last())
             .and_then(|v| v.parse::<f64>().ok());
-        assert!(exported.is_some_and(|v| v >= 1.0), "mycelium_locality_withdrawals_total on /metrics; saw {exported:?}");
+        assert_eq!(exported, Some(2.0), "mycelium_locality_withdrawals_total on /metrics reports /stats' total");
     }
     a.shutdown().await;
 }

@@ -9429,7 +9429,7 @@ trusted_reviewers` on each host meant to accept it — without one a proposal ne
 previous run's, restored at start or sent back by a peer (ER38, R11-05, §213). Each withdrawal whose tombstone the store
 applies is now counted: `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals`, and on Prometheus
 `mycelium_locality_withdrawals_total`. A check that finds nothing live, or a tombstone a higher-stamped copy beat, counts nothing. The `info` line it logged on every
-withdrawal is logged at most once per 10 s per process, with the running total.
+withdrawal is logged at most once per 10 s per process, with the running total. A withdrawal at start comes before the metrics recorder is installed. It appears on `/stats` at once and on `/metrics` only from the next withdrawal, which reports the running total.
 
 **Why.** A peer that keeps writing this node's locality key made this node withdraw it, and log it, each time, with
 nothing to alert on; now the count is the signal, and the log cannot be flooded (the capauthz warning's rate, #971).
