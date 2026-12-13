@@ -25,7 +25,8 @@ the default), taken for the whole `GossipConfig`. One core PR (`node-config-unkn
   (`skip_serializing`, a skipped `skip_serializing_if` default), which `unknown_keys` would falsely report, fails by
   name. *By value:* the parsed configuration as JSON holds no `null` and no empty array or map, and it serialises back to
   TOML at all. *By source* (round 3): `the_config_types_serialise_every_field_and_no_enum_carries_data` refuses any
-  `skip_serializing`/`skip_serializing_if` in `config.rs`'s types and any data-carrying enum variant there — the two
+  `skip_serializing`, `skip_serializing_if`, `serialize_with` or `serde(with` anywhere in `config.rs`'s code above its
+  tests (a whole-text match, so a multi-line or `cfg_attr` attribute cannot slip past) and any data-carrying enum variant there — the two
   assumptions of the serialise-back diff. **What the file guard does not see:** a `skip_serializing_if` that skips only
   some values (the source scan catches it); fields of an enum's later variants (the recorder follows only the first;
   data enums are refused by the scan); a `#[serde(flatten)]` table, or any table not in the test's "reaches" list, if

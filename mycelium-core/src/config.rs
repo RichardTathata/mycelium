@@ -5373,13 +5373,15 @@ ops = ["kv:read"]
         let src = include_str!("config.rs");
         let code = &src[..src.find("#[cfg(test)]\nmod tests").expect("the tests module")];
         let why = "unknown_keys' serialise-back diff assumes every field serialises back and no enum carries data";
+        // A whole-text check, not a line filter: rustfmt splits a long `#[serde(...)]` over lines, and a
+        // `cfg_attr(.., serde(..))` does not start with `#[serde(`. A custom serializer can leave a key out too.
         let skips: Vec<(usize, &str)> = code
             .lines()
             .enumerate()
-            .filter(|(_, l)| l.trim_start().starts_with("#[serde(") && l.contains("skip_serializing"))
+            .filter(|(_, l)| ["skip_serializing", "serialize_with", "serde(with"].iter().any(|p| l.contains(p)))
             .map(|(i, l)| (i + 1, l.trim()))
             .collect();
-        assert!(skips.is_empty(), "{why}: skip_serializing at {skips:?}");
+        assert!(skips.is_empty(), "{why}: a skipped or custom serialisation at {skips:?}");
         let mut data = Vec::new();
         let mut in_enum: Option<&str> = None;
         for (i, line) in code.lines().enumerate() {
