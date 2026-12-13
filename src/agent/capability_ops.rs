@@ -68,6 +68,8 @@ pub(super) async fn await_shutdown(rx: &mut watch::Receiver<bool>) {
 /// or the receiver is gone. A spawned task's un-raced send on a bounded channel whose reader has stopped reading parks
 /// the task past the node's shutdown (#969's `watch_capabilities`; the housekeeping PR's siblings: the grants stream,
 /// the log group stream, the schedule run stream's work, the A2A streamed send). A value not sent is dropped.
+/// `watch_capabilities` keeps its own inline race (#969).
+#[cfg_attr(not(feature = "gateway"), allow(dead_code))] // every caller is a gateway door
 pub(super) async fn send_unless_shutdown<T>(
     tx:       &tokio::sync::mpsc::Sender<T>,
     value:    T,

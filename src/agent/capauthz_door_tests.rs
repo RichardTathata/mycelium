@@ -282,7 +282,9 @@ fn the_a2a_card_leaves_out_a_skill_only_a_refused_provider_serves() {
 /// `Door::Caller`). Under an unsigned policy the gate does not trust it — the unauthorised advertiser still satisfies
 /// the requirement, so `Idle → Planning` proceeds — and the policy is counted; under a signed one the gate refuses
 /// and counts the refused advertiser once. Seen failing first with `Door::Background` planted at the gate: neither
-/// was counted.
+/// was counted. Once per transition: the guards run twice (the snapshot check, then the commit's re-validation), and
+/// each built its own read, so a successful transition counted an unsigned policy twice — seen failing first: left 2,
+/// right 1; one read now spans the transition.
 #[tokio::test]
 async fn the_planning_gate_is_a_caller_facing_door() {
     use super::state_machine::{AgentPolicy, AgentStateMachine, ExecutionState, PolicyViolation};
@@ -294,7 +296,7 @@ async fn the_planning_gate_is_a_caller_facing_door() {
     let before = unsigned_count(&ctx);
     let sm = AgentStateMachine::new(Arc::clone(&ctx), policy());
     sm.transition(ExecutionState::Planning).await.expect("an unsigned policy is not trusted at the gate");
-    assert!(unsigned_count(&ctx) > before, "the unsigned policy the gate met is counted");
+    assert_eq!(unsigned_count(&ctx), before + 1, "the unsigned policy the gate met is counted once per transition");
     assert_eq!(violations(&ctx), 0, "nothing refused");
 
     let ctx = super::bare_task_ctx_for_tests();

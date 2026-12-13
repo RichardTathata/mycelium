@@ -327,7 +327,10 @@ impl AgentStateMachine {
         // Fast-fail guards against a snapshot (cheap early exit before the
         // approval round-trip; the commit re-validates authoritatively).
         let from_snapshot = self.current.lock().clone();
-        self.check_sync_guards(&from_snapshot, &to)?;
+        // One capauthz read for the whole transition: the guards run again at the commit (and on every retry), and a
+        // read per run counted an unsigned policy or a refused advertiser once per run, not once per transition.
+        let read = super::capability_ops::AuthzRead::new(&self.ctx, super::capability_ops::Door::Caller);
+        self.check_sync_guards(&from_snapshot, &to, &read)?;
 
         // Adopter-surface X3: a tool that requires a grant cannot be invoked without the arguments to bind it to;
         // the door for it is `transition_invoking`. Default-deny.
@@ -359,7 +362,7 @@ impl AgentStateMachine {
         // against it, and commit only if it is still the state we validated.
         let from = loop {
             let expected = self.current.lock().clone();
-            self.check_sync_guards(&expected, &to)?;
+            self.check_sync_guards(&expected, &to, &read)?;
             match self.try_commit(&expected, &to, max_turns, tool_budget)? {
                 Some(from) => break from,
                 None       => continue, // state moved between validate and lock — re-validate
@@ -473,17 +476,24 @@ impl AgentStateMachine {
         Ok(Some(from))
     }
 
-    fn check_sync_guards(&self, from: &ExecutionState, to: &ExecutionState) -> Result<(), PolicyViolation> {
+    /// `read` is the transition's one capauthz read (#971's door, `Door::Caller`): it counts what it met once, when the
+    /// transition ends, however many times the guards run.
+    fn check_sync_guards(
+        &self,
+        from: &ExecutionState,
+        to: &ExecutionState,
+        read: &super::capability_ops::AuthzRead<'_>,
+    ) -> Result<(), PolicyViolation> {
         let policy = self.policy.read();
 
         // required_capabilities: block Idle → Planning until all filters resolve
         if *from == ExecutionState::Idle
             && let ExecutionState::Planning = to {
-                // Caller-facing, one read across the requirements, so a refused advertiser is counted once (R2-4).
-                let read = super::capability_ops::AuthzRead::new(&self.ctx, super::capability_ops::Door::Caller);
+                // Caller-facing, one read across the requirements and the transition, so a refused advertiser or an
+                // unsigned policy is counted once (R2-4).
                 let now = super::capability_ops::now_ms();
                 for filter in &policy.required_capabilities {
-                    if super::capability_ops::resolve_filter_in(&read, filter, now).is_empty() {
+                    if super::capability_ops::resolve_filter_in(read, filter, now).is_empty() {
                         // ER36 (R12-09): the whole filter, its constraints included — not only `ns/name`.
                         return Err(PolicyViolation::RequiredCapabilityMissing(filter.to_string()));
                     }
@@ -536,7 +546,7 @@ impl AgentStateMachine {
         // finding 5); the commit re-validates them against the state as it then is.
         let to = ExecutionState::Invoking { tool: tool.to_string() };
         let snapshot = self.current.lock().clone();
-        self.check_sync_guards(&snapshot, &to)?;
+        self.check_sync_guards(&snapshot, &to, &super::capability_ops::AuthzRead::new(&self.ctx, super::capability_ops::Door::Caller))?;
         let (presented, request) = self.await_grant(tool, arguments).await?;
         // A tool in both modes passes both: the grant, then the veto window (#673's review).
         if self.policy.read().require_approval_for.contains(&tool.to_string()) {
@@ -561,14 +571,15 @@ impl AgentStateMachine {
     async fn commit_invoking_granted(&self, tool: &str) -> Result<(), PolicyViolation> {
         let to = ExecutionState::Invoking { tool: tool.to_string() };
         let from_snapshot = self.current.lock().clone();
-        self.check_sync_guards(&from_snapshot, &to)?;
+        let read = super::capability_ops::AuthzRead::new(&self.ctx, super::capability_ops::Door::Caller);
+        self.check_sync_guards(&from_snapshot, &to, &read)?;
         let (max_turns, tool_budget) = {
             let p = self.policy.read();
             (p.max_turns, p.tool_budget)
         };
         let from = loop {
             let expected = self.current.lock().clone();
-            self.check_sync_guards(&expected, &to)?;
+            self.check_sync_guards(&expected, &to, &read)?;
             match self.try_commit(&expected, &to, max_turns, tool_budget)? {
                 Some(from) => break from,
                 None => continue,

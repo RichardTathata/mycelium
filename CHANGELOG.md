@@ -148,7 +148,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bounded channel un-raced, so a full channel kept the task alive past the node's shutdown, as `watch_capabilities` did
   before #969. Each send now races the shutdown signal, shutdown first; the log-group task also stops at shutdown
   while it stands by or idles, where it re-proposed its claim. The mailbox's sends were already raced (ER38, R7-04).
-  Tests only, besides: the state machine's Planning gate pinned as a caller-facing capauthz door (#971); `GossipAgent`'s
+  A successful `AgentStateMachine::transition` into `Planning` counted an unsigned capauthz policy its gate met twice
+  (the guards run at the snapshot and again at the commit, each with its own read); one read now spans the transition,
+  so it counts once, as #971 states. Tests only, besides: the Planning gate pinned as a caller-facing capauthz door; `GossipAgent`'s
   `Drop` pinned to mark its queues stopping (#959); the #917 seed test re-sends its Cluster signal each round instead
   of requiring one roll to reach all 13 nodes; #973's test asserts the evidence frame it drains is there; a test's
   held table clock is released when the test panics (#961). No public surface changes.
