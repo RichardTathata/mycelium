@@ -821,6 +821,13 @@ pub struct SystemStats {
     /// later (`deprecations.md` §216).
     pub cap_authz_unsigned_policies: u64,
 
+    /// Cumulative count of this node's **own locality withdrawn** (ER38 R11-05's follow-up): with no `locality_path`
+    /// configured, a live `cap/{self}/locality/self` — this node's previous run's, restored from its store or arriving
+    /// back from a peer — tombstoned. Counts the tombstones the store applied; a check that found nothing live,
+    /// or a tombstone a higher-stamped copy beat under last-writer-wins, counts nothing. Expected: at most a handful after a restart that dropped the locality; a value that keeps rising means
+    /// a peer keeps writing this node's locality key. Logged at most once per 10 s. (`deprecations.md` §220.)
+    pub locality_withdrawals: u64,
+
     /// Cumulative count of **schema-version mismatches** detected at resolve
     /// (WS-F / Schema-Evo · E2): a provider matched the requested `(ns, name)`
     /// (and attributes) but advertised a different `schema_id` than the
@@ -1267,6 +1274,9 @@ pub(crate) struct TaskCtx {
     /// Unsigned or unverified capauthz policies met by caller-facing reads (ER35 PR B; see
     /// `SystemStats::cap_authz_unsigned_policies`). Relaxed — diagnostic.
     pub(crate) cap_authz_unsigned_policies: Arc<AtomicU64>,
+
+    /// This node's own locality withdrawn (see `SystemStats::locality_withdrawals`). Relaxed — diagnostic.
+    pub(crate) locality_withdrawals: Arc<AtomicU64>,
 
     /// Cumulative schema-version mismatches at resolve (WS-F / Schema-Evo · E2;
     /// see `SystemStats::schema_mismatch`). Relaxed — diagnostic.
@@ -2031,6 +2041,7 @@ impl GossipAgent {
             opacity_oscillations: Arc::new(AtomicU64::new(0)),
             cap_authz_violations: Arc::new(AtomicU64::new(0)),
             cap_authz_unsigned_policies: Arc::new(AtomicU64::new(0)),
+            locality_withdrawals: Arc::new(AtomicU64::new(0)),
             schema_mismatch: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "gateway")]
             governance_changes: Arc::new(AtomicU64::new(0)),

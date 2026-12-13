@@ -1227,7 +1227,9 @@ asked for than assumed. Said here so the maintainer can overrule it.
   profile and was probably sandboxed itself (R15-02 — an inference, not established).
 - **R11-07** asserts a start deadline the lock's doc never promised, and its fix would remove the final attempt.
 - **R11-05** needs an ungraceful stop and the locality removed from the same node's configuration, and the record
-  is already classed *bounded, not detected* (`docs/wiki/dev/owner-signed-records.md:236`).
+  is already classed *bounded, not detected* (`docs/wiki/dev/owner-signed-records.md`, the `cap/{node}/locality/self`
+  row; for a forged value while a locality is configured it still is, and the no-locality withdrawal is counted since
+  §220).
 - **R12-06 and R12-03** inject their own magnitude: a 500 ms fixture read, and a single node with no peer to
   return the state by anti-entropy.
 - **Criteria with a cost the ticket does not state:** R6-01 (a format change), R12-05 (a behaviour change for

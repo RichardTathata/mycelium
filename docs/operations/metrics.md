@@ -25,6 +25,7 @@ The families:
 | [Emergent / diagnosis](#emergent--diagnosis) | `mycelium_emergent_*` | node (`src/agent/emergent.rs`) | detector loop on |
 | [Consensus / locks](#consensus--locks) | `mycelium_consensus_*`, `mycelium_schema_mismatch` | node (`src/consensus.rs`, `src/agent/emergent.rs`) | `consensus`; detector loop for the two gauges |
 | [Governor](#governor) | `mycelium_governor_*` | node (`src/agent/tuning_governor.rs`) | — |
+| [Node lifecycle](#node-lifecycle) | `mycelium_locality_*` | node (`src/agent/lifecycle.rs`) | — |
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
@@ -187,6 +188,14 @@ the HTTP snapshot. See [dynamic-scaling.md](dynamic-scaling.md).
 | `mycelium_governor_ceiling` | gauge | `param` | governed ceiling (`-1` = unbounded) | a low ceiling capping a param under load explains a scaling stall |
 | `mycelium_governor_ratchet` | gauge | `param` | ratchet direction/state (encoded `u8`) | — |
 | `mycelium_governor_locally_pinned` | gauge | `param` | `1` if this param is locally pinned (a local pin wins over fleet intent) | a pinned param won't follow a `/gateway/govern` intent — expected, but explains "why didn't it move" |
+
+## Node lifecycle
+
+Counters the node (`mycelium`) emits about its own start and the records it keeps about itself.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_locality_withdrawals_total` | counter | — | times this node, with no `locality_path` configured, withdrew its own `cap/{self}/locality/self` — its previous run's record, restored at start or sent back by a peer — counted when the tombstone is applied; a check that finds nothing live, or a tombstone a higher-stamped copy beat, is not counted (beside `/stats` `locality_withdrawals`, `SystemStats::locality_withdrawals`, which count one node's; `deprecations.md` §220). The series counts withdrawals made after the metrics recorder is installed, summed over every node in the process. A withdrawal at start comes before the recorder and appears only on `/stats`. | a few after a restart that dropped the locality, from copies peers send back (the start-time withdrawal itself is on `/stats` only); a sustained rate = a peer keeps writing this node's locality key |
 
 ## Contracts axis — receipts, control envelope, authorisation
 

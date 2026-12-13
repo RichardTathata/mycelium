@@ -288,6 +288,7 @@ fn spawn_handler_on(
         opacity_oscillations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cap_authz_violations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cap_authz_unsigned_policies: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        locality_withdrawals: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         schema_mismatch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         #[cfg(feature = "gateway")]
         governance_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -5920,6 +5921,7 @@ async fn test_subscribe_notified_via_gossip() {
             opacity_oscillations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cap_authz_violations: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         cap_authz_unsigned_policies: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        locality_withdrawals: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             schema_mismatch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             #[cfg(feature = "gateway")]
             governance_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -8351,6 +8353,113 @@ async fn a_stale_locality_stamped_ahead_of_this_nodes_clock_is_still_withdrawn()
     let tomb = agent.kv_state.store.pin().get(key.as_str()).map(|e| (e.data.is_none(), e.timestamp));
     assert!(matches!(tomb, Some((true, ts)) if ts > ahead), "the tombstone is stamped after the record: {tomb:?}");
     agent.shutdown().await;
+}
+
+/// ER38 (R11-05)'s follow-up: **a withdrawal of this node's own locality is counted**, and a check that finds nothing
+/// live is not. A node with no locality starts over its previous run's record (counted once), and a copy a peer sends
+/// back afterwards is withdrawn and counted again; `/stats` and `SystemStats` read the same counter. Seen failing first
+/// with the count taken out: 0.
+#[tokio::test]
+async fn a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let agent = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    assert!(agent.kv().set(key.clone(), old.encode()));
+    agent.start().await.unwrap();
+    assert!(agent.kv().get(&key).is_none(), "retracted at start");
+    assert_eq!(agent.system_stats().locality_withdrawals, 1, "the start-time withdrawal");
+    // A peer's copy arrives later: withdrawn again, counted again.
+    let ahead = agent.task_ctx.hlc.tick() + 1;
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    poll_until(|| agent.kv().get(&key).is_none(), 5_000).await;
+    assert!(agent.kv().get(&key).is_none(), "the peer's copy is withdrawn");
+    assert_eq!(agent.system_stats().locality_withdrawals, 2, "each withdrawal that wrote, once");
+    // Nothing live: the check writes nothing and counts nothing.
+    crate::agent::lifecycle::withdraw_own_locality(&agent.task_ctx, &Arc::from(key.as_str()));
+    assert_eq!(agent.system_stats().locality_withdrawals, 2, "a check that found nothing live");
+    agent.shutdown().await;
+
+    // A node that never had a locality counts nothing at start.
+    let port = alloc_port();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    let fresh = GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg);
+    fresh.start().await.unwrap();
+    assert_eq!(fresh.system_stats().locality_withdrawals, 0);
+    fresh.shutdown().await;
+}
+
+/// #979's review: **a withdrawal that loses under last-writer-wins is not counted.** A copy stamped above the tombstone
+/// (one that landed between the read of the held stamp and the write) keeps the key, so nothing was withdrawn. Seen
+/// failing first with the count taken before the apply, as the PR's first commit had it: counted 1.
+#[tokio::test]
+async fn a_locality_withdrawal_that_loses_lww_is_not_counted() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let key: Arc<str> = Arc::from(format!("cap/{id}/locality/self").as_str());
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    let ahead = agent.task_ctx.hlc.tick() + (60_000u64 << crate::hlc::LOGICAL_BITS);
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::clone(&key), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    crate::agent::lifecycle::withdraw_locality_at(&agent.task_ctx, &key, ahead - 1);
+    assert!(agent.kv().get(&key).is_some(), "the higher-stamped copy is kept");
+    assert_eq!(agent.system_stats().locality_withdrawals, 0, "a tombstone that lost is not a withdrawal");
+    crate::agent::lifecycle::withdraw_locality_at(&agent.task_ctx, &key, ahead + 1);
+    assert!(agent.kv().get(&key).is_none());
+    assert_eq!(agent.system_stats().locality_withdrawals, 1, "one that won is");
+}
+
+/// #979's review: **the count is on `GET /stats` and in the metrics export.** Seen failing first with the `/stats`
+/// field removed, and with the Prometheus counter's line removed.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export() {
+    let (port, http_port) = (alloc_port(), alloc_port());
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.http_port = Some(http_port);
+    let a = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    assert!(a.kv().set(key.clone(), old.encode()));
+    a.start().await.unwrap();
+    assert_eq!(a.system_stats().locality_withdrawals, 1);
+    let client = reqwest::Client::new();
+    // The process's metrics recorder is installed when a gateway first serves, which the start-time withdrawal can
+    // precede; and it is shared by every node in the process (other tests' included). So the series is read before and
+    // after a second withdrawal, of a copy arriving once the gateway answers, and must have risen by at least one.
+    let _ = client.get(format!("http://127.0.0.1:{http_port}/health")).send().await.unwrap();
+    #[cfg(feature = "metrics")]
+    let exported = || async {
+        let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
+        text.lines()
+            .find(|l| l.starts_with("mycelium_locality_withdrawals_total"))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    #[cfg(feature = "metrics")]
+    let before = exported().await;
+    let ahead = a.task_ctx.hlc.tick() + 1;
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&a.kv_state, &u);
+    poll_until(|| a.system_stats().locality_withdrawals == 2, 5_000).await;
+    assert_eq!(a.system_stats().locality_withdrawals, 2);
+    let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stats["locality_withdrawals"], 2, "this node's own count, on /stats: {stats}");
+    #[cfg(feature = "metrics")]
+    {
+        let after = exported().await;
+        assert!(after >= before + 1.0, "mycelium_locality_withdrawals_total rose by the withdrawal: {before} -> {after}");
+    }
+    a.shutdown().await;
 }
 
 /// ER38 (R10-10), #967's review round 1, item 2(a): the receive path writes a signal's quorum evidence even when the
