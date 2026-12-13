@@ -44,6 +44,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
+  the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at
+  `warn` at load, as `swim_probe_intervall_ms` or `persistence.snapshot_intervall_secs`, where it was dropped silently;
+  the node still starts, so a node rolled back to an older release starts from a newer release's file. `mycelium doctor`
+  counts and names them (text line `unknown keys (N, ignored …)`, JSON `unknown_keys`). New: `GossipConfig::unknown_keys`
+  (pure) and `GossipConfig::parse_file_text`. Only the file load warns; records read from the KV stay lenient.
+  **Source break:** `Doctor` gains `unknown_keys` and is now `#[non_exhaustive]`, so a `Doctor` struct literal or an
+  exhaustive destructure no longer compiles (build it with `doctor::run` / `run_attached`, match with `..`); a field
+  added later breaks no one. A program with no `tracing` subscriber (the templates) shows no warning — run
+  `mycelium doctor <file>`.
+
 - **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
   ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
   whose tombstone is applied counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and

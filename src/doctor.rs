@@ -76,7 +76,10 @@ pub struct Persistence {
 
 /// The report. `report` and `confinement` are present whenever a node could be built from the
 /// configuration, even when `preflight` refused — a reader sees what the node would have said.
+/// `#[non_exhaustive]` since `unknown_keys` (`deprecations.md` §221): built only by [`run`] and [`run_attached`], so a
+/// field added later breaks no one.
 #[derive(Debug, Serialize)]
+#[non_exhaustive]
 pub struct Doctor {
     /// The JSON form's schema id; a field added later keeps the id, a field removed or renamed bumps it.
     pub schema: &'static str,
@@ -86,6 +89,10 @@ pub struct Doctor {
     /// `mycelium doctor`, which only ever builds from the file.
     pub attached: bool,
     pub effective: Vec<Field>,
+    /// The configuration file's keys the node does not read, dotted (`swim_probe_intervall_ms`,
+    /// `persistence.snapshot_intervall_secs`): misspelt, or a newer release's. The node warns about each and loads
+    /// (`deprecations.md` §221); empty with no file. In the JSON form, `unknown_keys`.
+    pub unknown_keys: Vec<String>,
     pub refusal: Option<Refusal>,
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
@@ -178,6 +185,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         config_path: config_path.map(Path::to_path_buf),
         attached: attach.is_some(),
         effective: Vec::new(),
+        unknown_keys: Vec::new(),
         refusal: None,
         report: None,
         confinement: None,
@@ -192,8 +200,9 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
     let file_layer: GossipConfig = match config_path {
         Some(path) => {
             let parsed = std::fs::read_to_string(path).map_err(GossipError::Io).and_then(|text| {
-                let config = toml::from_str::<GossipConfig>(&text).map_err(GossipError::Toml)?;
+                let (config, unknown) = GossipConfig::parse_file_text(&text)?;
                 presence.file = file_keys(&text);
+                d.unknown_keys = unknown;
                 Ok(config)
             });
             match parsed {
@@ -500,6 +509,9 @@ impl Doctor {
                     let _ = writeln!(s, "  {}: {state} — {detail} → {} → matrix: {}", e.id, e.docs, matrix_row(e.id));
                 }
             }
+        }
+        if !self.unknown_keys.is_empty() {
+            let _ = writeln!(s, "unknown keys ({}, ignored — misspelt, or a newer release's): {}", self.unknown_keys.len(), self.unknown_keys.join(", "));
         }
         if let Some(c) = &self.confinement {
             let unmet = c.unmet();
@@ -866,6 +878,26 @@ mod tests {
             }
             assert_eq!(d.matrix.get(e.id), Some(&row), "the JSON form's row for `{}`", e.id);
         }
+    }
+
+    /// `deprecations.md` §221: the file's unknown keys are counted and named in both forms, and do not refuse the run.
+    #[tokio::test]
+    async fn doctor_names_the_files_unknown_keys() {
+        let port = crate::test_util::alloc_port();
+        let path = write_cfg("unknown", &format!("bind_port = {port}\nswim_probe_intervall_ms = 5\n[egress]\nallow_hostz = []\n"));
+        let d = run(Some(&path));
+        assert_eq!(d.unknown_keys, ["egress.allow_hostz", "swim_probe_intervall_ms"]);
+        if std::env::var_os("GOSSIP_PROFILE").is_none() {
+            assert!(d.refusal.is_none(), "an unknown key refuses nothing: {:?}", d.refusal);
+        }
+        let text = d.render();
+        assert!(text.contains("unknown keys (2, ignored"), "{text}");
+        assert!(text.contains("egress.allow_hostz, swim_probe_intervall_ms"), "{text}");
+        let json = serde_json::to_value(&d).expect("json");
+        assert_eq!(json["unknown_keys"], serde_json::json!(["egress.allow_hostz", "swim_probe_intervall_ms"]));
+        let clean = write_cfg("known", &format!("bind_port = {port}\n"));
+        assert!(run(Some(&clean)).unknown_keys.is_empty(), "a correct file names none");
+        assert!(!run(Some(&clean)).render().contains("unknown keys"), "and prints no line");
     }
 
     /// A secret is shown as `set`, never its value — in the text and in the JSON form.
