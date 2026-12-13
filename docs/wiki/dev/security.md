@@ -100,7 +100,8 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    [fifth review log](.log/2026-12-13-mcp-provide-review-5.md),
    [sixth review log](.log/2026-12-13-mcp-provide-review-6.md),
    [seventh review log](.log/2026-12-13-mcp-provide-review-7.md),
-   [eighth review log](.log/2026-12-13-mcp-provide-review-8.md)). **Not every receiver there is:**
+   [eighth review log](.log/2026-12-13-mcp-provide-review-8.md),
+   [ninth review log](.log/2026-12-13-mcp-provide-review-9.md)). **Not every receiver there is:**
    `bulk_serve` carries no caller context and runs no check, and a raw `signal_rx` receiver has no public way to
    run it — each *not built* on `what-is-proven.md` (#785's review; [log](.log/2026-11-13-llm-door-provider-check.md),
    [review log](.log/2026-11-14-llm-door-review.md)). **A hosted capability's `cap.invoke/{ns}/{name}` is protected

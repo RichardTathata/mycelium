@@ -854,7 +854,7 @@ async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
         async move { mcp(&base, None, call_body("hosted", json!({}))).await }
     });
     let ev = s.expect("call", 5_000).await;
-    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken).collect();
+    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken.is_some()).collect();
     assert_eq!(claimed, vec![true], "one record while the call is in flight, claimed by the tool loop");
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "done"})).await;
     assert_eq!(status, 200);
@@ -975,7 +975,7 @@ async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_an
     };
     let first = send(10);
     let ev = s.expect("call", 5_000).await;
-    assert!(agent.task_ctx.self_dispatches.pin().get(&id).is_some_and(|&(_, _, _, taken)| taken),
+    assert!(agent.task_ctx.self_dispatches.pin().get(&id).is_some_and(|&(_, _, _, taken)| taken.is_some()),
         "the tool loop claimed the record: a second delivery finds it taken");
     let second = send(3);
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "real"})).await;
@@ -985,6 +985,7 @@ async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_an
     assert!(s.next(1_000).await.is_none(), "the second delivery was never handed out");
     let dropped = second.await.unwrap();
     assert!(dropped.is_err(), "the second delivery was answered nothing: {dropped:?}");
+    assert_eq!(agent.task_ctx.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed), 1, "the second delivery is counted once");
     agent.shutdown().await;
 }
 
@@ -1011,12 +1012,12 @@ async fn a_dispatcher_that_gives_up_during_the_providers_checks_never_reaches_th
         }
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken).collect();
+    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken.is_some()).collect();
     assert_eq!(claimed, vec![true], "the loop claimed B's record and is in its check");
     b.abort();
     let _ = b.await;
     assert!(s.next(3_500).await.is_none(), "B never reached the stream");
-    assert_eq!(agent.task_ctx.caller_replay.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed), 1, "dropped and counted");
+    assert_eq!(agent.task_ctx.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed), 1, "dropped and counted");
     crate::agent::mcp::TEST_HOLD_AFTER_CLAIM_MS.pin().remove(&agent.node_id().to_string());
     agent.shutdown().await;
 }

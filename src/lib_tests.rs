@@ -354,6 +354,8 @@ fn spawn_handler_on(
         unsigned_actions: Default::default(),
         #[cfg(feature = "gateway")]
         self_dispatches: papaya::HashMap::new(),
+        #[cfg(feature = "gateway")]
+        gateway_hosted_dropped: std::sync::atomic::AtomicU64::new(0),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -5967,6 +5969,8 @@ async fn test_subscribe_notified_via_gossip() {
         unsigned_actions: Default::default(),
         #[cfg(feature = "gateway")]
         self_dispatches: papaya::HashMap::new(),
+        #[cfg(feature = "gateway")]
+        gateway_hosted_dropped: std::sync::atomic::AtomicU64::new(0),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]

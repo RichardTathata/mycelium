@@ -40,7 +40,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connection is `ToolWithdrawnError("stream_ended")`; `retryable` is true for `tool_name_settling` and
   `provide_rate_limited`). A stream whose name another node comes to provide is ended (`provided_elsewhere`). The
   answer window runs on the node's monotonic clock from its gateway's dispatch, for as long as that dispatcher waits;
-  a malformed stream event is `ToolProtocolError` in both SDKs.
+  a malformed stream event is `ToolProtocolError` in both SDKs. A gateway-hosted call nobody waits for — a second
+  delivery, or one whose dispatcher gave up — is dropped unanswered and counted in `GET /stats`
+  `gateway_hosted_calls_dropped` (beside `caller_envelopes_replayed`, which counts the replays the replay window drops).
 
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each

@@ -271,7 +271,11 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   measured on the node's monotonic clock; the provider's own checks and the calls served before it count
   against it, so the caller receives the tool's own timeout error. A call with no time left, or whose
   dispatcher has stopped waiting, never reaches the stream: the first is refused; the second — and a
-  second delivery of the same call — is dropped unanswered, so no error can beat the real answer.
+  second delivery of the same call — is dropped unanswered, so no error can beat the real answer, and
+  counted (`GET /stats` `gateway_hosted_calls_dropped`). **Known limit:** a dispatcher that gives up
+  *after* the call was handed to the stream is not noticed until the answer window ends; the stream gets
+  its `cancel` (`timed_out`) then. A follow-up would have the handler also wait on the dispatch record's
+  removal and send `cancel` at once.
 - **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
 
 ## Bridging an external MCP server

@@ -9208,7 +9208,9 @@ hands each call its own gateway admitted to the one stream that provides it (the
   tell which), `timed_out` (no answer within five sixths of the dispatcher's own wait — 25 s of `/mcp`'s 30 s, or of an
   embedder route's timeout — counted on this node's monotonic clock from when its gateway dispatched the call, so the
   caller is answered the tool's error before its dispatcher gives up; a call with no time left is refused before the stream
-  sees it, and one whose dispatcher has stopped waiting, or a second delivery of one, is dropped unanswered) or `shutting_down` — and `withdrawn`
+  sees it, and one whose dispatcher has stopped waiting, or a second delivery of one, is dropped unanswered and counted in `GET /stats`
+  `gateway_hosted_calls_dropped` — beside `caller_envelopes_replayed`, which counts the replays a node with a TLS
+  identity drops first) or `shutting_down` — and `withdrawn`
   (`{tool, reason, message}`: `taken_over`, `superseded`, `overflowed` — 32 events its client did not read — or
   `shutting_down`, after a held call's `cancel`; `provided_elsewhere`) as the stream's last event when it no longer
   serves the name; the SDKs raise it as

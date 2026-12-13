@@ -125,9 +125,10 @@ pub struct McpCall {
     pub principal: RequestPrincipal,
     pub carried_mandate: Option<serde_json::Value>,
     /// A gateway-hosted tool's call (#974): the dispatch this node's gateway is waiting on for it — its envelope id,
-    /// when it began on the node's monotonic clock, and how long the dispatcher waits — claimed by the tool loop.
+    /// when it began on the node's monotonic clock, how long the dispatcher waits, and its guard's token — claimed by
+    /// the tool loop.
     #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // only a gateway-hosted tool's loop and handler read it
-    pub(crate) dispatch: Option<(u64, std::time::Instant, std::time::Duration)>,
+    pub(crate) dispatch: Option<(u64, std::time::Instant, std::time::Duration, u64)>,
 }
 
 impl McpCall {
@@ -255,13 +256,26 @@ where
             RequestPrincipal::Node(_) => None,
         };
         #[cfg(feature = "gateway")]
-        let dispatch = envelope_id
-            .filter(|_| gateway_hosted)
-            .and_then(|id| super::gateway_caller::claim_self_dispatch(&ctx, id).map(|(start, wait)| (id, start, wait)));
+        let dispatch = match envelope_id.filter(|_| gateway_hosted) {
+            None => None,
+            Some(id) => match super::gateway_caller::claim_self_dispatch(&ctx, id, held.registration_id()) {
+                super::gateway_caller::Claim::Claimed(start, wait, token) => Some((id, start, wait, token)),
+                // Another loop's call (a takeover's other registration): not a drop (#974's ninth review).
+                super::gateway_caller::Claim::ByOther => {
+                    tracing::debug!(tool = %tool_name, envelope_id = id, "mcp.invoke: claimed by another registration's loop");
+                    continue;
+                }
+                super::gateway_caller::Claim::Again => {
+                    drop_unwaited(&ctx, &tool_name, &req, Some(id), "a second delivery of a call already handed out");
+                    continue;
+                }
+                super::gateway_caller::Claim::Absent => None,
+            },
+        };
         #[cfg(not(feature = "gateway"))]
         let (envelope_id, dispatch) = (None::<u64>, None);
         if gateway_hosted && dispatch.is_none() {
-            drop_unwaited(&ctx, &tool_name, &req, envelope_id, "a second delivery, or its gateway stopped waiting");
+            drop_unwaited(&ctx, &tool_name, &req, envelope_id, "its gateway stopped waiting, or never dispatched it");
             continue;
         }
         // Test hook: hold the loop after the claim, as a slow provider check does.
@@ -312,10 +326,12 @@ pub(crate) static TEST_HOLD_AFTER_CLAIM_MS: std::sync::LazyLock<papaya::HashMap<
 /// of its envelope, or one whose dispatcher gave up. An error reply could reach the caller ahead of the real answer, so
 /// none is sent, as for a replay. Logged with the envelope id and the sender, and counted (`GET /stats`
 /// `gateway_hosted_calls_dropped`).
+#[cfg_attr(not(feature = "gateway"), allow(unused_variables))] // the counter is the gateway's
 fn drop_unwaited(ctx: &TaskCtx, tool_name: &str, req: &RpcRequest, envelope_id: Option<u64>, why: &str) {
     warn!(tool = %tool_name, sender = %req.sender(), envelope_id = ?envelope_id,
           "mcp.invoke: dropped unanswered: no dispatcher waits for this call ({why})");
-    ctx.caller_replay.gateway_hosted_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    #[cfg(feature = "gateway")]
+    ctx.gateway_hosted_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Answer a call the provider check refused.
@@ -357,8 +373,8 @@ where
     // A gateway-hosted call whose dispatcher gave up while the provider's checks ran: nobody waits for it (#974's
     // eighth review).
     #[cfg(feature = "gateway")]
-    if let Some((id, _, _)) = call.dispatch
-        && !super::gateway_caller::self_dispatch_waiting(ctx, id)
+    if let Some((id, _, _, token)) = call.dispatch
+        && !super::gateway_caller::self_dispatch_waiting(ctx, id, token)
     {
         let tool = rpc_req["params"]["name"].as_str().unwrap_or("");
         drop_unwaited(ctx, tool, req, Some(id), "its gateway stopped waiting during the provider's checks");

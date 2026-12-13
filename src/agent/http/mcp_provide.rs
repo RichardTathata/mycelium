@@ -138,7 +138,7 @@ pub(super) fn answer_window_ms(wait_ms: u64, elapsed_ms: u64) -> u64 {
 /// clock: the gateway and the handler are one node, so never the HLC, which a peer's clock can move (#974's fourth
 /// review).
 fn answer_window_for(call: &crate::McpCall) -> u64 {
-    let Some((_, start, wait)) = call.dispatch else { return 0 };
+    let Some((_, start, wait, _)) = call.dispatch else { return 0 };
     let elapsed = mycelium_core::sim_seam::mono_span(&start, &mycelium_core::sim_seam::mono_instant());
     answer_window_ms(wait.as_millis() as u64, elapsed.as_millis() as u64)
 }
@@ -1102,7 +1102,7 @@ mod tests {
         };
         crate::McpCall {
             principal: crate::RequestPrincipal::Client(caller), carried_mandate: None,
-            dispatch: Some((id, mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30))),
+            dispatch: Some((id, mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30), 0)),
         }
     }
 
@@ -1298,5 +1298,26 @@ mod tests {
         assert!(agent.kv().set("tools/mine/n1", b"{}".to_vec()));
         assert_ne!(changes.generation("mine"), before, "its own name's write does");
         agent.shutdown().await;
+    }
+
+    /// **A claim tells a second delivery from another loop's call** (#974's ninth review, 1): the claimer's own second
+    /// claim is `Again` (a dropped duplicate, counted by the loop); another registration's loop gets `ByOther` (not this
+    /// loop's call, not counted); with no record, `Absent`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_claim_tells_a_second_delivery_from_another_loops_call() {
+        use crate::agent::gateway_caller::{claim_self_dispatch, Claim};
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        let ctx = &agent.task_ctx;
+        let start = mycelium_core::sim_seam::mono_instant();
+        ctx.self_dispatches.pin().insert(7, (start, Duration::from_secs(30), 3, None));
+        assert_eq!(claim_self_dispatch(ctx, 7, 100), Claim::Claimed(start, Duration::from_secs(30), 3));
+        assert_eq!(claim_self_dispatch(ctx, 7, 100), Claim::Again, "the same loop again: a second delivery");
+        assert_eq!(claim_self_dispatch(ctx, 7, 200), Claim::ByOther, "another registration's loop");
+        assert_eq!(claim_self_dispatch(ctx, 8, 100), Claim::Absent);
+        assert!(crate::agent::gateway_caller::self_dispatch_waiting(ctx, 7, 3));
+        assert!(!crate::agent::gateway_caller::self_dispatch_waiting(ctx, 7, 4), "another dispatch's token: not this one's");
     }
 }
