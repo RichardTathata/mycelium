@@ -27,6 +27,7 @@ from mycelium import (
     ToolCall,
     ToolNameHeldError,
     ToolNameSettlingError,
+    ToolProtocolError,
     ToolWithdrawnError,
     ToolProvideForbiddenError,
     ToolProvideRefusedError,
@@ -47,6 +48,7 @@ class _Node(BaseHTTPRequestHandler):
     respond_body: dict = {"ok": True}
     last: tuple = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
     broken = False
+    bad_call: str | None = None
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -77,6 +79,10 @@ class _Node(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             events = [("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL), ("cancel", CANCEL)]
+            if _Node.bad_call is not None:
+                self.wfile.write(f"event: call\ndata: {_Node.bad_call}\n\n".encode())
+                self.wfile.flush()
+                return
             for event, data in events + ([_Node.last] if _Node.last else []):
                 self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
                 self.wfile.flush()
@@ -105,6 +111,7 @@ def port():
     _Node.respond_status, _Node.respond_body = 200, {"ok": True}
     _Node.last = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
     _Node.broken = False
+    _Node.bad_call = None
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Node)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -251,3 +258,22 @@ def test_a_refusal_says_whether_it_is_retryable(port, error, retryable):
     with pytest.raises(ToolProvideRefusedError) as info:
         asyncio.run(_all_calls(agent))
     assert info.value.retryable is retryable
+
+
+@pytest.mark.parametrize("data", ["not json", "[1]", json.dumps({"call_id": "x"})])
+def test_a_malformed_event_raises_a_typed_protocol_error(port, data):
+    """A ``call`` event this SDK cannot read fails fast as :class:`ToolProtocolError` naming the event (#974's fifth
+    review, M3) — not a raw ``JSONDecodeError`` or ``KeyError``, and not skipped."""
+    _Node.bad_call = data
+    agent = MyceliumAgent("127.0.0.1", port)
+
+    async def run() -> BaseException:
+        try:
+            async for _ in agent.serve_tool("lookup"):
+                pass
+        except Exception as e:  # noqa: BLE001 - the test inspects what was raised
+            return e
+        raise AssertionError("no error")
+
+    err = asyncio.run(run())
+    assert isinstance(err, ToolProtocolError) and err.event == "call", repr(err)

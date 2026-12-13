@@ -9205,9 +9205,10 @@ hands each call its own gateway admitted to the one stream that provides it (the
   (`{call_id, tool, principal, carried_mandate, arguments}`; `call_id` is 128 random bits — from the operating system
   in a `tls` build, from the simulation seam's generator otherwise), `cancel` (`{call_id, reason, message}`) when the
   node stops waiting for a call — `cancelled` (by its caller, or its authority lapsed or was revoked: the node cannot
-  tell which), `timed_out` (no answer within five sixths of `/mcp`'s wait, 25 s, counted on this node's monotonic clock from when
-  its gateway dispatched the call, so the caller is answered the tool's error before `/mcp` gives up; a call with no
-  time left is refused before the stream sees it) or `shutting_down` — and `withdrawn`
+  tell which), `timed_out` (no answer within five sixths of the dispatcher's own wait — 25 s of `/mcp`'s 30 s, or of an
+  embedder route's timeout — counted on this node's monotonic clock from when its gateway dispatched the call, so the
+  caller is answered the tool's error before its dispatcher gives up; a call with no time left, or whose dispatcher has
+  stopped waiting, is refused before the stream sees it) or `shutting_down` — and `withdrawn`
   (`{tool, reason, message}`: `taken_over`, `superseded`, `overflowed` — 32 events its client did not read — or
   `shutting_down`, after a held call's `cancel`; `provided_elsewhere`) as the stream's last event when it no longer
   serves the name; the SDKs raise it as
@@ -9236,7 +9237,8 @@ hands each call its own gateway admitted to the one stream that provides it (the
   (`taken_over`) and closed, and a call it held is answered an error. A reconnect after a dropped or half-open
   connection is not locked out by the node's own stale registration: a stream closed in the last 30 s is taken over
   too, its registration displaced if the node has not yet withdrawn it. While the same principal's own open of the name
-  is still being made — or another principal's closed stream's registration is still being withdrawn — the open is
+  is still being made — or another principal's closed stream's registration still holds the name while it is
+  withdrawn — the open is
   `409 tool_name_settling` (retryable; `ToolNameSettlingError`); two requests on different threads can see it.
 - **Caps**: at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60 opens per
   principal a minute (`429 provide_rate_limited`) — each open's record and each close's tombstone is gossiped to every

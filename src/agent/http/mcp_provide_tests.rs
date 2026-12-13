@@ -765,48 +765,89 @@ fn frame_to_self(agent: &GossipAgent, tool: &str, issued_at_ms: u64) -> bytes::B
     framed.expect("fits")
 }
 
-/// **A call dispatched longer ago than the answer window is refused, never handed to the stream** (#974's fourth
-/// review, findings 1 and 2). `/mcp`'s wait is 6 s (a 5 s window); the call is framed, then held 7.5 s before it is
-/// delivered — longer than the whole wait, as a call queued behind a slow seat claim can be. It is answered at once that
-/// no time was left. The third review's HLC clamp gave such a call a fresh window and handed it out.
+/// Deliver `framed` to this node as its gateway's dispatch would.
+#[cfg(feature = "compliance")]
+async fn deliver(agent: &GossipAgent, framed: bytes::Bytes) -> Value {
+    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, agent.node_id().clone(), Arc::from("mcp.invoke"), framed, Duration::from_secs(10))
+        .await.expect("a reply");
+    serde_json::from_slice(&reply).unwrap()
+}
+
+/// **A call whose dispatch began longer ago than the answer window is refused, never handed to the stream** (#974's
+/// fourth review, findings 1 and 2; fifth review, M5/M6). The dispatch is recorded as begun 7.5 s ago with a 6 s wait (a
+/// 5 s window) — the dispatcher's own wait, not `/mcp`'s 30 s. It is answered at once that no time was left.
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_dispatched_longer_ago_than_the_window_is_refused() {
     let (agent, base) = gateway(vec![]).await;
-    let me = agent.node_id().clone();
-    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 6_000);
     let mut s = provide(&base, None, "stale", json!({})).await;
     let framed = frame_to_self(&agent, "stale", agent.task_ctx.hlc.decision_now_ms());
-    tokio::time::sleep(Duration::from_millis(7_500)).await;
-    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, me.clone(), Arc::from("mcp.invoke"), framed, Duration::from_secs(10)).await.expect("a reply");
-    let v: Value = serde_json::from_slice(&reply).unwrap();
+    let began = mycelium_core::sim_seam::mono_instant().checked_sub(Duration::from_millis(7_500)).expect("the clock runs");
+    crate::agent::gateway_caller::test_record_self_dispatch(&agent.task_ctx, &framed, began, Duration::from_secs(6));
+    let v = deliver(&agent, framed).await;
     assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("no time was left")), "{v}");
     assert!(s.next(500).await.is_none(), "never handed to the stream");
-    super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me.to_string());
     agent.shutdown().await;
 }
 
 /// **The node's clock moving does not change the window** (#974's fourth review, finding 1): a call whose caller
-/// context reads 100 s old on the HLC — as after a peer's clock moved this node's forward — but that this node's
-/// gateway dispatched just now is handed to the stream: the window runs on the monotonic clock from the dispatch.
+/// context reads 100 s old on the HLC — as after a peer's clock moved this node's forward — but whose dispatch began
+/// just now is handed to the stream: the window runs on the monotonic clock from the dispatch, not on the HLC.
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_hlc_jump_does_not_change_the_window() {
     let (agent, base) = gateway(vec![]).await;
-    let me = agent.node_id().clone();
-    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 6_000);
     let mut s = provide(&base, None, "jumped", json!({})).await;
     let framed = frame_to_self(&agent, "jumped", agent.task_ctx.hlc.decision_now_ms() - 100_000);
-    let call = tokio::spawn({
-        let ctx = Arc::clone(&agent.task_ctx);
-        let me = me.clone();
-        async move { crate::agent::rpc::rpc_call_framed(&ctx, me, Arc::from("mcp.invoke"), framed, Duration::from_secs(10)).await }
-    });
+    crate::agent::gateway_caller::test_record_self_dispatch(&agent.task_ctx, &framed, mycelium_core::sim_seam::mono_instant(), Duration::from_secs(6));
+    let agent2 = Arc::clone(&agent);
+    let call = tokio::spawn(async move { deliver(&agent2, framed).await });
     let ev = s.expect("call", 5_000).await;
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "served"})).await;
     assert_eq!(status, 200);
-    let v: Value = serde_json::from_slice(&call.await.unwrap().expect("a reply")).unwrap();
+    let v = call.await.unwrap();
     assert_eq!(v["result"]["content"][0]["text"], r#""served""#, "{v}");
-    super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me.to_string());
+    agent.shutdown().await;
+}
+
+/// **A call whose dispatcher has stopped waiting is refused** (#974's fifth review, I1): no dispatch is recorded for it
+/// — its dispatcher returned (timed out, or its client went) — so nobody would read the answer; it never reaches the
+/// stream. The record-everything design fell back to the call's HLC issue time and handed it out.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_whose_dispatcher_returned_is_refused() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "orphan", json!({})).await;
+    let framed = frame_to_self(&agent, "orphan", agent.task_ctx.hlc.decision_now_ms());
+    let v = deliver(&agent, framed).await;
+    assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("no time was left")), "{v}");
+    assert!(s.next(500).await.is_none(), "never handed to the stream");
+    agent.shutdown().await;
+}
+
+/// **The dispatch record lives exactly as long as its dispatcher waits** (#974's fifth review, I1): after calls of a
+/// Rust tool through `/mcp`, and after a gateway-hosted call completes, the node holds no record; while the
+/// gateway-hosted call is in flight it holds one. Recording every self-addressed frame left one per call for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
+    let (agent, base) = gateway(vec![]).await;
+    let _native = agent.mcp().register_mcp_tool("native", json!({"type": "object"}), |_| async { Ok(json!("native")) });
+    let records = || agent.task_ctx.self_dispatches.pin().len();
+    for _ in 0..5 {
+        let v = mcp(&base, None, call_body("native", json!({}))).await;
+        assert!(v["error"].is_null(), "{v}");
+    }
+    assert_eq!(records(), 0, "none left by the Rust tool's calls");
+    let mut s = provide(&base, None, "hosted", json!({})).await;
+    let call = tokio::spawn({
+        let base = base.clone();
+        async move { mcp(&base, None, call_body("hosted", json!({}))).await }
+    });
+    let ev = s.expect("call", 5_000).await;
+    assert_eq!(records(), 1, "one while the call is in flight");
+    let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "done"})).await;
+    assert_eq!(status, 200);
+    assert!(call.await.unwrap()["error"].is_null());
+    assert!(until(|| records() == 0, Duration::from_secs(5)).await, "none once it completed");
     agent.shutdown().await;
 }

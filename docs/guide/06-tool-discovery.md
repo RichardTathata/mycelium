@@ -246,8 +246,9 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   a new stream for the name replaces the old one, open or recently closed, which gets `withdrawn`
   (`taken_over`) and ends. This is how a client reconnects after a dropped or half-open connection.
   While another open of the name by the same principal is still being made, or a closed stream's
-  registration is still being withdrawn, the answer is `409 tool_name_settling` (`ToolNameSettlingError`,
-  `retryable`): retry.
+  registration still holds the name while it is withdrawn, the answer is `409 tool_name_settling`
+  (`ToolNameSettlingError`, `retryable`): retry. A refused open counts against no rate limit. A malformed
+  event fails the SDK's iteration with `ToolProtocolError`.
 - **Caps.** At most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60
   opens per principal a minute (`429 provide_rate_limited`): each open writes a gossiped record, and
   each close a tombstone.
@@ -265,10 +266,11 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
 - **Cancel.** With `stops_on_cancel`, the stream is served calls under a cancellable rule. It gets a
   `cancel` event (`ToolCall.cancelled`) when the node stops waiting: `cancelled` (by the caller, or the
   call's authority lapsed or was revoked), `timed_out`, or `shutting_down`. Without `stops_on_cancel`,
-  such a call is refused `door_cannot_stop`. The node stops waiting five sixths of `/mcp`'s wait (25 s)
-  after its gateway dispatched the call, measured on the node's monotonic clock — the provider's own checks
-  and the calls served before it count against it — so the caller receives the tool's own timeout error. A
-  call with no time left is refused without reaching the stream.
+  such a call is refused `door_cannot_stop`. The node stops waiting five sixths of the dispatcher's own
+  wait — 25 s of `/mcp`'s 30 s, or of an embedder route's timeout — after its gateway dispatched the call,
+  measured on the node's monotonic clock; the provider's own checks and the calls served before it count
+  against it, so the caller receives the tool's own timeout error. A call with no time left, or whose
+  dispatcher has stopped waiting, is refused without reaching the stream.
 - **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
 
 ## Bridging an external MCP server

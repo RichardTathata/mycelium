@@ -10,6 +10,7 @@ export {
   SupersededError,
   ToolNameHeldError,
   ToolNameSettlingError,
+  ToolProtocolError,
   ToolWithdrawnError,
   ToolProvideForbiddenError,
   ToolProvideRefusedError,

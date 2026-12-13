@@ -177,6 +177,17 @@ export class ToolNameSettlingError extends ToolProvideRefusedError {
  * `stream_ended` (it ended without saying why: the connection closed, or broke — then the read error is `cause`). Not
  * thrown when you end the iteration or abort its `signal`.
  */
+/**
+ * The node sent a `serveTool` stream an event this SDK cannot read (`event` names it): not JSON, not an object, or
+ * missing a field. The stream is not read further — fail fast rather than skip a call.
+ */
+export class ToolProtocolError extends Error {
+  constructor(public readonly event: string, message: string) {
+    super(`malformed \`${event}\` event on the tool stream: ${message}`);
+    this.name = "ToolProtocolError";
+  }
+}
+
 export class ToolWithdrawnError extends Error {
   /** The read error behind a `stream_ended` that broke, if any. */
   readonly cause?: unknown;
@@ -1212,7 +1223,8 @@ export class MyceliumAgent {
    * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`); `description` is listed with it, and may
    * not differ from a `description` in the schema. `stopsOnCancel` declares that you stop a call's work when it is
    * cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule. Calls come one at a time:
-   * the next is handed out once you answer this one; the node stops waiting 25 s after the gateway issued the call.
+   * the next is handed out once you answer this one; the node stops waiting 25 s after its gateway dispatched the call
+   * (five sixths of the dispatcher's wait). A malformed event throws {@link ToolProtocolError}.
    * Scope `mcp:provide`. A name another node provides, or another principal holds on the node, throws
    * {@link ToolNameHeldError}; your own open of the name still being made {@link ToolNameSettlingError} (retry); any
    * other refusal (a cap: 16 streams per principal, 256 per node, 60 opens a minute) {@link ToolProvideRefusedError} or,
@@ -1234,24 +1246,36 @@ export class MyceliumAgent {
       headers: { "content-type": "application/json", ...this.auth },
     };
     type Withdrawn = { withdrawn: string; message: string };
+    type Malformed = { malformed: string; message: string };
     // Set once the node answered 2xx: a read error after it is the stream's end, before it the request's own error.
     let opened = false;
-    const events = sseStream<ToolCall | Withdrawn | null>(target, (data, event) => {
+    // `sseStream` skips an event whose mapper throws; a provide stream fails fast instead (#974's fifth review, M3), so
+    // the mapper returns what it could not read, and the loop below throws it as `ToolProtocolError`.
+    const object = (data: string): [Record<string, unknown>, null] | [null, string] => {
+      let v: unknown;
+      try { v = JSON.parse(data); } catch (e) { return [null, `not JSON: ${String(e)}`]; }
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return [null, "not a JSON object"];
+      return [v as Record<string, unknown>, null];
+    };
+    const events = sseStream<ToolCall | Withdrawn | Malformed | null>(target, (data, event) => {
+      if (event !== "withdrawn" && event !== "cancel" && event !== "call") return null; // `provided`, the first word
+      const [d, why] = object(data);
+      if (d === null) return { malformed: event, message: why };
       if (event === "withdrawn") {
-        const w = JSON.parse(data) as { reason?: string; message?: string };
-        return { withdrawn: String(w.reason ?? "withdrawn"), message: String(w.message ?? "") };
+        return { withdrawn: String(d.reason ?? "withdrawn"), message: String(d.message ?? "") };
       }
       if (event === "cancel") {
-        const c = JSON.parse(data) as { call_id?: string; reason?: string };
-        if (held && held.callId === c.call_id) {
+        if (held && held.callId === d.call_id) {
           held.cancelled = true;
-          held.cancelReason = c.reason;
+          held.cancelReason = d.reason === undefined ? undefined : String(d.reason);
           held = undefined;
         }
         return null;
       }
-      if (event !== "call") return null; // `provided`, the stream's first word
-      const r = JSON.parse(data) as Raw;
+      for (const field of ["call_id", "tool", "principal"]) {
+        if (typeof d[field] !== "string") return { malformed: "call", message: `the event has no string \`${field}\`` };
+      }
+      const r = d as unknown as Raw;
       held = {
         callId: r.call_id, tool: r.tool, principal: r.principal,
         carriedMandate: (r.carried_mandate ?? null) as Record<string, unknown> | null,
@@ -1261,18 +1285,19 @@ export class MyceliumAgent {
     }, { refusal: provideRefusal, signal: options.signal, onOpen: () => { opened = true; } });
     const iterator = events[Symbol.asyncIterator]();
     for (;;) {
-      let step: IteratorResult<ToolCall | Withdrawn | null>;
+      let step: IteratorResult<ToolCall | Withdrawn | Malformed | null>;
       try {
         step = await iterator.next();
       } catch (e) {
         // A refusal or a failed request before the stream opened is the caller's own error; a read that breaks after
-        // it — even before the first event — is the stream's end. (A malformed event is skipped by `sseStream`, never
-        // thrown, so no parse error is relabelled here.)
+        // it — even before the first event — is the stream's end. (A malformed event never throws from the mapper: it
+        // arrives as `Malformed` below, so no parse error is relabelled here.)
         if (!opened || options.signal?.aborted) throw e;
         throw new ToolWithdrawnError("stream_ended", `the connection broke: ${String(e)}`, e);
       }
       if (step.done) break;
       const item = step.value;
+      if (item && "malformed" in item) throw new ToolProtocolError(item.malformed, item.message);
       if (item && "withdrawn" in item) throw new ToolWithdrawnError(item.withdrawn, item.message);
       if (item) yield item;
     }

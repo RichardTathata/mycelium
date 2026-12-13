@@ -506,6 +506,27 @@ class ToolWithdrawnError(RuntimeError):
         self.reason = reason
 
 
+class ToolProtocolError(RuntimeError):
+    """The node sent a :meth:`MyceliumAgent.serve_tool` stream an event this SDK cannot read (``event`` names it): not
+    JSON, not an object, or missing a field. The stream is not read further — fail fast rather than skip a call."""
+
+    def __init__(self, event: str, message: str) -> None:
+        super().__init__(f"malformed `{event}` event on the tool stream: {message}")
+        self.event = event
+
+
+def _tool_event(event: str, data: str) -> Dict[str, Any]:
+    """A provide stream event's data, a JSON object; anything else is :class:`ToolProtocolError`."""
+    import json as _json
+    try:
+        d = _json.loads(data)
+    except ValueError as e:
+        raise ToolProtocolError(event, f"not JSON: {e}") from e
+    if not isinstance(d, dict):
+        raise ToolProtocolError(event, "not a JSON object")
+    return d
+
+
 class ToolProvideForbiddenError(PermissionError):
     """HTTP 403 on the provide routes (#974): the token lacks the scope ``mcp:provide`` (``required_scope`` names
     it), or :meth:`MyceliumAgent.respond_tool` answered a call handed to a stream another principal opened (``error``
@@ -1705,7 +1726,8 @@ class MyceliumAgent:
         it, and may not differ from a ``description`` in the schema. ``stops_on_cancel=True`` declares that you stop a
         call's work when it is cancelled (:attr:`ToolCall.cancelled`); only such a tool is handed a call under a
         cancellable rule. Calls come one at a time: the next is handed out once you answer this one; the node stops
-        waiting 25 s after the gateway issued the call. Scope ``mcp:provide``. A name another node provides, or another
+        waiting 25 s after its gateway dispatched the call (five sixths of the dispatcher's wait). A malformed event
+        raises :class:`ToolProtocolError`. Scope ``mcp:provide``. A name another node provides, or another
         principal holds on the node, raises :class:`ToolNameHeldError`; your own open of the name still being made
         :class:`ToolNameSettlingError` (retry); any other refusal (a cap: 16 streams per principal, 256 per node, 60
         opens a minute) :class:`ToolProvideRefusedError` or, for a missing scope, :class:`ToolProvideForbiddenError`.
@@ -1732,26 +1754,27 @@ class MyceliumAgent:
                         break
                     except httpx.TransportError as e:
                         raise ToolWithdrawnError("stream_ended", f"the connection broke: {e}") from e
+                    d = _tool_event(event.event, event.data) if event.event in ("cancel", "withdrawn", "call") else {}
                     if event.event == "cancel":
-                        d = _json.loads(event.data)
                         cancelled = held.pop(str(d.get("call_id", "")), None)
                         if cancelled is not None:
                             cancelled.cancelled = True
                             cancelled.cancel_reason = d.get("reason")
                         continue
                     if event.event == "withdrawn":
-                        d = _json.loads(event.data)
                         raise ToolWithdrawnError(str(d.get("reason", "withdrawn")), str(d.get("message", "")))
                     if event.event != "call":
                         continue  # `provided`, the stream's first word
-                    d = _json.loads(event.data)
-                    call = ToolCall(
-                        call_id         = d["call_id"],
-                        tool            = d["tool"],
-                        principal       = d["principal"],
-                        carried_mandate = d.get("carried_mandate"),
-                        arguments       = d.get("arguments"),
-                    )
+                    try:
+                        call = ToolCall(
+                            call_id         = str(d["call_id"]),
+                            tool            = str(d["tool"]),
+                            principal       = str(d["principal"]),
+                            carried_mandate = d.get("carried_mandate"),
+                            arguments       = d.get("arguments"),
+                        )
+                    except KeyError as e:
+                        raise ToolProtocolError("call", f"the event has no {e}") from e
                     # Only the call in hand can still be cancelled: the node hands out the next once it has ended.
                     held.clear()
                     held[call.call_id] = call

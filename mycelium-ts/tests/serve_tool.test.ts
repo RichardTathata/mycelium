@@ -14,6 +14,7 @@ import {
   MyceliumAgent,
   ToolNameHeldError,
   ToolNameSettlingError,
+  ToolProtocolError,
   ToolWithdrawnError,
   ToolProvideForbiddenError,
   ToolProvideRefusedError,
@@ -29,6 +30,7 @@ const CANCEL = { call_id: CALL.call_id, reason: "cancelled", message: "the call 
 
 let broken = false;
 let brokenAtOnce = false;
+let badCall: string | null = null;
 let last: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }];
 let seen: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 
@@ -37,6 +39,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
   last = end;
   broken = false;
   brokenAtOnce = false;
+  badCall = null;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input instanceof URL ? input.toString() : input);
     let body: Record<string, unknown> = {};
@@ -50,6 +53,11 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
       const frame = (event: string, data: unknown) => enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       const stream = new ReadableStream<Uint8Array>({
         start(c) {
+          if (badCall !== null) {
+            c.enqueue(enc.encode(`event: call\ndata: ${badCall}\n\n`));
+            c.close();
+            return;
+          }
           if (brokenAtOnce) {
             setTimeout(() => c.error(new TypeError("terminated")), 20);
             return;
@@ -210,3 +218,15 @@ test("a request that fails before any answer is the request's own error, not str
   expect(err).toBeInstanceOf(TypeError);
   expect(err).not.toBeInstanceOf(ToolWithdrawnError);
 });
+
+test.each([["not json"], ["[1]"], [JSON.stringify({ call_id: "x" })]])(
+  "a malformed call event (%s) throws a typed protocol error, not skipped", async (data) => {
+    stub();
+    badCall = data;
+    const err = await (async () => {
+      for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* none */ }
+    })().then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(ToolProtocolError);
+    expect((err as ToolProtocolError).event).toBe("call");
+  },
+);

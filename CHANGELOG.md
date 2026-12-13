@@ -38,7 +38,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minute (`429 provide_rate_limited`); a stream whose client stops reading is ended (`withdrawn`, `overflowed`), and
   the SDKs raise a stream's end as `ToolWithdrawnError` (`ToolNameSettlingError` for the retryable 409; a broken
   connection is `ToolWithdrawnError("stream_ended")`; `retryable` is true for `tool_name_settling` and
-  `provide_rate_limited`). A stream whose name another node comes to provide is ended (`provided_elsewhere`).
+  `provide_rate_limited`). A stream whose name another node comes to provide is ended (`provided_elsewhere`). The
+  answer window runs on the node's monotonic clock from its gateway's dispatch, for as long as that dispatcher waits;
+  a malformed stream event is `ToolProtocolError` in both SDKs.
 
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each

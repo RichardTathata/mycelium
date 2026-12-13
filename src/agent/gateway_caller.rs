@@ -1040,6 +1040,9 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
                 // a connected data writer to `target`, so it never races the call's own connection; it queues nothing.
                 let _ = ctx.control_lane.warm(ctx, &target);
             }
+            // #974's fifth review: an `mcp.invoke` to this node is recorded while this dispatch waits, and no longer.
+            #[cfg(feature = "gateway")]
+            let _waiting = SelfDispatch::record(ctx, &target, &kind, &framed, timeout);
             let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
             // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
             // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
@@ -1276,36 +1279,52 @@ pub(crate) fn frame_envelope_at(
     frame_envelope_minting_at(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
-/// How long [`TaskCtx::self_dispatches`] keeps an entry no handler took: four times `/mcp`'s longest wait.
+/// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth and fifth reviews): recorded in
+/// [`TaskCtx::self_dispatches`] under the envelope's id — when the dispatch began, on the node's monotonic clock, and
+/// how long the dispatcher waits — for exactly as long as the dispatcher waits. The guard removes it when
+/// `rpc_call_framed` returns, so the map holds only calls in flight and needs no pruning. A gateway-hosted tool's handler
+/// reads it to time its answer window; finding none, it knows nobody is waiting any more.
 #[cfg(feature = "gateway")]
-pub(crate) const SELF_DISPATCH_KEEP_MS: u64 = 120_000;
-
-/// The size past which [`TaskCtx::self_dispatches`] is pruned of entries older than [`SELF_DISPATCH_KEEP_MS`].
-#[cfg(feature = "gateway")]
-pub(crate) const SELF_DISPATCH_PRUNE_AT: usize = 4_096;
-
-/// Note when this node framed envelope `id` to itself, on its monotonic clock (#974's fourth review, finding 1).
-#[cfg(feature = "gateway")]
-fn record_self_dispatch(ctx: &TaskCtx, id: u64) {
-    let now = mycelium_core::sim_seam::mono_instant();
-    let map = ctx.self_dispatches.pin();
-    if map.len() > SELF_DISPATCH_PRUNE_AT {
-        // iter + remove, not `retain` (papaya 0.1's `retain` is disallowed: clippy.toml).
-        let old: Vec<u64> = map.iter()
-            .filter(|(_, at)| (mycelium_core::sim_seam::mono_span(at, &now).as_millis() as u64) >= SELF_DISPATCH_KEEP_MS)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in old {
-            map.remove(&id);
-        }
-    }
-    map.insert(id, now);
+struct SelfDispatch<'a> {
+    ctx: &'a TaskCtx,
+    id: u64,
 }
 
-/// When this node framed envelope `id` to itself, taken: the start of a gateway-hosted call's answer window.
 #[cfg(feature = "gateway")]
-pub(crate) fn take_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<std::time::Instant> {
-    ctx.self_dispatches.pin().remove(&id).copied()
+impl<'a> SelfDispatch<'a> {
+    /// Record `framed` if it is an `mcp.invoke` this node sends itself; `None` for anything else.
+    fn record(ctx: &'a TaskCtx, target: &NodeId, kind: &str, framed: &Bytes, wait: Duration) -> Option<Self> {
+        if *target != ctx.node_id || kind != crate::signal::signal_kind::MCP_INVOKE {
+            return None;
+        }
+        let Frame::Framed { envelope, .. } = split_frame(framed) else { return None };
+        let id = serde_json::from_slice::<Envelope>(&envelope).ok()?.n?;
+        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), wait));
+        Some(Self { ctx, id })
+    }
+}
+
+#[cfg(feature = "gateway")]
+impl Drop for SelfDispatch<'_> {
+    fn drop(&mut self) {
+        self.ctx.self_dispatches.pin().remove(&self.id);
+    }
+}
+
+/// The dispatch this node's gateway is waiting on for envelope `id`: when it began and how long it waits; `None` when
+/// the dispatcher has stopped waiting (or never was).
+#[cfg(feature = "gateway")]
+pub(crate) fn self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instant, Duration)> {
+    ctx.self_dispatches.pin().get(&id).copied()
+}
+
+/// Test hook: record envelope `id` as a self-dispatch begun at `start`, waiting `wait`.
+#[cfg(all(test, feature = "compliance"))]
+pub(crate) fn test_record_self_dispatch(ctx: &TaskCtx, framed: &Bytes, start: std::time::Instant, wait: Duration) -> u64 {
+    let Frame::Framed { envelope, .. } = split_frame(framed) else { panic!("framed") };
+    let id = serde_json::from_slice::<Envelope>(&envelope).expect("an envelope").n.expect("an id");
+    ctx.self_dispatches.pin().insert(id, (start, wait));
+    id
 }
 
 /// What mints an envelope's `call:` mandate (`cm`, identity-and-lifecycle I4): given the envelope's id `n`, the
@@ -1331,10 +1350,6 @@ pub(crate) fn frame_envelope_minting_at(
 ) -> Option<Bytes> {
     let via = ctx.node_id.to_string();
     let id = ctx.hlc.tick();
-    #[cfg(feature = "gateway")]
-    if *target == ctx.node_id {
-        record_self_dispatch(ctx, id);
-    }
     let to = target.to_string();
     let (k, sig, sn) = attest(ctx, principal, &via, scopes, issued_at_ms, id, &to, &app);
     let so = ot.and_then(|ot| sign_ot(ctx, id, &to, ot));
