@@ -163,7 +163,16 @@ the notice.
 | 210 | a dashboard, alert or scale baseline on `dropped_frames` (`/stats`, `SystemStats`; the baselines' `seed_dropped_frames`) — a `delta(dropped_frames) > 0` alert, a run compared with one before the change; a reader of `consensus_signal_drops` that lists its doors | unreleased (#953) | re-baseline: `dropped_frames` now also counts a received write's forward refused by a full or dead shard, a local write refused by a dead shard, and a shard copy no peer writer took or a respawned writer closed at once; a clean shutdown counts none of them. Read the new door `forward_closed` and `/stats` `signal_forwards_closed`, `signal_relays_hops_spent` | **No** ([§210](#210-dropped_frames-counts-every-frame-lost-between-a-received-or-local-write-and-a-peer-writer-a-relay-into-a-dead-shard-has-its-own-door-unreleased-953)) |
 | 211 | an A2A client that read `-32002` *"task already completed"* from a repeated `tasks/cancel` as the task's result; a caller of `GossipAgent::cancel_call` that matched `CancelClass::NotRunning` on a repeated cancel, or on an answer to a re-send; a dashboard over `call_cancel_receipts` (or `mycelium_gateway_call_cancel_receipts_total`) that expects no `forgotten` class | unreleased (#956) | read `-32603` from a repeated cancel as *not known*, the task kept, as §208 says for a lost answer; read `CancelClass::Forgotten` as not known, never a negative and never a completion (`CancelClass` is `#[non_exhaustive]`: a wildcard arm already covers it); add `forgotten` beside `delivery_unknown` | **No** ([§211](#211-a-cancels-not_running-is-read-only-from-a-first-forward-a-provider-answers-a-stop-it-no-longer-keeps-forgotten-unreleased-956)) |
 | 212 | a fleet whose nodes run different `default_ttl` values and that relied on a larger value reaching further for a signal than the smaller nodes' own; a sender or test that builds a `Signal` frame with a `ttl` above the receiver's `default_ttl` | unreleased (#960) | give every node of a fleet the same `default_ttl` (or raise the smaller ones): a received signal is now relayed with at most the relaying node's own `default_ttl` hops, as a received KV write always was; read `/stats` `signal_ttl_clamped` (`gossip_signal_ttl_clamped_total`) for a peer that asks for more | **No** — a behaviour change at run time; nothing changes in a fleet that shares one `default_ttl` ([§212](#212-a-received-signal-is-relayed-with-at-most-this-nodes-own-default_ttl-hops-as-a-received-write-is-unreleased-960)) |
-| 218 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `POST /gateway/mcp/provide` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `arespond_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; the tool is callable only through its own node's gateway, so it takes no other node's calls and is unreachable from other nodes |
+| 213 | code that kept the receiver of a dropped `MailboxHandle` and relied on its watcher still draining into it; a `quorum_persistent` or `last_signal_persistent` threshold that left out the reading node's own emissions; a node restarted without the `locality_path` it ran with, whose peers read its old locality | unreleased (engineering review ER38) | hand the receiver over with the handle, or open a new mailbox; recount a `quorum_persistent` threshold to include a node that emits the kind itself; nothing for the locality (the node withdraws the stale entry) | **No** — behaviour changes at run time; no wire, key or format change ([§213](#213-four-small-behaviour-fixes-in-the-core-crate-a-mailbox-watcher-stops-while-blocked-a-failed-span-collection-keeps-its-batch-a-local-delivery-writes-quorum-evidence-a-restart-retracts-a-locality-it-no-longer-has-unreleased-engineering-review-er38)) |
+| 214 | a `ModelQuery` with two constraints on one attribute that relied on only the last bound holding; code that read `OllamaModelState` from a failing Ollama daemon as "nothing loaded"; a `ModelProfile` that set one key twice; a caller of `pull_artifact` or a mesh fetcher that read an empty reply as "not held" for a held zero-byte artifact; an activation template whose placement path contains a placeholder name; a stem whose relative placement root did not exist yet and was read as unmeasured, skipping the disk-headroom check (it is now measured at its nearest existing ancestor); a blob uninstall that left the activation's `{path}.rendered` copy behind (it is now removed with the placed file) | unreleased (engineering review ER38, PR B) | nothing, unless you relied on a defect: a range now keeps both bounds, and a failing daemon reads `Err` | **No** — each is a defect against the item's own doc; new and additive: `mycelium_wasm_host::activation::rendered_path` ([§214](#214-small-fixes-in-the-companions-a-model-querys-range-keeps-both-bounds-an-ollama-error-reply-keeps-the-last-good-ad-a-repeated-profile-key-replaces-in-either-order-a-held-empty-artifact-crosses-the-mesh-activation-placeholders-expand-once-uninstall-removes-the-rendered-copy-unreleased-engineering-review-er38-pr-b)) |
+| 215 | a caller that set `CapFilter::max_age` (`with_max_age`) and read wiring, a wired dispatch, demand or a standing watch expecting providers past the bound — that is, relied on `max_age` binding only `resolve` | unreleased (engineering review ER35, R10-04, decision D12) | nothing, if the bound was meant as stated; otherwise drop `max_age` from the filter you pass to those entry points | **No** — a behaviour change at run time; a filter without `max_age` reads as before ([§215](#215-a-filters-max_age-bounds-every-local-entry-point-that-takes-it-not-only-resolve-unreleased-engineering-review-er35)) |
+| 216 | an application that set a capability-authorization policy (`set_capability_authz`, `sys/capauthz/{ns}/{name}`) and relied on an unauthorised advertiser still being wired, dispatched to, counted as demand, resolved by the gateway or `/a2a`, offered on the A2A card, counted eligible for a governed group or covering a requirement; a policy written by an older node or a node without `tls` (unsigned); a dashboard on `cap_authz_violations`; a `SystemStats` struct literal | unreleased (engineering review ER35 PR B) | nothing by default (with no capauthz authorities configured every policy applies at `resolve` only, as before); to widen a policy's reach, configure authorities (`with_capauthz_authorities`) and re-issue each policy signed by one once the fleet runs this release (any other policy applies at `resolve` only and is counted on `cap_authz_unsigned_policies`); re-baseline `cap_authz_violations` (caller-facing reads only); add the new field to a literal | **Yes** for a `SystemStats` literal; otherwise **no** — a behaviour change at run time; nothing changes without a policy ([§216](#216-a-capability-authorization-policy-signed-by-a-configured-authority-is-enforced-at-every-resolver-door-not-only-resolve-unreleased-engineering-review-er35-pr-b)) |
+| 217 | a readiness check, dashboard or test that read `connected_peers()` as every writer, dialling ones included; an alert on a cross-group timeout's `quorum_required`; code that parsed `RequiredCapabilityMissing`'s text, or the `strength_report` detail, as `ns/name` (or split it on `, `), and a script that parsed `mycelium wire-check`'s `unwired requirement` or `single provider` finding as `ns/name`; a reader of install progress, `WasmHost::instantiations()` / `compiles()` or an activation's recorded reason; a stem started inside another Seatbelt sandbox on macOS; code that pattern-matched `Stem::activation_confinement()` as a slice | unreleased (engineering review ER36) | wait for a handshake where `connected_peers()` was read; compare `quorum_required` with `votes_last_ballot` as for one group; read the text before ` where `; call `activation_sandbox::settle_seatbelt().await` before `Stem::start` in an embedded stem; add `.as_slice()` to a slice pattern | **Yes** for `Stem::activation_confinement()`, which returns a `Vec`; otherwise **no** — figures and messages change at run time, and Seatbelt's availability reads `not_configured` inside another sandbox ([§217](#217-diagnostics-that-misled-an-operator-say-what-happened-connected_peers-a-cross-group-timeouts-quorum_required-a-required-capabilitys-name-install-progress-the-wasm-hosts-counters-an-activations-recorded-reason-seatbelts-availability-unreleased-engineering-review-er36)) |
+| 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
+| 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
+| 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
+| 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key the warning names; a newer release's key can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
+| 222 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `POST /gateway/mcp/provide` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `arespond_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; the tool is callable only through its own node's gateway, so it takes no other node's calls and is unreachable from other nodes |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8633,7 +8642,9 @@ drops, when it is evicted — is unchanged. A data writer's flag is set as it st
 - a direct call of `mycelium_core::writer::run_peer_writer` — it takes `yielded: Arc<AtomicBool>` after `connected`
   (pass `Arc::default()` for a data writer); `get_or_spawn_writer` is unchanged.
 
-No, for the counter: it reads lower, by the yields it counted twice.
+No, for the counter: it reads lower, by the over-counts — the yields it counted twice, and the stops it counted as yields
+(a lane that stopped idle, on a failed connect or write, or on a closed queue, met by a control frame on its stop
+path).
 
 - ***Check:*** `cargo test --lib --features test-frame-filter control_lane_tests::a_yield_` — the tick counts first and
   a control frame meets the stopping lane (`a_yield_the_tick_counted_is_not_counted_again_by_a_control_frame`), and a
@@ -8828,7 +8839,12 @@ it is now met routinely rather than at a cancel. A per-source refusal is met at 
   after the last warm-up** (`writer_idle_timeout_secs`, 30 s: the first idle deadline after the last warm-up writes a
   keepalive and re-arms, the next closes) — until the next dispatch opens it again;
 - the gateway had no connected data writer to the provider at the call's dispatch;
-- the cancel is asked before the warm-up's own connect completes — it waits for the rest of that connect.
+- the cancel is asked before the warm-up's own connect completes — it waits for the rest of that connect;
+- a lane's eviction or reap raced a warm-up spawning its new writer and removed the writer's start-up flag
+  (`ControlLane::forget_warm_ups`): that writer loses its warm start. Until its first frame or its first idle window it
+  is live but unconnected, so a warm-up then only stamps it, and a cancel pays the connect, as before; if warm-ups keep
+  coming, the first idle window's keepalive connects it — so coverage resumes only after one idle window
+  (`writer_idle_timeout_secs`, 30 s by default).
 
 The provider's lane back to the gateway still opens with its first answer (the receipt's latency, not the stop).
 
@@ -8990,7 +9006,10 @@ write was already bounded this way and is repaired by anti-entropy; a signal has
 `GossipConfig::auto()` (or a `default_ttl` of 0 set in code) derives `max(5, ⌈log2(N+1)⌉)` per node from the node's
 own bootstrap list (`N = bootstrap_peers.len() + 1`), so identical config gives a mixed fleet once any node lists 31 or
 more bootstrap peers (it derives 6 or more; a node with a shorter list derives 5) — set `default_ttl` explicitly there
-(`docs/operations/tuning.md`, invariant 4). No example or companion config in the tree makes such a mix: the one
+(`docs/operations/tuning.md`, invariant 4). A `GOSSIP_DEFAULT_TTL=0` in the
+environment derives the same way only for an embedder that calls `apply_env_overrides` and then `GossipAgent::new`
+without `validate()`; `load_from_file` and the `mycelium` binary validate, and `validate()` refuses a `default_ttl`
+of 0 (`docs/reference/configuration.md`, caveat Z). No example or companion config in the tree makes such a mix: the one
 `auto()` outside tests, `examples/federation_node.rs`'s PKI issuer, starts a node that mints the CA and never joins a
 mesh.
 
@@ -9100,6 +9119,123 @@ both; code that read `OllamaModelState` from a failing daemon now sees `Err`.
   a_placeholder_inside_an_expanded_value uninstall_removes_the_rendered_copy`.
 - **Code:** `mycelium-reason/src/{resume,route,ollama}.rs`; `mycelium-wasm-host/src/{resources,mesh_source,activation,runtime}.rs`.
 
+## 215. A filter's `max_age` bounds every local entry point that takes it, not only `resolve` (unreleased, engineering review ER35)
+
+**What changes.** `CapFilter::max_age` (set with `with_max_age`) was applied by `resolve`, `resolve_for_caller`, the
+requirement paths (`watch_requirement`, a requirement's opacity, `suggest_leader_with_requirements`) and everything
+else that resolves through them — but not by the wiring and demand surfaces, nor by `watch_capabilities`' own
+re-reads (its first snapshot is `resolve`'s, so it disagreed with itself). Now every local entry point that takes the
+filter drops a `cap/` or `gcap/` advertisement older than it: `resolve_wiring`, `resolve_wiring_with_locality`,
+`watch_wiring`, `signal_wired_via`, `signal_wired_via_locality`, `demand`, `watch_demand` (its providers) and
+`watch_capabilities`. **A group projection (`gcap/`) is judged against `max(max_age, 2 × its own refresh
+interval)`**: the library rewrites a projection every 60 s (`GCAP_REASSERT_INTERVAL`), a cadence the caller does not
+set, so its age inside that cycle says nothing about the member's health — with a 20 s `max_age` a healthy group would
+otherwise drop out for about 40 s of every minute; twice the interval tolerates gossip delay and one late tick. A `cap/`
+advertisement is judged against `max_age` as given, since its interval is the advertiser's, matched by the 4–6×
+guidance. The three standing watches also wake at the bound, as `watch_requirement` has since ER15
+(§148), so a provider that goes quiet is reported gone once it is past the bound, with nothing written. One function,
+`past_max_age` (`src/agent/capability_ops.rs`), is now the rule every one of them reads.
+
+**Why.** Decision D12: the bound is the caller's own acceptance criterion — the promisee assessing the promises it
+reads — so it holds wherever that caller reads, and it is not imposed on peers. Before, a caller that resolved,
+then dispatched, could dispatch to a provider `resolve` had just refused (R10-04).
+
+**What does not change.** `max_age` is still not gossiped (`#[serde(skip)]`): a stored requirement (`req/`), a
+group's `requires` (read from `cap-group/{group}` as gossiped) and a filter decoded from a gateway request carry
+none, so a group member judges its `requires` by the `kv.expiry` window alone — unchanged, and now stated on
+`CapabilityGroupDef::requires`. Demand's *demanding* side is a requirement, not an advertisement, and keeps its own
+freshness. A filter without `max_age` reads exactly as before, and every reader still drops an advertisement older
+than three refresh intervals.
+
+**Will the compiler tell me?** No.
+
+**What you do.** Nothing, if you meant the bound. If you set `max_age` for `resolve` and passed the same filter to a
+wiring, dispatch or demand call expecting the wider view, pass a filter without it there.
+
+- ***Check:*** `cargo test --lib -- watch_expiry_tests` — `every_snapshot_entry_point_honours_the_filters_max_age`,
+  `every_standing_watch_follows_its_filters_max_age`, and the contract pin
+  `a_groups_requires_carries_no_max_age_to_its_members`.
+- **Code:** `src/agent/capability_ops.rs` (`past_max_age`), `src/agent/wiring.rs` (`wiring_snapshot`),
+  `src/agent/demand.rs` (`demand_snapshot`), `src/agent/capability_handle.rs` (`watch_capabilities`, `watch_wiring`,
+  `watch_demand`), `src/agent/emergent_groups.rs` (the `requires` wake); the contract on `CapFilter::max_age`
+  (`src/capability.rs`).
+
+## 216. A capability-authorization policy signed by a configured authority is enforced at every resolver door, not only `resolve` (unreleased, engineering review ER35 PR B)
+
+**What changes.** A `sys/capauthz/{ns}/{name}` policy (set with `set_capability_authz` or
+`set_capability_authz_via_consensus`) was enforced only in `resolve` / `resolve_for_caller`, though `capauthz`'s module
+doc, `set_capability_authz`'s doc and the shared-responsibility matrix said every resolver routes around an
+unauthorised advertiser. Now:
+
+- **A policy reaches beyond `resolve` only when signed by a configured capauthz authority.** A node names its
+  authorities with `with_capauthz_authorities(authorities, external)` — the shape of `with_membership_authorities`:
+  issuers verified through configured keys only (`verify_signed_by`, `Authenticity::Current`), never a client's and
+  never the writer's own. The signature binds the path (`ns`, `name`), the roles, the issuer and the time. An operator
+  holding an authority's key writes with `set_capability_authz_signed`; `set_capability_authz` (and the consensus path)
+  signs only where an authority is this node's own member issuer (`member:{this node}`), and otherwise writes the
+  unsigned record, as before. **With no authorities configured — the default — every door behaves as before:** every
+  policy applies at `resolve` / `resolve_for_caller` only. One difference, a fix: `watch_capabilities`' re-read now
+  has `resolve`'s reach, so it agrees with its first snapshot instead of re-adding, as `Added`, an advertiser `resolve`
+  left out.
+- **An authority-signed policy is applied at every door** through one gate (`AuthzRead`, `src/agent/capability_ops.rs`):
+  the shared resolver behind the gateway's lookups (`/gateway/cap/resolve`, `shard/*`, `llm/call`, `llm/stream`),
+  `/a2a` `tasks/send` and its agent card, sharding (`shard_for`, `emit_sharded`), `watch_requirement` and a
+  requirement's opacity, `suggest_leader_with_requirements`, the state machine; wiring (`resolve_wiring`,
+  `watch_wiring`, `signal_wired_via` and the locality variants, a group's `requires`), where a group's contributor is
+  judged as an advertiser; demand (`demand`, `watch_demand`, `GET /gateway/demand`, so the provisioner);
+  `watch_capabilities`' re-reads; the membership governor's eligibility, this node's own included; and the
+  coverage-gap detector (a requirement served only by refused advertisers is a gap).
+- **Any other policy keeps exactly its old reach** — `resolve` / `resolve_for_caller` only: an unsigned record; one
+  signed by an issuer this node has not configured as an authority (an ordinary member's own key included); a bad
+  signature or a copied path; one dated past the clock-drift bound (`max_clock_drift_ms`, else 300 s) in the future,
+  refused here. A caller-facing read that meets one counts it on the new `cap_authz_unsigned_policies` (`/stats`,
+  `SystemStats`), once per policy per read. So a forged record — which any member can write — reaches no further
+  than before, and no upgrade or mixed-fleet step weakens what is enforced today.
+- **Accounting** (`cap_authz_violations`): counted only at caller-facing reads — `resolve`, `resolve_for_caller`,
+  `resolve_wiring`, a wired dispatch, the gateway's lookups and `/gateway/demand`, `/a2a` `tasks/send`, sharding and
+  `demand`, `suggest_leader_with_requirements` and the state machine's Planning gate (one read across each loop) —
+  each refused advertiser once per read, and warned at most once per 10 s per process. In the wasm host,
+  `MeshRangedFetcher::candidates` and the `[[serve]]` tick read through `resolve`, so they count as callers too. The
+  watches (whose re-read keeps `resolve`'s reach, so it matches its first snapshot), opacity, the group `requires`
+  loop, the governor, the coverage-gap detector and the card apply the rule silently.
+
+**Why.** The documented promise (WS-D / M6, D4–D5): enforce at resolve, detect at write. And the owner-signed-records
+rule: a security-bearing record is signed by its owner and verified at read — an unsigned record is anyone's
+imposition, not the operator's promise, so its reach is not widened (round 2 of #971's review, B1).
+
+**What does not change.** Without a policy, without configured authorities, or in a build without `compliance`,
+nothing. The advertisement still propagates (never a Layer I write guard).
+
+**Not built, stated** (neither is a regression from before this change: every door beyond `resolve` was ungated, and
+`resolve` behaves as before). **R2-1, replay:** an older authority-signed policy can be written back over a newer one.
+**R2-2, tombstone:** deleting the policy opens every door again (absent means open). The fix for both: keep the last
+verified value per path with a monotonic `issued_at_ms`, so a tombstone or junk changes nothing, journalled under
+persistence. Built here: a policy dated past the drift bound in the future is refused and counted. `/mcp`
+tools are outside capauthz: an MCP tool is not a `cap/` advertisement. **A fleet that mixes builds with and without
+`compliance` routes differently per node**: a node without it reads no policy.
+
+**Will the compiler tell me?** Yes for a `SystemStats` struct literal (it gains `cap_authz_unsigned_policies`); no
+otherwise.
+
+**What you do.** To widen a policy's reach, configure capauthz authorities on every node
+(`with_capauthz_authorities`) and **re-issue every policy signed by one** (`set_capability_authz_signed`, or
+`set_capability_authz` on a node whose member issuer is an authority), once every node runs this release; until then
+a policy applies at `resolve` only, and `cap_authz_unsigned_policies` rises wherever a caller-facing read meets it. Re-baseline
+dashboards on `cap_authz_violations` (now counted at caller-facing doors only, once per refused advertiser per read)
+and expect `capability_coverage_gaps` to rise where a requirement's only providers are refused: that gap was real.
+**Planned** (one MINOR later, the count-then-refuse precedent of identity-and-lifecycle §9 O3, O5, O6): on a node
+**with authorities configured**, an unverified record is refused at `resolve` too — read as no record and counted.
+Because an absent policy means open, that step needs its own decision on what an unverified record fails to (stated
+in `owner-signed-records.md`); it is not taken here. A node with none configured keeps today's behaviour.
+
+- ***Check:*** `curl -s $NODE/stats | jq .cap_authz_unsigned_policies` — `0` once every policy is re-issued. In the
+  tree: `cargo test --lib --features compliance,a2a -- capauthz_door_tests`.
+- **Code:** `src/capability.rs` (`CapAuthzAuthorities`), `src/agent/capauthz.rs` (`policy_record`, `read_policy`,
+  `PolicyRead`), `src/agent/capability_ops.rs`
+  (`AuthzRead`, `Door`), `src/agent/wiring.rs`, `src/agent/demand.rs`, `src/agent/capability_handle.rs`
+  (`capability_watch_view`), `src/agent/membership_governor.rs`, `src/agent/emergent.rs`, `src/agent/a2a.rs`
+  (`card_skill_ids`), `src/agent/http/caps.rs`.
+
 ## 217. Diagnostics that misled an operator say what happened: `connected_peers`, a cross-group timeout's `quorum_required`, a required capability's name, install progress, the wasm host's counters, an activation's recorded reason, Seatbelt's availability (unreleased, engineering review ER36)
 
 **What changes.** Each item is a figure or a message; nothing the node does with its data changes, except the last.
@@ -9191,7 +9327,176 @@ stem started inside another sandbox on macOS shows its confinement as `not_confi
   `mycelium-wasm-host/src/{runtime.rs, host.rs, activation.rs, activation_sandbox.rs, activation_egress.rs,
   provisioner.rs, bin/mycelium-stem.rs}`.
 
-## 218. An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide` (unreleased, #974)
+## 218. Refusals at the door: a SWIM gossip budget below two, unknown keys in `[[serve]]` and a capability table, `while_live` qualifiers; wire-check's type-cross warns where an artifact could satisfy it (unreleased, engineering review ER34, ER37)
+
+**What changes.**
+
+- **`swim_gossip_updates` below `2` is refused** by `GossipConfig::validate()` while `swim_failure_detector` is on (the
+  default), naming the field — from the config file, from `GOSSIP_SWIM_GOSSIP_UPDATES`, and from a config built in code,
+  which `start()`'s preflight (and `mycelium doctor`) validates (R8-07). A SWIM sample is half the most recent changes
+  and half random members (`SwimMembership::gossip_sample`): with one slot the random half is empty and the roster's
+  long tail is never re-gossiped; with none, only the sender's own state travels. Inert, and still accepted, with the
+  detector off.
+- **A unit file refuses unknown keys in `[[serve]]`** and in every capability table written as a `CapDecl` — a
+  `[[serve]]`'s `while_live`, a `[[group.provides]]`, and an artifact description's `[provides]` — as #636 did for
+  `[[activation]]` (R14-08). A misspelt `max_token` or `atrs` loaded as absent, without a word. `POST
+  /gateway/units/declare` reads through the same loader, so it refuses them too.
+- **An artifact description refuses unknown keys**, at its top level and in `[requires]` (#975's review). A misspelt
+  `propsed = true` loaded as not proposed, and `disk_byte` as a zero footprint; `mycelium-artifact` signs the description
+  as read, so such an entry skipped D20's shadow lane and every `install_budget_bytes` check. Every description in the
+  repository loads unchanged.
+- **A `while_live` with a `schema_id` or `attrs` is refused** (`serve.while_live`): the stem waits on the install by `ns`
+  and `name` alone (`mycelium-wasm-host`'s `serve::is_live_here`), so a qualifier there narrowed nothing.
+- **`mycelium wire-check`'s `type-cross constraint` is a warning** when an artifact a unit could host matches the
+  requirement's filter — the edge binds by provisioning, and the warning names the artifact. It stays an error when no
+  such artifact exists (decision D11, R7-06). A proposed artifact counts only when one of its hosts names a
+  `trusted_reviewers` key — elsewhere a proposal never loads for real (D20). A run that failed only on such a type-cross
+  now exits `0`.
+- **`presence unhostable`** names the hosting units it counted that do not declare the band (a deployed provider is
+  not named: it counts as a provider either way). The count is unchanged: plan D17's reading, kept by D11, counts every
+  unit whose `[hosts]` could take a matching artifact, and at runtime only a stem that declares a band fills it (R7-05).
+  **New warning, `presence met by undeclared hosts`:** a floor met only by counting such hosts — hosts that made no
+  promise to fill the band — is reported, naming them; it blocks nothing.
+
+**Why.** Each was accepted and then did less than it said: a gossip budget that never samples at random, a key or a
+qualifier the stem never reads, an error where the fleet would bind.
+
+**What does not change.** The SWIM sample and its defaults (`12`); what a `[[serve]]` serves and when; how wire-check
+counts a presence floor.
+
+**Will the compiler tell me?** No. A config or unit file that carried one of these values fails to load, naming it.
+
+**What you do.** Set `swim_gossip_updates` to `2` or more (or leave the default). Remove the unknown key, or correct its
+spelling, and remove a `schema_id` or `attrs` from `while_live` — name the install by a distinct `name` instead. A script
+that keyed on wire-check's exit code for a type-cross reads the finding's severity. Correct a misspelt key in an
+artifact description before publishing it. Declare the band on each host meant to fill it, or read the new warning as
+the count at run time.
+
+- ***Check:*** `cargo test -p mycelium-core --lib -- swim_gossip_updates_below_two_is_refused_at_every_door`;
+  `cargo test --lib -- start_refuses_fewer_than_two_swim_gossip_updates keys_and_qualifiers_the_stem_ignores_are_refused
+  a_type_cross_a_hostable_artifact_satisfies_is_a_warning the_presence_floor_counts_hosts_that_do_not_declare_the_band
+  an_artifact_description_refuses_an_unknown_key`.
+- **Code:** `mycelium-core/src/config.rs` (`validate`); `src/capability_config.rs` (`ServeDecl`, `CapDecl`, `validate`);
+  `src/wire_check.rs` (`Resolver::resolve`, the presence pass).
+
+## 219. Every unit-file section refuses an unknown key; in wire-check a proposal no host can accept binds nothing (unreleased, engineering review ER37 follow-up)
+
+**What changes.**
+
+- **A unit file refuses an unknown key in every section that still read one as absent** — `[hosts]`, `[[presence]]`,
+  `[[capability]]`, `[[requirement]]`, a `[[group]]` and its `filter`, `requires` and `topology_policy`,
+  `[schedule.holders]`, every `ranking` table, and `[[lane]]` — naming the key, as #636 and §218 did for the other
+  sections. Where absent is the open reading this was fail-open: a misspelt `install_budget_bytes` left the install
+  budget unbounded, `fuel_per_call` left agent-signed components unmetered, `max_providers` left a presence band without
+  a ceiling, `spread_min_distinct` or `enforcement` left a group's quorum soft. `POST /gateway/units/declare` and
+  `GET /gateway/schedules/run` read through the same types, so they refuse them too.
+- **Only the unit file.** `CapabilityProbeEntry` is also a mesh manifest's `[[group.capability]]` (the
+  `manifest/current` KV record another node version may have written), and `GroupTopologyPolicy` is also the node
+  configuration's `topology_policies`, whose unknown-key policy is the whole configuration's and is not changed here. Those
+  readers keep accepting a key they do not know; the unit file reads both through strict mirrors. *Not built:* a misspelt
+  key in a node configuration's `[topology_policies.<group>]` still loads as the default (`GossipConfig` does not refuse
+  unknown keys).
+- **`mycelium wire-check`: a proposed artifact counts only on a host that names a `trusted_reviewers` key** — elsewhere
+  a proposal never loads for real (D20) — now in the resolver and the presence floor, as #975 made it for the
+  type-cross. An edge only such a proposal could fill is the error **`unacceptable proposal`** (beside `unwired
+  requirement`, as for an edge nothing can fill), where it was the warning `would bind after acceptance` and exit `0`;
+  that warning now names only the reviewing hosts; and a presence floor no longer counts a proposal's non-reviewing
+  hosts, and names the proposal it left out.
+- **An artifact that cannot bind is silent beside one that binds** (#976's review): `unacceptable proposal`, and the
+  older `unhostable entry`, are reported only when nothing binds the edge — beside an artifact that does, as beside a
+  deployed provider, they say nothing. A run that failed only on an `unhostable entry` beside a bindable artifact now
+  exits `0`.
+
+**Why.** A key the loader drops is a promise the unit file seems to make and the node never keeps; a proposal no host
+can accept is a binding that never happens.
+
+**What does not change.** Every correctly spelt key, its meaning and default; a mesh manifest's and a node
+configuration's reading; wire-check over an edge some artifact or provider binds, and over artifacts that are not
+proposed.
+
+**Will the compiler tell me?** No. A unit file with such a key fails to load (wire-check exits 2), naming it.
+
+**What you do.** Correct or remove the key. For a proposed artifact, list the reviewer keys in `[hosts]
+trusted_reviewers` on each host meant to accept it — without one a proposal never loads for real there anyway.
+
+- ***Check:*** `cargo test --lib -- refuses_an_unknown_key a_mesh_manifest_capability_keeps_reading_an_unknown_key
+  a_proposal_no_host_can_accept an_artifact_that_cannot_bind_is_silent_beside_one_that_binds`.
+- **Code:** `src/capability_config.rs` (`HostsDecl`, `FilterDecl`, `RankingDecl`, `GroupDecl`, `LaneDecl`,
+  `PresenceDecl` / `PresenceToml`, `strict_capabilities`, `strict_topology_policy`); `src/wire_check.rs`
+  (`Resolver::binding_hosts`).
+
+## 220. A withdrawal of this node's own locality is counted, and its log line rate-limited (unreleased, housekeeping after ER38)
+
+**What changes.** With no `locality_path` configured, a node withdraws a live `cap/{self}/locality/self` — its
+previous run's, restored at start or sent back by a peer (ER38, R11-05, §213). Each withdrawal whose tombstone the store
+applies is now counted: `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals`, and on Prometheus
+`mycelium_locality_withdrawals_total`. A check that finds nothing live, or a tombstone a higher-stamped copy beat, counts nothing. The `info` line it logged on every
+withdrawal is logged at most once per 10 s per process, with the running total. The series counts withdrawals made after the metrics recorder is installed, summed over every node in the process. A withdrawal at start comes before the recorder and appears only on `/stats`.
+
+**Why.** A peer that keeps writing this node's locality key made this node withdraw it, and log it, each time, with
+nothing to alert on; now the count is the signal, and the log cannot be flooded (the capauthz warning's rate, #971).
+
+**What does not change.** What is withdrawn, when, and the tombstone's stamp.
+
+**Will the compiler tell me?** Yes for a `SystemStats` struct literal (it gains `locality_withdrawals`); otherwise no.
+
+**What you do.** Add the field to a literal. Alert on a sustained rise of `locality_withdrawals`; a few after a restart
+that dropped the locality are expected.
+
+- ***Check:*** `cargo test --lib --features metrics -- a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not
+  a_locality_withdrawal_that_loses_lww_is_not_counted the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export`;
+  `curl -s $NODE/stats | jq .locality_withdrawals`.
+- **Code:** `src/agent/lifecycle.rs` (`withdraw_own_locality`, `withdraw_locality_at`); `src/agent/mod.rs` (`SystemStats`, `TaskCtx`).
+
+## 221. An unknown key in the node configuration is warned about, by its dotted path (unreleased)
+
+**What changes.** A key in the node's configuration file (`GossipConfig`, loaded by `GossipConfig::load_from_file` — the
+`mycelium` binary's `-c`/`--config`, `mycelium test --faults --config`, `mycelium-stem --config`, an embedder that calls
+it — and read by `mycelium doctor`) that the configuration does not read is now logged once, at `warn`, with its full
+dotted path: `swim_probe_intervall_ms`, `persistence.snapshot_intervall_secs`, `topology_policies.eu.spread_min_distnct`,
+`egress_credentials[0].value_enw`. Until now it was dropped silently and the field kept its default. `mycelium doctor`
+names the keys too: a line `unknown keys (N, ignored — misspelt, or a newer release's): …` in the text form, and
+`unknown_keys` in the JSON form (`mycelium.doctor/1`, a field added under the same id). The list is
+`GossipConfig::unknown_keys(text, &parsed)` (pure) and `GossipConfig::parse_file_text(text)`, which returns it beside the
+configuration and logs it. This closes §219's *not built* item: a misspelt key under `[topology_policies.<group>]` is
+named.
+
+**Why warn, not refuse.** Rollback: a node rolled back to an older release must still start from a configuration written
+for a newer one, whose new keys the older binary does not know. A refusal would turn every added key into a node that
+cannot be rolled back; a warning names the typo and keeps that property. (The unit file refuses unknown keys, §218 and
+§219: a unit file is a declaration checked before it is deployed, not a node's start-up file.)
+
+**What does not change.** Every key the configuration reads, its meaning and default; the tables that already refuse an
+unknown key — `[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]` — still refuse it; `GroupTopologyPolicy`
+read from the KV (a group's `topology_policy`) and every other record read from the KV stay lenient — only the file load
+warns. The `GOSSIP_*` environment overlay reads a fixed list of variables (`GossipConfig::ENV_OVERRIDES`); a misspelt
+variable is not detected (*not built*). In a build without `compliance` an `[oidc]` table is held whole and refused by
+`start()` by name, so its keys are not listed. No metric is added: the count is `mycelium doctor`'s.
+
+**Will the compiler tell me?** Yes for a `Doctor` struct literal or an exhaustive destructure (a `let Doctor { … }`
+pattern without `..`): `Doctor` gains `unknown_keys` and becomes `#[non_exhaustive]`, which breaks exactly what the new
+field already breaks and ends the series — a field added later breaks no one. Otherwise no: each key is a `warn!` at
+run time. Where the warning shows: a binary that installs a `tracing` subscriber (`mycelium`, `mycelium-stem`) prints it;
+a program without one (the templates install none) shows nothing, and `mycelium doctor <file>` is how its user sees the
+keys. "Logged once" holds per load: a program that loads the file more than once (the two-domains template loads each
+node's file more than once per process) logs each key once per load.
+
+**What you do.** Read the start-up log, or run `mycelium doctor <config.toml>`, and correct or remove each key it names.
+A key a newer release reads can stay in a file shared across versions; the older node warns about it and runs.
+
+**Not detected** (false negatives, by construction): a misspelt map-entry *name* — a group under `topology_policies`, a
+group under `oidc.group_scopes` — is a key the map accepts, so only the keys inside its table are checked; a value the
+configuration parses into something other than a table is not descended into; and if the parsed configuration fails to
+serialise back or the text to reparse, the list is empty (neither happens with today's types, which the
+full-configuration test holds).
+
+- ***Check:*** `cargo test -p mycelium-core --lib -- unknown_node_config_keys_are_named_with_their_dotted_paths
+  a_correct_node_config_names_no_unknown_key a_node_config_key_from_a_newer_release_still_loads`;
+  `cargo test --lib -- doctor_names_the_files_unknown_keys`; `mycelium doctor node.toml | grep 'unknown keys'`.
+- **Code:** `mycelium-core/src/config.rs` (`GossipConfig::unknown_keys`, `parse_file_text`, `load_from_file`);
+  `src/doctor.rs` (`Doctor::unknown_keys`).
+
+## 222. An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide` (unreleased, #974)
 
 **What changes.** A gateway client can provide an MCP tool again — the replacement for §19's closure of raw
 `tools/{name}/{node}` writes and for the tool case of §52's serve door, which refuses `rpc/serve/mcp.invoke`. Both

@@ -756,8 +756,7 @@ pub(super) fn log_group_events(
     stream_name: String,
     group_name:  String,
 ) -> impl futures_util::Stream<Item = serde_json::Value> {
-    use mycelium_core::log_cursor::{self, LogPosition, LogRow};
-    let kv_state    = Arc::clone(&task_ctx.kv_state);
+    use mycelium_core::log_cursor;
     // False once this consumer has lost the claim: what is still queued is not handed on (nor
     // recorded) — the next holder delivers it.
     let active      = Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -768,8 +767,41 @@ pub(super) fn log_group_events(
     let claim_check = (Arc::clone(&task_ctx), format!("clog/{stream_name}/{group_name}/claim"),
                        Bytes::from(task_ctx.node_id.to_string().into_bytes()));
 
-    let (tx, rx) = tokio::sync::mpsc::channel::<(serde_json::Value, LogRow)>(64);
-    tokio::spawn(async move {
+    let (rx, _task) = log_group_task(task_ctx, stream_name, group_name, active, 64);
+
+    ReceiverStream::new(rx)
+        .take_while(move |_| {
+            let (ctx, slot, holder) = &claim_check;
+            still_active.load(std::sync::atomic::Ordering::Acquire)
+                && crate::consensus::live_committed_value(&ctx.kv_state, slot, crate::consensus::causal_now_ms(&ctx.hlc))
+                    .as_deref() == Some(holder.as_ref())
+        })
+        .map(move |(data, row)| {
+            // Post-360 row E: the position moves as the stream hands the entry to the connection, not
+            // when it was queued — an entry queued (up to 64) or in flight when the stream dropped is
+            // the next holder's to send.
+            log_cursor::record(&record_ctx.core, &record_stream, &record_group, &row);
+            data
+        })
+}
+
+/// The task behind [`log_group_events`], over a channel of `capacity`: it claims the group, then queues the
+/// group's entries in order. It ends when the client goes, the claim is lost, or the node shuts down — a send to a
+/// client that has stopped reading included (raced against shutdown, as #969's `watch_capabilities`; before, a full
+/// channel held the task past shutdown, and an idle or standing-by task looped on, re-proposing its claim).
+#[cfg(feature = "consensus")]
+pub(super) fn log_group_task(
+    task_ctx:    Arc<TaskCtx>,
+    stream_name: String,
+    group_name:  String,
+    active:      Arc<std::sync::atomic::AtomicBool>,
+    capacity:    usize,
+) -> (tokio::sync::mpsc::Receiver<(serde_json::Value, mycelium_core::log_cursor::LogRow)>, tokio::task::JoinHandle<()>) {
+    use mycelium_core::log_cursor::{self, LogPosition, LogRow};
+    let kv_state    = Arc::clone(&task_ctx.kv_state);
+    let mut shutdown = task_ctx.shutdown_tx.subscribe();
+    let (tx, rx) = tokio::sync::mpsc::channel::<(serde_json::Value, LogRow)>(capacity);
+    let task = tokio::spawn(async move {
         let claim_slot = format!("clog/{stream_name}/{group_name}/claim");
         // Stable claim value = holder id only (no expiry inside the value), so a re-propose is the
         // "same value" the lease path re-endorses; the lease governs expiry + failover.
@@ -791,7 +823,7 @@ pub(super) fn log_group_events(
         // stand by WITHOUT releasing (their losing commit is LWW-overwritten by the winner's —
         // tombstoning would clear the winner's claim). The lease gives failover if the holder dies.
         'acquire: loop {
-            if tx.is_closed() { return; }
+            if tx.is_closed() || *shutdown.borrow() { return; }
             let won = matches!(
                 overlay_exclusive_propose(&task_ctx, &claim_slot, holder.clone(), mk_cfg()).await,
                 crate::consensus::ConsensusResult::Committed { .. },
@@ -816,6 +848,7 @@ pub(super) fn log_group_events(
         let mut last_renew = std::time::Instant::now();
 
         loop {
+            if *shutdown.borrow() { return; }
             // Renew the lease while active (re-propose the SAME holder value → re-endorsed while
             // live; a different proposer is superseded). If we somehow lost the claim (a partition
             // let another win), stop — a single active consumer is the invariant.
@@ -840,7 +873,7 @@ pub(super) fn log_group_events(
                     "hlc":       row.hlc,
                     "value_b64": base64::engine::general_purpose::STANDARD.encode(&row.value),
                 });
-                if tx.send((data, row)).await.is_err() { return; }
+                if !crate::agent::capability_ops::send_unless_shutdown(&tx, (data, row), &mut shutdown).await { return; }
             } else {
                 // Idle: the drain loop otherwise only notices a disconnected client via a failed
                 // `tx.send`, which never fires while the stream is idle — so the task looped forever
@@ -853,21 +886,7 @@ pub(super) fn log_group_events(
             }
         }
     });
-
-    ReceiverStream::new(rx)
-        .take_while(move |_| {
-            let (ctx, slot, holder) = &claim_check;
-            still_active.load(std::sync::atomic::Ordering::Acquire)
-                && crate::consensus::live_committed_value(&ctx.kv_state, slot, crate::consensus::causal_now_ms(&ctx.hlc))
-                    .as_deref() == Some(holder.as_ref())
-        })
-        .map(move |(data, row)| {
-            // Post-360 row E: the position moves as the stream hands the entry to the connection, not
-            // when it was queued — an entry queued (up to 64) or in flight when the stream dropped is
-            // the next holder's to send.
-            log_cursor::record(&record_ctx.core, &record_stream, &record_group, &row);
-            data
-        })
+    (rx, task)
 }
 
 // ── Overlay: reliable delivery ────────────────────────────────────────────────

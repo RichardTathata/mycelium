@@ -21,6 +21,7 @@ use tracing::warn;
 
 use super::TaskCtx;
 use super::capability_ops::{
+    Door,
     aggregate_fill, await_shutdown, expiry_sleep_ms, is_cap_locality_key, next_freshness_change_ms, now_ms,
     parse_cap_key_or_warn,
     resolve_filter_against_kv, scan_prefix_kv_with_ts, RegEntry,
@@ -56,6 +57,30 @@ use std::sync::atomic::Ordering;
 #[derive(Clone)]
 pub struct CapabilitiesHandle {
     pub(crate) ctx: Arc<TaskCtx>,
+}
+
+/// What `watch_capabilities` re-reads on each wake: every fresh `cap/` advertisement matching `filter`, keyed by
+/// node and name, each advertiser admitted by the capability-authorization gate `resolve` applies — so a re-read
+/// never adds an advertiser the first snapshot (`resolve`) routed around (ER35 PR B).
+pub(super) fn capability_watch_view(ctx: &TaskCtx, filter: &CapFilter, now_ms_v: u64) -> AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> {
+    // `resolve`'s reach, silently: the first snapshot is `resolve`'s, so a re-read applying only verified policies
+    // would add back, as `Added`, an advertiser an unverified policy had it leave out (round 2 of #971's review, R2-3).
+    let read = super::capability_ops::AuthzRead::resolve_reach(ctx, super::capability_ops::Door::Background);
+    let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
+    for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&ctx.kv_state, "cap/") {
+        if is_cap_locality_key(&key) { continue; }
+        let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
+        let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
+        else { continue; };
+        if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
+        // The caller's `max_age` bound, the rule `resolve` reads for it (D12; ER35, R10-04).
+        if super::capability_ops::past_max_age(filter, hlc_ts, now_ms_v) { continue; }
+        let cap = entry.capability;
+        if !filter.matches(&cap) { continue; }
+        if !read.admits(&node_id, &cap) { continue; }
+        current.insert((node_id, ns, name), cap);
+    }
+    current
 }
 
 impl CapabilitiesHandle {
@@ -136,6 +161,8 @@ impl CapabilitiesHandle {
         use super::capability_ops::{scan_prefix_kv_with_ts, is_cap_locality_key, parse_cap_key_or_warn};
         use super::wiring::rank_node_matches;
         let now_ms_val = now_ms();
+        // Any policy, signed or not, as `resolve` has applied it since D4; counted (ER35 PR B).
+        let read = super::capability_ops::AuthzRead::resolve_reach(&self.ctx, Door::Caller);
         let mut out = Vec::new();
         for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&self.ctx.kv_state, "cap/") {
             if is_cap_locality_key(&key) { continue; }
@@ -146,10 +173,7 @@ impl CapabilitiesHandle {
                 continue;
             };
             if !entry.is_fresh(hlc_ts, now_ms_val) { continue; }
-            if let Some(max_age) = filter.max_age {
-                let entry_physical_ms = crate::hlc::physical_ms(hlc_ts);
-                if now_ms_val.saturating_sub(entry_physical_ms) > max_age.as_millis() as u64 { continue; }
-            }
+            if super::capability_ops::past_max_age(filter, hlc_ts, now_ms_val) { continue; }
             let cap = entry.capability;
             // WS-F / Schema-Evo (E2): detect a schema-version mismatch — the provider matches the
             // requested (ns, name) + attributes but advertises a different schema_id than the
@@ -170,13 +194,7 @@ impl CapabilitiesHandle {
                 // WS-D / M6 (D4 enforce, D5 detect): if a capauthz policy governs `ns/name`, route
                 // around an advertiser whose signed role does not satisfy it — and count the
                 // rejection (detection-not-prevention; the advertisement still propagated per LWW).
-                #[cfg(feature = "compliance")]
-                if let Some(required) = super::capauthz::required_roles(&self.ctx, &cap.namespace, &cap.name)
-                    && !super::capauthz::advertiser_authorized(&self.ctx, &node_id, &required)
-                {
-                    warn!(node = %node_id, ns = %cap.namespace, name = %cap.name,
-                        "capauthz: advertiser lacks a required role — routing around it");
-                    self.ctx.cap_authz_violations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if !read.admits(&node_id, &cap) {
                     continue;
                 }
                 out.push((node_id, cap));
@@ -201,6 +219,7 @@ impl CapabilitiesHandle {
             move |k| k.ends_with(&needle),
         );
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
 
         let initial = self.resolve(&filter);
@@ -211,13 +230,18 @@ impl CapabilitiesHandle {
         let tx_initial = tx.clone();
         let initial_owned = initial;
         self.ctx.spawn_task(async move {
+            // Every send is raced against shutdown, shutdown polled first: with the receiver full an un-raced send
+            // parked the task past the node's shutdown (the R7-04 sibling found while reviewing #967).
             for (node_id, cap) in initial_owned {
-                if tx_initial.send(CapabilityEvent::Added { node_id, capability: cap }).await.is_err() {
-                    return;
+                tokio::select! { biased;
+                    _ = await_shutdown(&mut shutdown_rx) => return,
+                    r = tx_initial.send(CapabilityEvent::Added { node_id, capability: cap }) => if r.is_err() { return; },
                 }
             }
+            // The filter's `max_age` is applied below as `resolve` applies it, so its boundary wakes the loop too (ER35).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), None, now_ms())
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
             };
             let mut wake_at = next_change(&kv_state);
             loop {
@@ -237,28 +261,25 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("capabilities/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
                 }
-                let now_ms_v = now_ms();
-                let mut current: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
-                for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(&kv_state, "cap/") {
-                    if is_cap_locality_key(&key) { continue; }
-                    let Some((node_id, ns, name)) = parse_cap_key_or_warn("cap/", &key) else { continue };
-                    let Some(entry) = super::capability_ops::decode_cap_entry(&bytes)
-                    else { continue; };
-                    if !entry.is_fresh(hlc_ts, now_ms_v) { continue; }
-                    let cap = entry.capability;
-                    if !filter.matches(&cap) { continue; }
-                    current.insert((node_id, ns, name), cap);
-                }
+                let current = capability_watch_view(&ctx, &filter, now_ms());
                 let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
                 for k in &removed {
                     known.remove(k);
-                    let _ = tx.send(CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) }).await;
+                    let ev = CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) };
+                    tokio::select! { biased;
+                        _ = await_shutdown(&mut shutdown_rx) => return,
+                        _ = tx.send(ev) => {}
+                    }
                 }
                 for (k, cap) in &current {
                     let changed = match known.get(k) { None => true, Some(old) => old != cap };
                     if changed {
                         known.insert(k.clone(), cap.clone());
-                        let _ = tx.send(CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() }).await;
+                        let ev = CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() };
+                        tokio::select! { biased;
+                            _ = await_shutdown(&mut shutdown_rx) => return,
+                            _ = tx.send(ev) => {}
+                        }
                     }
                 }
                 if tx.is_closed() { return; }
@@ -343,6 +364,7 @@ impl CapabilitiesHandle {
             move |k| k.ends_with(&needle),
         );
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
             // Also woken when the next advertisement it reads changes freshness (ER15, R10-07).
@@ -370,7 +392,7 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("requirement/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
-                let providers = resolve_filter_against_kv(&kv_state, &filter);
+                let providers = resolve_filter_against_kv(&ctx, &filter, Door::Background);
                 let status = if providers.is_empty() {
                     RequirementStatus::Unsatisfied { filter: filter.clone() }
                 } else {
@@ -398,10 +420,13 @@ impl CapabilitiesHandle {
     ) -> Option<NodeId> {
         let members = group_members_ctx(&self.ctx, group);
         if members.is_empty() { return None; }
+        // Caller-facing, one read across the loop, so a refused advertiser is counted once (R2-4).
+        let read = super::capability_ops::AuthzRead::new(&self.ctx, Door::Caller);
+        let now = now_ms();
         let mut candidates: Vec<NodeId> = members.into_iter()
             .filter(|m| {
                 requirements.iter().all(|req| {
-                    resolve_filter_against_kv(&self.ctx.kv_state, req).iter().any(|(provider, _)| provider == m)
+                    super::capability_ops::resolve_filter_in(&read, req, now).iter().any(|(provider, _)| provider == m)
                 })
             })
             .collect();
@@ -463,7 +488,7 @@ impl CapabilitiesHandle {
 
     /// Resolves the wiring state for `filter` against the local KV view.
     pub fn resolve_wiring(&self, filter: &CapFilter) -> WiringStatus {
-        wiring_snapshot(&self.ctx.kv_state, filter)
+        wiring_snapshot(&self.ctx, filter, Door::Caller)
     }
 
     /// Like `resolve` but annotates each provider with its shared locality depth.
@@ -491,7 +516,7 @@ impl CapabilitiesHandle {
         pref:   LocalityPreference,
     ) -> WiringStatus {
         let self_loc = self_locality_ctx(&self.ctx);
-        let raw = wiring_snapshot(&self.ctx.kv_state, filter);
+        let raw = wiring_snapshot(&self.ctx, filter, Door::Caller);
         let WiringStatus::Wired { providers } = raw else { return raw; };
         let mut annotated: Vec<WiringProvider> = providers.into_iter()
             .map(|p| annotate_provider_with_locality(p, &self.ctx.kv_state, self_loc.as_ref()))
@@ -506,7 +531,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of the wiring state for `filter`.
     pub fn watch_wiring(&self, filter: CapFilter) -> watch::Receiver<WiringStatus> {
-        let initial  = wiring_snapshot(&self.ctx.kv_state, &filter);
+        let initial  = wiring_snapshot(&self.ctx, &filter, Door::Background);
         let (tx, rx) = watch::channel(initial);
         let cap_needle  = format!("/{}/{}",  filter.namespace, filter.name);
         let gcap_needle = format!("/{}/{}/", filter.namespace, filter.name);
@@ -516,14 +541,17 @@ impl CapabilitiesHandle {
         let mut gcap_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         self.ctx.spawn_task(async move {
-            // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or crosses the
+            // filter's `max_age`, which `wiring_snapshot` applies (ER35, R10-04).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);
@@ -546,7 +574,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = wiring_snapshot(&kv_state, &filter);
+                let next = wiring_snapshot(&ctx, &filter, Door::Background);
                 // Compare-and-publish inside one hold (lock-free-and-atomics rule: watch
                 // state is mutated only via send_if_modified) — a separate borrow()+send()
                 // is the shape the 2026-07-21 sweep flags, even when no lost update is possible.
@@ -583,7 +611,7 @@ impl CapabilitiesHandle {
 
     /// Snapshot count of declared demand vs. available providers for `filter`.
     pub fn demand(&self, filter: &CapFilter) -> DemandStatus {
-        demand_snapshot(&self.ctx.kv_state, filter)
+        demand_snapshot(&self.ctx, filter, Door::Caller)
     }
 
     /// The distinct filters of the fresh requirements declared for `(ns, name)`, from every node — what is asked
@@ -596,7 +624,7 @@ impl CapabilitiesHandle {
 
     /// Push-based view of demand pressure for `filter`.
     pub fn watch_demand(&self, filter: CapFilter) -> watch::Receiver<DemandStatus> {
-        let initial  = demand_snapshot(&self.ctx.kv_state, &filter);
+        let initial  = demand_snapshot(&self.ctx, &filter, Door::Background);
         let (tx, rx) = watch::channel(initial);
         let needle_endswith = format!("/{}/{}",  filter.namespace, filter.name);
         let needle_contains = format!("/{}/{}/", filter.namespace, filter.name);
@@ -612,14 +640,17 @@ impl CapabilitiesHandle {
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kv_state = Arc::clone(&self.ctx.kv_state);
+        let ctx = Arc::clone(&self.ctx);
         self.ctx.spawn_task(async move {
-            // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07).
+            // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or an
+            // advertisement crosses the filter's `max_age`, which `demand_snapshot` applies to providers only (ER35).
+            let max_age = filter.max_age;
             let next_change = |kv: &crate::store::KvState| {
                 let now = now_ms();
                 [
                     next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), None, now),
-                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), None, now),
-                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), None, now),
+                    next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
+                    next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
             let mut wake_at = next_change(&kv_state);
@@ -644,7 +675,7 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
-                let next = demand_snapshot(&kv_state, &filter);
+                let next = demand_snapshot(&ctx, &filter, Door::Background);
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
                 wake_at = next_change(&kv_state);

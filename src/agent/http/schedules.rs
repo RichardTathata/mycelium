@@ -143,37 +143,9 @@ pub(super) async fn gw_schedule_run(
     let pending = Arc::clone(&ctx.schedule_runs);
     let work_tx = tx.clone();
     let own_id: Arc<str> = Arc::from(decl.id.as_str());
+    let shutdown = ctx.shutdown_rx.clone();
     let work = move |run: ScheduledRun| {
-        let (tx, pending, principal, own_id) = (work_tx.clone(), Arc::clone(&pending), Arc::clone(&principal), Arc::clone(&own_id));
-        async move {
-            // Unguessable, as `rpc/respond`'s nonce is: a run is answered by whoever holds its id and the principal it
-            // was handed to, and under one shared bearer the principal alone tells two clients apart from nothing.
-            let draw = mycelium_core::sim_seam::rng_u64_from(RUN_ID_STREAM, 0);
-            let run_id = format!("{own_id}/{}/{draw:016x}", run.slot);
-            let (answer, mut answered) = tokio::sync::mpsc::channel(1);
-            pending.pin().insert(run_id.clone(), PendingRun { principal, answer });
-            let _clear = ClearRun { pending, run_id: run_id.clone() };
-            let event = Event::default().event("run").data(json!({
-                "run_id":        run_id,
-                "schedule":      own_id.as_ref(),
-                "slot":          run.slot,
-                "kind":          kind_name(run.kind),
-                "first_slot":    run.covers().start(),
-                "slot_start_ms": run.slot_start_ms,
-                "operation_id":  run.operation_id().as_str(),
-            }).to_string());
-            if tx.send(event).await.is_err() {
-                return Err(RunFailure::Unacknowledged("the client's stream had closed".into()));
-            }
-            tokio::select! {
-                a = answered.recv() => match a {
-                    Some(Ok(())) => Ok(()),
-                    Some(Err(e)) => Err(RunFailure::Failed(e)),
-                    None => Err(RunFailure::Unacknowledged("the run's answer was dropped".into())),
-                },
-                _ = tx.closed() => Err(RunFailure::Unacknowledged("the client's stream closed before it acknowledged".into())),
-            }
-        }
+        hand_run(run, work_tx.clone(), Arc::clone(&pending), Arc::clone(&principal), Arc::clone(&own_id), shutdown.clone())
     };
     let id = decl.id.clone();
     // What the loop says when it runs nothing, as it changes: rare (once per change), so unbounded.
@@ -223,6 +195,49 @@ pub(super) async fn gw_schedule_run(
     });
     let events = futures_util::stream::select(runs, statuses);
     Sse::new(futures_util::StreamExt::chain(first, events)).keep_alive(KeepAlive::default()).into_response()
+}
+
+/// One run of a client's schedule: handed to the client's stream, then its answer awaited. Both waits are raced
+/// against the node's shutdown, as #969's `watch_capabilities`: the schedule loop awaits this work, and a client that
+/// had stopped reading held it — in the send, or the wait for the answer — past shutdown, up to the run's deadline (one
+/// period).
+async fn hand_run(
+    run:       ScheduledRun,
+    tx:        tokio::sync::mpsc::Sender<Event>,
+    pending:   Arc<PendingRuns>,
+    principal: Arc<str>,
+    own_id:    Arc<str>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> Result<(), RunFailure> {
+    use crate::agent::capability_ops::{await_shutdown, send_unless_shutdown};
+    // Unguessable, as `rpc/respond`'s nonce is: a run is answered by whoever holds its id and the principal it
+    // was handed to, and under one shared bearer the principal alone tells two clients apart from nothing.
+    let draw = mycelium_core::sim_seam::rng_u64_from(RUN_ID_STREAM, 0);
+    let run_id = format!("{own_id}/{}/{draw:016x}", run.slot);
+    let (answer, mut answered) = tokio::sync::mpsc::channel(1);
+    pending.pin().insert(run_id.clone(), PendingRun { principal, answer });
+    let _clear = ClearRun { pending, run_id: run_id.clone() };
+    let event = Event::default().event("run").data(json!({
+        "run_id":        run_id,
+        "schedule":      own_id.as_ref(),
+        "slot":          run.slot,
+        "kind":          kind_name(run.kind),
+        "first_slot":    run.covers().start(),
+        "slot_start_ms": run.slot_start_ms,
+        "operation_id":  run.operation_id().as_str(),
+    }).to_string());
+    if !send_unless_shutdown(&tx, event, &mut shutdown).await {
+        return Err(RunFailure::Unacknowledged("the client's stream had closed, or the node is shutting down".into()));
+    }
+    tokio::select! { biased;
+        _ = await_shutdown(&mut shutdown) => Err(RunFailure::Unacknowledged("the node shut down before the client acknowledged".into())),
+        a = answered.recv() => match a {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(RunFailure::Failed(e)),
+            None => Err(RunFailure::Unacknowledged("the run's answer was dropped".into())),
+        },
+        _ = tx.closed() => Err(RunFailure::Unacknowledged("the client's stream closed before it acknowledged".into())),
+    }
 }
 
 /// `POST /gateway/schedules/ack` — answer a run your own stream handed you.
@@ -309,4 +324,50 @@ pub(super) async fn gw_schedule_last(
         })
         .collect();
     Json(json!({ "schedule": q.id, "last": last })).into_response()
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::{hand_run, PendingRuns};
+    use crate::schedule::{RunFailure, RunKind, ScheduledRun};
+    use axum::response::sse::Event;
+    use std::{sync::Arc, time::Duration};
+
+    fn run() -> ScheduledRun {
+        ScheduledRun { schedule: Arc::from("hk"), slot: 7, kind: RunKind::OnTime, slot_start_ms: 0 }
+    }
+
+    /// **A run handed to a full stream ends at shutdown** (the housekeeping PR, #969's pattern): the stream's one-slot
+    /// channel is full and unread, so the run parks in its send; the shutdown signal is raised and the run ends
+    /// `unacknowledged` (its `JoinHandle`), its pending entry cleared. Before, the schedule loop awaiting it held past
+    /// shutdown until the run's deadline, one period. Seen failing first: the bound expired.
+    #[tokio::test]
+    async fn a_run_handed_to_a_full_stream_ends_at_shutdown() {
+        let (tx, _unread) = tokio::sync::mpsc::channel::<Event>(1);
+        tx.try_send(Event::default()).unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let pending = Arc::new(PendingRuns::new());
+        let task = tokio::spawn(hand_run(run(), tx, Arc::clone(&pending), Arc::from("p"), Arc::from("hk"), shutdown_rx));
+        // Structurally: the run is registered, just before its send (bounded only to fail, not to wait).
+        tokio::time::timeout(Duration::from_secs(10), async { while pending.pin().is_empty() { tokio::task::yield_now().await; } })
+            .await.expect("the run is registered");
+        shutdown_tx.send(true).unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the run ends at shutdown").unwrap();
+        assert!(matches!(r, Err(RunFailure::Unacknowledged(_))), "{r:?}");
+        assert!(pending.pin().is_empty(), "the run's pending entry is cleared");
+    }
+
+    /// The second wait: a run handed out and never answered, the stream still open, ends at shutdown. Seen failing
+    /// first: the bound expired.
+    #[tokio::test]
+    async fn a_run_awaiting_its_answer_ends_at_shutdown() {
+        let (tx, mut stream) = tokio::sync::mpsc::channel::<Event>(1);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let pending = Arc::new(PendingRuns::new());
+        let task = tokio::spawn(hand_run(run(), tx, Arc::clone(&pending), Arc::from("p"), Arc::from("hk"), shutdown_rx));
+        assert!(stream.recv().await.is_some(), "the run is handed out");
+        shutdown_tx.send(true).unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(5), task).await.expect("the run ends at shutdown").unwrap();
+        assert!(matches!(r, Err(RunFailure::Unacknowledged(_))), "{r:?}");
+    }
 }

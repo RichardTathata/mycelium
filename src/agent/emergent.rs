@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use super::TaskCtx;
 use super::capability_ops::{
-    now_ms, parse_cap_key_or_warn, resolve_filter_against_kv, scan_prefix_kv, scan_prefix_kv_with_ts,
+    now_ms, parse_cap_key_or_warn, scan_prefix_kv, scan_prefix_kv_with_ts,
 };
 use super::membership_governor::{
     group_members, MembershipIntent, MEMBERSHIP_INTENT_TTL_MS, MEMBERSHIP_PREFIX,
@@ -175,7 +175,8 @@ pub fn confirm_conflicts(
 /// loop's hysteresis (a gap is only *confirmed* after `CONFIRM_TICKS`, past a provider's refresh),
 /// and the result names "no provider **visible from here**," never "no provider exists" — read it
 /// beside [`compute_view_confidence`].
-pub fn detect_coverage_gaps(kv_state: &crate::store::KvState, now: u64) -> Vec<String> {
+pub fn detect_coverage_gaps(ctx: &TaskCtx, now: u64) -> Vec<String> {
+    let kv_state = &ctx.kv_state;
     let mut gaps: HashSet<String> = HashSet::new();
     for (key, bytes, hlc_ts) in scan_prefix_kv_with_ts(kv_state, "req/") {
         let Some((_node, ns, name)) = parse_cap_key_or_warn("req/", &key) else { continue };
@@ -183,7 +184,7 @@ pub fn detect_coverage_gaps(kv_state: &crate::store::KvState, now: u64) -> Vec<S
         if !req.is_fresh(hlc_ts, now) {
             continue; // only live requirements — a crashed requirer's declaration ages out
         }
-        if resolve_filter_against_kv(kv_state, &req.filter).is_empty() {
+        if super::capability_ops::resolve_filter_admitted_at(ctx, &req.filter, now, super::capability_ops::Door::Background).is_empty() {
             gaps.insert(format!("{ns}/{name}"));
         }
     }
@@ -939,7 +940,7 @@ pub fn compute_fleet_snapshot(ctx: &TaskCtx) -> FleetSnapshot {
     let mut opaque_pairs: Vec<(String, String)> =
         opacity_pairs(&ctx.kv_state, now, OPAQUE_MAX_AGE_MS).into_iter().collect();
     opaque_pairs.sort();
-    let mut gaps = detect_coverage_gaps(&ctx.kv_state, now);
+    let mut gaps = detect_coverage_gaps(ctx, now);
     gaps.sort();
     FleetSnapshot {
         observer:                 ctx.node_id.to_string(),
@@ -1010,7 +1011,7 @@ pub async fn run_emergent_detectors(
                 ctx.governed_group_conflicts.store(confirmed, Ordering::Relaxed);
                 // P6 — capability-coverage gap (hysteresis-confirmed; RT3 needs the sustained window
                 // to tell a retracted provider from a merely-lapsed one).
-                let gaps = detect_coverage_gaps(&ctx.kv_state, now);
+                let gaps = detect_coverage_gaps(&ctx, now);
                 let confirmed_gaps = confirm_by_key(&gaps, &mut gap_streaks, CONFIRM_TICKS);
                 ctx.capability_coverage_gaps.store(confirmed_gaps, Ordering::Relaxed);
                 // P10 — a coordinator by accretion. Hysteresis-confirmed like P1/P6, and for the
@@ -1663,27 +1664,29 @@ mod tests {
     /// P6 gap gate — a required capability with zero providers is a coverage gap.
     #[test]
     fn coverage_gap_when_no_provider() {
-        let kv = KvState::new(0);
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let hlc = Hlc::new();
         let requirer = NodeId::new("127.0.0.1", 40000).unwrap();
-        seed_requirement(&kv, &hlc, &requirer, "ai", "llm");
+        seed_requirement(kv, &hlc, &requirer, "ai", "llm");
         // no cap/ provider for ai/llm
         let now = mycelium_core::hlc::physical_ms(hlc.tick()); // real now-ms, matches production now_ms()
-        let gaps = detect_coverage_gaps(&kv, now);
+        let gaps = detect_coverage_gaps(&ctx, now);
         assert_eq!(gaps, vec!["ai/llm".to_string()], "unmet requirement ⇒ one coverage gap");
     }
 
     /// P6 false-positive gate — a requirement with a live provider is NOT a gap.
     #[test]
     fn no_gap_when_provider_present() {
-        let kv = KvState::new(0);
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let hlc = Hlc::new();
         let requirer = NodeId::new("127.0.0.1", 41000).unwrap();
         let provider = NodeId::new("127.0.0.1", 41001).unwrap();
-        seed_requirement(&kv, &hlc, &requirer, "ai", "llm");
-        seed_capability(&kv, &hlc, &provider, "ai", "llm");
+        seed_requirement(kv, &hlc, &requirer, "ai", "llm");
+        seed_capability(kv, &hlc, &provider, "ai", "llm");
         let now = mycelium_core::hlc::physical_ms(hlc.tick()).max(1);
-        assert!(detect_coverage_gaps(&kv, now).is_empty(), "a covered requirement is not a gap");
+        assert!(detect_coverage_gaps(&ctx, now).is_empty(), "a covered requirement is not a gap");
     }
 
     /// Generic hysteresis (shared by P1 + P6) confirms only sustained keys.

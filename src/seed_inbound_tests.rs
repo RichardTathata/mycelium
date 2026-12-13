@@ -79,28 +79,45 @@ async fn a_shared_seed_receives_signals_and_commits_its_ballot_after_the_depin()
     }
 
     // Signals to the seed: Cluster and Individual. The control: an Individual one to an ordinary node.
+    //
+    // A received Cluster signal is admitted with a probability set by the receiver's fill (#973's wiki note), and a
+    // 14-node mesh's gossip shards are not empty, so one Cluster signal can be shed at a hop and miss a node or two
+    // with nothing wrong. The property is that the seed is reachable at all after the de-pin: before #917's fix no
+    // frame of any scope reached it, whatever was sent. So a fresh Cluster signal (a new nonce, a new roll) is sent
+    // each round until every node holds one, inside the same 15 s deadline; a seed in no forwarding set still gets none.
     let src = N - 1;
-    assert!(agents[src].mesh().emit("seed917", SignalScope::Cluster, Bytes::from_static(b"cluster")));
     assert!(agents[src].mesh().emit("seed917", SignalScope::Individual(ids[0].clone()), Bytes::from_static(b"to-seed")));
     assert!(agents[src].mesh().emit("seed917", SignalScope::Individual(ids[3].clone()), Bytes::from_static(b"to-3")));
     let mut got: Vec<Vec<String>> = vec![Vec::new(); N];
     let has = |g: &Vec<String>, p: &str| g.iter().any(|x| x == p);
-    until(Duration::from_secs(15), || {
-        for (i, t) in taps.iter_mut().enumerate() {
-            while let Ok(s) = t.try_recv() {
-                got[i].push(String::from_utf8_lossy(&s.payload).into_owned());
+    let has_cluster = |g: &Vec<String>| g.iter().any(|x| x.starts_with("cluster"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut rounds = 0u32;
+    loop {
+        rounds += 1;
+        let payload = Bytes::from(format!("cluster-{rounds}"));
+        assert!(agents[src].mesh().emit("seed917", SignalScope::Cluster, payload));
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let done = until(left.min(Duration::from_secs(1)), || {
+            for (i, t) in taps.iter_mut().enumerate() {
+                while let Ok(s) = t.try_recv() {
+                    got[i].push(String::from_utf8_lossy(&s.payload).into_owned());
+                }
             }
+            has(&got[3], "to-3")
+                && has(&got[0], "to-seed")
+                && got.iter().enumerate().all(|(i, g)| i == src || has_cluster(g))
+        })
+        .await;
+        if done || tokio::time::Instant::now() >= deadline {
+            break;
         }
-        has(&got[3], "to-3")
-            && has(&got[0], "to-seed")
-            && got.iter().enumerate().all(|(i, g)| i == src || has(g, "cluster"))
-    })
-    .await;
+    }
     assert!(has(&got[3], "to-3"), "control: an Individual signal to node 3 was lost");
-    assert!(has(&got[0], "cluster"), "the seed received no Cluster signal (#917); got {:?}", got[0]);
+    assert!(has_cluster(&got[0]), "the seed received no Cluster signal in {rounds} rounds (#917); got {:?}", got[0]);
     assert!(has(&got[0], "to-seed"), "the seed received no Individual signal (#917); got {:?}", got[0]);
-    let reached = got.iter().enumerate().filter(|(i, g)| *i != src && has(g, "cluster")).count();
-    assert_eq!(reached, N - 1, "the Cluster signal reached {reached} of {}", N - 1);
+    let reached = got.iter().enumerate().filter(|(i, g)| *i != src && has_cluster(g)).count();
+    assert_eq!(reached, N - 1, "a Cluster signal reached {reached} of {} in {rounds} rounds", N - 1);
 
     // A ballot the seed proposes needs the votes of the others to reach it.
     let cfg = ConsensusConfig { phase1_timeout: Duration::from_secs(2), max_ballots: 3, ..ConsensusConfig::default() };

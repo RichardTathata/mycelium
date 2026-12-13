@@ -458,7 +458,11 @@ with a worker, the quorum evidence it writes (`ops::gossip_evidence`) waits on t
 64-slot channel. So a reader test that sends two Cluster signals back to back and asserts both delivered fails about
 once in 64 (`a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`, 20 in 1,000 locally; CI on #969).
 The structural fix: send the first alone, fence it with a write that is not relayed (TTL 1), drain the shard and the
-subscriber, and assert the fill reads 0 before the next is sent — `combined == 0.0` admits by construction.
+subscriber, and assert the subscriber's fill reads 0 before the next is sent — `combined == 0.0` admits by
+construction. The test drains both queues before the next send. The subscriber's fill is read as a value
+(`fill_ratio`); the shard's is read on the shard channel's own receiver, which the test holds: it asserts the
+delivery's evidence is queued there before the drain, and the drain (`ttl960_relayed`, `try_recv` until empty) leaves
+it at 0 (the housekeeping PR #978; before, a `try_recv` after that drain was the check, and could not fail).
 
 ## Structural polling, not fixed sleeps
 
@@ -1024,8 +1028,43 @@ only an *empty* journal does not depend on the disk and may stay `Strict`.
 **Not yet the rule everywhere.** Other multi-thread tests still open a real-disk `Strict` journal and assert that
 permitted work proceeds. They are listed in #926: `mycelium-reason/tests/gateway.rs`,
 `mycelium-wasm-host/tests/hosted_capability_enforcement.rs`, and the multi-thread tests among the `Strict` sites in
-`src/`. None has been seen to flake. When writing or changing such a test, prefer `Lenient` with a barrier read unless
-its subject is evidence durability.
+`src/`. When writing or changing such a test, prefer `Lenient` with a barrier read unless its subject is evidence
+durability.
+
+**The first one seen to flake: the I4 soak** (2026-12-13, CI run 49096523411, job 151024695752, on #980, whose change
+could not reach it). `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` answered calls
+`evidence_not_recorded` when the job's disk stalled. `soak_node` in `src/agent/call_soak_tests.rs` now opens its journal
+`Lenient`: its tests are of cancellation, none reads the journal, and every record is still appended and fsynced. A
+6 s stall planted before the evidence journal's fifth append fails the soak at its first batch (*"4 of 20 handlers
+started … evidence_not_recorded"*); with `Lenient` it passes under the same plant. `node` in
+`src/agent/call_mint_tests.rs` had the same exposure (21 multi-thread tests, none reading the journal) and is `Lenient`
+too: a stall before its journal's first append failed 8 of them under `Strict` and 1 under `Lenient`.
+`with_the_issuer_down_a_running_call_ends_at_its_mandates_window` stays exposed: `Lenient` still waits out the 5 s
+ack before the call proceeds, which is past that test's 2 s window. **`Lenient` removes the refusal, not the wait.**
+Still standing under #926: `call_admission_tests` (it reads the journal, so it needs a barrier read), `llm_door_tests`,
+`fleet_history_tests`, three `lib_tests` sites, `a2a.rs`'s tests, `mycelium-reason` and `mycelium-wasm-host`.
+
+**Not only the evidence journal: every `journal::Journal` caller reads a lost ack as a failure.** The same 5 s
+`ACK_TIMEOUT` holds for the identity ledger's kept-anchor journal, so a stalled disk makes an anchor append or a
+compaction count as failed (`anchor_append_failed`, `compaction.failed`), and `change_roots` answers `Ok` with a kept
+anchor not journaled. `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (`src/agent/succession_tests.rs`)
+failed that way in the same job. **Fixed by a current-thread runtime**, which is open to it: the fold is synchronous
+on the caller (`refresh_answers` runs it through `fold.run_for`), so it needs no second worker. On one thread the
+writer's blocking rewrite runs on the only thread and acks before `await_ack`'s timeout is polled. It passes under a
+planted 6 s stall in the writer's rewrite (5 of 5), which failed it on two workers, and still fails with the
+compaction skipped in `change_roots`. Four siblings in the file that wait on the anchor journal and whose subject is not
+concurrency moved to one thread too. Under a planted 6 s stall before the identity journal's first append, three of
+them failed on two workers (the fourth, `a_kept_anchor_survives_…`, passed there too), and all four pass on one. `an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget` stays on two workers: its
+subject includes the identity watcher's fold running beside the test's (the 2026-11-21 livelock) and the budget's
+spawned compaction, and a stalled disk can still fail it. Every one of these durability assertions prints the ledger's
+journal counters, so a failure names a lost ack apart from a defect. Whether `change_roots` should answer `Ok` while a
+kept anchor is not durable is open, for I2's PR 2b.
+
+**A test that collects "now" collects what a slow phase aged.** `a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog`
+waited until its 500-call backlog (TTL 1 s) was past its floor, minted five quiet calls, then collected at `n.now()`.
+A quiet phase slowed past 2.2 s by the same stall put the quiet calls past their floors too (*left 1002, right 1000*).
+It now collects at the instant captured when the wait ends, before the quiet calls are minted. A planted 2.5 s sleep
+after the quiet revokes failed it (1010 against 1000) and passes it now.
 
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 

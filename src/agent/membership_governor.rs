@@ -181,10 +181,15 @@ pub fn decide(am_member: bool, is_drain: bool, join_p: f64, leave_p: f64, roll: 
 /// `eligible_non_members` and lowered every live node's `join_p` (the review of #730). This node judges its own
 /// entries as it serves them — staleness only (`capability_ops::own_live_caps`) — so a node whose HLC runs ahead
 /// does not judge itself ineligible while it serves the skill (#734's confirm round). One `now_ms` per pass.
-fn eligible_set(kv_state: &crate::store::KvState, filter: &CapFilter, me: &NodeId, now_ms: u64) -> (HashSet<NodeId>, bool) {
+/// A peer refused by the capability-authorization policy is not eligible either, nor is this node itself without the
+/// role (ER35 PR B): one rule at every door.
+pub(super) fn eligible_set(ctx: &super::TaskCtx, filter: &CapFilter, me: &NodeId, now_ms: u64) -> (HashSet<NodeId>, bool) {
+    let kv_state = &ctx.kv_state;
+    let read = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
     let mut eligible: HashSet<NodeId> = super::capability_ops::resolve_filter_at(kv_state, filter, now_ms)
+        .into_iter().filter(|(node, cap)| read.admits(node, cap)).collect::<Vec<_>>()
         .into_iter().map(|(node, _)| node).filter(|node| node != me).collect();
-    let am = super::capability_ops::own_live_caps_at(kv_state, me, now_ms).iter().any(|c| filter.matches(c));
+    let am = super::capability_ops::own_live_caps_at(kv_state, me, now_ms).iter().any(|c| filter.matches(c) && read.admits(me, c));
     if am {
         eligible.insert(me.clone());
     }
@@ -302,7 +307,7 @@ fn converge(ctx: &Arc<TaskCtx>, kv: &KvHandle, spec: &ControlSpec, groups: &mut 
 
         // The wall clock through the seam, read once per pass and only when a group is decided on.
         let wall_now = *wall_now_ms.get_or_insert_with(super::capability_ops::now_ms);
-        let (eligible, am_eligible) = eligible_set(&ctx.kv_state, &def.filter, me, wall_now);
+        let (eligible, am_eligible) = eligible_set(ctx, &def.filter, me, wall_now);
         // A member whose node this node has evicted is dark: its `grp/` entry still says member (nothing
         // re-asserts or withdraws it — a crash sends no departure), its node says nothing. Counted, it held the
         // floor with a node that was gone, and no survivor ever rolled to fill it (adopter-surface X6, found by
@@ -544,17 +549,18 @@ mod tests {
     fn a_node_whose_advertisement_has_gone_stale_is_not_eligible() {
         use crate::capability::{CapEntry, Capability};
         use crate::framing::make_gossip_update_stamped;
-        use crate::store::{apply_and_notify, KvState};
-        let kv = KvState::new(0);
+        use crate::store::apply_and_notify;
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let writer = NodeId::new("127.0.0.1", 9999).unwrap();
         let now = mycelium_core::sim_seam::wall_now_ms();
         for (port, written_ms) in [(9001u16, now), (9002, now - 60_000)] {
             let entry = CapEntry { capability: Capability::new("compute", "gpu"), refresh_interval_ms: 1_000 };
             let key = format!("cap/127.0.0.1:{port}/compute/gpu");
-            apply_and_notify(&kv, &make_gossip_update_stamped(&writer, 5, std::sync::Arc::from(key.as_str()),
+            apply_and_notify(kv, &make_gossip_update_stamped(&writer, 5, std::sync::Arc::from(key.as_str()),
                 entry.encode(), false, crate::hlc::pack(written_ms, 0)));
         }
-        let (eligible, _) = eligible_set(&kv, &CapFilter::new("compute", "gpu"), &writer, now);
+        let (eligible, _) = eligible_set(&ctx, &CapFilter::new("compute", "gpu"), &writer, now);
         assert_eq!(eligible, HashSet::from([NodeId::new("127.0.0.1", 9001).unwrap()]), "a stale node counted eligible");
     }
 
@@ -566,25 +572,27 @@ mod tests {
     fn a_node_whose_own_stamp_runs_ahead_is_still_eligible() {
         use crate::capability::{CapEntry, Capability};
         use crate::framing::make_gossip_update_stamped;
-        use crate::store::{apply_and_notify, KvState};
-        let kv = KvState::new(0);
+        use crate::store::apply_and_notify;
+        let ctx = crate::agent::bare_task_ctx_for_tests();
+        let kv = &*ctx.kv_state;
         let me = NodeId::new("127.0.0.1", 9001).unwrap();
         let now = mycelium_core::sim_seam::wall_now_ms();
         for (port, written_ms) in [(9001u16, now + 60_000), (9002, now + 60_000), (9003, now)] {
             let entry = CapEntry { capability: Capability::new("compute", "gpu"), refresh_interval_ms: 1_000 };
             let key = format!("cap/127.0.0.1:{port}/compute/gpu");
-            apply_and_notify(&kv, &make_gossip_update_stamped(&me, 5, std::sync::Arc::from(key.as_str()),
+            apply_and_notify(kv, &make_gossip_update_stamped(&me, 5, std::sync::Arc::from(key.as_str()),
                 entry.encode(), false, crate::hlc::pack(written_ms, 0)));
         }
-        let (eligible, am_eligible) = eligible_set(&kv, &CapFilter::new("compute", "gpu"), &me, now);
+        let (eligible, am_eligible) = eligible_set(&ctx, &CapFilter::new("compute", "gpu"), &me, now);
         assert!(am_eligible, "this node judged itself ineligible with its own stamp ahead");
         assert_eq!(eligible, HashSet::from([me.clone(), NodeId::new("127.0.0.1", 9003).unwrap()]), "a peer stamped ahead was counted");
 
-        let gone = KvState::new(0);
+        let gone_ctx = crate::agent::bare_task_ctx_for_tests();
+        let gone = &*gone_ctx.kv_state;
         let entry = CapEntry { capability: Capability::new("compute", "gpu"), refresh_interval_ms: 1_000 };
-        apply_and_notify(&gone, &make_gossip_update_stamped(&me, 5, std::sync::Arc::from(format!("cap/{me}/compute/gpu").as_str()),
+        apply_and_notify(gone, &make_gossip_update_stamped(&me, 5, std::sync::Arc::from(format!("cap/{me}/compute/gpu").as_str()),
             entry.encode(), false, crate::hlc::pack(now - 60_000, 0)));
-        let (eligible, am_eligible) = eligible_set(&gone, &CapFilter::new("compute", "gpu"), &me, now);
+        let (eligible, am_eligible) = eligible_set(&gone_ctx, &CapFilter::new("compute", "gpu"), &me, now);
         assert!(!am_eligible && eligible.is_empty(), "an own ad this node stopped refreshing counted eligible");
     }
 

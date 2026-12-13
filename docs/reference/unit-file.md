@@ -10,7 +10,10 @@ blocks is a valid unit file. "Unit declaration" and "declaration" name the same 
 ([glossary](../guide/00-concepts.md#unit-file)).
 
 The loader is `NodeCapabilityConfig::from_toml_str` (or `load_from_file`): it parses the file and
-then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. The same loader
+then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. An unknown key is refused by
+name too, in every section and its nested tables — an `attrs` table excepted, whose keys are attribute names
+(`deprecations.md` §218, §219): a misspelt key is never read as absent, which in `[hosts]` or `[[presence]]` would be a
+missing bound. The same loader
 is used by `mycelium wire-check`, by the stem, and by `POST /gateway/units/declare` — which
 `mycelium declare` posts each `units/*.toml` to (with a lease, heartbeated, only under `--watch`). There is no
 second parser.
@@ -28,7 +31,7 @@ TOML needs one key per line. `ns = "a"; name = "b"` is not valid TOML.
 | `[[group]]` | checked for members | defined | defined |
 | `[[lane]]` | name join (`orphan lane`) | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
 | `[[mandate]]`, `[[rule]]` | the authority overlay | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
-| `[hosts]` | who could host an artifact | runs a provisioner | refused, **422** |
+| `[hosts]` | who could host an artifact; for a proposed one, only a unit that names `trusted_reviewers` (`unacceptable proposal` otherwise) | runs a provisioner | refused, **422** |
 | `[[presence]]` | `presence unhostable`, `presence bands overlap` | a standing want (needs `[hosts]`) | refused, **422** |
 | `[[activation]]` | not read | run after a blob is placed, confined when it names `[activation.confine]` | refused, **422** |
 | `[[serve]]` | counted as an offer | registers a routable skill (needs feature `llm`) | refused, **422** |
@@ -671,12 +674,15 @@ A2A agent card, and `/a2a` `tasks/send` refuses it, naming that route.
 | `name` | string | required | Name of the skill. |
 | `endpoint` | string | required | The OpenAI-compatible base URL, e.g. `http://localhost:11434/v1`. Refused when empty. |
 | `model` | string | required | The model name at that endpoint. Refused when empty. |
-| `while_live` | table | absent (always) | `ns` and `name` of the install this skill waits for; the skill is served while this node provides that capability. Refused when it names the skill itself: the two share a capability key. Name the install differently, e.g. `storyteller-deploy`. |
+| `while_live` | table | absent (always) | `ns` and `name` of the install this skill waits for; the skill is served while this node provides that capability. Refused when it names the skill itself: the two share a capability key. Name the install differently, e.g. `storyteller-deploy`. A `schema_id` or `attrs` here is refused: the stem matches the install by `ns` and `name` alone (ER37). |
 | `api_key` | string | `"none"` | The bearer sent to the endpoint, as a literal. One of `api_key` / `api_key_env` / `credential`. |
 | `api_key_env` | string | absent | The **name** of an environment variable holding the bearer, read once at stem start. An unset variable refuses the start, naming the section and the field (not the variable — a key pasted there would be logged; since row L); an empty name is refused by the loader. |
 | `credential` | string | absent | The **name of a credential binding** on the node (`[[egress_credentials]]` in its config — [crown-jewel.md § Credentials attached at egress](../operations/crown-jewel.md)). The stem holds only the binding's placeholder; the node's egress gate attaches the value on a request to the binding's host and nowhere else. A binding the node does not have, or one that does not authorise `endpoint`, refuses the start, naming it; a name outside `[A-Za-z0-9._-]` is refused by the loader. Post-360 plan row L, 2.35.0. |
 | `max_tokens` | integer | `256` | The template's token limit. |
 | `temperature` | float | `0.7` | The template's temperature. |
+
+An unknown key in a `[[serve]]` or in its `while_live` is refused by name (ER37, `deprecations.md` §218), as in an
+`[[activation]]`; so is one in a `[[group.provides]]` and in an artifact description's `[provides]`.
 
 ```toml
 # examples/units/reheal_deploy/survivor.toml

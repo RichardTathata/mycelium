@@ -1523,7 +1523,8 @@ pub struct GossipConfig {
     pub swim_indirect_probes: usize,
     /// Number of membership updates piggybacked on each `Ping`/`Ack` (SWIM gossip fan-out,
     /// WS-B M5 Stage 3) — bounded so datagrams stay under the MTU. Default `12`. Set via
-    /// `GOSSIP_SWIM_GOSSIP_UPDATES`.
+    /// `GOSSIP_SWIM_GOSSIP_UPDATES`. With the detector on, `validate()` refuses fewer than `2` (ER37): half the
+    /// slots go to the most recent changes and half to random members, and one slot leaves the random half empty.
     pub swim_gossip_updates: usize,
     /// Milliseconds a member may stay `Suspect` before being promoted to `Dead` and evicted
     /// if no refutation arrives (SWIM suspicion timeout). Default `4000`. Set via
@@ -3059,6 +3060,20 @@ impl GossipConfig {
                     });
                 }
             }
+            // ER37 (R8-07): a sample is half most-recently-changed, half uniform-random
+            // (`SwimMembership::gossip_sample`); with one slot the random half is empty, so the roster's long
+            // tail never re-disseminates, and with none only the sender's own state travels.
+            if self.swim_gossip_updates < 2 {
+                return Err(GossipError::InvalidField {
+                    field:  "swim_gossip_updates",
+                    reason: format!(
+                        "is {}; it must be at least 2 when swim_failure_detector is enabled — one slot for the \
+                         most recent change and one for a random member, without which the rest of the roster is \
+                         never re-gossiped",
+                        self.swim_gossip_updates
+                    ),
+                });
+            }
         }
         if self.max_connections == 0 {
             return Err(GossipError::InvalidField { field: "max_connections", reason: "cannot be zero".into() });
@@ -3775,14 +3790,74 @@ impl GossipConfig {
         Ok(())
     }
 
+    /// The keys a configuration file's `text` sets that `parsed` — the configuration read from that same text — does not
+    /// read, dotted as `mycelium doctor` dots a file's keys (`swim_probe_intervall_ms`,
+    /// `persistence.snapshot_intervall_secs`, `egress_credentials[0].nmae`),
+    /// each table's keys in sorted order. Pure: it logs nothing.
+    ///
+    /// A key is known when the parsed configuration writes it back: every field of `GossipConfig` and its tables
+    /// serialises under the name it deserialises from (no field is skipped, renamed or aliased), and a table the file
+    /// writes as a map (`topology_policies`) writes its entries back. A value whose written form is not a table is not
+    /// descended into, so no key below it is reported. In a build without `compliance` an `[oidc]` table is held opaque
+    /// (`OidcNotInBuild`, which `start()` refuses by name) and its keys are not reported. Empty when the text does not
+    /// parse as TOML or the configuration does not serialise.
+    ///
+    /// The node **warns** about these keys and keeps loading (`deprecations.md` §221): a configuration written for a
+    /// newer release must still start a node rolled back to an older one. The tables that refuse an unknown key
+    /// (`[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]`) fail the parse before this is reached.
+    pub fn unknown_keys(text: &str, parsed: &GossipConfig) -> Vec<String> {
+        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<String>) {
+            match (file, known) {
+                (toml::Value::Table(f), toml::Value::Table(k)) => {
+                    for (key, fv) in f {
+                        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                        #[cfg(not(feature = "compliance"))]
+                        if path == "oidc" {
+                            continue;
+                        }
+                        match k.get(key) {
+                            Some(kv) => walk(&path, fv, kv, out),
+                            None => out.push(path),
+                        }
+                    }
+                }
+                (toml::Value::Array(fa), toml::Value::Array(ka)) => {
+                    for (i, (fv, kv)) in fa.iter().zip(ka).enumerate() {
+                        walk(&format!("{prefix}[{i}]"), fv, kv, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Ok(file) = text.parse::<toml::Value>() else { return Vec::new() };
+        let Ok(known) = toml::Value::try_from(parsed) else { return Vec::new() };
+        let mut out = Vec::new();
+        walk("", &file, &known, &mut out);
+        out
+    }
+
+    /// Parses a configuration file's text — no environment applied, not validated — and returns the configuration with
+    /// the keys it does not read ([`unknown_keys`](Self::unknown_keys)), each logged once at `warn!` with its dotted
+    /// path. An unknown key is warned about, never refused (`deprecations.md` §221). Read by
+    /// [`load_from_file`](Self::load_from_file) and by `mycelium doctor`, which reports the list.
+    pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
+        let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
+        let unknown = Self::unknown_keys(text, &config);
+        for key in &unknown {
+            tracing::warn!("unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
+        }
+        Ok((config, unknown))
+    }
+
     /// Loads configuration from a TOML file, then applies environment variable
     /// overrides via [`apply_env_overrides`](Self::apply_env_overrides).
     ///
     /// Bootstrap peer addresses in the TOML file are validated at deserialise time
-    /// via [`NodeId`]'s custom `Deserialize` implementation.
+    /// via [`NodeId`]'s custom `Deserialize` implementation. A key the configuration does not read is logged at
+    /// `warn!` with its dotted path and ignored ([`parse_file_text`](Self::parse_file_text)).
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, GossipError> {
         let config_str = fs::read_to_string(path).map_err(GossipError::Io)?;
-        let mut config: Self = toml::from_str(&config_str).map_err(GossipError::Toml)?;
+        let (mut config, _unknown) = Self::parse_file_text(&config_str)?;
         config.apply_env_overrides()?;
         config.validate()?;
         Ok(config)
@@ -4295,6 +4370,51 @@ mod tests {
         off.swim_failure_detector = false;
         off.swim_probe_interval_ms = 0;
         assert!(off.validate().is_ok(), "a zero interval is inert when the detector is off");
+    }
+
+    /// **ER37 (R8-07): fewer than two SWIM gossip updates per message is refused, at every door.** With one, the
+    /// sample's single slot goes to the recency half and the random half never runs (`gossip_sample`), so the long
+    /// tail of the roster never re-disseminates; with zero, nothing but the sender's own state is carried. The doors:
+    /// a value set in code (`validate()`, which `start()`'s preflight and `doctor` call), the config file and the
+    /// `GOSSIP_SWIM_GOSSIP_UPDATES` override (both through `load_from_file`). Inert, and accepted, with the detector off.
+    #[test]
+    fn swim_gossip_updates_below_two_is_refused_at_every_door() {
+        let refused = |r: Result<GossipConfig, GossipError>, door: &str| match r {
+            Err(GossipError::InvalidField { field: "swim_gossip_updates", reason }) => {
+                assert!(reason.contains("at least 2"), "{door}: the reason names the floor: {reason}");
+            }
+            other => panic!("{door}: expected a refusal naming swim_gossip_updates, got {other:?}"),
+        };
+        for n in [0usize, 1] {
+            let mut cfg = GossipConfig::default();
+            cfg.swim_gossip_updates = n;
+            refused(cfg.validate().map(|_| GossipConfig::default()), &format!("code, {n}"));
+        }
+        let mut two = GossipConfig::default();
+        two.swim_gossip_updates = 2;
+        assert!(two.validate().is_ok(), "two is the floor: one recent and one random slot");
+        let mut off = GossipConfig::default();
+        off.swim_failure_detector = false;
+        off.swim_gossip_updates = 0;
+        assert!(off.validate().is_ok(), "inert when the detector is off");
+
+        let _lock = env_test_lock();
+        let var = "GOSSIP_SWIM_GOSSIP_UPDATES";
+        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+        let path = std::env::temp_dir().join(format!("mycelium-er37-swim-{}.toml", std::process::id()));
+        let body = toml::to_string(&GossipConfig::default()).expect("the default serialises");
+        let with = |n: usize| body.replace("swim_gossip_updates = 12", &format!("swim_gossip_updates = {n}"));
+        assert!(with(1) != body, "precondition: the file carries the key");
+        set_test_env(&_lock, var, None);
+        std::fs::write(&path, with(1)).unwrap();
+        refused(GossipConfig::load_from_file(&path), "file, 1");
+        std::fs::write(&path, with(2)).unwrap();
+        assert!(GossipConfig::load_from_file(&path).is_ok(), "file, 2");
+        set_test_env(&_lock, var, Some("1"));
+        refused(GossipConfig::load_from_file(&path), "env, 1");
+        set_test_env(&_lock, var, Some("0"));
+        refused(GossipConfig::load_from_file(&path), "env, 0");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -4884,6 +5004,425 @@ mod tests {
         let toml_str = toml::to_string(&original).expect("serialise to TOML");
         let roundtripped: GossipConfig = toml::from_str(&toml_str).expect("deserialise from TOML");
         assert_eq!(roundtripped, original, "all fields must survive a TOML round-trip");
+    }
+
+    /// **An unknown key in the node configuration is named, with its dotted path** (`deprecations.md` §221). A misspelt
+    /// top-level key, a misspelt key in a table, one in a map entry's table (`topology_policies.<group>`, which §219
+    /// left loading as the default) and one in an array of tables are each returned — by the pure function, and by
+    /// `parse_file_text`, which logs them. Seen failing first with `unknown_keys` returning nothing (the old silence).
+    #[test]
+    fn unknown_node_config_keys_are_named_with_their_dotted_paths() {
+        let text = "bind_port = 7000\n\
+                    swim_probe_intervall_ms = 500\n\
+                    [persistence]\nbase_path = \"/var/lib/mycelium\"\nsnapshot_intervall_secs = 60\n\
+                    [topology_policies.eu]\nspread_min_distnct = 2\n\
+                    [[egress_credentials]]\nname = \"k\"\nhost = \"api.example.org\"\nform = \"bearer\"\nvalue_env = \"K\"\nvalue_enw = \"K\"\n";
+        let (parsed, unknown) = GossipConfig::parse_file_text(text).expect("an unknown key does not refuse the load");
+        let want = [
+            "swim_probe_intervall_ms",
+            "persistence.snapshot_intervall_secs",
+            "topology_policies.eu.spread_min_distnct",
+            "egress_credentials[0].value_enw",
+        ];
+        let mut got = unknown.clone();
+        got.sort();
+        let mut sorted = want.to_vec();
+        sorted.sort();
+        assert_eq!(got, sorted, "each unknown key, dotted");
+        assert_eq!(GossipConfig::unknown_keys(text, &parsed), unknown, "the pure function and the loader agree");
+        assert_eq!(parsed.bind_port, 7000, "the known keys still load");
+        assert_eq!(parsed.topology_policies["eu"], GroupTopologyPolicy::default(), "the misspelt policy key reads as the default");
+    }
+
+    /// A test-only `Deserializer` that records, for each struct `Deserialize` reaches, the field names serde's derive passes
+    /// to `deserialize_struct` (the type's `FIELDS`) at its path in the file — so the field list comes from the
+    /// **deserialize side**, not from what serialises back (#981's review, round 2). It feeds each field a placeholder
+    /// value and recurses: an `Option` is `Some`, a sequence holds one element (path segment `*`), a map one entry (`*`),
+    /// an enum its first variant, a string `"127.0.0.1:1"` (which `NodeId` also accepts), a number `1`.
+    mod field_recorder {
+        use serde::de::{self, value::Error as E, DeserializeSeed, IntoDeserializer, Visitor};
+        use std::{cell::RefCell, rc::Rc};
+
+        pub type Seen = Rc<RefCell<Vec<(Vec<String>, &'static [&'static str])>>>;
+
+        pub struct Rec {
+            pub path: Vec<String>,
+            pub seen: Seen,
+        }
+
+        impl Rec {
+            fn at(&self, seg: &str) -> Rec {
+                let mut path = self.path.clone();
+                path.push(seg.to_string());
+                Rec { path, seen: self.seen.clone() }
+            }
+        }
+
+        macro_rules! numbers {
+            ($($m:ident => $v:ident($($x:expr)?)),* $(,)?) => {
+                $(fn $m<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.$v($($x)?) })*
+            };
+        }
+
+        impl<'de> de::Deserializer<'de> for Rec {
+            type Error = E;
+            numbers! {
+                deserialize_u8 => visit_u64(1), deserialize_u16 => visit_u64(1), deserialize_u32 => visit_u64(1),
+                deserialize_u64 => visit_u64(1), deserialize_u128 => visit_u64(1),
+                deserialize_i8 => visit_i64(1), deserialize_i16 => visit_i64(1), deserialize_i32 => visit_i64(1),
+                deserialize_i64 => visit_i64(1), deserialize_i128 => visit_i64(1),
+                deserialize_f32 => visit_f64(1.0), deserialize_f64 => visit_f64(1.0),
+                deserialize_bool => visit_bool(true), deserialize_char => visit_char('a'),
+                deserialize_str => visit_str("127.0.0.1:1"), deserialize_string => visit_str("127.0.0.1:1"),
+                deserialize_bytes => visit_bytes(b"a"), deserialize_byte_buf => visit_bytes(b"a"),
+                deserialize_unit => visit_unit(), deserialize_any => visit_unit(), deserialize_ignored_any => visit_unit(),
+                deserialize_identifier => visit_str("a"),
+            }
+            fn deserialize_option<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.visit_some(self) }
+            fn deserialize_unit_struct<V: Visitor<'de>>(self, _: &'static str, v: V) -> Result<V::Value, E> { v.visit_unit() }
+            fn deserialize_newtype_struct<V: Visitor<'de>>(self, _: &'static str, v: V) -> Result<V::Value, E> {
+                v.visit_newtype_struct(self)
+            }
+            fn deserialize_seq<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> { v.visit_seq(One(Some(self.at("*")))) }
+            fn deserialize_tuple<V: Visitor<'de>>(self, _: usize, v: V) -> Result<V::Value, E> { self.deserialize_seq(v) }
+            fn deserialize_tuple_struct<V: Visitor<'de>>(self, _: &'static str, _: usize, v: V) -> Result<V::Value, E> {
+                self.deserialize_seq(v)
+            }
+            fn deserialize_map<V: Visitor<'de>>(self, v: V) -> Result<V::Value, E> {
+                let value = self.at("*");
+                v.visit_map(Entries { keys: ["*"][..].iter().copied(), rec: self, value: Some(value), struct_: false })
+            }
+            fn deserialize_struct<V: Visitor<'de>>(self, _: &'static str, fields: &'static [&'static str], v: V) -> Result<V::Value, E> {
+                self.seen.borrow_mut().push((self.path.clone(), fields));
+                v.visit_map(Entries { keys: fields.iter().copied(), rec: self, value: None, struct_: true })
+            }
+            fn deserialize_enum<V: Visitor<'de>>(self, _: &'static str, variants: &'static [&'static str], v: V) -> Result<V::Value, E> {
+                v.visit_enum(FirstVariant(variants[0]))
+            }
+        }
+
+        struct One(Option<Rec>);
+        impl<'de> de::SeqAccess<'de> for One {
+            type Error = E;
+            fn next_element_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<Option<T::Value>, E> {
+                self.0.take().map(|r| seed.deserialize(r)).transpose()
+            }
+        }
+
+        struct Entries {
+            keys: std::iter::Copied<std::slice::Iter<'static, &'static str>>,
+            rec: Rec,
+            value: Option<Rec>,
+            struct_: bool,
+        }
+        impl<'de> de::MapAccess<'de> for Entries {
+            type Error = E;
+            fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, E> {
+                let Some(key) = self.keys.next() else { return Ok(None) };
+                if self.struct_ {
+                    self.value = Some(self.rec.at(key));
+                }
+                seed.deserialize(IntoDeserializer::<E>::into_deserializer(key)).map(Some)
+            }
+            fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, E> {
+                seed.deserialize(self.value.take().expect("a key first"))
+            }
+        }
+
+        struct FirstVariant(&'static str);
+        impl<'de> de::EnumAccess<'de> for FirstVariant {
+            type Error = E;
+            type Variant = Self;
+            fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self), E> {
+                Ok((seed.deserialize(IntoDeserializer::<E>::into_deserializer(self.0))?, self))
+            }
+        }
+        impl<'de> de::VariantAccess<'de> for FirstVariant {
+            type Error = E;
+            fn unit_variant(self) -> Result<(), E> { Ok(()) }
+            fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, _: T) -> Result<T::Value, E> {
+                Err(de::Error::custom("a newtype variant: teach the recorder"))
+            }
+            fn tuple_variant<V: Visitor<'de>>(self, _: usize, _: V) -> Result<V::Value, E> {
+                Err(de::Error::custom("a tuple variant: teach the recorder"))
+            }
+            fn struct_variant<V: Visitor<'de>>(self, _: &'static [&'static str], _: V) -> Result<V::Value, E> {
+                Err(de::Error::custom("a struct variant: teach the recorder"))
+            }
+        }
+
+        /// Every struct the node configuration's `Deserialize` reaches, with its fields, by path (`*` = any entry).
+        pub fn fields_by_path() -> Vec<(Vec<String>, &'static [&'static str])> {
+            let seen: Seen = Rc::default();
+            let parsed = <super::GossipConfig as serde::Deserialize>::deserialize(Rec { path: Vec::new(), seen: seen.clone() });
+            assert!(parsed.is_ok(), "the recorder reaches every field: {:?}", parsed.err());
+            seen.take()
+        }
+    }
+
+    /// **A correct configuration names no unknown key — every field of every table present** (#981's review, rounds 1
+    /// and 2). The file is the default written out in full with a hand-written overlay that sets every `Option` to
+    /// `Some`, every array (of tables included) non-empty and every map non-empty: `[gateway_tls]`, `[persistence]`,
+    /// `[tls]`, `[egress]`, `[topology_policies.<group>]` with `spread_depth`, `[[egress_credentials]]` with every optional
+    /// field, `[[gateway_scoped_tokens]]`, `[[gateway_named_tokens]]`, `[[gateway_consent_principals]]`,
+    /// `[[mcp_bridge]]`, `[authority]`, and `[oidc]` with every field (read field by field only with `compliance`; held
+    /// opaque without it).
+    ///
+    /// The guard's coverage is checked two ways. **Structurally, from the deserialize side:** `field_recorder` captures
+    /// the field list serde's derive gives `deserialize_struct` for `GossipConfig` and every table type it reaches, and
+    /// each of those fields must be in the file at its path — so a field the configuration reads but does not write back
+    /// (`skip_serializing`, a `skip_serializing_if` whose default is skipped), which `unknown_keys` would falsely report,
+    /// fails here by name. **By value:** the parsed configuration, as JSON, holds no `null` and no empty array or map;
+    /// and it serialises back to TOML at all.
+    ///
+    /// **What it does not see** (round 3): a `skip_serializing_if` that skips only some values (not the default) passes
+    /// this file and is refused instead by `the_config_types_serialise_every_field_and_no_enum_carries_data`, the source
+    /// scan; the recorder follows only an enum's **first** variant, so a later variant's fields are not recorded — data
+    /// enums are refused by the same scan; and a `#[serde(flatten)]` table, or any table not in the "reaches" list
+    /// below, would be silent if the recorder failed to reach it.
+    /// Seen failing first with `#[serde(skip_serializing)]` on `McpBridgeConfig::probe_interval_secs` (round 1, the
+    /// value check) and on `GossipConfig::max_connections` (round 2, the structural check).
+    #[test]
+    fn a_correct_node_config_names_no_unknown_key() {
+        let overlay = r#"
+bind_address = "0.0.0.0"
+bind_port = 7000
+cluster_name = "c"
+bootstrap_peers = ["127.0.0.1:7001"]
+membership_cooldown_secs = 5
+swim_udp_port = 7002
+locality_path = ["eu", "rack-1"]
+http_port = 8080
+gateway_auth_token = "s"
+gateway_a2a = true
+gateway_a2a_default_skill = "ns/skill"
+gateway_cors_origins = ["https://a.example.org"]
+gateway_identity_issuer = "iss"
+protected_rpc_kinds = ["k"]
+profile = "dev"
+consensus_electorate = "g"
+domain_profile = "open"
+[gateway_tls]
+cert_pem_path = "/a"
+key_pem_path = "/b"
+bulk_ca_pem_path = "/c"
+[persistence]
+base_path = "/x"
+sync_mode = "Os"
+snapshot_wal_threshold = 5
+snapshot_interval_secs = 5
+on_unreadable = "quarantine"
+[tls]
+cert_pem = "/a"
+key_pem = "/b"
+ca_cert_pem = "/c"
+auto_cert_dir = "/d"
+[egress]
+allow_hosts = ["h.example.org"]
+[topology_policies.eu]
+prefer_shared_depth = 1
+spread_depth = 2
+spread_min_distinct = 2
+enforcement = "Hard"
+[[egress_credentials]]
+name = "k"
+host = "h.example.org"
+path_prefix = "/p"
+form = "header"
+header = "X-Key"
+username = "u"
+value_env = "E"
+value_file = "/f"
+allow_plaintext = true
+port = 8443
+[[gateway_scoped_tokens]]
+token = "t"
+scopes = ["kv:read"]
+[[gateway_named_tokens]]
+name = "n"
+token = "t2"
+scopes = ["kv:read"]
+[[gateway_consent_principals]]
+name = "p"
+scopes = ["grant:issue"]
+signed_with = "tty"
+[[mcp_bridge]]
+url = "http://127.0.0.1:1/mcp"
+credential = "k"
+probe_interval_secs = 3
+[authority]
+declarations = "/d"
+unit = "u"
+journal = "/j"
+tier = "advisory"
+freshness_ms = 1
+skew_ms = 1
+entitle_grants = "fleet"
+scope = "s"
+[oidc]
+issuer = "https://i.example.org"
+audience = "a"
+group_claim = "roles"
+jwks_uri = "https://j.example.org"
+exchange_audience = "x"
+exchange_client_id = "c"
+exchange_max_lifetime_secs = 60
+exchange_token_endpoint = "https://t.example.org"
+exchange_client_secret_env = "E"
+[oidc.group_scopes]
+ops = ["kv:read"]
+"#;
+        fn merge(base: &mut toml::Value, over: toml::Value) {
+            match (base, over) {
+                (toml::Value::Table(b), toml::Value::Table(o)) => {
+                    for (k, v) in o {
+                        match b.get_mut(&k) {
+                            Some(slot) if slot.is_table() && v.is_table() => merge(slot, v),
+                            _ => {
+                                b.insert(k, v);
+                            }
+                        }
+                    }
+                }
+                (b, o) => *b = o,
+            }
+        }
+        let mut file = toml::Value::try_from(GossipConfig::default()).expect("the default serialises");
+        merge(&mut file, overlay.parse::<toml::Value>().expect("the overlay is TOML"));
+        let text = toml::to_string(&file).expect("the merged file serialises");
+        let (parsed, unknown) = GossipConfig::parse_file_text(&text).expect("the full configuration parses");
+        assert!(
+            toml::Value::try_from(&parsed).is_ok(),
+            "the full configuration serialises back to TOML: if it did not, `unknown_keys` would return an empty list for every file"
+        );
+        assert_eq!(unknown, Vec::<String>::new(), "a correct, fully populated configuration warns about nothing");
+        assert_eq!(parsed.bind_port, 7000);
+        assert!(parsed.authority.is_some() && !parsed.mcp_bridge.is_empty() && parsed.oidc.is_some());
+        // The guard's own completeness: nothing left `None`, empty or unset in what was parsed.
+        fn holes(path: &str, v: &serde_json::Value, out: &mut Vec<String>) {
+            match v {
+                serde_json::Value::Null => out.push(format!("{path} (None)")),
+                serde_json::Value::Array(a) if a.is_empty() => out.push(format!("{path} (empty)")),
+                serde_json::Value::Array(a) => a.iter().enumerate().for_each(|(i, x)| holes(&format!("{path}[{i}]"), x, out)),
+                // Without `compliance` an `[oidc]` table is held whole (`OidcNotInBuild`) and writes back empty.
+                serde_json::Value::Object(m) if m.is_empty() && !(cfg!(not(feature = "compliance")) && path == "oidc") => {
+                    out.push(format!("{path} (empty)"))
+                }
+                serde_json::Value::Object(m) => m.iter().for_each(|(k, x)| {
+                    holes(&if path.is_empty() { k.clone() } else { format!("{path}.{k}") }, x, out)
+                }),
+                _ => {}
+            }
+        }
+        let mut gaps = Vec::new();
+        holes("", &serde_json::to_value(&parsed).expect("json"), &mut gaps);
+        assert_eq!(gaps, Vec::<String>::new(), "set each of these in the overlay above, so the guard covers it");
+        // Structurally: every field the deserialize side names, at its path, is in the file (`*` = any entry).
+        let mut missing = Vec::new();
+        let recorded = field_recorder::fields_by_path();
+        assert!(recorded.iter().any(|(p, f)| p.is_empty() && f.contains(&"max_connections")), "the top level is recorded");
+        for nested in ["persistence", "tls", "gateway_tls", "egress", "authority", "topology_policies.*", "egress_credentials.*",
+            "gateway_scoped_tokens.*", "gateway_named_tokens.*", "gateway_consent_principals.*", "mcp_bridge.*"]
+        {
+            assert!(recorded.iter().any(|(p, _)| p.join(".") == nested), "the recorder reaches {nested}");
+        }
+        #[cfg(feature = "compliance")]
+        assert!(recorded.iter().any(|(p, _)| p.join(".") == "oidc"), "the recorder reaches oidc");
+        for (path, fields) in &recorded {
+            let mut at: Vec<&toml::Value> = vec![&file];
+            for seg in path {
+                at = at
+                    .into_iter()
+                    .flat_map(|v| -> Vec<&toml::Value> {
+                        match (v, seg.as_str()) {
+                            (toml::Value::Table(t), "*") => t.values().collect(),
+                            (toml::Value::Array(a), "*") => a.iter().collect(),
+                            (toml::Value::Table(t), k) => t.get(k).into_iter().collect(),
+                            _ => Vec::new(),
+                        }
+                    })
+                    .collect();
+            }
+            #[cfg(not(feature = "compliance"))]
+            if path.first().is_some_and(|p| p == "oidc") {
+                continue;
+            }
+            let dotted = path.join(".");
+            if at.is_empty() {
+                missing.push(format!("{dotted} (the table itself)"));
+                continue;
+            }
+            for f in *fields {
+                if !at.iter().any(|v| v.as_table().is_some_and(|t| t.contains_key(*f))) {
+                    missing.push(if dotted.is_empty() { (*f).to_string() } else { format!("{dotted}.{f}") });
+                }
+            }
+        }
+        assert_eq!(missing, Vec::<String>::new(), "fields the configuration reads that the guard's file does not set (or that do not serialise back)");
+    }
+
+    /// **`unknown_keys`' two assumptions, held by the source** (#981's review, round 3): its serialise-back diff counts
+    /// as known exactly the keys the parsed configuration writes back, so (a) no configuration type here may carry
+    /// `skip_serializing` or `skip_serializing_if` — a skipped value would be reported as unknown, and a skip that
+    /// depends on the value passes the fully populated file — and (b) no enum here may carry data — a data variant
+    /// serialises as a table whose keys the full-configuration guard's recorder does not follow past the first variant.
+    /// Scans this file's code above its tests. Seen failing first with `skip_serializing_if` on
+    /// `PersistenceConfig::snapshot_wal_threshold`, which the full-configuration guard passes.
+    #[test]
+    fn the_config_types_serialise_every_field_and_no_enum_carries_data() {
+        let src = include_str!("config.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").expect("the tests module")];
+        let why = "unknown_keys' serialise-back diff assumes every field serialises back and no enum carries data";
+        // A whole-text check, not a line filter: rustfmt splits a long `#[serde(...)]` over lines, and a
+        // `cfg_attr(.., serde(..))` does not start with `#[serde(`. A custom serializer can leave a key out too.
+        let skips: Vec<(usize, &str)> = code
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| ["skip_serializing", "serialize_with", "serde(with"].iter().any(|p| l.contains(p)))
+            .map(|(i, l)| (i + 1, l.trim()))
+            .collect();
+        assert!(skips.is_empty(), "{why}: a skipped or custom serialisation at {skips:?}");
+        let mut data = Vec::new();
+        let mut in_enum: Option<&str> = None;
+        for (i, line) in code.lines().enumerate() {
+            match in_enum {
+                None => {
+                    if let Some(rest) = line.strip_prefix("pub enum ").or_else(|| line.strip_prefix("enum ")) {
+                        in_enum = Some(rest.split([' ', '{', '<']).next().unwrap_or(rest));
+                    }
+                }
+                Some(name) => {
+                    if line.starts_with('}') {
+                        in_enum = None;
+                        continue;
+                    }
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with("//") || t.starts_with("#[") {
+                        continue;
+                    }
+                    if t.contains('(') || t.contains('{') {
+                        data.push(format!("{name} at line {}: {t}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(data.is_empty(), "{why}: a data-carrying variant: {data:?}");
+    }
+
+    /// **A key from a newer release still loads** — the rollback property §221 keeps by warning, not refusing: a node
+    /// rolled back to an older binary starts from a configuration written for a newer one. Through `load_from_file`,
+    /// the door the binaries use, with the environment held.
+    #[test]
+    fn a_node_config_key_from_a_newer_release_still_loads() {
+        let _lock = env_test_lock();
+        let path = std::env::temp_dir().join(format!("mycelium-unknown-keys-{}.toml", std::process::id()));
+        let text = "bind_port = 7000\nadded_in_a_later_release = true\n[a_later_table]\nlimit = 3\n";
+        std::fs::write(&path, text).unwrap();
+        let loaded = GossipConfig::load_from_file(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.expect("a newer release's key does not stop the node").bind_port, 7000);
+        let (_, unknown) = GossipConfig::parse_file_text(text).expect("parses");
+        assert_eq!(unknown, ["a_later_table", "added_in_a_later_release"], "named, not refused");
     }
 
     /// Serialises every test that mutates `GOSSIP_*` env vars: `apply_env_overrides`

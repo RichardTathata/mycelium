@@ -188,6 +188,8 @@ mod schema_handle_tests;
 mod registration_tests;
 #[cfg(test)]
 mod watch_expiry_tests;
+#[cfg(all(test, feature = "compliance"))]
+mod capauthz_door_tests;
 #[cfg(feature = "a2a")]
 pub(crate) mod a2a;
 #[cfg(feature = "llm")]
@@ -812,6 +814,20 @@ pub struct SystemStats {
     /// feature with a published policy.
     pub cap_authz_violations: u64,
 
+    /// Cumulative count of **unsigned or unverified** `sys/capauthz/{ns}/{name}` policies met by a caller-facing
+    /// read (ER35 PR B): a legacy unsigned record, or a signed one whose signer key, signature or path does not
+    /// verify. Such a policy applies at `resolve` / `resolve_for_caller` only, as before; the widened doors ignore it.
+    /// Re-issue it with `set_capability_authz` (signed). Counted once per policy per read. Planned: refused one MINOR
+    /// later (`deprecations.md` §216).
+    pub cap_authz_unsigned_policies: u64,
+
+    /// Cumulative count of this node's **own locality withdrawn** (ER38 R11-05's follow-up): with no `locality_path`
+    /// configured, a live `cap/{self}/locality/self` — this node's previous run's, restored from its store or arriving
+    /// back from a peer — tombstoned. Counts the tombstones the store applied; a check that found nothing live,
+    /// or a tombstone a higher-stamped copy beat under last-writer-wins, counts nothing. Expected: at most a handful after a restart that dropped the locality; a value that keeps rising means
+    /// a peer keeps writing this node's locality key. Logged at most once per 10 s. (`deprecations.md` §220.)
+    pub locality_withdrawals: u64,
+
     /// Cumulative count of **schema-version mismatches** detected at resolve
     /// (WS-F / Schema-Evo · E2): a provider matched the requested `(ns, name)`
     /// (and attributes) but advertised a different `schema_id` than the
@@ -1255,6 +1271,13 @@ pub(crate) struct TaskCtx {
     /// see `SystemStats::cap_authz_violations`). Relaxed — diagnostic.
     pub(crate) cap_authz_violations: Arc<AtomicU64>,
 
+    /// Unsigned or unverified capauthz policies met by caller-facing reads (ER35 PR B; see
+    /// `SystemStats::cap_authz_unsigned_policies`). Relaxed — diagnostic.
+    pub(crate) cap_authz_unsigned_policies: Arc<AtomicU64>,
+
+    /// This node's own locality withdrawn (see `SystemStats::locality_withdrawals`). Relaxed — diagnostic.
+    pub(crate) locality_withdrawals: Arc<AtomicU64>,
+
     /// Cumulative schema-version mismatches at resolve (WS-F / Schema-Evo · E2;
     /// see `SystemStats::schema_mismatch`). Relaxed — diagnostic.
     pub(crate) schema_mismatch: Arc<AtomicU64>,
@@ -1363,6 +1386,10 @@ pub(crate) struct TaskCtx {
     /// Closure plan C5: the membership authorities this node takes removals from.
     #[cfg(feature = "tls")]
     pub(crate) membership: std::sync::OnceLock<Arc<crate::membership::MembershipAuthorities>>,
+    /// The capability-authorization authorities (ER35 PR B; `with_capauthz_authorities`). Unset: every capauthz policy
+    /// applies at `resolve` only.
+    #[cfg(feature = "compliance")]
+    pub(crate) capauthz_authorities: std::sync::OnceLock<Arc<crate::capability::CapAuthzAuthorities>>,
     /// Post-360 plan row Q: what the key-standing fold keeps between runs — anchored keys judged,
     /// the journal of counted revocations, this node's own records to republish
     /// (`revocation::IdentityLedger`, lock-free).
@@ -2026,6 +2053,8 @@ impl GossipAgent {
             opacity_releases_spaced: Arc::new(AtomicU64::new(0)),
             opacity_oscillations: Arc::new(AtomicU64::new(0)),
             cap_authz_violations: Arc::new(AtomicU64::new(0)),
+            cap_authz_unsigned_policies: Arc::new(AtomicU64::new(0)),
+            locality_withdrawals: Arc::new(AtomicU64::new(0)),
             schema_mismatch: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "gateway")]
             governance_changes: Arc::new(AtomicU64::new(0)),
@@ -2075,6 +2104,8 @@ impl GossipAgent {
             declared_attached: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "tls")]
             membership: std::sync::OnceLock::new(),
+            #[cfg(feature = "compliance")]
+            capauthz_authorities: std::sync::OnceLock::new(),
             #[cfg(feature = "tls")]
             identity_ledger: Arc::new(revocation::IdentityLedger::default()),
             #[cfg(feature = "tls")]
@@ -3278,11 +3309,52 @@ impl GossipAgent {
     /// Set the **gossip-level capability-authorization policy** for `ns/name` (WS-D / M6 · D4): an
     /// any-of list of roles an advertiser must hold (a *signature-verified* `sys/role/` claim) for
     /// resolvers to admit it. Writes `sys/capauthz/{ns}/{name}`; every node then **routes around**
-    /// unauthorized advertisers of `ns/name` at resolve time and counts the rejection on `/stats`
-    /// (`cap_authz_violations`). An empty `roles` opens the capability again. Enforce-at-resolve,
+    /// unauthorized advertisers of `ns/name` at every resolver door — `resolve`, the gateway's lookups,
+    /// `/a2a` and its card, wiring and wired dispatch, demand, the watches, governed-group eligibility
+    /// and the coverage-gap detector — and counts each rejection a caller-facing read makes on `/stats`
+    /// (`cap_authz_violations`) — **beyond `resolve` only for a policy signed by a configured capauthz
+    /// authority** (ER35 PR B, [`with_capauthz_authorities`](Self::with_capauthz_authorities)). This
+    /// writes a signed record only where an authority is this node's own member issuer; otherwise an
+    /// unsigned one, which applies at `resolve` only, as before. An operator holding an authority's
+    /// key uses [`set_capability_authz_signed`](Self::set_capability_authz_signed). An empty `roles` opens the capability again. Enforce-at-resolve,
     /// detect-at-write — never a Layer I write guard. Returns whether the write was queued.
     pub fn set_capability_authz(&self, ns: &str, name: &str, roles: Vec<String>) -> bool {
         capauthz::set_policy(&self.task_ctx, ns, name, roles)
+    }
+
+    /// **Take capability-authorization policies from these authorities** (ER35 PR B), verified through `external`
+    /// (their configured keys) — the shape of [`with_membership_authorities`](Self::with_membership_authorities). Only
+    /// a policy signed by one of them reaches the doors beyond `resolve` (wiring, wired dispatch, demand, the gateway's
+    /// lookups, `/a2a`, sharding, the requirement paths, the watches, governed-group eligibility, the coverage-gap
+    /// detector); with none set, every policy applies at `resolve` / `resolve_for_caller` only. Set once.
+    pub fn with_capauthz_authorities(
+        &self,
+        authorities: impl IntoIterator<Item = crate::knowledge::IssuerId>,
+        external: impl Into<crate::knowledge::issuer::SharedExternalIssuers>,
+    ) {
+        let auth = Arc::new(crate::capability::CapAuthzAuthorities::new(authorities, external));
+        if self.task_ctx.capauthz_authorities.set(auth).is_err() {
+            tracing::warn!("with_capauthz_authorities: already configured; ignoring");
+        }
+    }
+
+    /// Set the policy for `ns/name` **signed as `issuer`** with `key` — the path for an operator holding a configured
+    /// capauthz authority's key (ER35 PR B). Nodes that list `issuer` among their capauthz authorities, with `key`'s
+    /// public half configured for it, apply it at every resolver door. Returns whether the write was queued.
+    pub fn set_capability_authz_signed(
+        &self,
+        ns: &str,
+        name: &str,
+        roles: Vec<String>,
+        issuer: crate::knowledge::IssuerId,
+        key: &ed25519_dalek::SigningKey,
+    ) -> bool {
+        let body = capauthz::CapAuthzPolicyBody {
+            ns: ns.to_string(), name: name.to_string(), required_roles: roles, issuer,
+            issued_at_ms: mycelium_core::sim_seam::wall_now_ms(),
+        };
+        let sig = crate::tls::sign_bytes(key, &body.canonical_bytes()).to_vec();
+        self.kv().set(capauthz::capauthz_key(ns, name), capauthz::signed_record(body, sig))
     }
 
     /// Set the capability-authorization policy for `ns/name` **through consensus** (WS-D / M6 · D6),
@@ -3302,14 +3374,15 @@ impl GossipAgent {
         roles: Vec<String>,
         config: crate::consensus::ConsensusConfig,
     ) -> crate::consensus::ConsensusResult {
-        let policy = capauthz::CapAuthzPolicy { required_roles: roles }.encode();
+        let policy = capauthz::CapAuthzPolicy { required_roles: roles.clone() }.encode();
         let slot = format!("capauthz/{ns}/{name}");
         // A cluster-wide authorisation policy is an exclusive outcome (P2): marked safety-sensitive and decided
         // where the fleet decides those.
         let result = self.consensus().exclusive_propose(&slot, policy.clone(), config).await;
         if matches!(result, crate::consensus::ConsensusResult::Committed { .. }) {
-            // Apply the agreed policy to the key resolvers enforce on (D4). Idempotent under LWW.
-            let _ = self.kv().set(capauthz::capauthz_key(ns, name), policy);
+            // Apply the agreed policy to the key resolvers enforce on (D4), signed by this node (ER35 PR B): a signed
+            // policy reaches every resolver door, an unsigned one `resolve` only. Idempotent under LWW.
+            let _ = self.kv().set(capauthz::capauthz_key(ns, name), capauthz::policy_record(&self.task_ctx, ns, name, roles));
         }
         result
     }
@@ -3477,6 +3550,14 @@ pub(crate) fn gateway_member_keys(
     }
 }
 
+
+/// A task context over an empty store, unstarted — for unit tests of the readers that take one (`demand_snapshot`,
+/// the gateway's lookups) where a bare `KvState` once sufficed.
+#[cfg(test)]
+pub(crate) fn bare_task_ctx_for_tests() -> Arc<TaskCtx> {
+    let agent = GossipAgent::new(crate::node_id::NodeId::new("127.0.0.1", 0).expect("loopback"), crate::GossipConfig::default());
+    Arc::clone(&agent.task_ctx)
+}
 
 #[cfg(test)]
 impl GossipAgent {

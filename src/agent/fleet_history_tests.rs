@@ -2373,4 +2373,3 @@ async fn publish_permit_writes_nothing_for_a_counter_outside_the_bounds() {
     assert!(mycelium_core::ops::kv_get(&ctx, &super::tally_key(&me, "c-in", "gateway", "x")).is_some(), "within the bounds, published");
     a.shutdown().await;
 }
-

@@ -759,13 +759,25 @@ pub(crate) async fn decide_grant(
 /// stream reported — issued, refused, revoked, by anyone at any node, since the records gossip; an issue followed by
 /// a revocation is two — and a `grant_expired` event once for one that lapses unanswered. Woken by writes under
 /// `grant/` and by the soonest reported expiry; a request already reported is reported once. The stream's task ends
-/// when the client goes.
+/// when the client goes or the node shuts down, a send to a client that has stopped reading included.
 pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::response::Response {
+    let (out, _task) = grants_stream(Arc::clone(&ctx.agent_ctx), ctx.shutdown_rx.clone(), 256);
+    Sse::new(tokio_stream::StreamExt::map(tokio_stream::wrappers::ReceiverStream::new(out), Ok::<_, std::convert::Infallible>)).keep_alive(KeepAlive::default()).into_response()
+}
+
+/// The task behind [`gw_grants_stream`], over a channel of `capacity`: it ends when the client goes or the node shuts
+/// down, a send to a client that has stopped reading included (raced against shutdown, as #969's
+/// `watch_capabilities`; before, a full channel held the task past shutdown).
+fn grants_stream(
+    tc: Arc<TaskCtx>,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    capacity: usize,
+) -> (tokio::sync::mpsc::Receiver<Event>, tokio::task::JoinHandle<()>) {
+    use crate::agent::capability_ops::{await_shutdown, send_unless_shutdown};
     use std::collections::HashSet;
-    let tc = Arc::clone(&ctx.agent_ctx);
     let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix("grant/");
-    let (tx, out) = tokio::sync::mpsc::channel::<Event>(256);
-    tokio::spawn(async move {
+    let (tx, out) = tokio::sync::mpsc::channel::<Event>(capacity);
+    let task = tokio::spawn(async move {
         // The requests this stream reported and not yet seen answered or expired, by key, with their expiry; the
         // answers already sent.
         let (mut reported, mut answered): (std::collections::HashMap<String, u64>, HashSet<String>) = (Default::default(), HashSet::new());
@@ -776,7 +788,7 @@ pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::r
                 let expires = rec["expires_at_ms"].as_u64().unwrap_or(u64::MAX);
                 if !reported.contains_key(&key) && !answered.iter().any(|a| a.starts_with(&format!("{key}/"))) {
                     reported.insert(key, expires);
-                    if tx.send(Event::default().event("grant_request").data(rec.to_string())).await.is_err() {
+                    if !send_unless_shutdown(&tx, Event::default().event("grant_request").data(rec.to_string()), &mut shutdown).await {
                         return;
                     }
                 }
@@ -788,7 +800,7 @@ pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::r
                 reported.remove(&key);
                 if !answered_already {
                     let data = json!({ "key": key, "request": key.rsplit('/').next().unwrap_or_default(), "outcome": "expired", "at_ms": now_ms });
-                    if tx.send(Event::default().event("grant_expired").data(data.to_string())).await.is_err() {
+                    if !send_unless_shutdown(&tx, Event::default().event("grant_expired").data(data.to_string()), &mut shutdown).await {
                         return;
                     }
                 }
@@ -812,7 +824,7 @@ pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::r
                     detail["mandate"]["purpose"].as_str().and_then(|p| p.strip_prefix("grant issued by ")).and_then(|p| p.split(" for request ").next()).map(str::to_string)
                 });
                 let data = json!({ "key": base, "request": base.rsplit('/').next().unwrap_or_default(), "outcome": outcome, "issuer": issuer, "reason": detail["reason"], "at_ms": detail["at_ms"].as_u64().or_else(|| detail["mandate"]["valid_from_ms"].as_u64()) });
-                if tx.send(Event::default().event("grant_answered").data(data.to_string())).await.is_err() {
+                if !send_unless_shutdown(&tx, Event::default().event("grant_answered").data(data.to_string()), &mut shutdown).await {
                     return;
                 }
             }
@@ -820,14 +832,15 @@ pub(super) async fn gw_grants_stream(State(ctx): State<Arc<HttpCtx>>) -> axum::r
             // (#679's review, finding 7); the expiry of a reported request is checked on a timer, since nothing writes
             // when a request merely lapses.
             let soonest = reported.values().copied().min().map(|e| e.saturating_sub(now_ms).max(50)).unwrap_or(60_000);
-            tokio::select! {
+            tokio::select! { biased;
+                _ = await_shutdown(&mut shutdown) => return,
                 changed = rx.changed() => { if changed.is_err() { return; } }
                 _ = tx.closed() => return,
                 _ = mycelium_core::sim_seam::sleep_ms("grants/stream-expiry", soonest) => {}
             }
         }
     });
-    Sse::new(tokio_stream::StreamExt::map(tokio_stream::wrappers::ReceiverStream::new(out), Ok::<_, std::convert::Infallible>)).keep_alive(KeepAlive::default()).into_response()
+    (out, task)
 }
 
 /// The node providing `tool`, as `/mcp` resolves it — the one function, so a grant names the provider the call will be
@@ -1481,5 +1494,36 @@ mod store_full_tests {
         assert_eq!(grant.is_ok(), stands, "the grant was answered {grant:?} and after the crash it stands: {stands}");
         assert_eq!(other.as_ref().is_ok_and(|r| r.application.is_current()), other_held, "the other write was answered {other:?} and is held: {other_held}");
         assert!(grant.is_ok(), "the grant record synced first keeps its slot: {grant:?}");
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use crate::test_util::alloc_port;
+    use crate::{GossipAgent, GossipConfig, NodeId};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// **A full grants stream ends at shutdown** (the housekeeping PR, #969's pattern at the SSE producers): two open
+    /// requests, a channel of one and no reader, so the task parks in its second send; the shutdown signal is raised
+    /// and the task ends (its `JoinHandle`), having queued only the one event. Seen failing first: with the send
+    /// un-raced the task stayed parked and the bound expired.
+    #[tokio::test]
+    async fn a_full_grants_stream_ends_at_shutdown() {
+        let agent = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), GossipConfig::default());
+        let far = agent.task_ctx.hlc.decision_now_ms() + 3_600_000;
+        for r in ["r1", "r2"] {
+            let rec = serde_json::json!({ "expires_at_ms": far, "requested_at_ms": 1 }).to_string();
+            assert!(agent.kv().set(format!("grant/n/{r}"), rec.into_bytes()));
+        }
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (mut out, task) = super::grants_stream(Arc::clone(&agent.task_ctx), shutdown_rx, 1);
+        // Structurally: the channel is full, so the task is parked in its second send (bounded only to fail, not to wait).
+        tokio::time::timeout(Duration::from_secs(10), async { while out.is_empty() { tokio::task::yield_now().await; } })
+            .await.expect("the first event is queued");
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.expect("the task ends at shutdown").unwrap();
+        assert!(out.recv().await.is_some(), "the one event queued before shutdown");
+        assert!(out.recv().await.is_none(), "nothing sent after shutdown");
     }
 }

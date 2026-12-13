@@ -11,7 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §218). `POST
+- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §222). `POST
   /gateway/mcp/provide` (a JSON body of at most 64 KiB, answered with an event stream) and `POST
   /gateway/mcp/provide/respond`, under a new scope `mcp:provide`: the node registers `tools/{name}/{node}` and serves
   the tool itself, as `mycelium-wasm-host` serves a hosted component, and hands each call its own `/mcp` admitted to the
@@ -77,6 +77,57 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
+  the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at
+  `warn` at load, as `swim_probe_intervall_ms` or `persistence.snapshot_intervall_secs`, where it was dropped silently;
+  the node still starts, so a node rolled back to an older release starts from a newer release's file. `mycelium doctor`
+  counts and names them (text line `unknown keys (N, ignored …)`, JSON `unknown_keys`). New: `GossipConfig::unknown_keys`
+  (pure) and `GossipConfig::parse_file_text`. Only the file load warns; records read from the KV stay lenient.
+  **Source break:** `Doctor` gains `unknown_keys` and is now `#[non_exhaustive]`, so a `Doctor` struct literal or an
+  exhaustive destructure no longer compiles (build it with `doctor::run` / `run_attached`, match with `..`); a field
+  added later breaks no one. A program with no `tracing` subscriber (the templates) shows no warning — run
+  `mycelium doctor <file>`.
+
+- **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
+  ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
+  whose tombstone is applied counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and
+  `mycelium_locality_withdrawals_total`; a check that finds nothing live, or a tombstone that lost under last-writer-wins, counts nothing. The `info` line is logged at
+  most once per 10 s per process. **Source break:** a `SystemStats` struct literal gains the field.
+
+- **Refusals at the door; wire-check's type-cross warns where an artifact could satisfy it** (engineering review ER34,
+  ER37; `deprecations.md` §218). `GossipConfig::validate()` refuses `swim_gossip_updates` below `2` while the failure
+  detector is on — from the file, `GOSSIP_SWIM_GOSSIP_UPDATES` or code (`start()`'s preflight): one slot leaves SWIM's
+  random half empty, so the roster's tail is never re-gossiped (R8-07). A unit file refuses unknown keys in `[[serve]]`
+  and in every capability table (`while_live`, `[[group.provides]]`, an artifact description's `[provides]`), as #636
+  did for `[[activation]]`, and a `schema_id` or `attrs` in `while_live`, which the stem never read (R14-08). An
+  artifact description refuses unknown keys at its top level and in `[requires]`: a misspelt `propsed` or `disk_byte`
+  was signed as absent, skipping D20's shadow lane or the install budget (#975's review).
+  `wire-check`'s `type-cross constraint` is a warning naming the artifact when one a unit could host matches the filter
+  (a proposed one only where a host names a reviewer), and an error otherwise (D11, R7-06); `presence unhostable` names
+  the counted hosts that do not declare the band — the count is plan D17's, kept by D11 — and the new warning `presence
+  met by undeclared hosts` reports a floor met only by counting them (R7-05). Tests `swim_gossip_updates_below_two_is_refused_at_every_door`,
+  `start_refuses_fewer_than_two_swim_gossip_updates`, `keys_and_qualifiers_the_stem_ignores_are_refused`,
+  `a_type_cross_a_hostable_artifact_satisfies_is_a_warning`,
+  `the_presence_floor_counts_hosts_that_do_not_declare_the_band` and `an_artifact_description_refuses_an_unknown_key`,
+  each seen failing first.
+- **Every unit-file section refuses an unknown key; a proposal no host can accept binds nothing** (ER37's follow-up;
+  `deprecations.md` §219). `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` with its
+  `filter`, `requires` and `topology_policy`, `[schedule.holders]`, every `ranking` table and `[[lane]]` refuse a key
+  they do not know, naming it — a misspelt `install_budget_bytes`, `fuel_per_call` or `max_providers` loaded as no
+  bound. `[[presence]]` (which flattens its filter), `[[capability]]` (whose struct is also the mesh manifest's, a KV
+  record) and `topology_policy` (also the node configuration's) read through strict mirrors, so those
+  other readers stay lenient. `wire-check` counts a proposed artifact only on a host that names a `trusted_reviewers`
+  key in the resolver and the presence floor too, as in the type-cross, through one helper: an edge only such a
+  proposal could fill is the new error `unacceptable proposal` (it was a warning, exit `0`); it and the older `unhostable
+  entry` are reported only when nothing else binds the edge (an `unhostable entry` beside a bindable artifact exited
+  `1`), and `presence unhostable` names a proposal it left out. `topology_policy`'s struct stays lenient for the node
+  configuration, whose unknown-key policy is not changed here. The co-op fixture's depots name a reviewer. Tests `hosts_refuses_an_unknown_key`, `presence_refuses_an_unknown_key`,
+  `capability_refuses_an_unknown_key`, `a_filter_refuses_an_unknown_key`, `a_ranking_refuses_an_unknown_key`,
+  `group_refuses_an_unknown_key`, `group_topology_policy_refuses_an_unknown_key`, `lane_refuses_an_unknown_key`,
+  `a_proposal_no_host_can_accept_binds_no_edge`, `a_proposal_no_host_can_accept_fills_no_presence_floor` and
+  `an_artifact_that_cannot_bind_is_silent_beside_one_that_binds`, each seen
+  failing first; `a_mesh_manifest_capability_keeps_reading_an_unknown_key` pins the manifest's leniency.
+
 - **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §217). Each is
   a figure or a message; nothing runs differently except Seatbelt's availability. `connected_peers()` lists a peer only
   while its data writer holds a connected socket — it listed every writer, so a peer that never accepted read as
@@ -101,6 +152,24 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (#902). **A source break, named by the compiler:** `Stem::activation_confinement()` returns `Vec` and reads the
   current answer (§217); add `.as_slice()` where a slice is expected.
 
+- **A filter's `max_age` bounds every local entry point that takes it, not only `resolve`** (engineering review
+  ER35, R10-04, decision D12; `deprecations.md` §215). `resolve_wiring` (with or without locality),
+  `signal_wired_via` (with or without locality), `demand`, `watch_demand`, `watch_wiring` and `watch_capabilities`'
+  re-reads now skip a `cap/` or `gcap/` advertisement older than the caller's `CapFilter::max_age`, as `resolve` and
+  the requirement paths did, so a caller no longer dispatches to a provider `resolve` just refused; the three watches
+  also wake at the bound. A group projection (`gcap/`), rewritten by the library every 60 s, is judged against
+  `max(max_age, 2 × its refresh interval)`, so a short `max_age` does not drop a healthy group for most of every
+  cycle (`a_group_projection_is_judged_against_twice_its_own_cadence`, `a_group_projections_wake_is_at_its_widened_bound`,
+  each seen failing first). A `max_age` too large for `u64` milliseconds now saturates instead of wrapping
+  (`a_huge_max_age_saturates_and_drops_nothing`, seen failing first). `watch_capabilities` with a full receiver now ends
+  at node shutdown instead of waiting in its send (the R7-04 sibling found reviewing #967;
+  `a_full_capability_watch_ends_at_shutdown_and_sends_nothing_more`, seen failing first). Demand's demanding side keeps its requirement's own freshness. `max_age` is still not
+  gossiped, so a group's `requires`, a stored requirement and a gateway filter carry none — now stated on the field
+  and on `CapabilityGroupDef::requires`. A filter without `max_age` reads as before. Tests
+  (`src/agent/watch_expiry_tests.rs`): `every_snapshot_entry_point_honours_the_filters_max_age` and
+  `every_standing_watch_follows_its_filters_max_age`, each seen failing first (`resolve_wiring` was `Wired` past the
+  bound; `watch_capabilities` reported no `Removed`); the pin `a_groups_requires_carries_no_max_age_to_its_members`.
+
 - **A received signal is relayed with at most this node's own `default_ttl` hops** (#960; `deprecations.md` §212).
   The connection reader clamped a received `Data` or `SignedData` write's hop budget to the node's `default_ttl`
   before forwarding it, but relayed a `Signal` at `ttl - 1` of whatever arrived, so a peer with a larger
@@ -121,6 +190,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `a_signed_write_is_forwarded_with_its_ttl_clamped` (each seen failing with its clamp taken out).
 
 ### Fixed
+
+- **A stream whose client stops reading no longer holds its task past shutdown** (housekeeping after #969). The
+  gateway's grant stream (`/gateway/grants/stream`), log-group stream (`/gateway/overlay/log/group/subscribe`),
+  schedule run stream (`/gateway/schedules/run`: the run's send and its wait for the answer, which the schedule loop
+  awaited up to one period) and the A2A streamed send (`message/stream` and its generations) each awaited a send on a
+  bounded channel un-raced, so a full channel kept the task alive past the node's shutdown, as `watch_capabilities` did
+  before #969. Each send now races the shutdown signal, shutdown first; the log-group task also stops at shutdown
+  while it stands by or idles, where it re-proposed its claim. The mailbox's sends were already raced (ER38, R7-04).
+  A successful `AgentStateMachine::transition` into `Planning` counted an unsigned capauthz policy its gate met twice
+  (the guards run at the snapshot and again at the commit, each with its own read); one read now spans the transition,
+  so it counts once, as #971 states. Tests only, besides: the Planning gate pinned as a caller-facing capauthz door; `GossipAgent`'s
+  `Drop` pinned to mark its queues stopping (#959); the #917 seed test re-sends its Cluster signal each round instead
+  of requiring one roll to reach all 13 nodes; #973's test asserts the evidence frame it drains is there; a test's
+  held table clock is released when the test panics (#961). No public surface changes.
+
+- **An in-process log-group subscription ends at node shutdown** (`KvHandle::subscribe_log_group`; the adversarial
+  review of #978, which fixed the family in `src/`). Its task never read the shutdown signal: with the receiver held it
+  kept re-writing `lock/clog/{stream}/{group}/claim` every 100 ms after shutdown, and a send on a full receiver waited
+  for a reader. It now stops at the top of each round, and its send and idle wait are raced against shutdown (polled
+  first), the shape `subscribe_log` has had since ER8; the idle wait also ends when the receiver is dropped. Entries
+  already in the receiver are delivered; the group's position is recorded only for those. Tests: one idle, one parked
+  in a send on a full receiver, each failing before the fix.
 
 - **Engineering review ER38, the core half: four small fixes and the pin of decision D5** (`deprecations.md` §213).
   A mailbox watcher blocked on a full in-process channel now stops when its handle drops or the node shuts down,
@@ -148,6 +239,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The co-op examples `llm_council` and `llm_council_viz` no longer ack an intake item after a failed fan-out put (the
   same defect as R11-12). Each Rust library fix has a test seen failing first; CI's `afn-smoke` now runs the coordinator
   twice per mode and checks that each run counted only its own markers (not run locally: it starts nodes).
+
+- **A capability-authorization policy signed by a configured authority is enforced at every resolver door**
+  (engineering review ER35 PR B; rounds 1–3 of the reviews of #969 and #971; `deprecations.md` §216).
+  `sys/capauthz/` was enforced only in `resolve`, though its docs promised every resolver. A node now names its capauthz
+  authorities (`with_capauthz_authorities`, the shape of `with_membership_authorities`); a policy signed by one,
+  verifying through configured keys only, is applied through one gate, `AuthzRead`, at every door — the gateway's
+  lookups, `/a2a` and its card, sharding, the requirement watch and opacity, wiring and wired dispatch (a group's
+  contributors too), demand (so the provisioner), `watch_capabilities`' re-reads, `suggest_leader_with_requirements`,
+  the state machine's Planning gate, the membership governor's eligibility (this node's own too) and the coverage-gap
+  detector. **Any other policy keeps its old reach — `resolve` only —** (unsigned, a member's own signature, a copied
+  path, one dated past the drift bound) and is counted on the new `cap_authz_unsigned_policies` (`/stats`,
+  `SystemStats`); **with no authorities configured, the default, every door behaves as before.** New:
+  `set_capability_authz_signed`, `CapAuthzAuthorities`. `cap_authz_violations` now counts at caller-facing reads only,
+  each refused advertiser once per read, with the warning rate-limited; background re-evaluations are silent. Not
+  built, stated: replay of an older authority-signed policy, and a tombstone reopening the doors. Tests
+  (`src/agent/capauthz_door_tests.rs`, under `compliance`), each seen failing first.
 
 - **Every door between a received frame and a peer writer's queue is counted** (#953; `deprecations.md` §210). In #954's `group`-mode
   failures a member received a relayed vote and did not relay it on, with `forward_full`, `dropped_frames` and
@@ -294,6 +401,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first; and `the_inbound_lead_is_given_back_after_the_sync_and_when_the_writer_is_gone`. New: `WalHandle::inbound_lead_waits()`
   and `inbound_lead_cap()`, and the counter `gossip_wal_inbound_lead_waits_total`. `WalMsg::Append` gains a `lead` field
   (§207). For a dependent crate's tests, `WalHandle::from_parts` is available under `test-support` (hidden).
+
+### Documentation
+
+- **Sentences that over-claim, corrected** (engineering review ER35; each checked against the code, no behaviour
+  changed). R7-10: a condensation's *verdict class* stays its sources', but its standing expires on its own `at_ms`
+  or its oldest ancestor's (down `DerivedFrom`), whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:
+  `domain.json`'s `max-age` bounds the cache, not its fields' age — a cached board can hold a field nearly twice
+  `ttl_secs` old (`mycelium-agentfacts`). R9-09: a correlated record's parent is exported as a parent in its own
+  trace, unchecked, so a cross-run parent is a missing parent in a viewer (`span_export.rs`, `span-export.md`, guide
+  19). R13-04: the mesh fetchers answer no `Err`; a holder that times out is *no holder answered*
+  (`mycelium-wasm-host` `http_source.rs`, `mesh_source.rs`, `stem.rs`). R13-08 and its R19 extension: a zero-length
+  `fetch_range` is no presence check on the HTTP, mesh and object-store fetchers. R18-01: the unranked-departure
+  counter is per stem and kept only by a stem that saw the band above its ceiling within 20 s (`metrics.md`,
+  `capability-lifecycle.md`). R22: `delete_prompt` does not withdraw a served skill — calls answer
+  `template_not_found` until the serving handles drop (Rust, `mycelium-ts`, `mycelium-py` docs; guide 5,
+  `llm-prompt-skills.md`).
+- **Review nits, documented** (docs-only housekeeping). `deprecations.md`: the summary table gains its missing rows for
+  §213, §214 and §217; §206's counter note names both over-counts; §209 states that a warm start lost to a reap or
+  eviction race is regained only after one idle window (#955's review); §212 names the one path where
+  `GOSSIP_DEFAULT_TTL=0` derives rather than being refused (#966's review). `RELEASING.md` § 2 states how wide the release check's exemption for a forbidden published
+  feature is (#963's review, finding G; the check is unchanged). The wiki's owner-signed-records page states that a
+  far-future stamp holds its key at all three inbound doors and can de-advertise a `cap/` owner, or, with a huge
+  `refresh_interval_ms`, hold a forged advertisement fresh for good (critique plan CR13: detected in part, not prevented); the testing page's #973 paragraph says which fill its test reads as a value.
 
 ## [2.42.0] — 2026-12-09
 

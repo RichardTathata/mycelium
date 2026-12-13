@@ -148,7 +148,10 @@ pub(super) async fn node(opts: Opts) -> N {
     #[cfg(feature = "a2a")]
     let a = if opts.more_doors { a.with_a2a() } else { a };
     let a = Arc::new(a);
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // `Lenient` (#926): these tests are of minting, admission and cancellation, not of evidence durability, and none
+    // reads the journal. Under `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the
+    // call as `evidence_not_recorded`, as the I4 soak was refused on a stalled CI disk (run 49096523411).
+    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
     let rule = |action: &str| if opts.plain { Rule::new("*", action, "*") } else { Rule::new("*", action, "*").cancellable() };
     a.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-mint")

@@ -829,12 +829,13 @@ impl Unresolved {
 
 /// The providers `tasks/send` may route to: every *fresh* advertisement matching `filter` — the
 /// capability resolver's reading, so a crashed provider's ad, never tombstoned, is skipped once it is
-/// older than three refresh intervals (rule `kv.expiry`; the review of #730).
+/// older than three refresh intervals (rule `kv.expiry`; the review of #730), and an advertiser the
+/// capability-authorization policy does not admit is routed around (ER35 PR B).
 fn resolve_providers(
     ctx:    &TaskCtx,
     filter: &CapFilter,
 ) -> Vec<(crate::node_id::NodeId, crate::capability::Capability)> {
-    super::capability_ops::resolve_filter_against_kv(&ctx.kv_state, filter)
+    super::capability_ops::resolve_filter_against_kv(ctx, filter, super::capability_ops::Door::Caller)
 }
 
 /// Builds a human/LLM-readable description for a skill from its gossiped
@@ -916,11 +917,15 @@ fn not_an_a2a_skill(kv: &crate::store::KvState, ns: &str, name: &str) -> Option<
 /// The skill ids an agent card lists: every *freshly* advertised capability that is not
 /// infrastructure, once — a skill whose only providers have crashed leaves the card when their ads
 /// go stale, as it stops resolving for `tasks/send` (rule `kv.expiry`; the review of #730).
-fn card_skill_ids(ctx: &TaskCtx) -> std::collections::HashSet<String> {
+pub(super) fn card_skill_ids(ctx: &TaskCtx) -> std::collections::HashSet<String> {
     let kv = &ctx.kv_state;
     let mut skill_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (node_id, ns, name, _cap) in super::capability_ops::scan_fresh_caps(kv) {
+    // A provider the capability-authorization policy refuses is not one `tasks/send` routes to, so the card does not
+    // offer its skill either (ER35 PR B, as #802 filters by the provider marker). Read in the background: silent.
+    let authz = super::capability_ops::AuthzRead::new(ctx, super::capability_ops::Door::Background);
+    for (node_id, ns, name, cap) in super::capability_ops::scan_fresh_caps(kv) {
         if not_an_a2a_skill(kv, &ns, &name).is_some() { continue; }
+        if !authz.admits(&node_id, &cap) { continue; }
         // #802: as `tasks/send` resolves it — a skill whose providers have not been seen to promise the caller context
         // is not yet one this gateway can send, so the card does not offer it.
         if !gateway_caller::gateway_sends_to(ctx, &node_id) { continue; }
@@ -1587,12 +1592,15 @@ pub(crate) async fn tasks_send_subscribe(
         let _ = tx.try_send(Ok(e));
     }
 
+    // Every send below is raced against the node's shutdown, as #969's `watch_capabilities`: a client that stops
+    // reading fills the channel, and an un-raced send then held the task past shutdown.
+    let shutdown = state.task_ctx.shutdown_tx.subscribe();
     tokio::spawn(async move {
         let send_all = |events: Vec<Event>| {
-            let tx = tx.clone();
+            let (tx, mut shutdown) = (tx.clone(), shutdown.clone());
             async move {
                 for e in events {
-                    let _ = tx.send(Ok(e)).await;
+                    if !super::capability_ops::send_unless_shutdown(&tx, Ok(e), &mut shutdown).await { return; }
                 }
             }
         };
@@ -1640,6 +1648,7 @@ pub(crate) async fn tasks_send_subscribe(
             // gossip, so the gateway sees them wherever the agent is. Aborted with `working` before every terminal event.
             running.push({
                 let (tx3, tc, id3, req3, mark3) = (tx.clone(), Arc::clone(&state.task_ctx), id.clone(), req.clone(), mark.clone());
+                let mut shutdown3 = shutdown.clone();
                 let prefix = format!("grant/{}/", gateway_caller::node_principal(&target));
                 tokio::spawn(async move {
                     let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix(prefix.clone());
@@ -1666,13 +1675,19 @@ pub(crate) async fn tasks_send_subscribe(
                         for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
                             // Recorded before it is said, as `working` is (R9-02).
                             if !mark3.set("input-required") { return; }
-                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) { let _ = tx3.send(Ok(e)).await; }
+                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) {
+                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
+                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
+                            }
                             reported.insert(r);
                             waiting = true;
                         }
                         if waiting && reported.iter().all(|r| !now.contains(r)) {
                             if !mark3.set("working") { return; }
-                            for e in stream_events(&id3, &req3, Step::Working) { let _ = tx3.send(Ok(e)).await; }
+                            for e in stream_events(&id3, &req3, Step::Working) {
+                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
+                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
+                            }
                             waiting = false;
                         }
                     }

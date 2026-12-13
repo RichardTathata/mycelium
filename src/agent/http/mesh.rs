@@ -1090,7 +1090,7 @@ pub(super) async fn gw_shard_owner(
     use super::sharding::shard_owner;
 
     let filter = CapFilter::new(ns.as_str(), name.as_str());
-    let providers = resolve_cap_providers(&ctx.agent_ctx.kv_state, &filter);
+    let providers = resolve_cap_providers(&ctx.agent_ctx, &filter);
 
     match shard_owner(&q.key, &providers) {
         Some(owner) => Json(json!({ "owner": owner.to_string() })).into_response(),
@@ -1155,7 +1155,7 @@ pub(super) async fn gw_shard_emit(
     }
 
     let filter    = CapFilter::new(ns.as_str(), name.as_str());
-    let providers = resolve_cap_providers(&ctx.agent_ctx.kv_state, &filter);
+    let providers = resolve_cap_providers(&ctx.agent_ctx, &filter);
 
     // Adopter-surface Y11: decided only when an exposure rule selects `shard.emit` on this kind.
     let caller = caller.map(|axum::Extension(c)| c);

@@ -290,8 +290,9 @@ A span carries the record's identity and outcome and nothing else: `correlation`
 revision (an evidence record's enforcement point and policy revision), the outcome, a decision's typed reason, and
 the record's content hash. **Never** its inputs, target or effect, an evidence record's subject, resource,
 arguments, checked constraints, prose reason or mandate, nor the audit chain's links — the type has no field for
-them. Every record of one run is one trace (its id derives from the `correlation`), and a record's parent is its
-span's parent where the two share a run.
+them. Every record of one run is one trace (its id derives from the `correlation`), and a record with a correlation
+names its parent as its span's parent in that trace — unchecked, so a parent from another run shows as a missing
+parent in a viewer; the full hash is in `mycelium.parent` either way.
 
 **A span is not evidence.** A span store holds what a collector was sent. What was enforced is the record itself:
 take the span's `mycelium.record_sha256` to the node that wrote it and read the record there — over its gateway,

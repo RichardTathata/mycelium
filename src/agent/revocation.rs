@@ -500,8 +500,9 @@ fn anchored_on_disk(seen: &AnchorsSeen, tally: &AppendTally, n: &NodeId) -> bool
 ///   the certificate is kept at the second look (the frame is kept, the append adds a duplicate a later compaction
 ///   leaves out), or it comes after the second look and lands in the new file, behind the rewrite.
 /// - *The rewrite fails before its rename*: the file is unchanged and what was taken off is put back.
-/// - *The rewrite ends in an error after its rename, or its answer is lost*: what was taken off stays off; the writer
-///   refuses appends until a reopen, and a restart rebuilds `journaled` from the file.
+/// - *The rewrite ends in an error after its rename, or its answer is lost*: what was taken off stays off, and a
+///   restart rebuilds `journaled` from the file. Only the error poisons the writer, which then refuses appends until a
+///   reopen; a lost answer (`DeliveryUnknown`) or a full queue (`Saturated`) does not.
 ///
 /// Between the take-off and the second look the node may believe un-journaled a record that is on disk; that answer
 /// is `false`, and a caller that waits for durability waits or retries. No interleaving leaves it believing the reverse.
@@ -579,10 +580,12 @@ async fn compact(j: Arc<super::journal::Journal>, seen: Arc<AnchorsSeen>, tally:
         }
         Err(e) => {
             state.failed.fetch_add(1, Ordering::Relaxed);
-            // Which file the journal is now is not known here (the rename may have happened; the writer refuses
-            // appends until a reopen). What was taken off the journaled set stays off: this node may believe a record
-            // un-journaled that is on disk, never one durable that is not.
-            tracing::warn!(error = %e, "identity journal: a compaction did not finish; appends are refused until the journal is reopened, and a restart reads what it holds");
+            // Which file the journal is now is not known here (the rename may have happened). Only a `Failed` answer
+            // poisoned the writer, which then refuses appends until a reopen; a lost answer (`DeliveryUnknown`, the
+            // rewrite past `ACK_TIMEOUT`) or a full queue (`Saturated`) leaves it appending. What was taken off the
+            // journaled set stays off: this node may believe a record un-journaled that is on disk, never one durable
+            // that is not.
+            tracing::warn!(error = %e, "identity journal: a compaction did not finish or its answer was lost; if the writer failed it refuses appends until the journal is reopened, and a restart reads what it holds");
             0
         }
     }

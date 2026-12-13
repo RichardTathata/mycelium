@@ -1716,9 +1716,30 @@ pub(crate) fn withdraw_own_locality(ctx: &super::TaskCtx, key: &Arc<str>) {
     };
     ctx.hlc.observe(held);
     let stamp = ctx.hlc.tick().max(held.saturating_add(1));
-    tracing::info!(%key, "no locality configured: withdrawing this node's earlier locality");
+    withdraw_locality_at(ctx, key, stamp);
+}
+
+/// The tombstone of [`withdraw_own_locality`], at `stamp`; the test seam. Counted (`locality_withdrawals`) and logged
+/// only when the store reports it **applied**: a higher-stamped copy that landed between the read and the write keeps
+/// the key under last-writer-wins, and that copy's own arrival wakes the watcher, which withdraws it in turn. Logged at
+/// most once per 10 s per process, so a peer that keeps writing this node's locality key cannot flood the log (the
+/// capauthz warning's rate, #971). Queued to the WAL and gossiped either way, as before.
+pub(crate) fn withdraw_locality_at(ctx: &super::TaskCtx, key: &Arc<str>, stamp: u64) {
     let update = crate::framing::make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, stamp);
-    mycelium_core::store::apply_and_notify(&ctx.kv_state, &update);
+    let applied = mycelium_core::store::apply_and_notify_reporting(&ctx.kv_state, &update);
+    if applied == mycelium_core::receipt::LocalApplication::Applied {
+        use std::sync::atomic::Ordering::Relaxed;
+        let total = ctx.locality_withdrawals.fetch_add(1, Relaxed) + 1;
+        #[cfg(feature = "metrics")]
+        metrics::counter!("mycelium_locality_withdrawals_total").increment(1);
+        static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = mycelium_core::sim_seam::wall_now_ms();
+        let last = LAST_LOG_MS.load(Relaxed);
+        if now.saturating_sub(last) >= 10_000 && LAST_LOG_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            tracing::info!(%key, total, "no locality configured: withdrew this node's earlier locality \
+                                         (counted on locality_withdrawals; further messages for 10 s suppressed)");
+        }
+    }
     mycelium_core::ops::count_local_write(true);
     if let Some(wal) = ctx.wal.get() {
         wal.append_try(crate::framing::sync_entry_from(&update));
@@ -1727,4 +1748,24 @@ pub(crate) fn withdraw_own_locality(ctx: &super::TaskCtx, key: &Arc<str>) {
         &ctx.gossip_txs, crate::framing::local_kv_wire_msg(ctx, update),
         ctx.node_id.id_hash(), crate::framing::ForwardHint::All, &ctx.kv_state.dropped_frames,
     );
+}
+
+#[cfg(test)]
+mod er37_tests {
+    use crate::{GossipAgent, GossipConfig, NodeId};
+
+    /// **ER37 (R8-07): `start()` refuses a SWIM gossip budget below two, by name** — a config built in code reaches
+    /// `validate()` only through `start()`'s preflight (the file and environment doors are pinned in
+    /// `mycelium_core::config`). Seen failing first: the node started.
+    #[tokio::test]
+    async fn start_refuses_fewer_than_two_swim_gossip_updates() {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = crate::test_util::alloc_port();
+        cfg.swim_gossip_updates = 1;
+        let id = NodeId::new("127.0.0.1", cfg.bind_port).unwrap();
+        let agent = GossipAgent::new(id, cfg);
+        let e = agent.start().await.err().map(|e| e.to_string()).unwrap_or_else(|| "started".into());
+        agent.shutdown().await;
+        assert!(e.contains("swim_gossip_updates") && e.contains("at least 2"), "{e}");
+    }
 }

@@ -572,18 +572,24 @@ impl KvHandle {
     /// ([`log_cursor`](crate::log_cursor)), recorded at `clog/{stream}/{group}/cursor` and, HLC only, at
     /// `clog/{stream}/{group}/offset`, **after** the entry enters the receiver's channel (capacity 64):
     /// entries queued when the receiver is dropped are lost to this group.
+    ///
+    /// The background task ends when the receiver is dropped or the node shuts down: its send and its idle wait
+    /// are raced against the shutdown signal, polled first, as [`subscribe_log`](Self::subscribe_log)'s are (ER8).
     pub async fn subscribe_log_group(
         &self,
         stream: &str,
         group:  &str,
     ) -> mpsc::Receiver<LogEntry> {
-        let (tx, rx) = mpsc::channel::<LogEntry>(64);
-        let stream   = stream.to_string();
-        let group    = group.to_string();
-        let handle   = self.clone();
+        let (tx, rx)     = mpsc::channel::<LogEntry>(64);
+        let stream       = stream.to_string();
+        let group        = group.to_string();
+        let handle       = self.clone();
+        let mut shutdown = self.ctx.shutdown_tx.subscribe();
 
         tokio::spawn(async move {
             loop {
+                // No claim, and no position, after shutdown.
+                if *shutdown.borrow() { return; }
                 // Best-effort claim: LWW write acts as a soft lock.
                 let lock_name   = format!("clog/{stream}/{group}/claim");
                 let lock_key    = Arc::from(format!("lock/{lock_name}").as_str());
@@ -612,12 +618,20 @@ impl KvHandle {
                 if let Some(row) = next {
                     // Handed on first, recorded after (post-360 row E): an entry sent to a receiver
                     // that is gone is not consumed.
-                    if tx.send(LogEntry { hlc: row.hlc, value: row.value.clone() }).await.is_err() { return; }
+                    // A send parked on a full receiver ends at shutdown, the entry not recorded.
+                    let entry = LogEntry { hlc: row.hlc, value: row.value.clone() };
+                    tokio::select! { biased;
+                        _ = shutdown.wait_for(|v| *v) => return,
+                        sent = tx.send(entry) => if sent.is_err() { return; },
+                    }
                     crate::log_cursor::record(&handle.ctx, &stream, &group, &row);
                 } else {
                     // Idle: a dropped receiver is otherwise noticed only by a failed send.
-                    if tx.is_closed() { return; }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::select! { biased;
+                        _ = shutdown.wait_for(|v| *v) => return,
+                        _ = tx.closed() => return,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
                 }
             }
         });

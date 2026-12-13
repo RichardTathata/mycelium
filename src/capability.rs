@@ -81,15 +81,28 @@ pub struct CapFilter {
     /// decode (treating absence as "no ranking").
     #[serde(default)]
     pub ranking:    Option<CapRanking>,
-    /// If set, `resolve` skips capabilities whose KV entry has not been
-    /// refreshed within this window. Useful for crash-detection: a node
-    /// that dies without sending tombstones will have its capabilities
-    /// age out of `resolve` results after `max_age`. Must be larger than
-    /// the `interval` passed to `advertise_capability` to avoid false
-    /// positives — a multiple of 4–6× is typical.
+    /// If set, the caller's own bound on an advertisement's age: **every local
+    /// entry point that takes this filter** skips a `cap/` or `gcap/` entry
+    /// not refreshed within this window — `resolve` and `resolve_for_caller`,
+    /// `resolve_wiring` (with or without locality), `signal_wired_via` (with or
+    /// without locality), `demand` (its providers; the demanding side is a
+    /// requirement's own freshness), the requirement paths, and the standing
+    /// watches `watch_capabilities`, `watch_requirement`, `watch_wiring` and
+    /// `watch_demand`, which also wake at the bound (decision D12, ER35,
+    /// R10-04). A group projection (`gcap/`) is judged against
+    /// `max(max_age, 2 × its own refresh interval)`: the library rewrites it on
+    /// its own 60 s cadence, so its age inside that cycle says nothing about the
+    /// member's health; a `cap/` advertisement is judged against `max_age` as
+    /// given. Useful for crash-detection: a node that dies without sending
+    /// tombstones ages out after `max_age` rather than the three refresh
+    /// intervals every reader applies anyway. Must be larger than the
+    /// `interval` passed to `advertise_capability` to avoid false positives —
+    /// a multiple of 4–6× is typical.
     ///
-    /// Not serialised (runtime-only filter; stored group requirements
-    /// do not carry liveness constraints).
+    /// **Not gossiped** (`#[serde(skip)]`): it is the caller's acceptance
+    /// criterion and is not imposed on peers. So a stored requirement (`req/`),
+    /// a group's [`requires`](CapabilityGroupDef::requires) and a filter decoded
+    /// from a gateway request carry none.
     #[serde(skip)]
     pub max_age:    Option<std::time::Duration>,
     /// When set, `matches` only accepts capabilities whose `schema_id` equals
@@ -234,6 +247,11 @@ pub struct CapabilityGroupDef {
     /// `sys/load/{node}/group-req/{group}/{idx}` opacity entry, making the
     /// node opaque until the requirement is met. `signal_wired_via(filter)`
     /// is the actual send primitive.
+    ///
+    /// A member reads these filters from `cap-group/{group}` as gossiped, so a
+    /// filter's [`max_age`](CapFilter::max_age) — never gossiped (decision D12) —
+    /// does not reach it: a member judges each requirement by the `kv.expiry`
+    /// window alone (ER35, R10-04).
     #[serde(default)]
     pub requires:        Vec<CapFilter>,
 }
@@ -408,7 +426,8 @@ impl CapFilter {
         }
     }
 
-    /// Require that each matched capability was refreshed within `window`.
+    /// Require that each matched capability was refreshed within `window`, at
+    /// every local entry point this filter is passed to (see [`max_age`](Self::max_age)).
     /// Set to 4–6× the `interval` you pass to `advertise_capability`.
     pub fn with_max_age(mut self, window: std::time::Duration) -> Self {
         self.max_age = Some(window);
@@ -969,5 +988,57 @@ mod tests {
         let bytes   = filter_v2.encode();
         let decoded = CapFilter::decode(&bytes).expect("decode");
         assert_eq!(decoded.schema_id.as_deref(), Some("acme-ml/v2"));
+    }
+}
+
+/// **The capability-authorization authorities a node takes `sys/capauthz/` policies from** (ER35 PR B; the same shape
+/// as [`crate::membership::MembershipAuthorities`]). A policy is the operator's promise, so a reader checks it against
+/// an authority it was configured to trust — never against whoever wrote it: only a policy signed by one of these
+/// issuers, verifying through configured keys as `Authenticity::Current`, is applied beyond `resolve`. With none
+/// configured every policy applies at `resolve` / `resolve_for_caller` only. Set with
+/// `GossipAgent::with_capauthz_authorities`. Under `compliance`, where capauthz is.
+#[cfg(feature = "compliance")]
+#[derive(Clone, Debug)]
+pub struct CapAuthzAuthorities {
+    authorities: std::collections::BTreeSet<crate::knowledge::IssuerId>,
+    external:    crate::knowledge::issuer::SharedExternalIssuers,
+}
+
+#[cfg(feature = "compliance")]
+impl CapAuthzAuthorities {
+    /// Take policies from `authorities`, verified through `external` (their configured keys). `external` may be shared
+    /// with the node's other holders; a client principal's key in it is never read here — an authority is configured,
+    /// never a client.
+    pub fn new(
+        authorities: impl IntoIterator<Item = crate::knowledge::IssuerId>,
+        external: impl Into<crate::knowledge::issuer::SharedExternalIssuers>,
+    ) -> Self {
+        Self { authorities: authorities.into_iter().collect(), external: external.into() }
+    }
+
+    /// Is `issuer` one of these authorities?
+    pub fn contains(&self, issuer: &crate::knowledge::IssuerId) -> bool {
+        self.authorities.contains(issuer)
+    }
+
+    /// Does `signature` over `bytes` verify as a current signature of `issuer`, one of these authorities, through
+    /// configured keys only (`verify_signed_by`: an external issuer's configured key, or a `member:` issuer's current
+    /// member key)?
+    pub fn verify(
+        &self,
+        issuer: &crate::knowledge::IssuerId,
+        bytes: &[u8],
+        signature: &[u8],
+        members: &impl crate::knowledge::issuer::MemberKeySource,
+    ) -> bool {
+        if !self.authorities.contains(issuer) {
+            return false;
+        }
+        // A snapshot, so no other lock is taken under this one.
+        let external = self.external.read().clone();
+        matches!(
+            crate::knowledge::issuer::verify_signed_by(issuer, bytes, signature, members, &external),
+            crate::knowledge::issuer::Authenticity::Current { .. }
+        )
     }
 }

@@ -25,7 +25,7 @@ Tools are registered in code; an external server can also be bridged from the co
 - [`register_mcp_tool`](../../src/agent/mcp_handle.rs): a name, a description, a JSON Schema and a handler;
   [`register_mcp_tool_with_principal`](../../src/agent/mcp_handle.rs) and
   [`register_mcp_tool_with_call`](../../src/agent/mcp_handle.rs) give the handler the verified caller or the whole call.
-- **From an SDK application** (#974, [§218](../guide/deprecations.md)): `POST /gateway/mcp/provide` under the scope
+- **From an SDK application** (#974, [§222](../guide/deprecations.md)): `POST /gateway/mcp/provide` under the scope
   `mcp:provide` — `mycelium-py` `serve_tool` / `respond_tool` / `arespond_tool`, `mycelium-ts` `serveTool` /
   `respondTool`. The node registers and serves the tool for the stream
   ([`src/agent/http/mcp_provide.rs`](../../src/agent/http/mcp_provide.rs)) and hands it each call **its own `/mcp`**
