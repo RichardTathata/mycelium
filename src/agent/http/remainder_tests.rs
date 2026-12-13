@@ -310,6 +310,29 @@ async fn a_dropped_log_group_stream_saves_only_what_it_handed_on() {
     agent.shutdown().await;
 }
 
+/// **A full log-group stream ends at shutdown** (the housekeeping PR, #969's pattern at the SSE producers): three
+/// entries, a channel of one and no reader, so once the claim is won the task parks in its second send; the shutdown
+/// signal is raised and the task ends (its `JoinHandle`), having queued only the one entry. Seen failing first: with
+/// the send un-raced the task stayed parked and the bound expired.
+#[cfg(feature = "consensus")]
+#[tokio::test]
+async fn a_full_log_group_stream_ends_at_shutdown() {
+    let agent = single_node().await;
+    for (i, v) in ["s1", "s2", "s3"].iter().enumerate() {
+        put_log(&agent, "hk.sd", 0x100 + i as u64, "10.0.0.1:1", v);
+    }
+    let active = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (mut rx, task) = super::log_group_task(Arc::clone(&agent.task_ctx), "hk.sd".into(), "g".into(), active, 1);
+    // Structurally: the claim is won and one entry queued, so the task is parked in its second send.
+    tokio::time::timeout(Duration::from_secs(10), async { while rx.is_empty() { tokio::task::yield_now().await; } })
+        .await.expect("the claim is won and one entry queued");
+    let _ = agent.task_ctx_for_tests().shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(10), task).await.expect("the task ends at shutdown").unwrap();
+    assert!(rx.recv().await.is_some(), "the one entry queued before shutdown");
+    assert!(rx.recv().await.is_none(), "nothing sent after shutdown");
+    agent.shutdown().await;
+}
+
 /// In process, the offset was saved before the send, so an entry "sent" to a receiver that was already
 /// gone counted as consumed. A receiver that is gone is not sent to — the position does not move for it.
 #[cfg(feature = "consensus")]

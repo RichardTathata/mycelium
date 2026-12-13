@@ -64,6 +64,21 @@ pub(super) async fn await_shutdown(rx: &mut watch::Receiver<bool>) {
     }
 }
 
+/// `tx.send(value)` raced against the node's shutdown, shutdown polled first: `false` when the node is shutting down
+/// or the receiver is gone. A spawned task's un-raced send on a bounded channel whose reader has stopped reading parks
+/// the task past the node's shutdown (#969's `watch_capabilities`; the housekeeping PR's siblings: the grants stream,
+/// the log group stream, the schedule run stream's work, the A2A streamed send). A value not sent is dropped.
+pub(super) async fn send_unless_shutdown<T>(
+    tx:       &tokio::sync::mpsc::Sender<T>,
+    value:    T,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    tokio::select! { biased;
+        _ = await_shutdown(shutdown) => false,
+        r = tx.send(value)           => r.is_ok(),
+    }
+}
+
 /// Idle window after the first prefix-watcher fire before a watcher runs its
 /// reaction. Anti-entropy sync, partition heal, bulk-config push, and any
 /// other burst of writes within this window are coalesced into one reaction

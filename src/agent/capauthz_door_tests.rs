@@ -277,3 +277,32 @@ fn the_a2a_card_leaves_out_a_skill_only_a_refused_provider_serves() {
     require_role_signed(&ctx);
     assert!(!super::a2a::card_skill_ids(&ctx).contains("compute/queue"));
 }
+
+/// #971's nit: **the state machine's Planning gate is a caller-facing door** (`check_sync_guards`, `AuthzRead` at
+/// `Door::Caller`). Under an unsigned policy the gate does not trust it — the unauthorised advertiser still satisfies
+/// the requirement, so `Idle → Planning` proceeds — and the policy is counted; under a signed one the gate refuses
+/// and counts the refused advertiser once. Seen failing first with `Door::Background` planted at the gate: neither
+/// was counted.
+#[tokio::test]
+async fn the_planning_gate_is_a_caller_facing_door() {
+    use super::state_machine::{AgentPolicy, AgentStateMachine, ExecutionState, PolicyViolation};
+    let policy = || AgentPolicy { required_capabilities: vec![CapFilter::new("compute", "queue")], ..AgentPolicy::default() };
+
+    let ctx = super::bare_task_ctx_for_tests();
+    seed(&ctx);
+    require_role_unsigned(&ctx);
+    let before = unsigned_count(&ctx);
+    let sm = AgentStateMachine::new(Arc::clone(&ctx), policy());
+    sm.transition(ExecutionState::Planning).await.expect("an unsigned policy is not trusted at the gate");
+    assert!(unsigned_count(&ctx) > before, "the unsigned policy the gate met is counted");
+    assert_eq!(violations(&ctx), 0, "nothing refused");
+
+    let ctx = super::bare_task_ctx_for_tests();
+    seed(&ctx);
+    require_role_signed(&ctx);
+    let before = violations(&ctx);
+    let sm = AgentStateMachine::new(Arc::clone(&ctx), policy());
+    let r = sm.transition(ExecutionState::Planning).await;
+    assert!(matches!(r, Err(PolicyViolation::RequiredCapabilityMissing(_))), "{r:?}");
+    assert_eq!(violations(&ctx), before + 1, "the refused advertiser, counted once");
+}

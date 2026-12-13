@@ -1592,12 +1592,15 @@ pub(crate) async fn tasks_send_subscribe(
         let _ = tx.try_send(Ok(e));
     }
 
+    // Every send below is raced against the node's shutdown, as #969's `watch_capabilities`: a client that stops
+    // reading fills the channel, and an un-raced send then held the task past shutdown.
+    let shutdown = state.task_ctx.shutdown_tx.subscribe();
     tokio::spawn(async move {
         let send_all = |events: Vec<Event>| {
-            let tx = tx.clone();
+            let (tx, mut shutdown) = (tx.clone(), shutdown.clone());
             async move {
                 for e in events {
-                    let _ = tx.send(Ok(e)).await;
+                    if !super::capability_ops::send_unless_shutdown(&tx, Ok(e), &mut shutdown).await { return; }
                 }
             }
         };
@@ -1645,6 +1648,7 @@ pub(crate) async fn tasks_send_subscribe(
             // gossip, so the gateway sees them wherever the agent is. Aborted with `working` before every terminal event.
             running.push({
                 let (tx3, tc, id3, req3, mark3) = (tx.clone(), Arc::clone(&state.task_ctx), id.clone(), req.clone(), mark.clone());
+                let mut shutdown3 = shutdown.clone();
                 let prefix = format!("grant/{}/", gateway_caller::node_principal(&target));
                 tokio::spawn(async move {
                     let mut rx = mycelium_core::kv_handle::KvHandle::from_core(Arc::clone(&tc.core)).subscribe_prefix(prefix.clone());
@@ -1671,13 +1675,19 @@ pub(crate) async fn tasks_send_subscribe(
                         for r in now.difference(&before).filter(|r| !reported.contains(*r)).cloned().collect::<Vec<_>>() {
                             // Recorded before it is said, as `working` is (R9-02).
                             if !mark3.set("input-required") { return; }
-                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) { let _ = tx3.send(Ok(e)).await; }
+                            for e in stream_events(&id3, &req3, Step::InputRequired(&r)) {
+                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
+                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
+                            }
                             reported.insert(r);
                             waiting = true;
                         }
                         if waiting && reported.iter().all(|r| !now.contains(r)) {
                             if !mark3.set("working") { return; }
-                            for e in stream_events(&id3, &req3, Step::Working) { let _ = tx3.send(Ok(e)).await; }
+                            for e in stream_events(&id3, &req3, Step::Working) {
+                                // A closed stream is passed over as before (the record still moves); shutdown ends the task.
+                                if !super::capability_ops::send_unless_shutdown(&tx3, Ok(e), &mut shutdown3).await && *shutdown3.borrow() { return; }
+                            }
                             waiting = false;
                         }
                     }

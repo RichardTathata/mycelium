@@ -22,7 +22,7 @@ use tracing::warn;
 use super::TaskCtx;
 use super::capability_ops::{
     Door,
-    aggregate_fill, await_shutdown, expiry_sleep_ms, is_cap_locality_key, next_freshness_change_ms, now_ms,
+    aggregate_fill, await_shutdown, expiry_sleep_ms, send_unless_shutdown, is_cap_locality_key, next_freshness_change_ms, now_ms,
     parse_cap_key_or_warn,
     resolve_filter_against_kv, scan_prefix_kv_with_ts, RegEntry,
     run_consolidated_opacity_watcher, debounce_window,
@@ -233,9 +233,8 @@ impl CapabilitiesHandle {
             // Every send is raced against shutdown, shutdown polled first: with the receiver full an un-raced send
             // parked the task past the node's shutdown (the R7-04 sibling found while reviewing #967).
             for (node_id, cap) in initial_owned {
-                tokio::select! { biased;
-                    _ = await_shutdown(&mut shutdown_rx) => return,
-                    r = tx_initial.send(CapabilityEvent::Added { node_id, capability: cap }) => if r.is_err() { return; },
+                if !send_unless_shutdown(&tx_initial, CapabilityEvent::Added { node_id, capability: cap }, &mut shutdown_rx).await {
+                    return;
                 }
             }
             // The filter's `max_age` is applied below as `resolve` applies it, so its boundary wakes the loop too (ER35).
@@ -266,20 +265,14 @@ impl CapabilitiesHandle {
                 for k in &removed {
                     known.remove(k);
                     let ev = CapabilityEvent::Removed { node_id: k.0.clone(), namespace: Arc::clone(&k.1), name: Arc::clone(&k.2) };
-                    tokio::select! { biased;
-                        _ = await_shutdown(&mut shutdown_rx) => return,
-                        _ = tx.send(ev) => {}
-                    }
+                    if !send_unless_shutdown(&tx, ev, &mut shutdown_rx).await { return; }
                 }
                 for (k, cap) in &current {
                     let changed = match known.get(k) { None => true, Some(old) => old != cap };
                     if changed {
                         known.insert(k.clone(), cap.clone());
                         let ev = CapabilityEvent::Added { node_id: k.0.clone(), capability: cap.clone() };
-                        tokio::select! { biased;
-                            _ = await_shutdown(&mut shutdown_rx) => return,
-                            _ = tx.send(ev) => {}
-                        }
+                        if !send_unless_shutdown(&tx, ev, &mut shutdown_rx).await { return; }
                     }
                 }
                 if tx.is_closed() { return; }

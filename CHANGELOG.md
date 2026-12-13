@@ -141,6 +141,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A stream whose client stops reading no longer holds its task past shutdown** (housekeeping after #969). The
+  gateway's grant stream (`/gateway/grants/stream`), log-group stream (`/gateway/overlay/log/group/subscribe`),
+  schedule run stream (`/gateway/schedules/run`: the run's send and its wait for the answer, which the schedule loop
+  awaited up to one period) and the A2A streamed send (`message/stream` and its generations) each awaited a send on a
+  bounded channel un-raced, so a full channel kept the task alive past the node's shutdown, as `watch_capabilities` did
+  before #969. Each send now races the shutdown signal, shutdown first; the log-group task also stops at shutdown
+  while it stands by or idles, where it re-proposed its claim. The mailbox's sends were already raced (ER38, R7-04).
+  Tests only, besides: the state machine's Planning gate pinned as a caller-facing capauthz door (#971); `GossipAgent`'s
+  `Drop` pinned to mark its queues stopping (#959); the #917 seed test re-sends its Cluster signal each round instead
+  of requiring one roll to reach all 13 nodes; #973's test asserts the evidence frame it drains is there; a test's
+  held table clock is released when the test panics (#961). No public surface changes.
+
 - **Engineering review ER38, the core half: four small fixes and the pin of decision D5** (`deprecations.md` §213).
   A mailbox watcher blocked on a full in-process channel now stops when its handle drops or the node shuts down,
   leaving the undelivered event in the store (R7-04). `SpanCollector::collect` reads the journal before draining the
