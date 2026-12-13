@@ -19,9 +19,9 @@
 //! | `unknown schema` | a unit or an artifact names a `schema_id` the schema directory does not define (only with a schema directory — `--schemas`) | error |
 //! | `group requires unmet` | a group's `requires` filter binds to nothing | error |
 //! | `orphan lane` | a lane consumed and never produced, or produced and never consumed | error |
-//! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint | error |
-//! | `unacceptable proposal` | a **proposed** artifact (D20) would satisfy the filter and units could host it, but none of them names a `trusted_reviewers` key — on such a host a proposal never loads for real, so it binds nothing (ER37's follow-up) | error |
-//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact — for a proposed artifact, only one that names a `trusted_reviewers` key — **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, other than deployed providers (ER34, R7-05); a floor met only by counting them is `presence met by undeclared hosts` | error |
+//! | `unhostable entry` | an artifact would satisfy the filter but no unit's `[hosts]` names its kind with budget for its footprint, and nothing else binds the edge (beside an artifact or provider that does, it is not reported; #976's review) | error |
+//! | `unacceptable proposal` | a **proposed** artifact (D20) would satisfy the filter and units could host it, but none of them names a `trusted_reviewers` key — on such a host a proposal never loads for real, so it binds nothing (ER37's follow-up); reported only when nothing else binds the edge | error |
+//! | `presence unhostable` | a `[[presence]]` floor cannot be met by deployed providers plus distinct hosting units. A hosting unit is any unit whose `[hosts]` could take a matching artifact — for a proposed artifact, only one that names a `trusted_reviewers` key, and a proposal left out is named — **whether or not it declares the band** (plan D17, kept by D11); at runtime only a stem that declares the band fills it, so the finding names the counted hosts that do not, other than deployed providers (ER34, R7-05); a floor met only by counting them is `presence met by undeclared hosts` | error |
 //! | `presence met by undeclared hosts` | a `[[presence]]` floor is met only by counting hosting units that do not declare the band; at run time only a stem that declares a band fills it (#975's review, D11: it blocks nothing) | warning |
 //! | `presence bands overlap` | two `[[presence]]` bands, at least one capped, over the same capability and not provably disjoint, can trade a provider back and forth — a capped band sheds against its ceiling while the other's floor or ceiling brings a provider back | warning |
 //! | `schedule without holders` | no unit that runs a `[[schedule]]` — declares it, with no `runtime` and no `[hosts]` — declares a capability its `holders` filter matches: no host can hold it, so it never runs | error |
@@ -824,14 +824,16 @@ impl Resolver<'_> {
         }
 
         if providers.is_empty() {
-            // artifacts a host could install
+            // artifacts a host could install. An artifact that cannot bind is an error only when nothing binds the
+            // edge: beside one that does it says nothing, as beside a deployed provider (#976's review, item 1).
+            let mut unbindable: Vec<Finding> = Vec::new();
             for (aname, a) in self.artifacts {
                 if !filter.matches(&a.provides.to_capability()) {
                     continue;
                 }
                 let could = self.hosts_for(a);
                 if could.is_empty() {
-                    findings.push(finding(
+                    unbindable.push(finding(
                         Severity::Error,
                         "unhostable entry",
                         format!(
@@ -847,7 +849,7 @@ impl Resolver<'_> {
                 // ER37's follow-up: a proposal binds only where a host names a reviewer, and only those hosts load it.
                 let hosts = self.binding_hosts(a);
                 if hosts.is_empty() {
-                    findings.push(finding(
+                    unbindable.push(finding(
                         Severity::Error,
                         "unacceptable proposal",
                         format!(
@@ -885,6 +887,9 @@ impl Resolver<'_> {
                     ));
                     providers.push(Provider::Artifact { artifact: aname.clone(), hosts, proposed: false });
                 }
+            }
+            if providers.is_empty() {
+                findings.extend(unbindable);
             }
         }
 
@@ -1092,6 +1097,18 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
                 .filter(|(_, a)| filter.matches(&a.provides.to_capability()))
                 .flat_map(|(_, a)| resolver.binding_hosts(a))
                 .collect();
+            // #976's review, item 2: a matching proposal some unit could host but none would accept is left out of
+            // `hosting`; the finding names it.
+            let unaccepted: Vec<&str> = artifacts
+                .iter()
+                .filter(|(_, a)| {
+                    a.proposed
+                        && filter.matches(&a.provides.to_capability())
+                        && !resolver.hosts_for(a).is_empty()
+                        && resolver.binding_hosts(a).is_empty()
+                })
+                .map(|(n, _)| n.as_str())
+                .collect();
             let could: BTreeSet<&String> = deployed.iter().chain(hosting.iter()).collect();
             // ER34 (R7-05): D17's count, kept by D11 — every unit that could host a matching artifact, whether or
             // not it declares this band. At runtime only a stem declaring the band fills it, so the finding names
@@ -1112,7 +1129,7 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
                     kind:     "presence unhostable".into(),
                     unit:     Some(u.name.clone()),
                     message:  format!(
-                        "presence {}/{} needs {} providers; {} of {} could exist (deployed: {}; hosting: {}){}",
+                        "presence {}/{} needs {} providers; {} of {} could exist (deployed: {}; hosting: {}){}{}",
                         p.filter.ns,
                         p.filter.name,
                         p.min_providers,
@@ -1120,6 +1137,14 @@ pub fn check(units: &[Unit], artifacts: &[(String, ArtifactDescription)], opts: 
                         p.min_providers,
                         join_or(&deployed, "none"),
                         join_or(&hosting, "none"),
+                        if unaccepted.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "; not counted: {} (proposed; no unit that could host it names a trusted_reviewers key)",
+                                unaccepted.join("|")
+                            )
+                        },
                         if undeclared.is_empty() {
                             String::new()
                         } else {
@@ -1865,6 +1890,29 @@ mod tests {
         assert_eq!(r.exit_code(), 0, "{}", r.render_text());
     }
 
+    /// #976's review, item 1: **an artifact that cannot bind says nothing when another artifact binds the edge** — as
+    /// when a deployed provider does (the artifact loop does not run then). `unacceptable proposal` (this PR) and its
+    /// pre-existing sibling `unhostable entry` were errors beside a binding, so a bound edge exited 1.
+    #[test]
+    fn an_artifact_that_cannot_bind_is_silent_beside_one_that_binds() {
+        let (proposal, plain, _) = proposal_fixture();
+        let worker = unit("worker", "[[requirement]]\nns=\"route\"\nname=\"optimize\"\n");
+        let v1 = ("v1".to_string(), ArtifactDescription::from_toml_str("kind=\"wasm-component\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
+        let r = check(&[worker.clone(), plain.clone()], &[v1.clone(), proposal], &CheckOptions::default());
+        assert!(!kinds(&r).iter().any(|(k, _)| *k == "unacceptable proposal"), "{}", r.render_text());
+        assert_eq!(r.exit_code(), 0, "v1 binds the edge: {}", r.render_text());
+        assert!(matches!(&r.edges[0].providers[..], [Provider::Artifact { artifact, proposed: false, .. }] if artifact == "v1"), "{:?}", r.edges[0].providers);
+
+        // The sibling: a blob no unit can host, beside v1.
+        let blob = ("big".to_string(), ArtifactDescription::from_toml_str("kind=\"blob\"\n[provides]\nns=\"route\"\nname=\"optimize\"\n").unwrap());
+        let r = check(&[worker.clone(), plain.clone()], &[v1, blob.clone()], &CheckOptions::default());
+        assert!(!kinds(&r).iter().any(|(k, _)| *k == "unhostable entry"), "{}", r.render_text());
+        assert_eq!(r.exit_code(), 0, "v1 binds the edge: {}", r.render_text());
+        // Alone, each is still the error it was.
+        let r = check(&[worker, plain], &[blob], &CheckOptions::default());
+        assert!(kinds(&r).contains(&("unhostable entry", Severity::Error)), "{}", r.render_text());
+    }
+
     /// ER37's follow-up: **the presence floor counts a proposal's hosts only where one names a reviewer**, the same
     /// rule as the type-cross and the resolver.
     #[test]
@@ -1877,6 +1925,11 @@ mod tests {
         let r = check(&[owner.clone(), plain.clone()], std::slice::from_ref(&art), &CheckOptions::default());
         let m = unhostable(&r).unwrap_or_else(|| panic!("a proposal no host can accept fills no floor: {}", r.render_text()));
         assert!(m.contains("0 of 1 could exist") && m.contains("hosting: none"), "{m}");
+        // #976's review, item 2: the proposal left out of the count is named, and why.
+        assert!(
+            m.contains("not counted: route-optimizer (proposed; no unit that could host it names a trusted_reviewers key)"),
+            "{m}"
+        );
 
         let r = check(&[owner, plain, reviewing], std::slice::from_ref(&art), &CheckOptions::default());
         assert_eq!(unhostable(&r), None, "{}", r.render_text());

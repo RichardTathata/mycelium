@@ -695,6 +695,7 @@ fn default_ttl_secs()            -> u64 { 30 }
 /// A unit file's `[[capability]]`: [`CapabilityProbeEntry`]'s keys, an unknown one refused by name (ER37's
 /// follow-up). A mirror rather than an attribute on the shared struct — see [`NodeCapabilityConfig::capabilities`].
 /// The conversion below names every field of the struct, so a field added there fails to compile until it is here.
+/// Serde attributes on the shared struct (an `alias`, a `default` fn) do not carry over: repeat them here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnitCapabilityEntry {
@@ -886,9 +887,11 @@ impl CapDecl {
 pub struct GroupDecl {
     pub name:   String,
     pub filter: FilterDecl,
-    /// An unknown key is refused here, in the unit file, through a strict mirror:
-    /// [`GroupTopologyPolicy`](crate::GroupTopologyPolicy) is also read from a group's gossiped definition and the node
-    /// configuration, which keep reading a key they do not know (ER37's follow-up).
+    /// An unknown key is refused here, in the unit file, through a strict mirror (ER37's follow-up). The struct itself
+    /// stays lenient: its other keyed reader is the node configuration's `topology_policies`, and whether
+    /// `GossipConfig` refuses unknown keys is a decision for the whole node configuration, not taken here — so a
+    /// misspelt key there still loads as the default (*Not built*). (A group's gossiped definition, `cap-group/`, is
+    /// the fixint codec, which carries no keys.)
     #[serde(default, deserialize_with = "strict_topology_policy")]
     pub topology_policy: Option<crate::GroupTopologyPolicy>,
     #[serde(default)]
@@ -899,7 +902,8 @@ pub struct GroupDecl {
 
 /// A unit file's `[group.topology_policy]`: [`GroupTopologyPolicy`](crate::GroupTopologyPolicy)'s keys, an unknown one
 /// refused. Each absent key takes the policy's own default; the conversion names every field, so a field added there
-/// fails to compile until it is here.
+/// fails to compile until it is here. Serde attributes on the shared struct (an `alias`, a `default` fn) do not carry
+/// over: repeat them here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnitTopologyPolicy {
@@ -1263,7 +1267,8 @@ pub struct PresenceDecl {
 }
 
 /// A `[[presence]]` as written, flat — every key of [`FilterDecl`] and the two counts, nothing else. The conversion
-/// names every field of both structs, so a field added to either fails to compile until it is here.
+/// names every field of both structs, so a field added to either fails to compile until it is here. Serde attributes
+/// on those structs (an `alias`, a `default` fn) do not carry over: repeat them here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PresenceToml {
@@ -2250,8 +2255,8 @@ max_providers = 4
     }
 
     /// A group's `topology_policy` table: every field has a default, so a misspelt `spread_min_distinct` or `enforcement`
-    /// loaded as the soft, undistributed default. Refused in the unit file only — the same struct is read from a group's
-    /// gossiped definition and from the node configuration, which keep reading a key they do not know (pinned below).
+    /// loaded as the soft, undistributed default. Refused in the unit file only — the struct is also the node
+    /// configuration's `topology_policies`, whose unknown-key policy is the whole configuration's (pinned below).
     #[test]
     fn group_topology_policy_refuses_an_unknown_key() {
         let group = "[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[group.topology_policy]\n";
