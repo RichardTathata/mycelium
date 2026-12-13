@@ -3790,14 +3790,74 @@ impl GossipConfig {
         Ok(())
     }
 
+    /// The keys a configuration file's `text` sets that `parsed` — the configuration read from that same text — does not
+    /// read, dotted as `mycelium doctor` dots a file's keys (`swim_probe_intervall_ms`,
+    /// `persistence.snapshot_intervall_secs`, `egress_credentials[0].nmae`),
+    /// each table's keys in sorted order. Pure: it logs nothing.
+    ///
+    /// A key is known when the parsed configuration writes it back: every field of `GossipConfig` and its tables
+    /// serialises under the name it deserialises from (no field is skipped, renamed or aliased), and a table the file
+    /// writes as a map (`topology_policies`) writes its entries back. A value whose written form is not a table is not
+    /// descended into, so no key below it is reported. In a build without `compliance` an `[oidc]` table is held opaque
+    /// (`OidcNotInBuild`, which `start()` refuses by name) and its keys are not reported. Empty when the text does not
+    /// parse as TOML or the configuration does not serialise.
+    ///
+    /// The node **warns** about these keys and keeps loading (`deprecations.md` §221): a configuration written for a
+    /// newer release must still start a node rolled back to an older one. The tables that refuse an unknown key
+    /// (`[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]`) fail the parse before this is reached.
+    pub fn unknown_keys(text: &str, parsed: &GossipConfig) -> Vec<String> {
+        fn walk(prefix: &str, file: &toml::Value, known: &toml::Value, out: &mut Vec<String>) {
+            match (file, known) {
+                (toml::Value::Table(f), toml::Value::Table(k)) => {
+                    for (key, fv) in f {
+                        let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                        #[cfg(not(feature = "compliance"))]
+                        if path == "oidc" {
+                            continue;
+                        }
+                        match k.get(key) {
+                            Some(kv) => walk(&path, fv, kv, out),
+                            None => out.push(path),
+                        }
+                    }
+                }
+                (toml::Value::Array(fa), toml::Value::Array(ka)) => {
+                    for (i, (fv, kv)) in fa.iter().zip(ka).enumerate() {
+                        walk(&format!("{prefix}[{i}]"), fv, kv, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Ok(file) = text.parse::<toml::Value>() else { return Vec::new() };
+        let Ok(known) = toml::Value::try_from(parsed) else { return Vec::new() };
+        let mut out = Vec::new();
+        walk("", &file, &known, &mut out);
+        out
+    }
+
+    /// Parses a configuration file's text — no environment applied, not validated — and returns the configuration with
+    /// the keys it does not read ([`unknown_keys`](Self::unknown_keys)), each logged once at `warn!` with its dotted
+    /// path. An unknown key is warned about, never refused (`deprecations.md` §221). Read by
+    /// [`load_from_file`](Self::load_from_file) and by `mycelium doctor`, which reports the list.
+    pub fn parse_file_text(text: &str) -> Result<(Self, Vec<String>), GossipError> {
+        let config: Self = toml::from_str(text).map_err(GossipError::Toml)?;
+        let unknown = Self::unknown_keys(text, &config);
+        for key in &unknown {
+            tracing::warn!(key = %key, "unknown key in the node configuration, ignored: `{key}` (misspelt, or a newer release's)");
+        }
+        Ok((config, unknown))
+    }
+
     /// Loads configuration from a TOML file, then applies environment variable
     /// overrides via [`apply_env_overrides`](Self::apply_env_overrides).
     ///
     /// Bootstrap peer addresses in the TOML file are validated at deserialise time
-    /// via [`NodeId`]'s custom `Deserialize` implementation.
+    /// via [`NodeId`]'s custom `Deserialize` implementation. A key the configuration does not read is logged at
+    /// `warn!` with its dotted path and ignored ([`parse_file_text`](Self::parse_file_text)).
     pub fn load_from_file<P: AsRef<Path>>(path: P) -> Result<Self, GossipError> {
         let config_str = fs::read_to_string(path).map_err(GossipError::Io)?;
-        let mut config: Self = toml::from_str(&config_str).map_err(GossipError::Toml)?;
+        let (mut config, _unknown) = Self::parse_file_text(&config_str)?;
         config.apply_env_overrides()?;
         config.validate()?;
         Ok(config)
@@ -4944,6 +5004,77 @@ mod tests {
         let toml_str = toml::to_string(&original).expect("serialise to TOML");
         let roundtripped: GossipConfig = toml::from_str(&toml_str).expect("deserialise from TOML");
         assert_eq!(roundtripped, original, "all fields must survive a TOML round-trip");
+    }
+
+    /// **An unknown key in the node configuration is named, with its dotted path** (`deprecations.md` §221). A misspelt
+    /// top-level key, a misspelt key in a table, one in a map entry's table (`topology_policies.<group>`, which §219
+    /// left loading as the default) and one in an array of tables are each returned — by the pure function, and by
+    /// `parse_file_text`, which logs them. Seen failing first with `unknown_keys` returning nothing (the old silence).
+    #[test]
+    fn unknown_node_config_keys_are_named_with_their_dotted_paths() {
+        let text = "bind_port = 7000\n\
+                    swim_probe_intervall_ms = 500\n\
+                    [persistence]\nbase_path = \"/var/lib/mycelium\"\nsnapshot_intervall_secs = 60\n\
+                    [topology_policies.eu]\nspread_min_distnct = 2\n\
+                    [[egress_credentials]]\nname = \"k\"\nhost = \"api.example.org\"\nform = \"bearer\"\nvalue_env = \"K\"\nvalue_enw = \"K\"\n";
+        let (parsed, unknown) = GossipConfig::parse_file_text(text).expect("an unknown key does not refuse the load");
+        let want = [
+            "swim_probe_intervall_ms",
+            "persistence.snapshot_intervall_secs",
+            "topology_policies.eu.spread_min_distnct",
+            "egress_credentials[0].value_enw",
+        ];
+        let mut got = unknown.clone();
+        got.sort();
+        let mut sorted = want.to_vec();
+        sorted.sort();
+        assert_eq!(got, sorted, "each unknown key, dotted");
+        assert_eq!(GossipConfig::unknown_keys(text, &parsed), unknown, "the pure function and the loader agree");
+        assert_eq!(parsed.bind_port, 7000, "the known keys still load");
+        assert_eq!(parsed.topology_policies["eu"], GroupTopologyPolicy::default(), "the misspelt policy key reads as the default");
+    }
+
+    /// **A correct configuration names no unknown key** — the default written out in full, and a hand-written file
+    /// with a table, a map of tables, arrays of tables and an enum value, so no field reads as unknown because of how
+    /// it serialises.
+    #[test]
+    fn a_correct_node_config_names_no_unknown_key() {
+        let full = toml::to_string(&GossipConfig::default()).expect("the default serialises");
+        let parsed: GossipConfig = toml::from_str(&full).expect("parses");
+        assert_eq!(GossipConfig::unknown_keys(&full, &parsed), Vec::<String>::new(), "the default, every field written");
+        let text = "bind_address = \"0.0.0.0\"\nbind_port = 7000\nbootstrap_peers = [\"127.0.0.1:7001\"]\n\
+                    domain_profile = \"open\"\nlocality_path = [\"eu\", \"rack-1\"]\n\
+                    [persistence]\nbase_path = \"/var/lib/mycelium\"\nsync_mode = \"Flush\"\non_unreadable = \"refuse\"\n\
+                    [tls]\nauto_cert_dir = \"/etc/mycelium/tls\"\n\
+                    [egress]\nallow_hosts = [\"api.example.org\"]\n\
+                    [topology_policies.eu]\nspread_depth = 1\nspread_min_distinct = 2\nenforcement = \"Hard\"\n\
+                    [[egress_credentials]]\nname = \"k\"\nhost = \"api.example.org\"\nform = \"bearer\"\nvalue_env = \"K\"\n\
+                    [[gateway_scoped_tokens]]\ntoken = \"t\"\nscopes = [\"kv:read\"]\n";
+        let (parsed, unknown) = GossipConfig::parse_file_text(text).expect("parses");
+        assert_eq!(unknown, Vec::<String>::new(), "a correct configuration warns about nothing");
+        assert_eq!(parsed.bind_port, 7000);
+        // `[oidc]`: read field by field with `compliance`; held opaque without it (`OidcNotInBuild`, refused by
+        // `start()` by name), so its keys are not called unknown in either build.
+        let oidc = "[oidc]\nissuer = \"https://idp.example.org\"\naudience = \"mycelium\"\n[oidc.group_scopes]\nops = [\"kv:read\"]\n";
+        let (parsed, unknown) = GossipConfig::parse_file_text(oidc).expect("parses");
+        assert!(parsed.oidc.is_some());
+        assert_eq!(unknown, Vec::<String>::new(), "an [oidc] table, in this build");
+    }
+
+    /// **A key from a newer release still loads** — the rollback property §221 keeps by warning, not refusing: a node
+    /// rolled back to an older binary starts from a configuration written for a newer one. Through `load_from_file`,
+    /// the door the binaries use, with the environment held.
+    #[test]
+    fn a_node_config_key_from_a_newer_release_still_loads() {
+        let _lock = env_test_lock();
+        let path = std::env::temp_dir().join(format!("mycelium-unknown-keys-{}.toml", std::process::id()));
+        let text = "bind_port = 7000\nadded_in_a_later_release = true\n[a_later_table]\nlimit = 3\n";
+        std::fs::write(&path, text).unwrap();
+        let loaded = GossipConfig::load_from_file(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.expect("a newer release's key does not stop the node").bind_port, 7000);
+        let (_, unknown) = GossipConfig::parse_file_text(text).expect("parses");
+        assert_eq!(unknown, ["a_later_table", "added_in_a_later_release"], "named, not refused");
     }
 
     /// Serialises every test that mutates `GOSSIP_*` env vars: `apply_env_overrides`

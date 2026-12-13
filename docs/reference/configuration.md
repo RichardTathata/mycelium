@@ -21,6 +21,15 @@ Conventions:
 - "profile" = refused at `start()` only under `profile = "secure-single-domain"` (or `"secure-multi-domain"`) via `guarantee::check` (lifecycle.rs:138), naming the unmet guarantee id. That is the **guarantee profile**; the control profile is set at runtime (`set_control_profile`, `POST /gateway/govern/profile`) and is not a field here, and `domain_profile` is a field of its own — the table of things called *profile* is in [`operations/control-profiles.md`](../operations/control-profiles.md).
 - restart: `GossipConfig` lives in an immutable `Arc` (mod.rs:914); re-reading `ctx.config` does not make a field changeable. The only runtime-changeable fields are the 5 in `HotConfig` (setters `src/agent/introspect.rs:44-78`, also moved by `ClusterTuner` cluster_tuner.rs:78-82 and the `TimingIntent` reconciler timing_governor.rs:73-90).
 - "parse" = serde/TOML (`GossipError::Toml`) or `apply_env_overrides` (`GossipError::Parse` / `InvalidField`).
+- **An unknown key is warned about, not refused** (`deprecations.md` §221): a key in the file that no row here reads —
+  at the top level or in any table, `topology_policies.<group>` and arrays of tables included — is logged once at `warn`
+  at load with its dotted path (`persistence.snapshot_intervall_secs`, `egress_credentials[0].value_enw`) and ignored,
+  so a node rolled back to an older release still starts from a newer release's file. `mycelium doctor` names them
+  (`unknown keys (N, ignored …)`; JSON `unknown_keys`). The list is `GossipConfig::unknown_keys` (pure) and
+  `GossipConfig::parse_file_text`, which `load_from_file` calls. Three tables refuse an unknown key instead, at parse:
+  `authority`, `mcp_bridge`, `gateway_consent_principals` (`deny_unknown_fields`). Only the file warns: the `GOSSIP_*`
+  overlay reads a fixed list and a misspelt variable is not detected, and a type also read from the KV
+  (`GroupTopologyPolicy`, a group's `topology_policy`) stays lenient there.
 
 ## The fields
 
