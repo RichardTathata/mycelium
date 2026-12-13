@@ -2622,10 +2622,12 @@ Three smaller changes came from the same review:
   #926's family. **Fixed in the tests, 2026-12-13 (flake-disk-stall):**
   `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` (*evidence_not_recorded*; the soak's
   journal is now `Lenient`) and `a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog` (*left 1002,
-  right 1000*; it collects at the instant its backlog's wait ended). **Diagnosed, not fixed:**
-  `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (*journaled before the change of roots returned*):
-  a compaction ack past 5 s, and `change_roots` answers `Ok` not durable; its message now names the counters. Whether
-  `change_roots` should answer `Ok` then is open for I2's PR 2b (`docs/wiki/dev/testing/testing.md`).
+  right 1000*; it collects at the instant its backlog's wait ended) and
+  `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (*journaled before the change of roots returned*:
+  a compaction ack past 5 s). The last runs on a current-thread runtime, where the journal writer's blocking rewrite
+  acks before the timeout is polled, and its fold runs on the caller. `call_mint_tests`' journal is `Lenient` too.
+  Whether `change_roots` should answer `Ok` while a kept anchor is not durable is open for I2's PR 2b
+  (`docs/wiki/dev/testing/testing.md`).
 
 **Open next:**
 - each delivered row's *not built* list, in its §3.5 block and below — for K2: signed tally entries (a forgery under a

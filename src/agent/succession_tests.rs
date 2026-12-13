@@ -453,7 +453,9 @@ async fn removing_every_anchor_of_a_node_fails_closed_with_legacy_open() {
 /// successor's files with the record still hidden keeps N anchored from the journal, the old-CA certificate restored and
 /// dropped again by the first fold. Seen failing first with rev 0.9's prune from the store (a kept certificate dropped
 /// when no store record offers it): the old-CA certificate was gone as soon as the successor record overwrote its record.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
+/// 5 s timeout is polled, so a stalled disk cannot fail it.
+#[tokio::test(flavor = "current_thread")]
 async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_at_narrowing() {
     let base = fresh_dir("r4");
     let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
@@ -774,7 +776,9 @@ async fn retain_trusted_with_an_empty_standing_and_legacy_closed_keeps_nothing()
 /// N's kept certificate fails; the next fold, once the backoff has passed, offers it again, and it is journaled — the
 /// merge offers every kept certificate, not only new ones. Seen failing first with the merge offering only certificates
 /// it did not hold before: the certificate was never journaled.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
+/// 5 s timeout is polled, so a stalled disk cannot fail it.
+#[tokio::test(flavor = "current_thread")]
 async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
     let base = fresh_dir("n2");
     let ((ca1, _), _) = ca_and_successor(&base);
@@ -806,7 +810,9 @@ async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
 /// **#805's last item: the retry bookkeeping holds only kept certificates.** Under `[persistence]`, the append of N's
 /// short-lived certificate fails, which leaves a backoff entry for it; once the certificate has expired and a fold drops
 /// it, the entry is gone with it. Seen failing first with the pruning removed: the entry outlived the certificate.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
+/// 5 s timeout is polled, so a stalled disk cannot fail it.
+#[tokio::test(flavor = "current_thread")]
 async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
     let base = fresh_dir("prune");
     let ((ca1, _), _) = two_cas(&base);
@@ -861,6 +867,10 @@ fn persisted(base: &Path) -> crate::config::PersistenceConfig {
 /// sixteen newest keys as N's anchors, with every record hidden from the store. Seen failing first with the budget
 /// refusing whenever the journal is full: anchors were refused, `anchors_durable_for(kept_certs())` answered `false`,
 /// and the restarted node anchored N on older keys.
+/// **Kept on two workers** (#926): its subject includes the identity watcher's fold running on another worker beside
+/// the test's own folds — the livelock of 2026-11-21 hung this test — and the budget's spawned compaction running beside
+/// them. On one thread neither runs concurrently. So a stalled disk can still fail it (an anchor append past the
+/// journal's 5 s); its messages name the counters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
     let base = fresh_dir("compact");
@@ -914,7 +924,14 @@ async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
 /// again, which is what a Narrowed phase waits on. The budget's own background compaction is held off, so only the
 /// change of roots can have made room. Seen failing first with the compaction removed from `change_roots`: the kept
 /// certificate was not journaled when it returned.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+///
+/// **On one thread, so its verdict does not depend on the disk** (#926; CI run 49096523411). Under a multi-thread
+/// runtime the journal's writer blocks one worker in the compaction's rewrite while `await_ack`'s 5 s timeout fires on
+/// another, and a stalled disk read as `compaction.failed` and a kept anchor not journaled. Here the writer's blocking
+/// rewrite runs on the only thread and acks before the timeout is polled. The fold needs no second worker:
+/// `refresh_answers` runs it on the caller. Still seen failing with the compaction skipped in `change_roots`; passing
+/// under a planted 6 s stall in the writer's rewrite, which failed it on two workers.
+#[tokio::test(flavor = "current_thread")]
 async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
     let base = fresh_dir("compact-roots");
     let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
@@ -960,7 +977,9 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
 /// journal is then compacted — or not, the control — and the node restarted on CA2's files with N's key in
 /// `peer_keys`. Either way N still has its entry and no trusted key. The reviewer's test, adopted. Seen failing first
 /// with every dead record removable: after the compaction and the restart N had no entry and its old key was trusted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// On one thread (#926): its subject is not concurrency, and there the journal's writer acks an append before `await_ack`'s
+/// 5 s timeout is polled, so a stalled disk cannot fail it.
+#[tokio::test(flavor = "current_thread")]
 async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
     for compact in [false, true] {
         let base = fresh_dir(if compact { "f1-compacted" } else { "f1-control" });

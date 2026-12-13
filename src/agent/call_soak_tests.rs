@@ -1438,8 +1438,11 @@ async fn the_wal_bursts_ahead_of_a_revoke_are_measured() {
         }
         let floor = n.now() + 1_000 + 2 * SKEW_MS + 1_000;
         assert!(until(|| n.now() > floor, Duration::from_secs(10)).await);
+        // Collected at the instant the wait ended, before `t` is minted, so a slow mint cannot age `t` past its floor
+        // (the shape of `a_cancel_is_on_disk_inside_bound_1_…`).
+        let at = n.now();
         let (t, _) = one(&n).await;
-        let collected = call_issuer::collect(n.ctx(), n.now()).await;
+        let collected = call_issuer::collect(n.ctx(), at).await;
         // The 500 minted for it, and the first call's two records past their floor too.
         assert!(collected.call_records >= 1_000, "{}", collected.call_records);
         let deleted = collected.call_records;

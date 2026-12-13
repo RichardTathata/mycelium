@@ -325,7 +325,8 @@ impl SpentDecisions {
 
     /// Rewrite the journal to the answers still held at `now_ms`: each entry carries its own bound, so the rewrite
     /// needs nothing else. A failure before the rename leaves the journal as it was; one after it poisons the writer,
-    /// and every later answer is refused `not_durable` until a restart reopens the journal — the safe side.
+    /// and every later answer is refused `not_durable` until a restart reopens the journal — the safe side. A lost
+    /// answer (`DeliveryUnknown`) or a full queue (`Saturated`) poisons nothing.
     async fn compact(&self, now_ms: u64) {
         let Some(j) = self.journal.load_full() else { return };
         let cap = self.hold_cap_ms();
@@ -344,7 +345,10 @@ impl SpentDecisions {
             }
             Err(e) => {
                 self.compactions_failed.fetch_add(1, Ordering::Relaxed);
-                tracing::warn!(error = %e, "grant-decision journal: a compaction failed after its rename; answers are refused not_durable until a restart");
+                // Only a `Failed` answer is a failure after the rename, which poisons the writer: answers are then refused
+                // `not_durable` until a restart. A lost answer (`DeliveryUnknown`, the rewrite past the journal's
+                // `ACK_TIMEOUT`) or a full queue (`Saturated`) poisons nothing, and the writer goes on appending.
+                tracing::warn!(error = %e, "grant-decision journal: a compaction failed after its rename, or its answer was lost; if the writer failed, answers are refused not_durable until a restart");
             }
         }
     }
