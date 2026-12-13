@@ -115,7 +115,7 @@ test.each([
   [413, { error: "request_too_large", detail: "too big" }, ToolProvideRefusedError],
   [429, { error: "too_many_provided_tools", detail: "a cap" }, ToolProvideRefusedError],
   [403, { error: "insufficient scope", required_scope: "mcp:provide" }, ToolProvideForbiddenError],
-])("a refused stream (%p) throws its typed error", async (status, body, raised) => {
+])("a refused stream (%p, %j) throws its typed error", async (status, body, raised) => {
   stub({ status, body });
   const read = async () => { for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* drain */ } };
   const err = await read().then(() => undefined, (e: unknown) => e);
