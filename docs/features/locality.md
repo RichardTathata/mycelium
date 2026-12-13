@@ -57,26 +57,37 @@ another.
   the scan order. A provider whose path this node does not hold scores 0, and for a group the deepest contributor
   counts ([`locality_depth`](../../src/agent/wiring.rs), [`apply_locality_pref`](../../src/agent/wiring.rs)). The
   plain `resolve`, `resolve_wiring` and `signal_wired_via` do not rank by locality.
-- **Forwarding.** A group-scoped frame goes to every connected member, and to up to `epidemic_extra_peers` connected
-  non-members; with a path configured on this node, those non-members are shuffled and then ordered by shared prefix, nearest first
+- **Forwarding.** Only with [`group_aware_forwarding`](../reference/configuration.md#group_aware_forwarding) on (the
+  default), and only within this node's bounded target set (at most
+  [`max_forwarding_peers`](../reference/configuration.md#max_forwarding_peers), the sender excluded): a group-scoped
+  frame goes to every member in that set, and to up to `epidemic_extra_peers` non-members from it; with a path
+  configured on this node, those non-members are shuffled and then ordered by shared prefix, nearest first
   ([`src/agent/tasks.rs`](../../src/agent/tasks.rs)). Nothing else in forwarding reads locality.
-- **The Hard gate.** Under `enforcement = "Hard"`, a `group_propose` whose quorum is met but whose voters show fewer
-  than `spread_min_distinct` distinct segments at `spread_depth` is not committed: it ends `TopologyUnsatisfied`, a
-  `409` `topology_unsatisfied` over HTTP ([guide 04 § Dev Notes](../guide/04-consensus.md#dev-notes)). The gate counts
-  the locality each voter put in its own vote (`VoteWithLocality`, signed with the vote on a TLS node), not the KV
+- **The Hard gate.** Under `enforcement = "Hard"`, an in-process `group_propose` whose quorum is met but whose voters
+  show fewer than `spread_min_distinct` distinct segments at `spread_depth` is not committed: it ends
+  `TopologyUnsatisfied` (`CommitError::TopologyUnsatisfied` from the receipt form;
+  [guide 04 § Dev Notes](../guide/04-consensus.md#dev-notes)). The gate compares only the one segment at
+  `spread_depth`, not the path up to it, so `["eu","az1"]` and `["us","az1"]` count as one domain at depth 1. It counts
+  the locality each voter put in its own bound vote (`VoteForValue`, signed with the vote on a TLS node), not the KV
   record; a voter with none, or a path too short, adds no domain. `sys/topology-override/{group}` set to exactly
   `true` lifts the gate for that group, with no lease, and any member can write that key
-  ([owner-signed-records](../wiki/dev/owner-signed-records.md)). `cluster_propose` carries no topology policy.
+  ([owner-signed-records](../wiki/dev/owner-signed-records.md)). `cluster_propose` carries no topology policy, and
+  neither does any HTTP route (*Not built* below).
 - **The record is soft.** `cap/{node}/locality/self` is not signed and not checked at read: a member that writes
   another node's key changes how every reader ranks that node and whether it picks it as an extra forwarding peer, and nothing detects it while the
   owner has a path configured — *bounded, not detected*
   ([owner-signed-records](../wiki/dev/owner-signed-records.md)). An owner with **no** path withdraws any live record
   under its own key, at start and whenever one lands, with a tombstone stamped after the record; each withdrawal the
   store applies is counted on `/stats` `locality_withdrawals` ([reading /stats](../operations/observability.md#reading-stats))
-  and `mycelium_locality_withdrawals_total` ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
+  and `mycelium_locality_withdrawals_total`. The start-time withdrawal comes before the metrics recorder is installed,
+  so it shows on `/stats` only, and the metric is summed over every node in the process
+  ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
   [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)).
   The path is written once at start and not refreshed; a clean shutdown tombstones it.
-- **Not built:** `prefer_shared_depth` in a topology policy is parsed but read by nothing — it biases neither fan-out
+- **Not built:** no HTTP route applies the gate: the gateway's consensus routes build their engine with no topology
+  policy (`overlay_make_engine`, [`src/agent/http/overlay.rs`](../../src/agent/http/overlay.rs)), so their
+  `409 topology_unsatisfied` answers cannot occur. `prefer_shared_depth` in a topology policy is parsed and
+  type-checked but read by nothing — it biases neither fan-out
   nor leader selection; a `Soft` policy therefore has no effect. A
   group definition's own `topology_policy` (`[[group]]` in a unit file, [unit-file § group](../reference/unit-file.md#group))
   is gossiped with the definition but never reaches the gate, which reads only the node's `topology_policies`. No

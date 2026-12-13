@@ -326,8 +326,8 @@ impl SpentDecisions {
     /// Rewrite the journal to the answers still held at `now_ms`: each entry carries its own bound, so the rewrite
     /// needs nothing else. A failure before the rename leaves the journal as it was. One after it poisons the writer
     /// (`Failed`, as is a writer an earlier failure already poisoned): every later append is refused until a restart
-    /// reopens the journal, so a refusal or an issue at the grant-decision door answers `503 not_durable` — the safe
-    /// side — while a revocation is still written, its journal failure counted (`revocation_journal_failures`) and a
+    /// reopens the journal, so a new refusal or issue at the grant-decision door answers `503 not_durable` (a re-ask
+    /// of a key this node holds an answer for is answered `already_answered` first) — the safe side — while a revocation is still written, its journal failure counted (`revocation_journal_failures`) and a
     /// withdrawal not journaled. A full queue (`Saturated`) attempted nothing and poisons nothing; a gone writer
     /// (`Closed`) attempted nothing and refuses every later append as a poisoned one does. A lost answer
     /// (`DeliveryUnknown`) leaves the rewrite's fate unknown: it may have finished, or failed either side of the rename.
@@ -354,15 +354,15 @@ impl SpentDecisions {
                 // `ACK_TIMEOUT`, its fate unknown; `Saturated` and `Closed` attempted nothing.
                 let what = match &e {
                     super::journal::JournalError::Failed(_) => "a compaction failed after its rename, or the writer had \
-                        already failed: the writer is poisoned, so grant refusals and issues answer 503 not_durable until \
+                        already failed: the writer is poisoned, so a new grant refusal or issue answers 503 not_durable until \
                         a restart (a revocation is still written, its journal failure counted)",
                     super::journal::JournalError::DeliveryUnknown => "a compaction's answer was lost: it may have finished, \
-                        or failed before or after its rename; if it poisoned the writer, grant refusals and issues answer \
+                        or failed before or after its rename; if it poisoned the writer, a new grant refusal or issue answers \
                         503 not_durable until a restart",
                     super::journal::JournalError::Saturated => "a compaction was not queued (the journal's queue is full); \
                         the journal is as it was",
                     super::journal::JournalError::Closed => "a compaction was not attempted: the journal's writer is gone, \
-                        so grant refusals and issues answer 503 not_durable until a restart",
+                        so a new grant refusal or issue answers 503 not_durable until a restart",
                 };
                 tracing::warn!(error = %e, "grant-decision journal: {what}");
             }

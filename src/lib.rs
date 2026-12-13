@@ -121,7 +121,7 @@
 //! | `consensus/life/{slot}/v/{digest}`  | Consensus (2.32.0) — a decision value over 4 KiB, content-addressed |
 //! | `consensus/trust/{group}/{node}`    | Consensus — trust slices                                     |
 //! | `cap/{node}/{ns}/{name}`            | Node-level capability advertisements                         |
-//! | `cap/{node}/locality/self`          | Locality (also a capability — single namespace, single shape)|
+//! | `cap/{node}/locality/self`          | Locality — a `LocalityPath`, not a capability (under `cap/` but skipped by capability scans) |
 //! | `req/{node}/{ns}/{name}`            | Node-level requirement declarations                          |
 //! | `cap-group/{group}`                 | Emergent capability-group definitions                        |
 //! | `gcap/{group}/{ns}/{name}/{contrib}`| Group-level capability projections — written by a node that matches the group's filter: on that match for an emergent group, and while it is in `grp/{group}/` for a governed one (ER9) |

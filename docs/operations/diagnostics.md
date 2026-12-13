@@ -257,8 +257,8 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 ### Consensus refused — `topology_unsatisfied`
 
 - **Means:** a Hard-topology group (`topology_policies`) had quorum by headcount, but its voters did not
-  span `spread_min_distinct` domains at `spread_depth`; nothing was committed (HTTP **409**
-  `{"ok": false, "error": "topology_unsatisfied"}`; `ConsistencyError::TopologyUnsatisfied` in Rust).
+  span `spread_min_distinct` domains at `spread_depth`; nothing was committed. Seen in process only: `ConsensusResult::TopologyUnsatisfied` from `group_propose`, `CommitError::TopologyUnsatisfied` from `group_propose_receipt`, `ConsistencyError::TopologyUnsatisfied` from `elect_leader`. No HTTP route applies the gate (not built): the gateway's consensus routes build their engine with no topology policy (`overlay_make_engine`, `src/agent/http/overlay.rs`), so their `409 topology_unsatisfied` arm cannot answer
+  ([locality](../features/locality.md)).
 - **Read:** `GET /gateway/mesh/group?group=G` for the roster this node sees; `GET /gateway/govern`
   (`govern:read`) for whether an override is in force — `topology_overrides` lists the groups whose override is
   engaged on this node's view (the raw KV routes refuse `sys/`, [deprecations §99](../guide/deprecations.md)).
