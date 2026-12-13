@@ -170,6 +170,7 @@ the notice.
 | 217 | a readiness check, dashboard or test that read `connected_peers()` as every writer, dialling ones included; an alert on a cross-group timeout's `quorum_required`; code that parsed `RequiredCapabilityMissing`'s text, or the `strength_report` detail, as `ns/name` (or split it on `, `), and a script that parsed `mycelium wire-check`'s `unwired requirement` or `single provider` finding as `ns/name`; a reader of install progress, `WasmHost::instantiations()` / `compiles()` or an activation's recorded reason; a stem started inside another Seatbelt sandbox on macOS; code that pattern-matched `Stem::activation_confinement()` as a slice | unreleased (engineering review ER36) | wait for a handshake where `connected_peers()` was read; compare `quorum_required` with `votes_last_ballot` as for one group; read the text before ` where `; call `activation_sandbox::settle_seatbelt().await` before `Stem::start` in an embedded stem; add `.as_slice()` to a slice pattern | **Yes** for `Stem::activation_confinement()`, which returns a `Vec`; otherwise **no** — figures and messages change at run time, and Seatbelt's availability reads `not_configured` inside another sandbox ([§217](#217-diagnostics-that-misled-an-operator-say-what-happened-connected_peers-a-cross-group-timeouts-quorum_required-a-required-capabilitys-name-install-progress-the-wasm-hosts-counters-an-activations-recorded-reason-seatbelts-availability-unreleased-engineering-review-er36)) |
 | 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
 | 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
+| 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9421,3 +9422,25 @@ trusted_reviewers` on each host meant to accept it — without one a proposal ne
 - **Code:** `src/capability_config.rs` (`HostsDecl`, `FilterDecl`, `RankingDecl`, `GroupDecl`, `LaneDecl`,
   `PresenceDecl` / `PresenceToml`, `strict_capabilities`, `strict_topology_policy`); `src/wire_check.rs`
   (`Resolver::binding_hosts`).
+
+## 220. A withdrawal of this node's own locality is counted, and its log line rate-limited (unreleased, housekeeping after ER38)
+
+**What changes.** With no `locality_path` configured, a node withdraws a live `cap/{self}/locality/self` — its
+previous run's, restored at start or sent back by a peer (ER38, R11-05, §213). Each withdrawal that writes a tombstone
+is now counted: `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals`, and on Prometheus
+`mycelium_locality_withdrawals_total`. A check that finds nothing live counts nothing. The `info` line it logged on every
+withdrawal is logged at most once per 10 s per process, with the running total.
+
+**Why.** A peer that keeps writing this node's locality key made this node withdraw it, and log it, each time, with
+nothing to alert on; now the count is the signal, and the log cannot be flooded (the capauthz warning's rate, #971).
+
+**What does not change.** What is withdrawn, when, and the tombstone's stamp.
+
+**Will the compiler tell me?** Yes for a `SystemStats` struct literal (it gains `locality_withdrawals`); otherwise no.
+
+**What you do.** Add the field to a literal. Alert on a sustained rise of `locality_withdrawals`; a few after a restart
+that dropped the locality are expected.
+
+- ***Check:*** `cargo test --lib -- a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not`;
+  `curl -s $NODE/stats | jq .locality_withdrawals`.
+- **Code:** `src/agent/lifecycle.rs` (`withdraw_own_locality`); `src/agent/mod.rs` (`SystemStats`, `TaskCtx`).

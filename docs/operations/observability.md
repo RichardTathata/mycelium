@@ -58,6 +58,11 @@ curl -s http://node:8080/stats | jq
   frame keeps its session. One per session (a member usually holds two: its data writer and its control lane); after it, the member's redials show in
   `mesh_handshakes_refused` (`removed`). A silent session is closed by `inbound_idle_timeout_secs` (300 s by default) (0 = never: such a session stays until the peer closes it),
   not counted here. A session without TLS has no authenticated peer and is never closed so.
+- `locality_withdrawals` — times this node, with no `locality_path` configured, withdrew its own
+  `cap/{self}/locality/self` (ER38 R11-05's follow-up; `deprecations.md` §220): its previous run's record restored at
+  start, or a copy arriving back from a peer. A check that finds nothing live is not counted. A handful after a restart
+  that dropped the locality is expected; one that keeps rising means a peer keeps writing this node's locality key.
+  Logged at most once per 10 s per process.
 - `signal_ttl_clamped` — received signals that asked for more hops than this node's `default_ttl` and were relayed
   with it (#960; `deprecations.md` §212), as a received KV write always was. Detection: the clamp is what limits the
   relay. 0 in a fleet that shares one `default_ttl`; rising = a peer with a larger one, whose signals lose reach here, or a

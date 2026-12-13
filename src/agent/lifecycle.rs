@@ -1716,7 +1716,19 @@ pub(crate) fn withdraw_own_locality(ctx: &super::TaskCtx, key: &Arc<str>) {
     };
     ctx.hlc.observe(held);
     let stamp = ctx.hlc.tick().max(held.saturating_add(1));
-    tracing::info!(%key, "no locality configured: withdrawing this node's earlier locality");
+    // Counted, and logged at most once per 10 s per process: a peer that keeps writing this node's locality key cannot
+    // flood the log (the capauthz warning's rate, #971).
+    use std::sync::atomic::Ordering::Relaxed;
+    let total = ctx.locality_withdrawals.fetch_add(1, Relaxed) + 1;
+    #[cfg(feature = "metrics")]
+    metrics::counter!("mycelium_locality_withdrawals_total").increment(1);
+    static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = mycelium_core::sim_seam::wall_now_ms();
+    let last = LAST_LOG_MS.load(Relaxed);
+    if now.saturating_sub(last) >= 10_000 && LAST_LOG_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+        tracing::info!(%key, total, "no locality configured: withdrawing this node's earlier locality \
+                                     (counted on locality_withdrawals; further messages for 10 s suppressed)");
+    }
     let update = crate::framing::make_gossip_update_stamped(&ctx.node_id, ctx.default_ttl, Arc::clone(key), Bytes::new(), true, stamp);
     mycelium_core::store::apply_and_notify(&ctx.kv_state, &update);
     mycelium_core::ops::count_local_write(true);

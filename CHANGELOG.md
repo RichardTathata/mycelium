@@ -44,6 +44,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
+  ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
+  that writes a tombstone counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and
+  `mycelium_locality_withdrawals_total`; a check that finds nothing live counts nothing. The `info` line is logged at
+  most once per 10 s per process. **Source break:** a `SystemStats` struct literal gains the field.
+
 - **Refusals at the door; wire-check's type-cross warns where an artifact could satisfy it** (engineering review ER34,
   ER37; `deprecations.md` §218). `GossipConfig::validate()` refuses `swim_gossip_updates` below `2` while the failure
   detector is on — from the file, `GOSSIP_SWIM_GOSSIP_UPDATES` or code (`start()`'s preflight): one slot leaves SWIM's
