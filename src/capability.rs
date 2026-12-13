@@ -233,8 +233,8 @@ pub struct RequirementHandle {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityGroupDef {
     pub filter:          CapFilter,
-    /// Optional per-group topology policy. Subordinate to
-    /// `config.topology_policies[group]` — config always wins.
+    /// Optional per-group topology policy, carried with the definition. **Not read by the topology gate**
+    /// (not built): the gate reads only `config.topology_policies[group]` (`ConsensusHandle::group_propose`).
     pub topology_policy: Option<GroupTopologyPolicy>,
     /// Group-level capabilities the group asserts when it has any cap-joined
     /// members. Each member writes its own per-member projection under

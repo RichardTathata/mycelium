@@ -380,6 +380,14 @@ example = "none"
 ids = []
 
 [[feature]]
+name = "Topology locality"
+page = "locality.md"
+example = "none"
+example_watch = ["locality", "topology"]
+ids = []
+links = ["concept:data-class", "unit:[[group]]"]
+
+[[feature]]
 name = "Capability discovery"
 page = "capability-discovery.md"
 example = "hello_capability"

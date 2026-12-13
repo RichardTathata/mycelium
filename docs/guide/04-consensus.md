@@ -453,8 +453,9 @@ let outcome = agent.consensus()
 ```
 
 Topology constraints (e.g. "votes must span ≥ 2 availability zones") are
-declared per group in `GossipConfig::topology_policies` — config always wins
-over the group definition's own `topology_policy`.
+declared per group in `GossipConfig::topology_policies`, the only policy the gate reads: a group
+definition's own `topology_policy` is carried with the definition and not read by the gate (not built;
+[feature page](../features/locality.md)).
 
 ---
 

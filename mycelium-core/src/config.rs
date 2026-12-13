@@ -1179,9 +1179,9 @@ pub enum TopologyEnforcement {
 
 /// How a group's quorum must be distributed across `LocalityPath` levels.
 ///
-/// `prefer_shared_depth` biases fan-out and leader selection toward nodes sharing
-/// locality at the named depth. `spread_depth` + `spread_min_distinct` define the
-/// diversity gate evaluated when `enforcement = Hard`.
+/// `prefer_shared_depth` is parsed and validated but **read by nothing** (not built): it biases neither
+/// fan-out nor leader selection, so a `Soft` policy has no effect. `spread_depth` + `spread_min_distinct`
+/// define the diversity gate evaluated when `enforcement = Hard`.
 ///
 /// Validation: when `enforcement = Hard`, `spread_depth` must be `Some` and
 /// `spread_min_distinct` must be `>= 2`.
