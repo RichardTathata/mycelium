@@ -886,12 +886,47 @@ impl CapDecl {
 pub struct GroupDecl {
     pub name:   String,
     pub filter: FilterDecl,
-    #[serde(default)]
+    /// An unknown key is refused here, in the unit file, through a strict mirror:
+    /// [`GroupTopologyPolicy`](crate::GroupTopologyPolicy) is also read from a group's gossiped definition and the node
+    /// configuration, which keep reading a key they do not know (ER37's follow-up).
+    #[serde(default, deserialize_with = "strict_topology_policy")]
     pub topology_policy: Option<crate::GroupTopologyPolicy>,
     #[serde(default)]
     pub provides: Vec<CapDecl>,
     #[serde(default)]
     pub requires: Vec<FilterDecl>,
+}
+
+/// A unit file's `[group.topology_policy]`: [`GroupTopologyPolicy`](crate::GroupTopologyPolicy)'s keys, an unknown one
+/// refused. Each absent key takes the policy's own default; the conversion names every field, so a field added there
+/// fails to compile until it is here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitTopologyPolicy {
+    #[serde(default)]
+    prefer_shared_depth: Option<usize>,
+    #[serde(default)]
+    spread_depth: Option<usize>,
+    #[serde(default)]
+    spread_min_distinct: Option<usize>,
+    #[serde(default)]
+    enforcement: Option<crate::config::TopologyEnforcement>,
+}
+
+impl From<UnitTopologyPolicy> for crate::GroupTopologyPolicy {
+    fn from(p: UnitTopologyPolicy) -> Self {
+        let d = crate::GroupTopologyPolicy::default();
+        Self {
+            prefer_shared_depth: p.prefer_shared_depth.unwrap_or(d.prefer_shared_depth),
+            spread_depth:        p.spread_depth.or(d.spread_depth),
+            spread_min_distinct: p.spread_min_distinct.unwrap_or(d.spread_min_distinct),
+            enforcement:         p.enforcement.unwrap_or(d.enforcement),
+        }
+    }
+}
+
+fn strict_topology_policy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::GroupTopologyPolicy>, D::Error> {
+    Ok(Option::<UnitTopologyPolicy>::deserialize(d)?.map(crate::GroupTopologyPolicy::from))
 }
 
 impl GroupDecl {
@@ -2211,6 +2246,28 @@ max_providers = 4
         assert!(e.contains("unknown field `topology`"), "[[group]]: {e}");
         NodeCapabilityConfig::from_toml_str("[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[[group.provides]]\nns = \"a\"\nname = \"pool\"\n")
             .expect("a group loads");
+    }
+
+    /// A group's `topology_policy` table: every field has a default, so a misspelt `spread_min_distinct` or `enforcement`
+    /// loaded as the soft, undistributed default. Refused in the unit file only — the same struct is read from a group's
+    /// gossiped definition and from the node configuration, which keep reading a key they do not know (pinned below).
+    #[test]
+    fn group_topology_policy_refuses_an_unknown_key() {
+        let group = "[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[group.topology_policy]\n";
+        let e = refused(&format!("{group}spread_min_distict = 3\n"));
+        assert!(e.contains("unknown field `spread_min_distict`"), "{e}");
+        let e = refused(&format!("{group}enforcment = \"Hard\"\n"));
+        assert!(e.contains("unknown field `enforcment`"), "{e}");
+        let g = NodeCapabilityConfig::from_toml_str(&format!("{group}spread_depth = 1\nspread_min_distinct = 2\nenforcement = \"Hard\"\n"))
+            .expect("every topology_policy key loads");
+        let p = g.groups[0].topology_policy.clone().expect("a policy");
+        assert_eq!((p.prefer_shared_depth, p.spread_depth, p.spread_min_distinct), (0, Some(1), 2));
+        assert_eq!(p.enforcement, crate::config::TopologyEnforcement::Hard);
+        let d = NodeCapabilityConfig::from_toml_str(group).expect("an empty table loads").groups[0].topology_policy.clone();
+        assert_eq!(d, Some(crate::GroupTopologyPolicy::default()), "an empty table is the default policy");
+        // The struct itself stays lenient for its other readers.
+        let lenient: crate::GroupTopologyPolicy = serde_json::from_str("{\"spread_min_distinct\":2,\"added_later\":1}").unwrap();
+        assert_eq!(lenient.spread_min_distinct, 2);
     }
 
     #[test]
