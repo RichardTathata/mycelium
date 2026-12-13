@@ -592,9 +592,11 @@ async fn an_idle_log_group_subscription_ends_at_shutdown() {
 }
 
 /// The same, with the task parked in `tx.send(..).await` on a full receiver (capacity 64): the send is
-/// raced against shutdown, so the receiver drains what was queued and then reads `None`.
+/// raced against shutdown, so the receiver drains what was queued and then reads `None`. The entry whose send
+/// lost to shutdown (the 65th) is not recorded: the group's position stays at the 64th, the last handed on.
 #[tokio::test]
 async fn a_log_group_subscription_parked_in_a_send_ends_at_shutdown() {
+    use mycelium_core::log_cursor::{read_position, rows_after, LogPosition};
     let a = make_started_agent(alloc_port()).await;
     for i in 0..70u32 {
         a.kv().append("grp.full", Bytes::from(format!("e{i}")));
@@ -610,6 +612,13 @@ async fn a_log_group_subscription_parked_in_a_send_ends_at_shutdown() {
         n
     }).await;
     assert_eq!(drained.ok(), Some(64), "the queued entries, then the end; nothing sent after shutdown");
+    let handle = a.kv();
+    let kv = &handle.core().kv_state;
+    let rows = rows_after(kv, "grp.full", &LogPosition::Start);
+    assert_eq!(rows.len(), 70);
+    let at = |i: usize| LogPosition::After { hlc: rows[i].hlc, suffix: Arc::clone(&rows[i].suffix) };
+    assert_eq!(read_position(kv, "grp.full", "g"), at(63),
+        "the position is the 64th entry's, the last handed on; the 65th (its send lost to shutdown) is not recorded");
     a.shutdown().await;
 }
 

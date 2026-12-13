@@ -53,7 +53,10 @@ reasoning log).
 - **A group consumer** delivers each entry after its persisted `(hlc, key)` position, recording the position as the
   entry is handed on; in process it is best-effort (an LWW claim), at the gateway single-active (a consensus claim)
   ([guide 04 § consumer groups](../guide/04-consensus.md)). The in-process consumer's task ends when its receiver is
-  dropped or the node shuts down; entries already in the receiver are still delivered.
+  dropped or the node shuts down; entries already in the receiver are still delivered. Its claim
+  (`lock/clog/{stream}/{group}/claim`) is advisory: it is not released at shutdown or when the receiver is dropped,
+  and lapses 30 s after the task's last refresh (its `expires_ms`; the in-process path writes the claim but does not
+  check it before consuming).
 - **The append and compact doors persist like `KvHandle::append`**: each entry and each compaction tombstone is
   handed to the WAL after it is applied (engineering review ER11; before, a gateway append was lost and a compacted
   entry came back after an abrupt exit).
