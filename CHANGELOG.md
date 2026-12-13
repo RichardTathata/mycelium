@@ -161,6 +161,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of requiring one roll to reach all 13 nodes; #973's test asserts the evidence frame it drains is there; a test's
   held table clock is released when the test panics (#961). No public surface changes.
 
+- **An in-process log-group subscription ends at node shutdown** (`KvHandle::subscribe_log_group`; the adversarial
+  review of #978, which fixed the family in `src/`). Its task never read the shutdown signal: with the receiver held it
+  kept re-writing `lock/clog/{stream}/{group}/claim` every 100 ms after shutdown, and a send on a full receiver waited
+  for a reader. It now stops at the top of each round, and its send and idle wait are raced against shutdown (polled
+  first), the shape `subscribe_log` has had since ER8; the idle wait also ends when the receiver is dropped. Entries
+  already in the receiver are delivered; the group's position is recorded only for those. Tests: one idle, one parked
+  in a send on a full receiver, each failing before the fix.
+
 - **Engineering review ER38, the core half: four small fixes and the pin of decision D5** (`deprecations.md` §213).
   A mailbox watcher blocked on a full in-process channel now stops when its handle drops or the node shuts down,
   leaving the undelivered event in the store (R7-04). `SpanCollector::collect` reads the journal before draining the

@@ -573,6 +573,46 @@ async fn dropping_an_idle_log_receiver_ends_its_task() {
     a.shutdown().await;
 }
 
+/// `subscribe_log_group`'s idle loop never looked at the node's shutdown signal (adversarial review of
+/// #978): with its receiver held, it went on re-writing `lock/clog/{stream}/{group}/claim` every 100 ms
+/// after shutdown was raised. It now ends at shutdown, as `subscribe_log` does (ER8), and the receiver
+/// reads `None`.
+#[tokio::test]
+async fn an_idle_log_group_subscription_ends_at_shutdown() {
+    let a = make_started_agent(alloc_port()).await;
+    let mut claim = a.kv().subscribe("lock/clog/grp.idle/g/claim");
+    let mut rx = a.kv().subscribe_log_group("grp.idle", "g").await;
+    tokio::time::timeout(Duration::from_secs(5), claim.wait_for(|v| v.is_some())).await
+        .expect("the group's first claim within 5 s").expect("the key watch is open");
+    let _ = a.kv().core().shutdown_tx.send(true);
+    let end = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await;
+    assert!(matches!(end, Ok(None)),
+        "the group task must end at shutdown (receiver read {:?})", end.map(|e| e.map(|e| e.hlc)));
+    a.shutdown().await;
+}
+
+/// The same, with the task parked in `tx.send(..).await` on a full receiver (capacity 64): the send is
+/// raced against shutdown, so the receiver drains what was queued and then reads `None`.
+#[tokio::test]
+async fn a_log_group_subscription_parked_in_a_send_ends_at_shutdown() {
+    let a = make_started_agent(alloc_port()).await;
+    for i in 0..70u32 {
+        a.kv().append("grp.full", Bytes::from(format!("e{i}")));
+    }
+    let mut rx = a.kv().subscribe_log_group("grp.full", "g").await;
+    // Structurally: the receiver is full, so the task is parked in its 65th send.
+    tokio::time::timeout(Duration::from_secs(5), async { while rx.len() < 64 { tokio::task::yield_now().await; } }).await
+        .expect("the receiver fills within 5 s");
+    let _ = a.kv().core().shutdown_tx.send(true);
+    let drained = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut n = 0usize;
+        while rx.recv().await.is_some() { n += 1; }
+        n
+    }).await;
+    assert_eq!(drained.ok(), Some(64), "the queued entries, then the end; nothing sent after shutdown");
+    a.shutdown().await;
+}
+
 /// R8-01 across two nodes, as the reviewer reproduced it: two nodes append in one millisecond and take
 /// one stamp; a running subscriber on the first has delivered its own row before the second's arrives.
 /// It must deliver the second, then a later sentinel.
