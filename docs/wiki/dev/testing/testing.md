@@ -1025,7 +1025,7 @@ because the harness passes with the barrier removed and the plant in. The `Stric
 (`a_shadow_door_refuses_what_a_strict_journal_cannot_record`, `src/agent/exposure_tests.rs`). A test that asserts
 only an *empty* journal does not depend on the disk and may stay `Strict`.
 
-**The rule, and its three answers** (#926, closed 2026-12-13 except as below). A test that opens a real-disk journal
+**The rule, and its three answers** (#926: all but the `fleet_history` history-limited tests, 2026-12-13). A test that opens a real-disk journal
 and asserts that permitted work proceeds takes one of three shapes. (1) Its subject is not evidence durability: open
 the journal `Lenient` and read records behind a barrier — `EvidenceJournal::settled_for_test` in `src/`, the
 `settled_records` helper in `mycelium-reason/tests/gateway.rs`, `Node::records` in `tests/exposure_doors.rs` — which

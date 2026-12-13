@@ -787,8 +787,9 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
 /// **No evidence journal on either node** (#926): an append on the call's path waits up to the journal's 5 s on a
 /// stalled disk, past this 2 s window, and the call then reached the provider expired (refused) or ended late. The stop
 /// is measured from the mint's own records — the checkpoint's `issued_at_ms` and the window's `valid_until_ms` — to the
-/// stop record's `requested_ms`, not from an instant taken before the client's request. Seen failing with the journals
-/// attached under a planted 3 s stall before each journal's first append.
+/// stop record's `requested_ms` and `confirmed_ms`, not from an instant taken before the client's request. Seen failing
+/// with the journals attached under a planted 3 s stall before each journal's first append; the `confirmed_ms` bound
+/// seen failing under a planted 5 s delay between the lapse and the handler's drop in `provider_enforcement::run`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_the_issuer_down_a_running_call_ends_at_its_mandates_window() {
     let (g, p, cert_dir) = pair(Opts { mint: true, ttl_secs: Some(2), no_journal: true, ..Opts::default() }).await;
@@ -809,9 +810,12 @@ async fn with_the_issuer_down_a_running_call_ends_at_its_mandates_window() {
     assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
     let stop = p.authority.named_stop_records().last().cloned().expect("a stop record");
     assert_eq!(stop.term, Some(term));
-    let requested = stop.record.requested_ms.expect("the stop was requested");
-    let ended = requested.saturating_sub(minted_ms);
-    assert!((1_500..6_000).contains(&ended), "ended at the 2 s window, not the tool's 30 s: {ended} ms after the mint");
+    // Both when the stop was asked and when the work ended — the handler's future dropped, a confirmed stop — not
+    // only the first (#986's review, S1).
+    let requested = stop.record.requested_ms.expect("the stop was requested").saturating_sub(minted_ms);
+    assert!((1_500..6_000).contains(&requested), "asked to stop at the 2 s window, not the tool's 30 s: {requested} ms after the mint");
+    let confirmed = stop.record.confirmed_ms.expect("the stop was confirmed").saturating_sub(minted_ms);
+    assert!((1_500..6_000).contains(&confirmed), "the work ended at the 2 s window, not the tool's 30 s: {confirmed} ms after the mint");
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }

@@ -1008,11 +1008,13 @@ async fn start_classified_pair_journaled(
 /// skipped as records that are not evidence (#926; the shape of `Node::records` in mycelium's `tests/exposure_doors.rs`).
 #[cfg(feature = "knowledge")]
 async fn settled_records(journal: &mycelium::EvidenceJournal, dir: &std::path::Path) -> Vec<mycelium::AeEvidence> {
+    // At most six barriers whose acknowledgement was lost (each past the journal's 5 s), then the test fails by name.
+    let mut lost = 0;
     loop {
         match journal.append(b"barrier".to_vec()).await {
             Ok(_) => break,
-            Err(mycelium::JournalError::DeliveryUnknown) => continue,
-            Err(e) => panic!("the evidence journal cannot write: {e}"),
+            Err(mycelium::JournalError::DeliveryUnknown) if lost + 1 < 6 => lost += 1,
+            Err(e) => panic!("the evidence journal did not settle: {e}; {lost} barriers' acknowledgements lost before this one"),
         }
     }
     mycelium::read_evidence_journal(&dir.join("evidence.journal"))

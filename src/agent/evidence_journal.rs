@@ -146,6 +146,15 @@ impl EvidenceJournal {
     }
 }
 
+/// The record [`EvidenceJournal::settled_for_test`] appends: not evidence, and the only record a test's reader skips.
+#[cfg(all(test, any(feature = "compliance", all(feature = "gateway", feature = "tls", feature = "llm"))))]
+pub(crate) const BARRIER: &[u8] = b"barrier";
+
+/// How many lost acknowledgements [`EvidenceJournal::settled_for_test`] retries before it fails the test: each is a
+/// barrier the journal's 5 s did not see acknowledged, so a disk that stalls past this many is named, not waited on.
+#[cfg(all(test, any(feature = "compliance", all(feature = "gateway", feature = "tls", feature = "llm"))))]
+const BARRIER_ATTEMPTS: usize = 6;
+
 // Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`), and gated as its callers are
 // (`call_admission_tests`, `llm_door_tests`), or it is dead in a test build without them.
 #[cfg(all(test, any(feature = "compliance", all(feature = "gateway", feature = "tls", feature = "llm"))))]
@@ -153,14 +162,16 @@ impl EvidenceJournal {
     /// Wait until every record handed to the journal before this call is on disk: append a `barrier` record (not JSON,
     /// so a reader that parses evidence skips it) and wait for its acknowledgement. The writer appends in order, so a
     /// record queued before the barrier is on disk once the barrier is (#926; the shape of `Node::records` in
-    /// `tests/exposure_doors.rs`). A lost acknowledgement — a stalled disk — is retried: the barrier is the structural
-    /// wait that lets a test open its journal `Lenient` and still read every record its calls appended.
+    /// `tests/exposure_doors.rs`). A lost acknowledgement — a stalled disk — is retried, at most [`BARRIER_ATTEMPTS`]
+    /// times: the barrier is the structural wait that lets a test open its journal `Lenient` and still read every record
+    /// its calls appended.
     pub(crate) async fn settled_for_test(&self) {
+        let mut lost = 0;
         loop {
-            match self.append(b"barrier".to_vec()).await {
+            match self.append(BARRIER.to_vec()).await {
                 Ok(_) => return,
-                Err(JournalError::DeliveryUnknown) => continue,
-                Err(e) => panic!("the evidence journal cannot write: {e}"),
+                Err(JournalError::DeliveryUnknown) if lost + 1 < BARRIER_ATTEMPTS => lost += 1,
+                Err(e) => panic!("the evidence journal at {} did not settle: {e}; {} barriers' acknowledgements lost before this one", self.path().display(), lost),
             }
         }
     }

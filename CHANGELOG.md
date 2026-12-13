@@ -189,9 +189,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in 5 s).
 
 - **Tests whose verdict depended on the disk** (#926, after #982): the issuer-down test in `call_mint_tests` runs with
-  no evidence journal and measures its stop from the mint's records; `call_admission_tests`, `llm_door_tests`, a
-  `fleet_history_tests` refusal test and `mycelium-reason`'s classified-pair tests open their journals `Lenient` and
-  read records behind a barrier; `mycelium-reason`'s guide-20 snippet test and
+  no evidence journal and bounds both its stop's request and its confirmation from the mint's records;
+  `call_admission_tests`, `llm_door_tests` and `mycelium-reason`'s classified-pair tests open their journals `Lenient`
+  and read records behind a barrier; a `fleet_history_tests` refusal test, which reads no record, opens its journal
+  `Lenient` as a precaution (it could not be shown failing first); `mycelium-reason`'s guide-20 snippet test and
   `mycelium-wasm-host`'s two enforcement tests, whose journals stay `Strict`, run on one thread. CI now runs every
   target of `mycelium-core` under `compliance`, not its doc-tests only; that step subsumes core's `--features tls` step,
   which is removed.

@@ -7,7 +7,7 @@ use super::action_evaluator::{AeEvidence, Execution, RecordKind};
 use super::gateway_authority::{arguments_digest, call_checkpoint_key, call_mint, mandate_operation, possession_request, ExecutionAuthority, PresentedMandate};
 use super::gateway_caller::{frame_envelope_minting_at, node_principal};
 use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
-use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
+use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier};
 use crate::mandate::grant::{possession_message, EntitlementTable, GrantVerifier, SignedMandateGrant};
@@ -320,10 +320,10 @@ impl Node {
         (self.started.load(Ordering::SeqCst), self.finished.load(Ordering::SeqCst))
     }
     /// The provider's execution records saying nothing ran — read once every record already handed to the journal is
-    /// on disk (its barrier, #926), and skipping the barriers' own records.
+    /// on disk (its barrier, #926), and skipping the barriers' own records (only those: any other record that does not parse fails the test).
     async fn nothing_ran(&self) -> usize {
         self.a.task_ctx.evidence_journal.get().expect("a journal").settled_for_test().await;
-        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
+        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter(|b| b.as_slice() != BARRIER).map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
             .filter(|e| e.enforcement_point == ENFORCEMENT_POINT_PROVIDER && e.kind == RecordKind::Execution && e.execution == Execution::None)
             .count()
     }

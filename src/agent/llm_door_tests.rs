@@ -25,7 +25,7 @@ use super::gateway_authority::{arguments_digest, call_mint, possession_request, 
 use super::gateway_caller::{frame_envelope_minting_at, node_principal};
 use super::llm::{LlmBackend, LlmError, LlmResult};
 use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
-use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
+use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::knowledge::IssuerId;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint};
@@ -313,10 +313,10 @@ impl Door {
         serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
     }
     /// The provider's records in the journal — read once every record already handed to the journal is on disk (its
-    /// barrier, #926), and skipping the barriers' own records.
+    /// barrier, #926), and skipping the barriers' own records (only those: any other record that does not parse fails the test).
     async fn provider_records(&self) -> Vec<AeEvidence> {
         self.a.task_ctx.evidence_journal.get().expect("a journal").settled_for_test().await;
-        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
+        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter(|b| b.as_slice() != BARRIER).map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
             .filter(|e| e.enforcement_point == ENFORCEMENT_POINT_PROVIDER)
             .collect()
     }
