@@ -133,17 +133,12 @@ pub(super) fn answer_window_ms(wait_ms: u64, elapsed_ms: u64) -> u64 {
     (wait_ms * 5 / 6).saturating_sub(elapsed_ms)
 }
 
-/// **The answer window for `call`**, from the dispatch this node's gateway is waiting on for it
-/// ([`self_dispatch`](crate::agent::gateway_caller::self_dispatch)), on the node's **monotonic** clock — the gateway and
-/// the handler are one node, so never the HLC, which a peer's clock can move (#974's fourth review). `0` when no
-/// dispatch is waiting: the dispatcher returned (timed out, or its client went), so nobody would read the answer
-/// (#974's fifth review).
-fn answer_window_for(agent: &crate::agent::TaskCtx, call: &crate::McpCall) -> u64 {
-    let crate::RequestPrincipal::Client(c) = &call.principal else { return 0 };
-    // Taken: a second delivery of the envelope finds none and is refused (#974's sixth review, minor 1).
-    let Some((start, wait)) = c.envelope_id.and_then(|id| crate::agent::gateway_caller::take_self_dispatch(agent, id)) else {
-        return 0;
-    };
+/// **The answer window for `call`**, from the dispatch this node's gateway is waiting on for it — taken by the tool loop
+/// (`McpCall::dispatch`), which drops a call with none unanswered (#974's seventh review) — on the node's **monotonic**
+/// clock: the gateway and the handler are one node, so never the HLC, which a peer's clock can move (#974's fourth
+/// review).
+fn answer_window_for(call: &crate::McpCall) -> u64 {
+    let Some((start, wait)) = call.dispatch else { return 0 };
     let elapsed = mycelium_core::sim_seam::mono_span(&start, &mycelium_core::sim_seam::mono_instant());
     answer_window_ms(wait.as_millis() as u64, elapsed.as_millis() as u64)
 }
@@ -517,14 +512,6 @@ pub(super) async fn gw_mcp_provide(
     );
     let name: Arc<str> = Arc::from(req.name.as_str());
     let node = ctx.agent_ctx.node_id.clone();
-    // #974's second review, I1: a stream never takes a name another node provides. A snapshot: a provider whose record
-    // arrives later is preferred over this stream by `tool_provider` and `tools/list`.
-    if let Some(other) = super::mcp_bridge::other_provider(&ctx.agent_ctx, &name) {
-        return refused(StatusCode::CONFLICT, "tool_name_held", format!(
-            "`{name}` is provided by node {other}; a stream provides only a name no other node provides",
-        ));
-    }
-
     let (seq, taken_over) = match ctx.provide_streams.reserve(&name, &principal, limits(&node)) {
         Reserved::Yes { seq, taken_over } => (seq, taken_over),
         Reserved::Held => return held_refusal(&name),
@@ -536,6 +523,16 @@ pub(super) async fn gw_mcp_provide(
             "this principal opened {limit} provide streams in the last minute, its most; wait",
         )),
     };
+
+    // #974's second review, I1: a stream never takes a name another node provides. A snapshot: a provider whose record
+    // arrives later is preferred over this stream by `tool_provider` and `tools/list`. After the reservation, so the
+    // refusal — and its scan of the `tools/` bucket — counts against the rate limit (#974's seventh review).
+    if let Some(other) = super::mcp_bridge::other_provider(&ctx.agent_ctx, &name) {
+        ctx.provide_streams.release(&name, &principal, seq, taken_over, false);
+        return refused(StatusCode::CONFLICT, "tool_name_held", format!(
+            "`{name}` is provided by node {other}; a stream provides only a name no other node provides",
+        ));
+    }
 
     // One channel for calls and cancels, so a call's `cancel` never overtakes its `call`; bounded, and a stream whose
     // client stops reading is ended when it fills (#974's second review, M7).
@@ -853,9 +850,9 @@ fn call_handler(
             let mut shutdown = agent.shutdown_tx.subscribe();
             // The tool loop serves a gateway-hosted tool only a call this node's gateway dispatched, so its dispatch is
             // recorded here while its dispatcher waits.
-            let window = answer_window_for(&agent, &call);
+            let window = answer_window_for(&call);
             if window == 0 {
-                return Err("no time was left on the gateway's wait to hand this call to the stream providing the tool, or the gateway stopped waiting".to_string());
+                return Err("no time was left on the gateway's wait to hand this call to the stream providing the tool".to_string());
             }
             // Unguessable, as a serve stream's id is: with the principal binding, only the stream handed the call can
             // answer it, even under one shared bearer.
@@ -1094,16 +1091,19 @@ mod tests {
         assert!(own_registrations(None, &p1).is_empty());
     }
 
-    /// A call this node's gateway dispatched to itself, envelope `id`, its dispatch recorded as waiting 30 s.
-    fn gateway_call(ctx: &crate::agent::TaskCtx, node: &crate::NodeId, id: u64) -> crate::McpCall {
-        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30), 0));
+    /// A call this node's gateway dispatched to itself, envelope `id`, its dispatch waiting 30 s (as the tool loop hands
+    /// it over).
+    fn gateway_call(_ctx: &crate::agent::TaskCtx, node: &crate::NodeId, id: u64) -> crate::McpCall {
         let caller = crate::agent::gateway_caller::GatewayCaller {
             call_mandate: None, client_signed: None, exchanged: None, misplaced_causal: false,
             principal: crate::PRINCIPAL_ANONYMOUS.to_string(), via: node.clone(), scopes: vec![], issued_at_ms: 0,
             attestation: crate::agent::gateway_caller::CallerAttestation::UnauthenticatedMesh,
             mandate: None, resource: None, envelope_id: Some(id),
         };
-        crate::McpCall { principal: crate::RequestPrincipal::Client(caller), carried_mandate: None }
+        crate::McpCall {
+            principal: crate::RequestPrincipal::Client(caller), carried_mandate: None,
+            dispatch: Some((mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30))),
+        }
     }
 
     /// **A stream whose client stops reading is ended, its tool withdrawn and its name freed** (#974's third review,
@@ -1278,5 +1278,25 @@ mod tests {
         let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p, limits) else { panic!("reserved") };
         streams.release(&name, &p, seq, taken_over, false); // held
         assert!(matches!(streams.reserve(&name, &p, limits), Reserved::RateLimited(1)), "a held refusal stays counted");
+    }
+
+    /// **A write under another name leaves a stream's generation unchanged** (#974's seventh review, 3b): only a write
+    /// under `tools/{its name}/` wakes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_under_another_name_does_not_wake_a_stream() {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let agent = crate::GossipAgent::new(crate::NodeId::new("127.0.0.1", port).unwrap(), cfg);
+        agent.start().await.unwrap();
+        let changes = Arc::new(NameChanges::install(&agent.task_ctx.kv_state));
+        let mine: Arc<str> = Arc::from("mine");
+        let _watch = NameWatch::new(&changes, &mine);
+        let before = changes.generation("mine");
+        assert!(agent.kv().set("tools/other/n1", b"{}".to_vec()));
+        assert_eq!(changes.generation("mine"), before, "another name's write does not wake it");
+        assert!(agent.kv().set("tools/mine/n1", b"{}".to_vec()));
+        assert_ne!(changes.generation("mine"), before, "its own name's write does");
+        agent.shutdown().await;
     }
 }

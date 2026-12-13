@@ -695,10 +695,15 @@ async fn a_stream_never_takes_a_name_another_node_provides() {
 
     // (a) `p` provides `quick` (the fixture's Rust tool): a stream of it is refused, on either node but `p`.
     let g_base = format!("http://127.0.0.1:{}", g.http_port);
+    super::mcp_provide::TEST_MAX_OPENS.pin().insert(g.a.node_id().to_string(), 1);
     let r = provide_raw(&g_base, Some("prov-secret"), request("quick", json!({}))).await;
     assert_eq!(r.status(), 409, "a name another node provides");
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["error"], "tool_name_held", "{v}");
+    // Counted against the rate limit, as any refusal that does not pass with time (#974's seventh review).
+    let r = provide_raw(&g_base, Some("prov-secret"), request("quick", json!({}))).await;
+    assert_eq!(r.status(), 429, "the refusal was counted");
+    super::mcp_provide::TEST_MAX_OPENS.pin().remove(&g.a.node_id().to_string());
 
     // (b) The stream first; then the other node's Rust tool, as if its record had been late.
     let mut s = provide(&base, Some("prov-secret"), "late", json!({})).await;
@@ -813,17 +818,18 @@ async fn an_hlc_jump_does_not_change_the_window() {
     agent.shutdown().await;
 }
 
-/// **A call whose dispatcher has stopped waiting is refused** (#974's fifth review, I1): no dispatch is recorded for it
-/// — its dispatcher returned (timed out, or its client went) — so nobody would read the answer; it never reaches the
-/// stream. The record-everything design fell back to the call's HLC issue time and handed it out.
+/// **A call whose dispatcher has stopped waiting is dropped unanswered** (#974's fifth review, I1; seventh review, 4):
+/// no dispatch is recorded for it — its dispatcher returned (timed out, or its client went) — so nobody would read an
+/// answer; it never reaches the stream, and no reply is sent. The record-everything design fell back to the call's HLC
+/// issue time and handed it out.
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_whose_dispatcher_returned_is_refused() {
+async fn a_call_whose_dispatcher_returned_is_dropped() {
     let (agent, base) = gateway(vec![]).await;
     let mut s = provide(&base, None, "orphan", json!({})).await;
     let framed = frame_to_self(&agent, "orphan", agent.task_ctx.hlc.decision_now_ms());
-    let v = deliver(&agent, framed).await;
-    assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("no time was left")), "{v}");
+    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, agent.node_id().clone(), Arc::from("mcp.invoke"), framed, Duration::from_secs(2)).await;
+    assert!(reply.is_err(), "no reply: {reply:?}");
     assert!(s.next(500).await.is_none(), "never handed to the stream");
     agent.shutdown().await;
 }
@@ -905,10 +911,12 @@ async fn a_closed_streams_live_registration_is_settling_and_a_rust_tool_is_held(
     agent.shutdown().await;
 }
 
-/// **A call queued behind an unanswered one, whose dispatcher's own short wait ends first, never reaches the stream**
-/// (#974's sixth review, minor 9): call A (through `/mcp`) is handed out and held 3 s; call B, through `rpc_call_as`
-/// with a 1 s wait, queues behind it. B's dispatcher gives up at 1 s and its record goes; when A is answered, B's handler
-/// finds no dispatch waiting and refuses it. The stream is handed A only.
+/// **A call whose dispatcher stopped waiting never reaches the stream, though time is left on its window** (#974's
+/// sixth review, minor 9; seventh review, 2): call A (through `/mcp`) is handed out and held 3 s; call B, through
+/// `rpc_call_as` with a 30 s wait, queues behind it, and its dispatching task is aborted after 0.5 s — as a client that
+/// went away. When A is answered, B's window (25 s) still has time on it, but its dispatcher's record went with the
+/// dispatch: B is dropped unanswered, never handed to the stream. (The sixth review's version gave B a 1 s wait, whose
+/// window was already spent, so it passed whether or not the record was removed.)
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
@@ -920,18 +928,58 @@ async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
     });
     let ev = s.expect("call", 5_000).await;
     assert_eq!(ev["arguments"]["n"], "a");
-    let caller = crate::agent::gateway_caller::ResolvedPrincipal {
-        principal: crate::PRINCIPAL_ANONYMOUS.to_string(), scopes: vec!["mcp:invoke".to_string()], subject_token: None,
-    };
-    let b = agent.service().rpc_call_as(
-        Some(&caller), agent.node_id().clone(), "mcp.invoke",
-        call_body("queued", json!({"n": "b"})).to_string().into_bytes(), Duration::from_secs(1),
-    ).await;
-    assert!(b.is_err(), "B's dispatcher gave up: {b:?}");
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let b = tokio::spawn({
+        let agent = Arc::clone(&agent);
+        async move {
+            let caller = crate::agent::gateway_caller::ResolvedPrincipal {
+                principal: crate::PRINCIPAL_ANONYMOUS.to_string(), scopes: vec!["mcp:invoke".to_string()], subject_token: None,
+            };
+            let _ = agent.service().rpc_call_as(
+                Some(&caller), agent.node_id().clone(), "mcp.invoke",
+                call_body("queued", json!({"n": "b"})).to_string().into_bytes(), Duration::from_secs(30),
+            ).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.abort();
+    let _ = b.await;
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "a"})).await;
     assert_eq!(status, 200);
     assert!(a.await.unwrap()["error"].is_null());
     assert!(s.next(1_500).await.is_none(), "B never reached the stream");
+    agent.shutdown().await;
+}
+
+/// **A second delivery of one envelope is never handed out or answered; the caller gets the real answer** (#974's
+/// seventh review, 3a and 4). The first delivery is handed to the stream, and the handler **took** its dispatch record,
+/// so a delivery of the same envelope finds none and is dropped unanswered (`a_call_whose_dispatcher_returned_is_dropped`
+/// shows a recordless call gets no reply). The second delivery is handed nothing and answered nothing; the first's
+/// caller receives the stream's real answer. This holds in a `tls` build too: with the drop disabled, the second
+/// delivery here reached the tool loop and was answered an error — the replay window did not stop it.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_answer() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "twice", json!({})).await;
+    let framed = frame_to_self(&agent, "twice", agent.task_ctx.hlc.decision_now_ms());
+    let id = crate::agent::gateway_caller::test_record_self_dispatch(
+        &agent.task_ctx, &framed, mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30),
+    );
+    let send = |wait| {
+        let (ctx, me, framed) = (Arc::clone(&agent.task_ctx), agent.node_id().clone(), framed.clone());
+        tokio::spawn(async move { crate::agent::rpc::rpc_call_framed(&ctx, me, Arc::from("mcp.invoke"), framed, Duration::from_secs(wait)).await })
+    };
+    let first = send(10);
+    let ev = s.expect("call", 5_000).await;
+    assert!(!agent.task_ctx.self_dispatches.pin().contains_key(&id), "the handler took the record: a second delivery finds none");
+    let second = send(3);
+    let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "real"})).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&first.await.unwrap().expect("a reply")).unwrap();
+    assert_eq!(v["result"]["content"][0]["text"], r#""real""#, "the caller got the real answer: {v}");
+    assert!(s.next(1_000).await.is_none(), "the second delivery was never handed out");
+    let dropped = second.await.unwrap();
+    assert!(dropped.is_err(), "the second delivery was answered nothing: {dropped:?}");
     agent.shutdown().await;
 }

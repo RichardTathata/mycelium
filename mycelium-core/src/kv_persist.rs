@@ -111,6 +111,12 @@ impl<V> Default for Registrations<V> {
     }
 }
 
+/// The newest live registration in `list` that is **not** one of `own` — the one that holds the key against them, never
+/// one of their own (#974's seventh review: the newest overall may be an excepted one).
+fn newest_not_in<V>(list: Option<&Vec<(u64, V)>>, own: &[u64]) -> Option<u64> {
+    list?.iter().rev().find(|(i, _)| !own.contains(i)).map(|(i, _)| *i)
+}
+
 /// What a withdrawn registration finds, handed to [`Registrations::withdraw`]'s `then` under the lock.
 #[derive(Debug)]
 pub enum Withdrawal<'a, V> {
@@ -155,7 +161,7 @@ impl<V> Registrations<V> {
     /// afterwards could read another).
     pub fn register_vacant_or_holder<R>(&self, key: &Arc<str>, own: &[u64], value: V, then: impl FnOnce(&V) -> R) -> Result<(u64, R), u64> {
         let mut inner = self.lock();
-        if let Some(holder) = inner.held.get(key).filter(|l| l.iter().any(|(i, _)| !own.contains(i))).and_then(|l| l.last()).map(|(i, _)| *i) {
+        if let Some(holder) = newest_not_in(inner.held.get(key), own) {
             drop(inner);
             drop(value); // A value's own `Drop` runs outside the lock.
             return Err(holder);
@@ -176,7 +182,7 @@ impl<V> Registrations<V> {
     /// The registration holding `key` (the newest live one), when a registration that is not one of `ours` is live for
     /// it. A snapshot.
     pub fn holder_other_than(&self, key: &str, ours: &[u64]) -> Option<u64> {
-        self.lock().held.get(key).filter(|l| l.iter().any(|(i, _)| !ours.contains(i))).and_then(|l| l.last()).map(|(i, _)| *i)
+        newest_not_in(self.lock().held.get(key), ours)
     }
 
     /// Whether registration `id` of `key` is live (newest or standing by). A snapshot.
@@ -637,6 +643,19 @@ mod registrations_tests {
 
     /// `register_vacant` (#905's re-review, 3e): a vacant key is taken; a key another registration holds is refused and
     /// left as it was; the caller's own registration is excepted, so a re-registration stands beside it as the newest.
+    /// **The reported holder is never one of `own`** (#974's seventh review): with [an older one, `own`] live and `own`
+    /// the newest, the holder named is the older one — not `own`, which a caller would take for its own registration.
+    #[test]
+    fn the_reported_holder_is_never_one_of_own() {
+        let r = Registrations::<&'static str>::default();
+        let k: Arc<str> = Arc::from("tools/t/n");
+        let (older, ()) = r.register(&k, "older", |_| ());
+        let (own, ()) = r.register(&k, "own", |_| ());
+        assert_eq!(r.register_vacant_or_holder(&k, &[own], "new", |_| ()).err(), Some(older));
+        assert_eq!(r.holder_other_than(&k, &[own]), Some(older));
+        assert_eq!(r.holder_other_than(&k, &[own, older]), None);
+    }
+
     /// Written beside the function, not before it (a pin, not a fail-first).
     #[test]
     fn register_vacant_takes_a_vacant_key_refuses_another_holder_and_excepts_its_own() {

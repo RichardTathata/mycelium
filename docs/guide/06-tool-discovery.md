@@ -270,7 +270,8 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   wait — 25 s of `/mcp`'s 30 s, or of an embedder route's timeout — after its gateway dispatched the call,
   measured on the node's monotonic clock; the provider's own checks and the calls served before it count
   against it, so the caller receives the tool's own timeout error. A call with no time left, or whose
-  dispatcher has stopped waiting, is refused without reaching the stream.
+  dispatcher has stopped waiting, never reaches the stream: the first is refused; the second — and a
+  second delivery of the same call — is dropped unanswered, so no error can beat the real answer.
 - **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
 
 ## Bridging an external MCP server

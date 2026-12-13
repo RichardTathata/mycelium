@@ -124,6 +124,10 @@ fn refuse_gateway_hosted(ctx: &Arc<TaskCtx>, tool_name: &str, req: &RpcRequest, 
 pub struct McpCall {
     pub principal: RequestPrincipal,
     pub carried_mandate: Option<serde_json::Value>,
+    /// A gateway-hosted tool's call (#974): the dispatch this node's gateway is waiting on for it — when it began, on
+    /// the node's monotonic clock, and how long the dispatcher waits — taken by the tool loop before it serves the call.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // only a gateway-hosted tool's handler reads it
+    pub(crate) dispatch: Option<(std::time::Instant, std::time::Duration)>,
 }
 
 impl McpCall {
@@ -239,8 +243,25 @@ where
             refuse_gateway_hosted(&ctx, &tool_name, &req, &rpc_req);
             continue;
         }
+        // #974's fifth to seventh reviews: the dispatch this node's gateway is waiting on for a gateway-hosted call,
+        // taken here, so a second delivery of the envelope finds none. With none, nobody waits for an answer — a
+        // duplicate, or a call whose dispatcher gave up — and the call is **dropped unanswered**, as a replay is: an
+        // error reply could reach the caller before the real answer.
+        #[cfg(feature = "gateway")]
+        let dispatch = match &principal {
+            RequestPrincipal::Client(c) if gateway_hosted => {
+                c.envelope_id.and_then(|id| super::gateway_caller::take_self_dispatch(&ctx, id))
+            }
+            _ => None,
+        };
+        #[cfg(not(feature = "gateway"))]
+        let dispatch = None;
+        if gateway_hosted && dispatch.is_none() {
+            warn!(tool = %tool_name, "mcp.invoke: dropped unanswered: no dispatcher waits for this call (a second delivery, or its gateway stopped waiting)");
+            continue;
+        }
         // C10: under a mandate, the handler is cancelled if the mandate lapses while it runs.
-        let call = McpCall { principal, carried_mandate };
+        let call = McpCall { principal, carried_mandate, dispatch };
 
         // Closure plan C3: authority is decided here too, not only at a gateway, before the handler
         // sees the call. Inert unless provider enforcement is on.
