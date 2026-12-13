@@ -17,7 +17,7 @@ is **Partly** or **Does not hold**.
 The posture is **detection, not prevention** ([runtime-invariants](architecture/runtime-invariants.md) § *Layer III
 posture: detection, not prevention*; `CLAUDE.md`'s hot invariant *never teach Layer I a higher-layer law*): any
 admitted fleet member can write any key, a tombstone included, and LWW accepts it. That is kept deliberately
-(`src/lib.rs` — *"Ownership is promise-strength, not mechanism-strength"*). Three facts of the transport follow, and
+(`src/lib.rs` — *"Ownership is promise-strength, not mechanism-strength"*). Four facts of the transport follow, and
 every row below depends on them:
 
 - **A frame's signature names its sender, not the key's owner.** A live KV write under `[tls]` is signed by its
@@ -33,6 +33,30 @@ every row below depends on them:
   (`sys_namespace_violations`); the write is still applied, and a node that *reads* the forged record sees no
   count. An anti-entropy forgery that arrives before the owner holds its own record is not counted
   (`mycelium-core/src/connection.rs:82`).
+- **A far-future stamp holds its key, at all three doors.** An anti-entropy entry, a live `Data` frame and a live
+  `SignedData` frame each clamp the receiver's clock and store the entry at its own stamp
+  (`hlc.observe_reporting`, `mycelium-core/src/connection.rs:976`, `:1198`, `:1373`; `mycelium-core/src/hlc.rs`
+  § *Remote drift bound*), so it wins LWW against every later write until the wall clock passes it — for `u64::MAX`,
+  never. A live frame is then forwarded by its TTL as any other; an anti-entropy entry is applied at TTL 1 and not
+  re-gossiped, though the node offers it at every later round in which its bucket differs. Two ways it serves a forger of
+  `cap/{victim}/…`, both through `CapEntry::is_fresh` (`src/capability.rs:626`–`636`), whose window is three times the
+  `refresh_interval_ms` **the entry itself carries**:
+  - **de-advertise:** with an ordinary interval, the far-future entry is quarantined as stale (it is more than three
+    intervals ahead), and no refresh by the owner out-stamps it, so the victim is not advertised until the wall clock
+    passes the stamp;
+  - **hold fresh:** with a huge interval (about `u64::MAX / 3`, where `3 × interval` saturates) the window never closes,
+    so the forged advertisement reads fresh for good — the forger takes over the victim's key with content of its own,
+    not only removes it.
+
+  It is **detected, not prevented**, and only in part: such an entry is counted at the door it came through
+  (`kv_future_stamps`, critique plan CR13 step 1, released in v2.41.0) and still applied. Not counted: anything on a
+  node with `max_clock_drift_ms = 0`; a stamp *inside* the bound (five minutes ahead by default), which is neither
+  counted nor stopped yet can still de-advertise for up to that long; and an entry replayed from the node's own WAL or
+  snapshot. Nothing bounds the interval an entry carries or checks its writer, the refusal (CR13 step 2) is not
+  buildable yet, and nothing removes such an entry a fleet already holds — *not built*
+  ([`docs/plans/external-critique-2026-11-12.md`](../../plans/external-critique-2026-11-12.md) §1 *What the verification
+  found that the critique did not*, §2.2 row L2, row CR13; [`what-is-proven.md`](../../operations/what-is-proven.md#far-future-stamp-holds-its-key)). A
+  signature on the record does not answer it: a reader that rejects a forged body still reads the key as absent.
 
 So a record whose content decides authority, admission, cancellation, retention or audit cannot be trusted because
 of where it sits. It must carry its own proof.
@@ -239,7 +263,7 @@ statement is still true of the node (D9a: never projected without the filter mat
 
 | Record | (a) signed by | (b) verified: body = key, current | (c) failure and absence | (d) forged-record test | Status |
 |---|---|---|---|---|---|
-| `cap/{node}/{ns}/{name}` — every advertisement, `authorized_callers` and `llm-meta` attributes included | No (`src/agent/capability_handle.rs:97`). `filter_protected` (H3, `src/mandate/protected.rs:133`) checks a grant and a possession proof bound to (node, ns, name) and **has no caller outside its own tests** | No reader checks a writer; the role check on `resolve_for_caller` uses the node in the key (`src/agent/capability_handle.rs:175`), and `resolve_filter_at` has none (`src/agent/capability_ops.rs:324`) — it serves the gateway's `/llm` route (`src/agent/http/llm_bridge.rs:165`). The writer chooses its own refresh interval, so a forged entry sets its own lifetime | No counter for a foreign `cap/` write | Only `filter_protected`'s unit tests | **Does not hold.** A fake or hidden provider for routing, the provisioner's floor and ceiling and schedule election; a forged `locality` on a live node's `llm-meta` (`mycelium-reason/src/route.rs:471`) routes restricted data off-domain (*inferred*). `authorized_callers` in an ad is a discovery filter only — enforcement is the provider's own configuration |
+| `cap/{node}/{ns}/{name}` — every advertisement, `authorized_callers` and `llm-meta` attributes included | No (`src/agent/capability_handle.rs:97`). `filter_protected` (H3, `src/mandate/protected.rs:133`) checks a grant and a possession proof bound to (node, ns, name) and **has no caller outside its own tests** | No reader checks a writer; the role check on `resolve_for_caller` uses the node in the key (`src/agent/capability_handle.rs:175`), and `resolve_filter_at` has none (`src/agent/capability_ops.rs:324`) — it serves the gateway's `/llm` route (`src/agent/http/llm_bridge.rs:165`). The writer chooses its own refresh interval, so a forged entry sets its own lifetime; a forged entry stamped far in the future holds the key against the owner's refreshes and either reads stale, de-advertising the owner until the wall clock passes the stamp, or — carrying a huge `refresh_interval_ms` — reads fresh for good, advertising the forger's content under the owner's key (`CapEntry::is_fresh`, `src/capability.rs:626`–`636`; § *Why*, the fourth fact) | No counter for a foreign `cap/` write | Only `filter_protected`'s unit tests | **Does not hold.** A fake or hidden provider for routing, the provisioner's floor and ceiling and schedule election; a forged `locality` on a live node's `llm-meta` (`mycelium-reason/src/route.rs:471`) routes restricted data off-domain (*inferred*). `authorized_callers` in an ad is a discovery filter only — enforcement is the provider's own configuration |
 | `cap/{node}/locality/self` | No | Decoded into the `peer_localities` cache from whichever write won (`mycelium-core/src/store.rs:1033`–`1039`) | A malformed value is warned | None | **Bounded, not detected** — biases forwarding peer order and locality ranking (`src/agent/tasks.rs:441`, `src/agent/wiring.rs:280`); the hard topology gate reads localities from signed votes (`src/consensus.rs:4181`–`4186`), not this key. Stays *bounded, not detected* for a forged value: while the owner has a locality configured, another member's write under its key is not seen. One case is now withdrawn: an owner with **no** locality configured tombstones any live record under its own key, at start and when one lands (`advertise_locality` / `withdraw_own_locality`, ER38 R11-05) — a stale copy of its earlier run, or a forgery, alike; not counted |
 | `req/{node}/{ns}/{name}` | No (`src/agent/demand.rs:51`) | No | — | None; `demand_snapshot_counts_unique_demand_and_providers` counts a foreign write | **Does not hold.** Forged demand installs a catalogued artifact (`mycelium-wasm-host/src/provisioner.rs:1362`; bounded by provenance, budget and self-election); a tombstone removes demand |
 | `cap/{node}/prov-shed/{band}` | No — a plain advertisement (`mycelium-wasm-host/src/provisioner.rs:1541`) | No (`mycelium-wasm-host/src/provisioner.rs:1581`) | — | None | **Does not hold.** A band held above its ceiling, or shed below it; with forged providers, served only by fakes (*inferred*). `mycelium_artifact_presence_unranked_departures_total` is the one indirect count, kept per stem and only by a stem that saw the band above its ceiling within 20 s of the dip (ER35, R18-01) |
@@ -316,4 +340,4 @@ for each *Does not hold* and *Partly* row; it makes no claim about member remova
   older genuine release, or another member's own record-and-release pair, written over a later presence is
   indistinguishable there from the release of the newest one. A release is the releasing node's own knowledge.
 
-Log: [`.log/2026-11-12-owner-signed-rule.md`](.log/2026-11-12-owner-signed-rule.md) · [`.log/2026-11-13-cr2-use-marker.md`](.log/2026-11-13-cr2-use-marker.md) · [`.log/2026-11-20-grant-issued-answers-its-key.md`](.log/2026-11-20-grant-issued-answers-its-key.md).
+Log: [`.log/2026-11-12-owner-signed-rule.md`](.log/2026-11-12-owner-signed-rule.md) · [`.log/2026-11-13-cr2-use-marker.md`](.log/2026-11-13-cr2-use-marker.md) · [`.log/2026-11-20-grant-issued-answers-its-key.md`](.log/2026-11-20-grant-issued-answers-its-key.md) · [`.log/2026-12-13-housekeeping-review-nits.md`](.log/2026-12-13-housekeeping-review-nits.md).

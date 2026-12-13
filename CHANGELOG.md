@@ -345,6 +345,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `capability-lifecycle.md`). R22: `delete_prompt` does not withdraw a served skill — calls answer
   `template_not_found` until the serving handles drop (Rust, `mycelium-ts`, `mycelium-py` docs; guide 5,
   `llm-prompt-skills.md`).
+- **Review nits, documented** (docs-only housekeeping). `deprecations.md`: the summary table gains its missing rows for
+  §213, §214 and §217; §206's counter note names both over-counts; §209 states that a warm start lost to a reap or
+  eviction race is regained only after one idle window (#955's review); §212 names the one path where
+  `GOSSIP_DEFAULT_TTL=0` derives rather than being refused (#966's review). `RELEASING.md` § 2 states how wide the release check's exemption for a forbidden published
+  feature is (#963's review, finding G; the check is unchanged). The wiki's owner-signed-records page states that a
+  far-future stamp holds its key at all three inbound doors and can de-advertise a `cap/` owner, or, with a huge
+  `refresh_interval_ms`, hold a forged advertisement fresh for good (critique plan CR13: detected in part, not prevented); the testing page's #973 paragraph says which fill its test reads as a value.
 
 ## [2.42.0] — 2026-12-09
 
