@@ -14,6 +14,9 @@ kinds                = ["wasm-component"]
 install_budget_bytes = 1073741824
 headroom             = 0.8
 trusted_publishers   = ["ed25519:coop-ci"]
+# D20: a proposed entry this depot may accept; without a reviewer a proposal never loads for real here, and
+# wire-check counts this depot for a proposal only because it names one.
+trusted_reviewers    = ["ed25519:coop-reviewer"]
 placement_root       = "/var/lib/mycelium/artifacts"
 
 # Who may call what this depot provides. A node with `[authority]` builds its evaluator from **its own unit's**

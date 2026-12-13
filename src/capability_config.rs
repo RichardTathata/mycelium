@@ -202,8 +202,10 @@ pub struct NodeCapabilityConfig {
     /// instruction to any node; a declaration of what will run the unit.
     #[serde(default)]
     pub runtime:      Option<String>,
-    /// All capability probe entries declared for this node.
-    #[serde(default, rename = "capability")]
+    /// All capability probe entries declared for this node. An unknown key is refused here, in the unit file, and
+    /// not by [`CapabilityProbeEntry`] itself: a mesh manifest's `manifest/current` KV record reads that struct too,
+    /// and a key a newer writer adds must not make an older reader drop it (ER37's follow-up).
+    #[serde(default, rename = "capability", deserialize_with = "strict_capabilities")]
     pub capabilities: Vec<CapabilityProbeEntry>,
     /// What this unit requires — each a [`CapFilter`] once converted.
     #[serde(default, rename = "requirement")]
@@ -690,6 +692,38 @@ pub struct CapabilityProbeEntry {
 fn default_probe_timeout_secs() -> u64 { 3 }
 fn default_ttl_secs()            -> u64 { 30 }
 
+/// A unit file's `[[capability]]`: [`CapabilityProbeEntry`]'s keys, an unknown one refused by name (ER37's
+/// follow-up). A mirror rather than an attribute on the shared struct — see [`NodeCapabilityConfig::capabilities`].
+/// The conversion below names every field of the struct, so a field added there fails to compile until it is here.
+/// Serde attributes on the shared struct (an `alias`, a `default` fn) do not carry over: repeat them here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitCapabilityEntry {
+    ns: String,
+    name: String,
+    #[serde(default)]
+    probe_url: Option<String>,
+    #[serde(default = "default_probe_timeout_secs")]
+    probe_timeout_secs: u64,
+    #[serde(default = "default_ttl_secs")]
+    ttl_secs: u64,
+    #[serde(default)]
+    attrs: BTreeMap<String, TomlCapValue>,
+    #[serde(default)]
+    schema_id: Option<String>,
+}
+
+impl From<UnitCapabilityEntry> for CapabilityProbeEntry {
+    fn from(e: UnitCapabilityEntry) -> Self {
+        let UnitCapabilityEntry { ns, name, probe_url, probe_timeout_secs, ttl_secs, attrs, schema_id } = e;
+        Self { ns, name, probe_url, probe_timeout_secs, ttl_secs, attrs, schema_id }
+    }
+}
+
+fn strict_capabilities<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<CapabilityProbeEntry>, D::Error> {
+    Ok(Vec::<UnitCapabilityEntry>::deserialize(d)?.into_iter().map(CapabilityProbeEntry::from).collect())
+}
+
 /// TOML-deserializable capability attribute value.
 ///
 /// Converts directly into [`CapValue`] via [`From`].
@@ -768,8 +802,9 @@ impl TomlConstraint {
     }
 }
 
-/// A ranking over one attribute, `order = "ascending" | "descending"`.
+/// A ranking over one attribute, `order = "ascending" | "descending"`. An unknown key is refused (ER37's follow-up).
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct RankingDecl {
     pub attribute: String,
     pub order:     String,
@@ -777,7 +812,12 @@ pub struct RankingDecl {
 
 /// A filter as written — a `[[requirement]]`, a `[group.filter]`, a `[[group.requires]]`, or the
 /// filter half of a `[[presence]]`. Converts to a [`CapFilter`] with [`to_filter`](Self::to_filter).
+///
+/// An unknown key is refused (ER37's follow-up): a misspelt `atrs` or `schema` would otherwise load as a filter that
+/// matches more than its author wrote. Flattened into a `[[presence]]`, serde cannot refuse for it — there
+/// [`PresenceDecl`] reads through its own mirror, which does.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct FilterDecl {
     pub ns:   String,
     pub name: String,
@@ -840,17 +880,57 @@ impl CapDecl {
     }
 }
 
-/// A `[[group]]` — the fields of [`CapabilityGroupDef`](crate::CapabilityGroupDef) plus its name.
+/// A `[[group]]` — the fields of [`CapabilityGroupDef`](crate::CapabilityGroupDef) plus its name. An unknown key is
+/// refused (ER37's follow-up).
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct GroupDecl {
     pub name:   String,
     pub filter: FilterDecl,
-    #[serde(default)]
+    /// An unknown key is refused here, in the unit file, through a strict mirror (ER37's follow-up). The struct itself
+    /// stays lenient: its other keyed reader is the node configuration's `topology_policies`, and whether
+    /// `GossipConfig` refuses unknown keys is a decision for the whole node configuration, not taken here — so a
+    /// misspelt key there still loads as the default (*Not built*). (A group's gossiped definition, `cap-group/`, is
+    /// the fixint codec, which carries no keys.)
+    #[serde(default, deserialize_with = "strict_topology_policy")]
     pub topology_policy: Option<crate::GroupTopologyPolicy>,
     #[serde(default)]
     pub provides: Vec<CapDecl>,
     #[serde(default)]
     pub requires: Vec<FilterDecl>,
+}
+
+/// A unit file's `[group.topology_policy]`: [`GroupTopologyPolicy`](crate::GroupTopologyPolicy)'s keys, an unknown one
+/// refused. Each absent key takes the policy's own default; the conversion names every field, so a field added there
+/// fails to compile until it is here. Serde attributes on the shared struct (an `alias`, a `default` fn) do not carry
+/// over: repeat them here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnitTopologyPolicy {
+    #[serde(default)]
+    prefer_shared_depth: Option<usize>,
+    #[serde(default)]
+    spread_depth: Option<usize>,
+    #[serde(default)]
+    spread_min_distinct: Option<usize>,
+    #[serde(default)]
+    enforcement: Option<crate::config::TopologyEnforcement>,
+}
+
+impl From<UnitTopologyPolicy> for crate::GroupTopologyPolicy {
+    fn from(p: UnitTopologyPolicy) -> Self {
+        let d = crate::GroupTopologyPolicy::default();
+        Self {
+            prefer_shared_depth: p.prefer_shared_depth.unwrap_or(d.prefer_shared_depth),
+            spread_depth:        p.spread_depth.or(d.spread_depth),
+            spread_min_distinct: p.spread_min_distinct.unwrap_or(d.spread_min_distinct),
+            enforcement:         p.enforcement.unwrap_or(d.enforcement),
+        }
+    }
+}
+
+fn strict_topology_policy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::GroupTopologyPolicy>, D::Error> {
+    Ok(Option::<UnitTopologyPolicy>::deserialize(d)?.map(crate::GroupTopologyPolicy::from))
 }
 
 impl GroupDecl {
@@ -879,8 +959,10 @@ pub enum LaneRole {
 }
 
 /// A `[[lane]]` — a tuple-space stage by name and the role this unit takes on it. Lanes match
-/// nothing on content, so a declaration is a name and a side and nothing more (plan D5).
+/// nothing on content, so a declaration is a name and a side and nothing more (plan D5). An unknown key is refused
+/// (ER37's follow-up).
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct LaneDecl {
     pub name: String,
     pub role: LaneRole,
@@ -1115,7 +1197,12 @@ pub const HOSTABLE_KINDS: &[&str] = &["wasm-component", "blob"];
 /// run under `operator_fuel_per_call` (absent = unbounded). The classification is the entry's
 /// verified signer, so `operator_publishers` must be a subset of `trusted_publishers` — without
 /// provenance a signer is a claim, and `validate()` refuses the combination by name.
+///
+/// **An unknown key is refused** (ER37's follow-up): every field here bounds or admits, and absent is the open
+/// reading — a misspelt `install_budget_bytes` left the budget unbounded, a misspelt `fuel_per_call` left
+/// agent-signed components unmetered, a misspelt `trusted_reviewers` left a proposal never loading.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostsDecl {
     #[serde(default)]
     pub kinds: Vec<String>,
@@ -1165,13 +1252,44 @@ impl HostsDecl {
 
 /// A `[[presence]]` — keep between `min_providers` and `max_providers` live providers of a filter
 /// across the fleet, independent of demand (the wasm-host `SupervisionPolicy`, plan D17).
+///
+/// **An unknown key is refused** (ER37's follow-up): a misspelt `max_providers` left the band without a ceiling. The
+/// filter is written flat beside the counts, and serde's `deny_unknown_fields` does not work across a flatten, so a
+/// `[[presence]]` is read through a mirror that names every key and refuses the rest (`PresenceToml`).
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(from = "PresenceToml")]
 pub struct PresenceDecl {
     #[serde(flatten)]
     pub filter: FilterDecl,
     pub min_providers: usize,
     #[serde(default)]
     pub max_providers: Option<usize>,
+}
+
+/// A `[[presence]]` as written, flat — every key of [`FilterDecl`] and the two counts, nothing else. The conversion
+/// names every field of both structs, so a field added to either fails to compile until it is here. Serde attributes
+/// on those structs (an `alias`, a `default` fn) do not carry over: repeat them here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceToml {
+    ns:   String,
+    name: String,
+    #[serde(default)]
+    schema_id: Option<String>,
+    #[serde(default)]
+    attrs: BTreeMap<String, TomlConstraint>,
+    #[serde(default)]
+    ranking: Option<RankingDecl>,
+    min_providers: usize,
+    #[serde(default)]
+    max_providers: Option<usize>,
+}
+
+impl From<PresenceToml> for PresenceDecl {
+    fn from(p: PresenceToml) -> Self {
+        let PresenceToml { ns, name, schema_id, attrs, ranking, min_providers, max_providers } = p;
+        Self { filter: FilterDecl { ns, name, schema_id, attrs, ranking }, min_providers, max_providers }
+    }
 }
 
 /// The longest period a declared or client-supplied re-assertion timer may run at, in seconds — a
@@ -2034,6 +2152,147 @@ max_providers = 4
             .to_string();
         assert!(e.contains("schema"), "{e}");
         crate::wire_check::ArtifactDescription::from_toml_str(&format!("{artifact}schema_id = \"s\"\n")).expect("schema_id loads");
+    }
+
+    /// ER37's follow-up (#975's *Not built*): every remaining unit-file section refuses an unknown key by name, as
+    /// `[[serve]]` and the capability tables do — a misspelt key otherwise loads as absent, and in `[hosts]` and
+    /// `[[presence]]` absent is fail-open (an unbounded budget, unmetered agent components, an uncapped band). Each
+    /// misspelling is beside the well-formed key, which still loads.
+    #[test]
+    fn hosts_refuses_an_unknown_key() {
+        let key = format!("ed25519:{}", "ab".repeat(32));
+        let hosts = format!("[hosts]\nkinds = [\"blob\"]\ntrusted_publishers = [\"{key}\"]\n");
+        // `[hosts]`: every field misspelt is refused; each spelt right loads.
+        for (typo, right) in [
+            ("install_budget_byte = 10", "install_budget_bytes = 10"),
+            ("fuel_per_cal = 10", "fuel_per_call = 10"),
+            ("headrom = 0.1", "headroom = 0.1"),
+            ("trusted_publisher = []", "placement_root = \"/var/lib/m\""),
+            ("placment_root = \"/var/lib/m\"", "placement_root = \"/var/lib/n\""),
+            (&format!("operator_publisher = [\"{key}\"]"), &format!("operator_publishers = [\"{key}\"]")),
+            ("operator_fuel_per_cal = 10", "operator_fuel_per_call = 10"),
+            ("call_deadline = 10", "call_deadline_ms = 10"),
+            ("install_deadline = 10", "install_deadline_secs = 10"),
+            (&format!("trusted_reviewer = [\"{key}\"]"), &format!("trusted_reviewers = [\"{key}\"]")),
+            ("kind = [\"blob\"]", "kinds = [\"blob\", \"wasm-component\"]"),
+        ] {
+            let typo_key = typo.split(' ').next().unwrap();
+            let e = refused(&format!("{hosts}{typo}\n"));
+            assert!(e.contains(&format!("unknown field `{typo_key}`")), "[hosts] {typo_key}: {e}");
+            let kinds = if right.starts_with("kinds") { "" } else { "kinds = [\"blob\"]\n" };
+            NodeCapabilityConfig::from_toml_str(&format!("[hosts]\n{kinds}trusted_publishers = [\"{key}\"]\n{right}\n"))
+                .unwrap_or_else(|e| panic!("[hosts] {right}: {e}"));
+        }
+        let e = refused("[hosts]\nkinds = [\"blob\"]\naccept_unsiged = true\n");
+        assert!(e.contains("unknown field `accept_unsiged`"), "{e}");
+    }
+
+    #[test]
+    fn presence_refuses_an_unknown_key() {
+        // `[[presence]]` flattens its filter, so serde's own refusal cannot see it: a manual check does.
+        let presence = "[[presence]]\nns = \"data\"\nname = \"weights\"\nmin_providers = 1\n";
+        let e = refused(&format!("{presence}max_provider = 3\n"));
+        assert!(e.contains("unknown field `max_provider`"), "[[presence]] max_provider: {e}");
+        let e = refused(&format!("{presence}schema = \"s\"\n"));
+        assert!(e.contains("unknown field `schema`"), "[[presence]] schema: {e}");
+        let e = refused(&format!("{presence}[presence.ranking]\nattribute = \"x\"\norder = \"ascending\"\nordre = \"x\"\n"));
+        assert!(e.contains("unknown field `ordre`"), "[[presence]] ranking: {e}");
+        let p = NodeCapabilityConfig::from_toml_str(&format!(
+            "{presence}max_providers = 3\nschema_id = \"s\"\n[presence.attrs]\nregion = \"eu\"\n[presence.ranking]\nattribute = \"x\"\norder = \"ascending\"\n"
+        ))
+        .expect("every [[presence]] key loads");
+        assert_eq!((p.presence[0].min_providers, p.presence[0].max_providers), (1, Some(3)));
+        assert_eq!(p.presence[0].filter.schema_id.as_deref(), Some("s"));
+        assert!(p.presence[0].filter.attrs.contains_key("region") && p.presence[0].filter.ranking.is_some());
+    }
+
+    #[test]
+    fn capability_refuses_an_unknown_key() {
+        let cap = "[[capability]]\nns = \"a\"\nname = \"b\"\n";
+        let e = refused(&format!("{cap}ttl_sec = 10\n"));
+        assert!(e.contains("unknown field `ttl_sec`"), "[[capability]]: {e}");
+        NodeCapabilityConfig::from_toml_str(&format!(
+            "{cap}ttl_secs = 10\nprobe_url = \"http://x/\"\nprobe_timeout_secs = 2\nschema_id = \"s\"\n[capability.attrs]\nr = \"eu\"\n"
+        ))
+        .expect("every [[capability]] key loads");
+    }
+
+    /// A filter as written: `[[requirement]]`, a group's `filter` and `requires`, `[schedule.holders]`.
+    #[test]
+    fn a_filter_refuses_an_unknown_key() {
+        let e = refused("[[requirement]]\nns = \"a\"\nname = \"b\"\natrs = { r = \"eu\" }\n");
+        assert!(e.contains("unknown field `atrs`"), "[[requirement]]: {e}");
+        let group = "[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n";
+        let e = refused(&format!("{group}schema = \"s\"\n"));
+        assert!(e.contains("unknown field `schema`"), "[group.filter]: {e}");
+        let e = refused(&format!("{group}[[group.requires]]\nns = \"c\"\nname = \"d\"\natrs = {{ r = 1 }}\n"));
+        assert!(e.contains("unknown field `atrs`"), "[[group.requires]]: {e}");
+        NodeCapabilityConfig::from_toml_str(&format!(
+            "{group}schema_id = \"s\"\nattrs = {{ r = \"eu\" }}\n[group.filter.ranking]\nattribute = \"x\"\norder = \"descending\"\n[[group.requires]]\nns = \"c\"\nname = \"d\"\n"
+        ))
+        .expect("every filter key loads");
+        let schedule = "[[schedule]]\nid = \"close\"\nperiod_secs = 60\n[schedule.holders]\nns = \"ledger\"\nname = \"closer\"\n";
+        let e = refused(&format!("{schedule}nmae = \"x\"\n"));
+        assert!(e.contains("unknown field `nmae`"), "[schedule.holders]: {e}");
+        NodeCapabilityConfig::from_toml_str(schedule).expect("a schedule loads");
+    }
+
+    /// A filter's `ranking` table, wherever a filter is written.
+    #[test]
+    fn a_ranking_refuses_an_unknown_key() {
+        let e = refused("[[requirement]]\nns = \"a\"\nname = \"b\"\n[requirement.ranking]\nattribute = \"x\"\norder = \"ascending\"\nordr = 1\n");
+        assert!(e.contains("unknown field `ordr`"), "ranking: {e}");
+        NodeCapabilityConfig::from_toml_str("[[requirement]]\nns = \"a\"\nname = \"b\"\n[requirement.ranking]\nattribute = \"x\"\norder = \"ascending\"\n")
+            .expect("a ranking loads");
+    }
+
+    #[test]
+    fn group_refuses_an_unknown_key() {
+        let e = refused("[[group]]\nname = \"g\"\ntopology = \"x\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n");
+        assert!(e.contains("unknown field `topology`"), "[[group]]: {e}");
+        NodeCapabilityConfig::from_toml_str("[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[[group.provides]]\nns = \"a\"\nname = \"pool\"\n")
+            .expect("a group loads");
+    }
+
+    /// A group's `topology_policy` table: every field has a default, so a misspelt `spread_min_distinct` or `enforcement`
+    /// loaded as the soft, undistributed default. Refused in the unit file only — the struct is also the node
+    /// configuration's `topology_policies`, whose unknown-key policy is the whole configuration's (pinned below).
+    #[test]
+    fn group_topology_policy_refuses_an_unknown_key() {
+        let group = "[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[group.topology_policy]\n";
+        let e = refused(&format!("{group}spread_min_distict = 3\n"));
+        assert!(e.contains("unknown field `spread_min_distict`"), "{e}");
+        let e = refused(&format!("{group}enforcment = \"Hard\"\n"));
+        assert!(e.contains("unknown field `enforcment`"), "{e}");
+        let g = NodeCapabilityConfig::from_toml_str(&format!("{group}spread_depth = 1\nspread_min_distinct = 2\nenforcement = \"Hard\"\n"))
+            .expect("every topology_policy key loads");
+        let p = g.groups[0].topology_policy.clone().expect("a policy");
+        assert_eq!((p.prefer_shared_depth, p.spread_depth, p.spread_min_distinct), (0, Some(1), 2));
+        assert_eq!(p.enforcement, crate::config::TopologyEnforcement::Hard);
+        let d = NodeCapabilityConfig::from_toml_str(group).expect("an empty table loads").groups[0].topology_policy.clone();
+        assert_eq!(d, Some(crate::GroupTopologyPolicy::default()), "an empty table is the default policy");
+        // The struct itself stays lenient for its other readers.
+        let lenient: crate::GroupTopologyPolicy = serde_json::from_str("{\"spread_min_distinct\":2,\"added_later\":1}").unwrap();
+        assert_eq!(lenient.spread_min_distinct, 2);
+    }
+
+    #[test]
+    fn lane_refuses_an_unknown_key() {
+        let e = refused("[[lane]]\nname = \"intake\"\nrole = \"produces\"\nrloe = \"consumes\"\n");
+        assert!(e.contains("unknown field `rloe`"), "[[lane]]: {e}");
+        NodeCapabilityConfig::from_toml_str("[[lane]]\nname = \"intake\"\nrole = \"produces\"\n").expect("a lane loads");
+    }
+
+    /// The refusal is the unit file's, not `CapabilityProbeEntry`'s: a mesh manifest (`manifest/current`, a KV record
+    /// any node version may have written) reads the same struct, and a key a newer writer adds must not make an older
+    /// reader drop the manifest. A contract pin.
+    #[test]
+    fn a_mesh_manifest_capability_keeps_reading_an_unknown_key() {
+        let m = crate::MeshManifest::from_toml_bytes(
+            b"[[group]]\nname = \"g\"\nmin_agents = 1\n[[group.capability]]\nns = \"a\"\nname = \"b\"\nadded_later = 1\n",
+        )
+        .expect("a manifest with a key this reader does not know still reads");
+        assert_eq!(m.groups[0].capabilities[0].name, "b");
     }
 
     /// Post-360 plan row L: a `[[serve]]` names a credential binding — one key form at a time — and a

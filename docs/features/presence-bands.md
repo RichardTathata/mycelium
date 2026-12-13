@@ -21,14 +21,15 @@ guarantees at every moment.
 
 Declare the band in each stem's unit file; a stem refuses `[[presence]]` without `[hosts]`. `mycelium wire-check`'s
 `presence unhostable` counts every unit that could host a matching artifact toward the floor, declaring or not (plan
-D17, kept by D11), and names the counted hosts that do not declare the band (ER34); a floor met only by counting them
-is the warning `presence met by undeclared hosts`. The catalog demo's
+D17, kept by D11) — for a proposed artifact only a unit that names a `trusted_reviewers` key, the one place it would
+load for real (ER37's follow-up, §219) — and names the counted hosts that do not declare the band (ER34); a floor met
+only by counting them is the warning `presence met by undeclared hosts`. The catalog demo's
 [`examples/units/catalog/late.toml`](../../examples/units/catalog/late.toml), which CI's wire-check reads, declares a
 floor.
 
 - `[[presence]]` ([unit-file § presence](../reference/unit-file.md#presence)): the filter inline (`ns`, `name`,
   `schema_id`, `attrs`, `ranking`), `min_providers` (`0` is refused) and an optional `max_providers` (refused below the
-  floor).
+  floor). Any other key is refused by name (§219) — a misspelt `max_providers` used to load as no ceiling.
 - In code, [`supervise`](../../mycelium-wasm-host/src/provisioner.rs) and
   [`supervise_band`](../../mycelium-wasm-host/src/provisioner.rs) on the provisioner.
 - A stem advertises `prov-shed/{ns}:{name}:{hash}` for each band it supervises with a ceiling; a provider that does not

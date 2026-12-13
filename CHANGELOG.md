@@ -60,6 +60,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `a_type_cross_a_hostable_artifact_satisfies_is_a_warning`,
   `the_presence_floor_counts_hosts_that_do_not_declare_the_band` and `an_artifact_description_refuses_an_unknown_key`,
   each seen failing first.
+- **Every unit-file section refuses an unknown key; a proposal no host can accept binds nothing** (ER37's follow-up;
+  `deprecations.md` §219). `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` with its
+  `filter`, `requires` and `topology_policy`, `[schedule.holders]`, every `ranking` table and `[[lane]]` refuse a key
+  they do not know, naming it — a misspelt `install_budget_bytes`, `fuel_per_call` or `max_providers` loaded as no
+  bound. `[[presence]]` (which flattens its filter), `[[capability]]` (whose struct is also the mesh manifest's, a KV
+  record) and `topology_policy` (also the node configuration's) read through strict mirrors, so those
+  other readers stay lenient. `wire-check` counts a proposed artifact only on a host that names a `trusted_reviewers`
+  key in the resolver and the presence floor too, as in the type-cross, through one helper: an edge only such a
+  proposal could fill is the new error `unacceptable proposal` (it was a warning, exit `0`); it and the older `unhostable
+  entry` are reported only when nothing else binds the edge (an `unhostable entry` beside a bindable artifact exited
+  `1`), and `presence unhostable` names a proposal it left out. `topology_policy`'s struct stays lenient for the node
+  configuration, whose unknown-key policy is not changed here. The co-op fixture's depots name a reviewer. Tests `hosts_refuses_an_unknown_key`, `presence_refuses_an_unknown_key`,
+  `capability_refuses_an_unknown_key`, `a_filter_refuses_an_unknown_key`, `a_ranking_refuses_an_unknown_key`,
+  `group_refuses_an_unknown_key`, `group_topology_policy_refuses_an_unknown_key`, `lane_refuses_an_unknown_key`,
+  `a_proposal_no_host_can_accept_binds_no_edge`, `a_proposal_no_host_can_accept_fills_no_presence_floor` and
+  `an_artifact_that_cannot_bind_is_silent_beside_one_that_binds`, each seen
+  failing first; `a_mesh_manifest_capability_keeps_reading_an_unknown_key` pins the manifest's leniency.
 
 - **Diagnostics that misled an operator say what happened** (engineering review ER36; `deprecations.md` §217). Each is
   a figure or a message; nothing runs differently except Seatbelt's availability. `connected_peers()` lists a peer only

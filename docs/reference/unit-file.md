@@ -10,7 +10,10 @@ blocks is a valid unit file. "Unit declaration" and "declaration" name the same 
 ([glossary](../guide/00-concepts.md#unit-file)).
 
 The loader is `NodeCapabilityConfig::from_toml_str` (or `load_from_file`): it parses the file and
-then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. The same loader
+then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. An unknown key is refused by
+name too, in every section and its nested tables — an `attrs` table excepted, whose keys are attribute names
+(`deprecations.md` §218, §219): a misspelt key is never read as absent, which in `[hosts]` or `[[presence]]` would be a
+missing bound. The same loader
 is used by `mycelium wire-check`, by the stem, and by `POST /gateway/units/declare` — which
 `mycelium declare` posts each `units/*.toml` to (with a lease, heartbeated, only under `--watch`). There is no
 second parser.
@@ -28,7 +31,7 @@ TOML needs one key per line. `ns = "a"; name = "b"` is not valid TOML.
 | `[[group]]` | checked for members | defined | defined |
 | `[[lane]]` | name join (`orphan lane`) | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
 | `[[mandate]]`, `[[rule]]` | the authority overlay | logged, nothing to do at runtime | accepted, reported in `not_enforced` |
-| `[hosts]` | who could host an artifact | runs a provisioner | refused, **422** |
+| `[hosts]` | who could host an artifact; for a proposed one, only a unit that names `trusted_reviewers` (`unacceptable proposal` otherwise) | runs a provisioner | refused, **422** |
 | `[[presence]]` | `presence unhostable`, `presence bands overlap` | a standing want (needs `[hosts]`) | refused, **422** |
 | `[[activation]]` | not read | run after a blob is placed, confined when it names `[activation.confine]` | refused, **422** |
 | `[[serve]]` | counted as an offer | registers a routable skill (needs feature `llm`) | refused, **422** |

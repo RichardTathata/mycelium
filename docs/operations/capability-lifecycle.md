@@ -59,13 +59,14 @@ Each finding has a `kind` a script can key on (`src/wire_check.rs`):
 | `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
 | `group requires unmet` — a group's `requires` binds to nothing | error |
 | `orphan lane` — consumed and never produced, or the reverse | error |
-| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it | error |
-| `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact; the finding names those that do not declare the band, which do not fill it at run time) | error |
+| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge | error |
+| `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real; reported only when nothing else binds the edge | error |
+| `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact — a proposed one only where the unit names a reviewer; the finding names those that do not declare the band, which do not fill it at run time) | error |
 | `presence met by undeclared hosts` — a `[[presence]]` floor is met only by counting hosts that do not declare the band | warning |
 | `presence bands overlap` — two `[[presence]]` bands, at least one capped, can match the same providers | warning |
 | `unauthorisable edge` — no declared rule and mandate could admit the call; for a hosted component, no rule of a unit that could host it admits a calling node | error |
 | `would bind by provisioning` — no deployed provider, but a hostable artifact matches | warning; error with `--strict-deployed` |
-| `would bind after acceptance` — as above, but the artifact is **proposed** and loads only into a shadow lane until accepted | warning; error with `--strict-deployed` |
+| `would bind after acceptance` — as above, but the artifact is **proposed** and loads only into a shadow lane until accepted, on the hosts that name a `trusted_reviewers` key | warning; error with `--strict-deployed` |
 | `ungoverned edge` — the requirer declares no mandate and no rule while other units do | warning |
 | `node-decided edge` — an edge to a hosted component is admitted only by a rule or mandate naming the requirer's unit principal, where its provider decides the calling node (`node:{sender}`): a provider built from `[authority]` refuses the call | error |
 | `host-dependent edge` — of the units that could host a component, one's own rules admit the call and another's do not | warning |
