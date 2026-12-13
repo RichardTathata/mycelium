@@ -289,9 +289,13 @@ Earlier work also made the top level, `[[activation]]` and its `confine`/`egress
 `[schedule.holders]`), `ranking`, `[[group]]`, `[[lane]]`, and three through strict mirrors because the struct has a
 second reader or a flatten: `[[presence]]` (`#[serde(from = "PresenceToml")]` — it flattens `FilterDecl`, where serde
 cannot deny), `[[capability]]` (`CapabilityProbeEntry` is also the mesh manifest's, read from the `manifest/current` KV
-record) and `[group.topology_policy]` (`GroupTopologyPolicy` is also decoded from `cap-group/` and the node config).
-**The rule:** deny on the struct only when the unit file is its sole reader; a struct another version may have written
-into KV keeps reading unknown keys, and the unit file reads it through a mirror whose conversion names every field.
+record) and `[group.topology_policy]` (`GroupTopologyPolicy` is also the node config's `topology_policies`, and
+`GossipConfig`'s unknown-key policy is a whole-configuration decision not taken there — so a misspelt key in the node
+config still loads as the default, *not built*; `cap-group/` is the fixint codec and carries no keys). **The rule:**
+deny on the struct only when the unit file is its sole reader; a struct another version may have written into KV, or
+another file with its own policy reads, stays lenient, and the unit file reads it through a mirror whose conversion
+names every field (serde attributes on the shared struct do not carry over). In wire-check, an artifact that cannot
+bind (`unacceptable proposal`, `unhostable entry`) is reported only when nothing binds the edge (#976's review).
 The same PR made wire-check's D20 rule (a proposal counts only where a host names `trusted_reviewers`) one helper,
 `Resolver::binding_hosts`, read by the type-cross, the resolver (new error `unacceptable proposal`) and the presence
 floor.

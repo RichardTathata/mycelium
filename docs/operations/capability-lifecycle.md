@@ -59,8 +59,8 @@ Each finding has a `kind` a script can key on (`src/wire_check.rs`):
 | `unknown schema` — a `schema_id` the schema directory does not define (only with `--schemas`) | error |
 | `group requires unmet` — a group's `requires` binds to nothing | error |
 | `orphan lane` — consumed and never produced, or the reverse | error |
-| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it | error |
-| `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real | error |
+| `unhostable entry` — an artifact would satisfy the filter but no `[hosts]` can take it, and nothing else binds the edge | error |
+| `unacceptable proposal` — a **proposed** artifact would satisfy the filter, but no unit that could host it names a `trusted_reviewers` key, so it never loads for real; reported only when nothing else binds the edge | error |
 | `presence unhostable` — a `[[presence]]` floor cannot be met (it counts every unit that could host a matching artifact — a proposed one only where the unit names a reviewer; the finding names those that do not declare the band, which do not fill it at run time) | error |
 | `presence met by undeclared hosts` — a `[[presence]]` floor is met only by counting hosts that do not declare the band | warning |
 | `presence bands overlap` — two `[[presence]]` bands, at least one capped, can match the same providers | warning |

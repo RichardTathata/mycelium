@@ -91,8 +91,11 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
   rule for the type-cross, the resolver and the presence floor — a proposed artifact counts on a unit that could host
   it only when that unit names a `trusted_reviewers` key, since elsewhere a proposal never loads for real (D20). An
   edge only such a proposal could fill is the error `unacceptable proposal` beside `unwired requirement`, as an edge
-  nothing can fill is; `would bind after acceptance` names only the reviewing hosts
-  (`a_proposal_no_host_can_accept_binds_no_edge`, `a_proposal_no_host_can_accept_fills_no_presence_floor`).
+  nothing can fill is; `would bind after acceptance` names only the reviewing hosts, and a presence floor names a
+  proposal it left out. An artifact that cannot bind — `unacceptable proposal` or `unhostable entry` — is reported only
+  when nothing binds the edge; beside one that does it says nothing, as beside a deployed provider
+  (`a_proposal_no_host_can_accept_binds_no_edge`, `a_proposal_no_host_can_accept_fills_no_presence_floor`,
+  `an_artifact_that_cannot_bind_is_silent_beside_one_that_binds`).
 - **The loader refuses what a reader would ignore** (ER37): an unknown key in **every section** — already the top
   level, `[[activation]]` and its tables (#636), `[[mandate]]`, `[[rule]]` and `[[schedule]]`; since §218 a
   `[[serve]]`, a `while_live`, a `[[group.provides]]` and anywhere in an artifact description; since
@@ -102,8 +105,9 @@ runs it, and the [sixth tutorial](../guide/tutorials/06-declared-versus-observed
   `an_artifact_description_refuses_an_unknown_key`, and one `*_refuses_an_unknown_key` test per section in
   `src/capability_config.rs`). In `[hosts]` and `[[presence]]` an ignored key was fail-open: a misspelt
   `install_budget_bytes`, `fuel_per_call` or `max_providers` loaded as no bound. An unknown key in a mesh manifest's
-  `[[group.capability]]`, or in a topology policy read from a group's gossiped definition or the node configuration,
-  still loads: those are records any node version may have written. This is the page for those refusals; [model
+  `[[group.capability]]` still loads (`manifest/current` is a KV record any node version may have written), and so
+  does one in a node configuration's `[topology_policies.<group>]` — the node configuration's unknown-key policy is not
+  changed here (*not built*). This is the page for those refusals; [model
   serving](model-serving.md)'s `while_live` line stays true (it names `ns` and `name`).
 - **Who enforces a `[[rule]]` at run time:** a node whose configuration has an `[authority]` table builds its
   evaluator from its own unit's `[[rule]]`s ([declared authority](declared-authority.md)); a stem without one logs

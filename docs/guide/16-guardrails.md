@@ -182,7 +182,9 @@ the right envelope for a function an agent wrote an hour ago, and these are the 
    that replays; widening the world to make any of this easier is the one thing not to do.
 
 The design-time checker sees the fourth gate too: `mycelium wire-check --library` reports a proposed
-artifact as *would bind after acceptance*, not *would bind by provisioning* (guide 12).
+artifact as *would bind after acceptance*, not *would bind by provisioning* (guide 12) — where a unit that could host it
+names a `trusted_reviewers` key. Where none does, the proposal never loads for real, and an edge only it could fill is
+the error *unacceptable proposal* (`deprecations.md` §219).
 
 **The honest limit.** Determinism is a property of the component, not a guarantee of the host: a
 component that reads its own KV subtree can see a different value on replay if that subtree changed,
