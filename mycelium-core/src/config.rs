@@ -1179,9 +1179,9 @@ pub enum TopologyEnforcement {
 
 /// How a group's quorum must be distributed across `LocalityPath` levels.
 ///
-/// `prefer_shared_depth` biases fan-out and leader selection toward nodes sharing
-/// locality at the named depth. `spread_depth` + `spread_min_distinct` define the
-/// diversity gate evaluated when `enforcement = Hard`.
+/// `prefer_shared_depth` is parsed and type-checked but **read by nothing** (not built): it biases neither
+/// fan-out nor leader selection, so a `Soft` policy has no effect. `spread_depth` + `spread_min_distinct`
+/// define the diversity gate evaluated when `enforcement = Hard`.
 ///
 /// Validation: when `enforcement = Hard`, `spread_depth` must be `Some` and
 /// `spread_min_distinct` must be `>= 2`.
@@ -1725,18 +1725,20 @@ pub struct GossipConfig {
     /// (the default) means "unspecified" — the node shares zero locality with any
     /// peer, and topology-aware features degrade to a no-op for that node.
     ///
-    /// Written to `cap/{node_id}/locality/self` at startup; tombstoned at shutdown.
-    /// Other nodes see this via gossip and use it for [`topology_policies`](Self::topology_policies)
-    /// scoring and Hard-enforcement quorum gates.
+    /// Written to `cap/{node_id}/locality/self` at startup; tombstoned at shutdown. Other nodes read
+    /// that record to rank this node in the `_with_locality` resolve and wiring calls and to order
+    /// the extra non-member peers of a group-scoped frame. The Hard topology gate does **not** read
+    /// it: it counts the locality each voter puts in its own `VoteForValue`, which this field also
+    /// supplies (`docs/features/locality.md`).
     pub locality_path: Vec<String>,
 
     /// Per-group topology policy. Looked up by group name when constructing a
     /// consensus engine. Absent entries default to no policy (Soft enforcement,
     /// no diversity gate).
     ///
-    /// **Precedence over `CapabilityGroupDef.topology_policy`**: config entries here
-    /// always win. Emergent-group definitions can suggest a policy, but operator
-    /// config in this map overrides it.
+    /// **The only policy the gate reads.** A `CapabilityGroupDef.topology_policy` is carried
+    /// with the group definition but never reaches the gate (not built), and only an in-process
+    /// `group_propose` applies it — no HTTP route does (`docs/features/locality.md`).
     pub topology_policies: HashMap<String, GroupTopologyPolicy>,
 
     /// TCP port for the embedded HTTP server (Layer 3 gateway).

@@ -401,6 +401,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation
 
+- **Topology locality has a feature page** (`docs/features/locality.md`, registry entry; the rule-5 gap #979 named),
+  each claim checked against the code. Stated *not built* there and beside the code: no HTTP route applies the Hard topology gate (the gateway's `409 topology_unsatisfied` cannot answer; guide 04 and
+  `diagnostics.md` corrected; the gate reads each voter's `VoteForValue`, not the KV record); a topology policy's
+  `prefer_shared_depth` is read by nothing (a `Soft` policy has no effect), and a group definition's own
+  `topology_policy` never reaches the gate, which reads only the node's `topology_policies` (`config.rs`,
+  `capability.rs`, `unit-file.md`, guide 04). Guide 02's locality text corrected: only the `_with_locality` calls rank
+  by locality, `PreferShared`'s number is not read, the locality record is a `LocalityPath`, not a capability, and the
+  snippet calls through `capabilities()` with `signal_wired_via_locality`'s argument order. The grant-decision
+  journal's compaction warning now names what each failure means (`grant_spent.rs`): with a poisoned writer a new grant
+  refusal or issue answers `503 not_durable` until a restart, while a revocation is still written; a lost answer leaves
+  the compaction's fate unknown; a full queue attempted nothing. No behaviour changed.
 - **Sentences that over-claim, corrected** (engineering review ER35; each checked against the code, no behaviour
   changed). R7-10: a condensation's *verdict class* stays its sources', but its standing expires on its own `at_ms`
   or its oldest ancestor's (down `DerivedFrom`), whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:

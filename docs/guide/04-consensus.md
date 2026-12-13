@@ -453,8 +453,9 @@ let outcome = agent.consensus()
 ```
 
 Topology constraints (e.g. "votes must span ≥ 2 availability zones") are
-declared per group in `GossipConfig::topology_policies` — config always wins
-over the group definition's own `topology_policy`.
+declared per group in `GossipConfig::topology_policies`, the only policy the gate reads: a group
+definition's own `topology_policy` is carried with the definition and not read by the gate (not built;
+[feature page](../features/locality.md)).
 
 ---
 
@@ -585,8 +586,7 @@ resistance). The operator can relax a live group as an escape hatch:
 `"override": false` releases it). It writes `sys/topology-override/{group}`, which the gate reads as active only
 when its value is exactly `true`; the raw KV routes refuse that key since 2.27.0. An embedded node sets the
 same key directly (`agent.kv().set("sys/topology-override/G", &b"true"[..])`). The override has **no lease**: it
-stays until released. A group commit the gate refuses answers **409** `{"ok": false, "error":
-"topology_unsatisfied"}` over HTTP (`ConsistencyError::TopologyUnsatisfied` in Rust); the operator's runbook
+stays until released. A group commit the gate refuses is refused in process only: `ConsensusResult::TopologyUnsatisfied` from `group_propose`, `CommitError::TopologyUnsatisfied` from `group_propose_receipt`, `ConsistencyError::TopologyUnsatisfied` from `elect_leader` / `elect_leader_with`, and from `consistent_set` and `distributed_lock` when their `exclusive_propose` goes to an exclusive electorate group (`group_propose`) whose name has a policy. No HTTP route applies the gate (not built): the gateway's consensus routes build their engine with no topology policy (`overlay_make_engine`, `src/agent/http/overlay.rs`), so their `409 topology_unsatisfied` arm cannot answer ([feature page](../features/locality.md)); the operator's runbook
 is [diagnostics.md § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied).
 
 **Consensus and partition tolerance.** The overlay is CP (consistent,

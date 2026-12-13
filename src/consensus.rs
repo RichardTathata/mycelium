@@ -5829,10 +5829,10 @@ pub(crate) async fn run_consensus_listener(
                         encode_ballot(ballot),
                     );
                     ctx.wal_try(&ballot_upd);
-                    // Always emit VoteWithLocality (carrying None when locality is
-                    // unspecified). Topology gates only count voters that arrived
-                    // via this variant — Soft policies and gate-less proposals
-                    // count every voter regardless.
+                    // Both vote forms carry this node's locality (`None` when none is configured).
+                    // A current proposer counts only `VoteForValue`, and the Hard topology gate
+                    // reads the locality from it; the legacy `VoteWithLocality` below is for a
+                    // proposer predating `VoteForValue`, and an upgraded proposer ignores it.
                     // The **bound** vote: evidence for one value, which is the only form a
                     // current proposer counts. Emitted first so it is the one that races ahead.
                     let bound = ConsensusMsg::VoteForValue {
