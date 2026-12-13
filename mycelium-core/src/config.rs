@@ -5172,7 +5172,14 @@ mod tests {
     /// the field list serde's derive gives `deserialize_struct` for `GossipConfig` and every table type it reaches, and
     /// each of those fields must be in the file at its path — so a field the configuration reads but does not write back
     /// (`skip_serializing`, a `skip_serializing_if` whose default is skipped), which `unknown_keys` would falsely report,
-    /// fails here by name. **By value:** the parsed configuration, as JSON, holds no `null` and no empty array or map.
+    /// fails here by name. **By value:** the parsed configuration, as JSON, holds no `null` and no empty array or map;
+    /// and it serialises back to TOML at all.
+    ///
+    /// **What it does not see** (round 3): a `skip_serializing_if` that skips only some values (not the default) passes
+    /// this file and is refused instead by `the_config_types_serialise_every_field_and_no_enum_carries_data`, the source
+    /// scan; the recorder follows only an enum's **first** variant, so a later variant's fields are not recorded — data
+    /// enums are refused by the same scan; and a `#[serde(flatten)]` table, or any table not in the "reaches" list
+    /// below, would be silent if the recorder failed to reach it.
     /// Seen failing first with `#[serde(skip_serializing)]` on `McpBridgeConfig::probe_interval_secs` (round 1, the
     /// value check) and on `GossipConfig::max_connections` (round 2, the structural check).
     #[test]
@@ -5284,6 +5291,10 @@ ops = ["kv:read"]
         merge(&mut file, overlay.parse::<toml::Value>().expect("the overlay is TOML"));
         let text = toml::to_string(&file).expect("the merged file serialises");
         let (parsed, unknown) = GossipConfig::parse_file_text(&text).expect("the full configuration parses");
+        assert!(
+            toml::Value::try_from(&parsed).is_ok(),
+            "the full configuration serialises back to TOML: if it did not, `unknown_keys` would return an empty list for every file"
+        );
         assert_eq!(unknown, Vec::<String>::new(), "a correct, fully populated configuration warns about nothing");
         assert_eq!(parsed.bind_port, 7000);
         assert!(parsed.authority.is_some() && !parsed.mcp_bridge.is_empty() && parsed.oidc.is_some());
@@ -5348,6 +5359,52 @@ ops = ["kv:read"]
             }
         }
         assert_eq!(missing, Vec::<String>::new(), "fields the configuration reads that the guard's file does not set (or that do not serialise back)");
+    }
+
+    /// **`unknown_keys`' two assumptions, held by the source** (#981's review, round 3): its serialise-back diff counts
+    /// as known exactly the keys the parsed configuration writes back, so (a) no configuration type here may carry
+    /// `skip_serializing` or `skip_serializing_if` — a skipped value would be reported as unknown, and a skip that
+    /// depends on the value passes the fully populated file — and (b) no enum here may carry data — a data variant
+    /// serialises as a table whose keys the full-configuration guard's recorder does not follow past the first variant.
+    /// Scans this file's code above its tests. Seen failing first with `skip_serializing_if` on
+    /// `PersistenceConfig::snapshot_wal_threshold`, which the full-configuration guard passes.
+    #[test]
+    fn the_config_types_serialise_every_field_and_no_enum_carries_data() {
+        let src = include_str!("config.rs");
+        let code = &src[..src.find("#[cfg(test)]\nmod tests").expect("the tests module")];
+        let why = "unknown_keys' serialise-back diff assumes every field serialises back and no enum carries data";
+        let skips: Vec<(usize, &str)> = code
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.trim_start().starts_with("#[serde(") && l.contains("skip_serializing"))
+            .map(|(i, l)| (i + 1, l.trim()))
+            .collect();
+        assert!(skips.is_empty(), "{why}: skip_serializing at {skips:?}");
+        let mut data = Vec::new();
+        let mut in_enum: Option<&str> = None;
+        for (i, line) in code.lines().enumerate() {
+            match in_enum {
+                None => {
+                    if let Some(rest) = line.strip_prefix("pub enum ").or_else(|| line.strip_prefix("enum ")) {
+                        in_enum = Some(rest.split([' ', '{', '<']).next().unwrap_or(rest));
+                    }
+                }
+                Some(name) => {
+                    if line.starts_with('}') {
+                        in_enum = None;
+                        continue;
+                    }
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with("//") || t.starts_with("#[") {
+                        continue;
+                    }
+                    if t.contains('(') || t.contains('{') {
+                        data.push(format!("{name} at line {}: {t}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(data.is_empty(), "{why}: a data-carrying variant: {data:?}");
     }
 
     /// **A key from a newer release still loads** — the rollback property §221 keeps by warning, not refusing: a node

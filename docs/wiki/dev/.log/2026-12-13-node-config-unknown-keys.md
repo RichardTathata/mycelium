@@ -23,9 +23,13 @@ the default), taken for the whole `GossipConfig`. One core PR (`node-config-unkn
   to `deserialize_struct` for `GossipConfig` and every table type it reaches (Options as `Some`, one sequence element,
   one map entry), and every such field must be in the file at its path — so a field read but not serialised back
   (`skip_serializing`, a skipped `skip_serializing_if` default), which `unknown_keys` would falsely report, fails by
-  name. *By value:* the parsed configuration as JSON holds no `null` and no empty array or map. Limits: an enum with
-  data variants, or a custom `Deserialize` that rejects the recorder's placeholders, fails the recorder loudly rather
-  than being skipped. CI runs `mycelium-core`'s lib tests without `compliance`, so its `[oidc]` half runs
+  name. *By value:* the parsed configuration as JSON holds no `null` and no empty array or map, and it serialises back to
+  TOML at all. *By source* (round 3): `the_config_types_serialise_every_field_and_no_enum_carries_data` refuses any
+  `skip_serializing`/`skip_serializing_if` in `config.rs`'s types and any data-carrying enum variant there — the two
+  assumptions of the serialise-back diff. **What the file guard does not see:** a `skip_serializing_if` that skips only
+  some values (the source scan catches it); fields of an enum's later variants (the recorder follows only the first;
+  data enums are refused by the scan); a `#[serde(flatten)]` table, or any table not in the test's "reaches" list, if
+  the recorder failed to reach it. A custom `Deserialize` that rejects the recorder's placeholders fails it loudly. CI runs `mycelium-core`'s lib tests without `compliance`, so its `[oidc]` half runs
   field by field only locally. `Doctor` became `#[non_exhaustive]` in the same PR. The `GOSSIP_*` overlay is a fixed list (a misspelt variable is not detected, *not built*);
   KV readers of shared types stay lenient.
 - Pages touched: `dev/operations.md` (the ER37 paragraph's not-built line). Outside the wiki: `deprecations.md` §221,
