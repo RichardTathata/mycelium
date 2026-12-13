@@ -166,6 +166,7 @@ the notice.
 | 215 | a caller that set `CapFilter::max_age` (`with_max_age`) and read wiring, a wired dispatch, demand or a standing watch expecting providers past the bound — that is, relied on `max_age` binding only `resolve` | unreleased (engineering review ER35, R10-04, decision D12) | nothing, if the bound was meant as stated; otherwise drop `max_age` from the filter you pass to those entry points | **No** — a behaviour change at run time; a filter without `max_age` reads as before ([§215](#215-a-filters-max_age-bounds-every-local-entry-point-that-takes-it-not-only-resolve-unreleased-engineering-review-er35)) |
 | 216 | an application that set a capability-authorization policy (`set_capability_authz`, `sys/capauthz/{ns}/{name}`) and relied on an unauthorised advertiser still being wired, dispatched to, counted as demand, resolved by the gateway or `/a2a`, offered on the A2A card, counted eligible for a governed group or covering a requirement; a policy written by an older node or a node without `tls` (unsigned); a dashboard on `cap_authz_violations`; a `SystemStats` struct literal | unreleased (engineering review ER35 PR B) | nothing by default (with no capauthz authorities configured every policy applies at `resolve` only, as before); to widen a policy's reach, configure authorities (`with_capauthz_authorities`) and re-issue each policy signed by one once the fleet runs this release (any other policy applies at `resolve` only and is counted on `cap_authz_unsigned_policies`); re-baseline `cap_authz_violations` (caller-facing reads only); add the new field to a literal | **Yes** for a `SystemStats` literal; otherwise **no** — a behaviour change at run time; nothing changes without a policy ([§216](#216-a-capability-authorization-policy-signed-by-a-configured-authority-is-enforced-at-every-resolver-door-not-only-resolve-unreleased-engineering-review-er35-pr-b)) |
 | 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
+| 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9361,3 +9362,42 @@ the count at run time.
   an_artifact_description_refuses_an_unknown_key`.
 - **Code:** `mycelium-core/src/config.rs` (`validate`); `src/capability_config.rs` (`ServeDecl`, `CapDecl`, `validate`);
   `src/wire_check.rs` (`Resolver::resolve`, the presence pass).
+
+## 219. Every unit-file section refuses an unknown key; in wire-check a proposal no host can accept binds nothing (unreleased, engineering review ER37 follow-up)
+
+**What changes.**
+
+- **A unit file refuses an unknown key in every section that still read one as absent** — `[hosts]`, `[[presence]]`,
+  `[[capability]]`, `[[requirement]]`, a `[[group]]` and its `filter`, `requires` and `topology_policy`,
+  `[schedule.holders]`, every `ranking` table, and `[[lane]]` — naming the key, as #636 and §218 did for the other
+  sections. Where absent is the open reading this was fail-open: a misspelt `install_budget_bytes` left the install
+  budget unbounded, `fuel_per_call` left agent-signed components unmetered, `max_providers` left a presence band without
+  a ceiling, `spread_min_distinct` or `enforcement` left a group's quorum soft. `POST /gateway/units/declare` and
+  `GET /gateway/schedules/run` read through the same types, so they refuse them too.
+- **Only the unit file.** `CapabilityProbeEntry` is also a mesh manifest's `[[group.capability]]` (the
+  `manifest/current` KV record), and `GroupTopologyPolicy` is also decoded from a group's gossiped definition
+  (`cap-group/`) and the node configuration's `topology_policies`: records another node version may have written. Those
+  readers keep accepting a key they do not know; the unit file reads both through strict mirrors.
+- **`mycelium wire-check`: a proposed artifact counts only on a host that names a `trusted_reviewers` key** — elsewhere
+  a proposal never loads for real (D20) — now in the resolver and the presence floor, as #975 made it for the
+  type-cross. An edge only such a proposal could fill is the error **`unacceptable proposal`** (beside `unwired
+  requirement`, as for an edge nothing can fill), where it was the warning `would bind after acceptance` and exit `0`;
+  that warning now names only the reviewing hosts; and a presence floor no longer counts a proposal's non-reviewing
+  hosts.
+
+**Why.** A key the loader drops is a promise the unit file seems to make and the node never keeps; a proposal no host
+can accept is a binding that never happens.
+
+**What does not change.** Every correctly spelt key, its meaning and default; a mesh manifest's or a gossiped group
+definition's reading; wire-check over artifacts that are not proposed.
+
+**Will the compiler tell me?** No. A unit file with such a key fails to load (wire-check exits 2), naming it.
+
+**What you do.** Correct or remove the key. For a proposed artifact, list the reviewer keys in `[hosts]
+trusted_reviewers` on each host meant to accept it — without one a proposal never loads for real there anyway.
+
+- ***Check:*** `cargo test --lib -- refuses_an_unknown_key a_mesh_manifest_capability_keeps_reading_an_unknown_key
+  a_proposal_no_host_can_accept`.
+- **Code:** `src/capability_config.rs` (`HostsDecl`, `FilterDecl`, `RankingDecl`, `GroupDecl`, `LaneDecl`,
+  `PresenceDecl` / `PresenceToml`, `strict_capabilities`, `strict_topology_policy`); `src/wire_check.rs`
+  (`Resolver::binding_hosts`).

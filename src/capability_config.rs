@@ -2163,6 +2163,7 @@ max_providers = 4
             ("fuel_per_cal = 10", "fuel_per_call = 10"),
             ("headrom = 0.1", "headroom = 0.1"),
             ("trusted_publisher = []", "placement_root = \"/var/lib/m\""),
+            ("placment_root = \"/var/lib/m\"", "placement_root = \"/var/lib/n\""),
             (&format!("operator_publisher = [\"{key}\"]"), &format!("operator_publishers = [\"{key}\"]")),
             ("operator_fuel_per_cal = 10", "operator_fuel_per_call = 10"),
             ("call_deadline = 10", "call_deadline_ms = 10"),

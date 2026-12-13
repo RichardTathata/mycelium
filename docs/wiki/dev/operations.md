@@ -284,10 +284,17 @@ authority pass admits a grant-required rule at the edge (the grant is issued at 
 when no rule admits anyone to `grant.issue` on it. `RuleDecl` and `MandateDecl` are `deny_unknown_fields` now (§65).
 Earlier work also made the top level, `[[activation]]` and its `confine`/`egress` tables, `[[schedule]]` and a rule's
 `exposure` refuse unknown keys (#636, §49, §65); ER37 (2026-12-12, §218) added `[[serve]]`, `CapDecl` (`while_live`,
-`[[group.provides]]`, a description's `[provides]`) and the artifact description with its `[requires]`. Still
-not: `[[capability]]`, `FilterDecl` (`[[requirement]]`, a group's filter and `requires`, `[schedule.holders]`), the
-`ranking` table, `[[group]]`, `[[lane]]`, `[hosts]` and `[[presence]]` (which flattens `FilterDecl`, where serde cannot
-deny).
+`[[group.provides]]`, a description's `[provides]`) and the artifact description with its `[requires]`; its follow-up
+(2026-12-13, §219) the rest — `[hosts]`, `FilterDecl` (`[[requirement]]`, a group's filter and `requires`,
+`[schedule.holders]`), `ranking`, `[[group]]`, `[[lane]]`, and three through strict mirrors because the struct has a
+second reader or a flatten: `[[presence]]` (`#[serde(from = "PresenceToml")]` — it flattens `FilterDecl`, where serde
+cannot deny), `[[capability]]` (`CapabilityProbeEntry` is also the mesh manifest's, read from the `manifest/current` KV
+record) and `[group.topology_policy]` (`GroupTopologyPolicy` is also decoded from `cap-group/` and the node config).
+**The rule:** deny on the struct only when the unit file is its sole reader; a struct another version may have written
+into KV keeps reading unknown keys, and the unit file reads it through a mirror whose conversion names every field.
+The same PR made wire-check's D20 rule (a proposal counts only where a host names `trusted_reviewers`) one helper,
+`Resolver::binding_hosts`, read by the type-cross, the resolver (new error `unacceptable proposal`) and the presence
+floor.
 
 **The overlay's hosted reading (2026-11-18; `deprecations.md` §122; revised on #814's review).** `wire_check::check`
 reads an edge by what the declaration shows of its provider. A deployed provider (a unit's `[[capability]]`, a group)

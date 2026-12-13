@@ -10,7 +10,10 @@ blocks is a valid unit file. "Unit declaration" and "declaration" name the same 
 ([glossary](../guide/00-concepts.md#unit-file)).
 
 The loader is `NodeCapabilityConfig::from_toml_str` (or `load_from_file`): it parses the file and
-then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. The same loader
+then runs `NodeCapabilityConfig::validate`, which refuses a bad value **by name**. An unknown key is refused by
+name too, in every section and its nested tables — an `attrs` table excepted, whose keys are attribute names
+(`deprecations.md` §218, §219): a misspelt key is never read as absent, which in `[hosts]` or `[[presence]]` would be a
+missing bound. The same loader
 is used by `mycelium wire-check`, by the stem, and by `POST /gateway/units/declare` — which
 `mycelium declare` posts each `units/*.toml` to (with a lease, heartbeated, only under `--watch`). There is no
 second parser.
