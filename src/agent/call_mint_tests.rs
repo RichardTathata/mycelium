@@ -67,6 +67,8 @@ pub(super) struct Opts {
     pub(super) handshake_ms: Option<u64>,
     /// In `pair`: the provider's `handshake_ms`.
     pub(super) provider_handshake_ms: Option<u64>,
+    /// No evidence journal on this node (in `pair`, on both): nothing on the call's path waits on the disk (#926).
+    pub(super) no_journal: bool,
 }
 
 pub(super) struct N {
@@ -149,7 +151,9 @@ pub(super) async fn node(opts: Opts) -> N {
     // `Lenient` (#926): these tests are of minting, admission and cancellation, not of evidence durability, and none
     // reads the journal. Under `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the
     // call as `evidence_not_recorded`, as the I4 soak was refused on a stalled CI disk (run 49096523411).
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
+    if !opts.no_journal {
+        a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
+    }
     let rule = |action: &str| if opts.plain { Rule::new("*", action, "*") } else { Rule::new("*", action, "*").cancellable() };
     a.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-mint")
@@ -310,12 +314,12 @@ pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathB
 }
 
 async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
-    let (plain, more_doors, no_enforce) = (gopts.plain, gopts.more_doors, gopts.no_enforce);
+    let (plain, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
     let cert_dir = std::env::temp_dir().join(format!("i4-mint-ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
-    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, persist, no_lane, handshake_ms, ..Opts::default() };
+    let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
     let p = if provider_runtime {
         // Every task the provider spawns — its agent's, its tools', its SWIM's — is spawned from inside this runtime.
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().thread_name("provider").build().expect("the provider's runtime");
@@ -779,22 +783,35 @@ async fn each_owner_collects_only_its_own_grant_records_and_the_holder_reads_exp
 /// running when the gateway is stopped: no cancel can come, and `p`'s sweep ends the work at the mandate's window — 2
 /// s after the mint — not at the tool's 30 s; the stop record names the term. Seen failing first: with the mint
 /// ignoring `call_mandate_ttl_secs` (a 300 s window), the tool ran on past 20 s.
+///
+/// **No evidence journal on either node** (#926): an append on the call's path waits up to the journal's 5 s on a
+/// stalled disk, past this 2 s window, and the call then reached the provider expired (refused) or ended late. The stop
+/// is measured from the mint's own records — the checkpoint's `issued_at_ms` and the window's `valid_until_ms` — to the
+/// stop record's `requested_ms`, not from an instant taken before the client's request. Seen failing with the journals
+/// attached under a planted 3 s stall before each journal's first append.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_the_issuer_down_a_running_call_ends_at_its_mandates_window() {
-    let (g, p, cert_dir) = pair(Opts { mint: true, ttl_secs: Some(2), ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair(Opts { mint: true, ttl_secs: Some(2), no_journal: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
-    let minted_at = std::time::Instant::now();
     let mut answered = tokio::spawn(async move { g2.client_call("slow").await });
     p.running_or_answered(1, &mut answered).await;
     p.began(1).await;
     let term = g.ctx().call_issuer.issued_terms().pop().unwrap();
+    let keys = call_issuer::record_keys(g.ctx());
+    let win = call_window_key(&g.gateway(), &term);
+    let w = call_issuer::verified_window(&win, &g.kv(&win).unwrap(), &keys).unwrap();
+    let cp_key = call_checkpoint_key(&g.gateway(), &term);
+    let minted_ms = call_issuer::verified_checkpoint(&cp_key, &g.kv(&cp_key).unwrap(), &keys).unwrap().issued_at_ms;
+    assert_eq!(w.valid_until_ms - minted_ms, 2_000, "the window is call_mandate_ttl_secs after the mint");
     g.a.shutdown().await;
     p.running(0).await;
-    let ended = minted_at.elapsed();
-    assert!(ended < Duration::from_secs(6) && ended >= Duration::from_millis(1_500), "ended at the 2 s window, not the tool's 30 s: {ended:?}");
     assert_eq!(p.finished.load(Ordering::SeqCst), 0, "the tool never finished");
-    assert_eq!(p.authority.named_stop_records().last().and_then(|s| s.term.clone()), Some(term));
+    let stop = p.authority.named_stop_records().last().cloned().expect("a stop record");
+    assert_eq!(stop.term, Some(term));
+    let requested = stop.record.requested_ms.expect("the stop was requested");
+    let ended = requested.saturating_sub(minted_ms);
+    assert!((1_500..6_000).contains(&ended), "ended at the 2 s window, not the tool's 30 s: {ended} ms after the mint");
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
 }

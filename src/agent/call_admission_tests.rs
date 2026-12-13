@@ -121,7 +121,10 @@ async fn node_with(opts: Opts) -> Node {
     cfg.protected_rpc_kinds = vec![CUSTOM.into(), PLAIN_RPC.into()];
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let me = id.to_string();
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // `Lenient` (#926): these tests are of admission and cancellation, not of evidence durability. Under `Strict` an
+    // append the disk does not acknowledge within the journal's 5 s refuses the call `evidence_not_recorded`; the
+    // records they read are read behind a barrier ([`Node::nothing_ran`]), so none is missed for an ack not awaited.
+    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
     a.with_action_evaluator(Arc::new(
         ReferenceEvaluator::new("rev-call")
             .with_catalogue("cat-call", "1")
@@ -316,9 +319,11 @@ impl Node {
     fn counts(&self) -> (usize, usize) {
         (self.started.load(Ordering::SeqCst), self.finished.load(Ordering::SeqCst))
     }
-    /// The provider's execution records saying nothing ran.
-    fn nothing_ran(&self) -> usize {
-        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
+    /// The provider's execution records saying nothing ran — read once every record already handed to the journal is
+    /// on disk (its barrier, #926), and skipping the barriers' own records.
+    async fn nothing_ran(&self) -> usize {
+        self.a.task_ctx.evidence_journal.get().expect("a journal").settled_for_test().await;
+        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter_map(|b| serde_json::from_slice::<AeEvidence>(b).ok())
             .filter(|e| e.enforcement_point == ENFORCEMENT_POINT_PROVIDER && e.kind == RecordKind::Execution && e.execution == Execution::None)
             .count()
     }
@@ -396,13 +401,13 @@ async fn a_cancellable_call_runs_only_registered_under_its_call_mandate_and_a_ca
     assert_eq!(n.authority.named_stop_records().last().and_then(|s| s.term.clone()), Some(format!("c{id}")), "the stop record names the call's term");
 
     // Stripped, and with the checkpoint stripped: refused, nothing runs, and the record says so.
-    let before = n.nothing_ran();
+    let before = n.nothing_ran().await;
     let (reply, _) = n.call(&slow, None, Cm::Stripped).await;
     assert_not_established(&reply, "no_call_mandate", "carries no call: mandate");
     let (reply, _) = n.call(&slow, None, Cm::NoCheckpoint).await;
     assert_not_established(&reply, "malformed", "does not parse");
     assert_eq!((n.counts(), n.authority.running_count()), ((1, 0), 0), "neither ran");
-    assert_eq!(n.nothing_ran(), before + 2, "an execution record for each says nothing ran");
+    assert_eq!(n.nothing_ran().await, before + 2, "an execution record for each says nothing ran");
 
     // A rule that is not cancellable: the stripped call runs, unregistered; the honest one is registered while it runs
     // (the tool returns at once, so the registration is seen by its having been released without a stop record).
@@ -468,7 +473,7 @@ async fn a_call_cancelled_between_the_preflight_and_the_registration_is_refused(
         let (framed, id, _) = n.frame(&call, grant.as_ref(), Cm::Honest);
         let (reached, resume) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
         PAUSE.pin().insert(n.a.node_id().to_string(), (Arc::clone(&reached), Arc::clone(&resume)));
-        let before = n.nothing_ran();
+        let before = n.nothing_ran().await;
         let (n2, call2) = (Arc::clone(&n), n.tool(tool));
         let sent = tokio::spawn(async move { n2.send(&call2, framed).await });
         tokio::time::timeout(Duration::from_secs(20), reached.notified()).await.expect("the call reached the window after its preflight");
@@ -476,7 +481,7 @@ async fn a_call_cancelled_between_the_preflight_and_the_registration_is_refused(
         resume.notify_one();
         assert_not_established(&sent.await.unwrap(), "revoked", "revoked");
         assert_eq!((n.counts(), n.authority.running_count()), ((0, 0), 0), "{tool}: the tool did not run, and nothing is left registered");
-        assert_eq!(n.nothing_ran(), before + 1, "{tool}: the journal says nothing ran");
+        assert_eq!(n.nothing_ran().await, before + 1, "{tool}: the journal says nothing ran");
     }
     n.a.shutdown().await;
 }
@@ -726,7 +731,7 @@ fn assert_door_cannot_stop(v: &serde_json::Value, door: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_doors_that_cannot_stop_a_call_refuse_one_under_a_cancellable_rule_by_name() {
     let n = node().await;
-    let before = n.nothing_ran();
+    let before = n.nothing_ran().await;
     // The bridged MCP loop.
     let (mock_port, _mock) = super::mcp::tests::spawn_mock_mcp_server(vec![serde_json::json!({"name": "remote", "inputSchema": {"type": "object"}})]).await;
     let _bridge = n.a.mcp().connect_mcp_server(format!("http://127.0.0.1:{mock_port}/")).await.expect("bridged");
@@ -789,7 +794,7 @@ async fn the_doors_that_cannot_stop_a_call_refuse_one_under_a_cancellable_rule_b
     assert!(!streamed.contains("d29yaw") && !streamed.contains("nonce"), "nothing was streamed: {streamed}");
     reader.abort();
     assert_eq!(n.authority.running_count(), 0, "nothing was registered");
-    assert_eq!(n.nothing_ran(), before + 4, "an execution record for each refusal says nothing ran");
+    assert_eq!(n.nothing_ran().await, before + 4, "an execution record for each refusal says nothing ran");
     n.a.shutdown().await;
 }
 
@@ -836,13 +841,13 @@ async fn an_undeclared_rpc_rx_receiver_is_refused_a_cancellable_call_and_served_
     let n = node().await;
     let custom = serve_rpc(&n, CUSTOM, false, false, Duration::ZERO);
     let plain = serve_rpc(&n, PLAIN_RPC, false, false, Duration::ZERO);
-    let before = n.nothing_ran();
+    let before = n.nothing_ran().await;
     let (reply, _) = n.call(&n.custom(), None, Cm::Honest).await;
     assert_door_cannot_stop(&json(&reply), "rpc_rx");
     let (reply, _) = n.call(&n.plain_kind(), None, Cm::Honest).await;
     assert_eq!(reply, b"done".to_vec(), "{}", String::from_utf8_lossy(&reply));
     assert_eq!((custom.load(Ordering::SeqCst), plain.load(Ordering::SeqCst)), (0, 1));
-    assert_eq!(n.nothing_ran(), before + 1, "the refusal says nothing ran");
+    assert_eq!(n.nothing_ran().await, before + 1, "the refusal says nothing ran");
     n.a.shutdown().await;
 }
 

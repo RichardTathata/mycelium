@@ -992,6 +992,36 @@ async fn start_classified_pair(
     start_classified_pair_with(dir, evaluator, classes, |_| {}).await
 }
 
+/// [`start_classified_pair`], with its evidence journal, for a test that reads the records behind a barrier
+/// ([`settled_records`]).
+#[cfg(feature = "knowledge")]
+async fn start_classified_pair_journaled(
+    dir: &std::path::Path,
+    evaluator: mycelium::ReferenceEvaluator,
+    classes: mycelium_reason::DataClassPolicy,
+) -> (Arc<GossipAgent>, Arc<GossipAgent>, u16, Arc<mycelium::EvidenceJournal>) {
+    start_classified_pair_inner(dir, evaluator, classes, |_| {}).await
+}
+
+/// Every evidence record in `dir`'s journal, read once every record already handed to `journal` is on disk: a
+/// `barrier` record is appended and its acknowledgement awaited (the writer appends in order), and the barriers are
+/// skipped as records that are not evidence (#926; the shape of `Node::records` in mycelium's `tests/exposure_doors.rs`).
+#[cfg(feature = "knowledge")]
+async fn settled_records(journal: &mycelium::EvidenceJournal, dir: &std::path::Path) -> Vec<mycelium::AeEvidence> {
+    loop {
+        match journal.append(b"barrier".to_vec()).await {
+            Ok(_) => break,
+            Err(mycelium::JournalError::DeliveryUnknown) => continue,
+            Err(e) => panic!("the evidence journal cannot write: {e}"),
+        }
+    }
+    mycelium::read_evidence_journal(&dir.join("evidence.journal"))
+        .unwrap()
+        .iter()
+        .filter_map(|b| serde_json::from_slice(b).ok())
+        .collect()
+}
+
 /// [`start_classified_pair`] with a hook over the gateway node's config. The journal and the evaluator are
 /// attached **before** `start()` (round-2 review A: after it, the gateway answers in between).
 #[cfg(feature = "knowledge")]
@@ -1001,9 +1031,23 @@ async fn start_classified_pair_with(
     classes: mycelium_reason::DataClassPolicy,
     tune: impl Fn(&mut GossipConfig),
 ) -> (Arc<GossipAgent>, Arc<GossipAgent>, u16) {
+    let (agent, peer, http_port, _) = start_classified_pair_inner(dir, evaluator, classes, tune).await;
+    (agent, peer, http_port)
+}
+
+#[cfg(feature = "knowledge")]
+async fn start_classified_pair_inner(
+    dir: &std::path::Path,
+    evaluator: mycelium::ReferenceEvaluator,
+    classes: mycelium_reason::DataClassPolicy,
+    tune: impl Fn(&mut GossipConfig),
+) -> (Arc<GossipAgent>, Arc<GossipAgent>, u16, Arc<mycelium::EvidenceJournal>) {
     let store = Arc::new(FsBlobStore::open(dir.join("blobs")).unwrap());
+    // `Lenient` (#926): these tests are of routing and classes, not of evidence durability. Under `Strict` an append the
+    // disk does not acknowledge within the journal's 5 s refuses the route `evidence_not_recorded`; a test that reads
+    // the records reads them behind a barrier ([`settled_records`]).
     let journal =
-        mycelium::EvidenceJournal::open(dir.join("evidence.journal"), mycelium::EvidenceProfile::Strict).unwrap();
+        mycelium::EvidenceJournal::open(dir.join("evidence.journal"), mycelium::EvidenceProfile::Lenient).unwrap();
     let evaluator: Arc<dyn mycelium::ActionEvaluator> = Arc::new(evaluator);
     let mut started = None;
     for _ in 0..16 {
@@ -1047,7 +1091,7 @@ async fn start_classified_pair_with(
             break;
         }
     }
-    (agent, peer.expect("could not start the peer"), http_port)
+    (agent, peer.expect("could not start the peer"), http_port, journal)
 }
 
 /// *Confidential may only go to in-domain models; anything else may go anywhere.*
@@ -1115,7 +1159,7 @@ async fn await_providers(agent: &Arc<GossipAgent>, model: &str, n: usize, peers:
 async fn a_confidential_request_is_routed_to_an_in_domain_model_and_the_external_one_is_passed_over() {
     let dir = tempfile::tempdir().unwrap();
     let classes = mycelium_reason::DataClassPolicy::new(["public", "internal", "confidential"]).unwrap();
-    let (a, b, http_port) = start_classified_pair(dir.path(), confidential_stays_in_domain(), classes).await;
+    let (a, b, http_port, journal) = start_classified_pair_journaled(dir.path(), confidential_stays_in_domain(), classes).await;
 
     // The router ranks equal fills by node id: put the external model where it is tried first.
     let (first, second) = if a.node_id().to_string() < b.node_id().to_string() { (&a, &b) } else { (&b, &a) };
@@ -1178,11 +1222,7 @@ async fn a_confidential_request_is_routed_to_an_in_domain_model_and_the_external
     assert_eq!(v["error"], "unclassifiable", "{v}");
 
     // The evidence: the refusal and the permit, each naming what it decided on.
-    let records: Vec<mycelium::AeEvidence> = mycelium::read_evidence_journal(&dir.path().join("evidence.journal"))
-        .unwrap()
-        .iter()
-        .filter_map(|b| serde_json::from_slice(b).ok())
-        .collect();
+    let records: Vec<mycelium::AeEvidence> = settled_records(&journal, dir.path()).await;
     let decided: Vec<&mycelium::AeEvidence> =
         records.iter().filter(|r| r.kind == mycelium::RecordKind::Decided && r.route.is_some()).collect();
     let denial = decided
@@ -1220,11 +1260,7 @@ async fn a_confidential_request_is_routed_to_an_in_domain_model_and_the_external
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 200);
-    let records: Vec<mycelium::AeEvidence> = mycelium::read_evidence_journal(&dir.path().join("evidence.journal"))
-        .unwrap()
-        .iter()
-        .filter_map(|b| serde_json::from_slice(b).ok())
-        .collect();
+    let records: Vec<mycelium::AeEvidence> = settled_records(&journal, dir.path()).await;
     let under_run: Vec<&mycelium::AeEvidence> = records.iter().filter(|r| r.correlation.as_deref() == Some("run-reason")).collect();
     assert!(under_run.len() >= 2, "the refusal and the permit carry the run id: {}", under_run.len());
     assert!(under_run.iter().any(|r| r.decision == mycelium::DecisionKind::Deny) && under_run.iter().any(|r| r.decision == mycelium::DecisionKind::Permit));
@@ -1606,8 +1642,13 @@ async fn routing_policy(
 
 /// The guide's snippet runs: an unclassified request is confidential and goes to the in-domain model, and the
 /// decision is in the evidence journal the snippet attached.
+///
+/// **On one thread** (#926): the snippet opens its journal `Strict`, as the guide does. On a multi-thread runtime the
+/// journal's writer blocks one worker in its fsync while the append's 5 s timeout fires on another, so a stalled disk
+/// refused the route `evidence_not_recorded`. On one thread the writer's blocking fsync runs on the only thread and its
+/// acknowledgement is sent before the append's timeout is polled.
 #[cfg(feature = "knowledge")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "current_thread")]
 async fn guide_20_routing_policy() {
     let dir = tempfile::tempdir().unwrap();
     let mut started = None;
@@ -1707,9 +1748,10 @@ async fn a_classifying_router_routes_nothing_without_an_evaluator() {
         let v: serde_json::Value = r.json().await.unwrap();
         assert_eq!(v["reason"], "authority_not_established", "{v}");
     }
-    // Attached (late — counted and warned), it routes: public may go to the external model.
+    // Attached (late — counted and warned), it routes: public may go to the external model. `Lenient` (#926): the
+    // subject is the evaluator's attachment, not evidence durability, and nothing here reads the journal.
     agent.with_evidence_journal(
-        mycelium::EvidenceJournal::open(dir.path().join("evidence.journal"), mycelium::EvidenceProfile::Strict).unwrap(),
+        mycelium::EvidenceJournal::open(dir.path().join("evidence.journal"), mycelium::EvidenceProfile::Lenient).unwrap(),
     );
     agent.with_action_evaluator(Arc::new(confidential_stays_in_domain()));
     let r = http

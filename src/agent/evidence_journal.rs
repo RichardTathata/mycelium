@@ -146,6 +146,26 @@ impl EvidenceJournal {
     }
 }
 
+// Test-only, in its own top-level block (the forbidden-call check's rule, `journal.rs`), and gated as its callers are
+// (`call_admission_tests`, `llm_door_tests`), or it is dead in a test build without them.
+#[cfg(all(test, any(feature = "compliance", all(feature = "gateway", feature = "tls", feature = "llm"))))]
+impl EvidenceJournal {
+    /// Wait until every record handed to the journal before this call is on disk: append a `barrier` record (not JSON,
+    /// so a reader that parses evidence skips it) and wait for its acknowledgement. The writer appends in order, so a
+    /// record queued before the barrier is on disk once the barrier is (#926; the shape of `Node::records` in
+    /// `tests/exposure_doors.rs`). A lost acknowledgement — a stalled disk — is retried: the barrier is the structural
+    /// wait that lets a test open its journal `Lenient` and still read every record its calls appended.
+    pub(crate) async fn settled_for_test(&self) {
+        loop {
+            match self.append(b"barrier".to_vec()).await {
+                Ok(_) => return,
+                Err(JournalError::DeliveryUnknown) => continue,
+                Err(e) => panic!("the evidence journal cannot write: {e}"),
+            }
+        }
+    }
+}
+
 /// Read a bounded page of the evidence journal from `cursor` — the exporter's shape. See
 /// [`read_journal_from`](super::journal::read_journal_from).
 pub fn read_evidence_journal_from(
