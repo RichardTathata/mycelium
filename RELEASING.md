@@ -51,12 +51,14 @@ defines it (off in every shipped build: `mycelium record` exists only under it),
 file outside a comment, or reached through the feature graph by a release build, a published crate's default, its
 docs.rs build, or any other feature a published crate offers (unless that feature is itself one of them, as a `sim`
 forwarding `sim` is). **That exemption is wider than its example** (#963's review, finding G, confirmed by a plant): a
-published feature that is itself forbidden — a `test-…`, `…-internals`, `sim` or provisional-OID feature — is not
-followed at all, so it may reach *any* other forbidden feature, not only its namesake in a dependency; a published crate
-could define `sim = ["mycelium/test-util"]` and `--release` passes. No release build can enable such a feature, since
+published feature that is itself forbidden is not followed at all — a `test-…`, `…-internals` or `sim` feature of
+whichever workspace crate defines it, and a provisional-OID feature of the crates that own those (`OWNERS`: `mycelium`,
+`mycelium-core`) — so it may reach *any* other forbidden feature, not only its namesake in a dependency; a published
+crate could define `sim = ["mycelium/test-util"]` and `--release` passes. No release build can enable such a feature, since
 each is refused on the paths above, so the exposure is a downstream build that deliberately turns on a never-shipped
 feature. Not tightened (the tightening would exempt a forbidden feature only where it reaches the same name in a
-dependency): `scripts/check-release-blockers.sh`, the published-feature loop (`FORBIDDEN_FEATURES`). The graph unions a dependency's features across every table that names it (`[dependencies]`,
+dependency): `scripts/check-release-blockers.sh`, the published-feature loop's skip (`FORBIDDEN_FEATURES`, and
+`PROV` under `OWNERS`). The graph unions a dependency's features across every table that names it (`[dependencies]`,
 `[build-dependencies]`, each target table) and reads a build's `--features dep/feature` as `[features]` does, with
 the dependency's declared features. A dev-dependency may enable one (the root `Cargo.toml` turns
 `mycelium-core/test-support` on for `mycelium`'s tests), since the graph does not follow dev-dependencies. Not seen: a

@@ -459,8 +459,8 @@ with a worker, the quorum evidence it writes (`ops::gossip_evidence`) waits on t
 once in 64 (`a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted`, 20 in 1,000 locally; CI on #969).
 The structural fix: send the first alone, fence it with a write that is not relayed (TTL 1), drain the shard and the
 subscriber, and assert the subscriber's fill reads 0 before the next is sent — `combined == 0.0` admits by
-construction. The assertion covers the handler half of `combined` only; the shard half is 0 because the test drained
-it, not because anything asserts it (the test does not hold the `GossipTxs` to read the shard fill).
+construction. The test drains both queues before the next send; the subscriber's fill is read as a value, the shard's
+is not (the test does not hold the `GossipTxs` to read it) — it is 0 because the shard's queue was drained.
 
 ## Structural polling, not fixed sleeps
 
