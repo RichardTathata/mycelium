@@ -698,7 +698,7 @@ mod marker_race_tests;
 #[cfg(all(test, feature = "tls", feature = "compliance"))]
 mod ae_seam_tests;
 /// #974: an SDK application provides an MCP tool through its stream — listed, called, withdrawn, guarded.
-#[cfg(all(test, feature = "compliance"))]
+#[cfg(test)]
 mod mcp_provide_tests;
 /// Adopter-surface X4 at the live doors: the causal fields in the payload, refused when malformed, never read from
 /// a header.

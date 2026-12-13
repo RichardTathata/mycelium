@@ -2,8 +2,9 @@
 ``POST /gateway/mcp/provide`` and answers ``POST /gateway/mcp/provide/respond`` as it is told.
 
 * ``serve_tool`` opens the stream with a JSON body — the name, the schema, the description and ``stops_on_cancel``, not
-  the URL (#974's review) — yields each ``call`` event as a :class:`ToolCall`, skips ``provided`` and ``withdrawn``, and
-  a ``cancel`` event marks the call it names.
+  the URL (#974's review) — yields each ``call`` event as a :class:`ToolCall`, skips ``provided``, and a ``cancel`` event
+  marks the call it names. The stream's end raises :class:`ToolWithdrawnError` with the node's reason (``withdrawn``),
+  or ``stream_ended`` when it ends without one (#974's second review, M4).
 * A refused stream raises its typed error: ``409`` :class:`ToolNameHeldError`, ``403``
   :class:`ToolProvideForbiddenError` naming the scope, ``400``, ``413`` and ``429`` :class:`ToolProvideRefusedError`.
 * ``respond_tool`` (sync) and ``arespond_tool`` (async) send ``{"call_id", "result"}`` or ``{"call_id", "error"}``;
@@ -25,6 +26,8 @@ from mycelium import (
     MyceliumAgent,
     ToolCall,
     ToolNameHeldError,
+    ToolNameSettlingError,
+    ToolWithdrawnError,
     ToolProvideForbiddenError,
     ToolProvideRefusedError,
     UnknownToolCallError,
@@ -42,6 +45,7 @@ class _Node(BaseHTTPRequestHandler):
     open_body: dict = {}
     respond_status = 200
     respond_body: dict = {"ok": True}
+    last: tuple = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -57,8 +61,8 @@ class _Node(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for event, data in (("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL), ("cancel", CANCEL),
-                                ("withdrawn", {"tool": "lookup", "reason": "taken_over"})):
+            events = [("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL), ("cancel", CANCEL)]
+            for event, data in events + ([_Node.last] if _Node.last else []):
                 self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.05)
@@ -84,6 +88,7 @@ class _Node(BaseHTTPRequestHandler):
 def port():
     _Node.seen, _Node.open_status, _Node.open_body = [], 200, {}
     _Node.respond_status, _Node.respond_body = 200, {"ok": True}
+    _Node.last = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Node)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -94,7 +99,32 @@ def port():
 
 
 async def _all_calls(agent: MyceliumAgent, **kw) -> list[ToolCall]:
-    return [c async for c in agent.serve_tool("lookup", **kw)]
+    calls: list[ToolCall] = []
+    with pytest.raises(ToolWithdrawnError):
+        async for c in agent.serve_tool("lookup", **kw):
+            calls.append(c)
+    return calls
+
+
+@pytest.mark.parametrize(("last", "reason"), [
+    (("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"}), "taken_over"),
+    (("withdrawn", {"tool": "lookup", "reason": "shutting_down", "message": "shutting down"}), "shutting_down"),
+    (None, "stream_ended"),
+])
+def test_the_streams_end_raises_its_reason(port, last, reason):
+    _Node.last = last
+    agent = MyceliumAgent("127.0.0.1", port)
+
+    async def run() -> tuple[list[str], str]:
+        calls: list[str] = []
+        try:
+            async for c in agent.serve_tool("lookup"):
+                calls.append(c.call_id)
+        except ToolWithdrawnError as e:
+            return calls, e.reason
+        return calls, "no error"
+
+    assert asyncio.run(run()) == ([CALL["call_id"]], reason)
 
 
 def test_serve_tool_opens_the_stream_with_its_declaration_and_yields_calls(port):
@@ -121,6 +151,7 @@ def test_an_undeclared_stream_sends_no_stops_on_cancel_and_a_default_schema(port
     ("status", "body", "raised"),
     [
         (409, {"error": "tool_name_held", "detail": "held"}, ToolNameHeldError),
+        (409, {"error": "tool_name_settling", "detail": "retry"}, ToolNameSettlingError),
         (400, {"error": "invalid_tool_name", "detail": "bad"}, ToolProvideRefusedError),
         (413, {"error": "request_too_large", "detail": "too big"}, ToolProvideRefusedError),
         (429, {"error": "too_many_provided_tools", "detail": "a cap"}, ToolProvideRefusedError),

@@ -145,13 +145,39 @@ export class ToolProvideRefusedError extends Error {
 
 /**
  * `409 tool_name_held`: the tool's name is already registered on the connected node — by a Rust tool, a bridge or
- * another principal's stream. The node refuses a second registrant rather than let it take the first one's calls. Your
- * own principal's stream is not a holder: a new `serveTool` of the name takes it over.
+ * another principal's stream — or another node provides it, and a stream provides only a name no other node does. The
+ * node refuses a second registrant rather than let it take the first one's calls. Your own principal's open stream is
+ * not a holder: a new `serveTool` of the name takes it over (but see {@link ToolNameSettlingError}).
  */
 export class ToolNameHeldError extends ToolProvideRefusedError {
   constructor(error: string, detail: string) {
     super(409, error, detail);
     this.name = "ToolNameHeldError";
+  }
+}
+
+/**
+ * `409 tool_name_settling`: another open of the same name by your own principal is still being made on the connected
+ * node. Retryable: open again in a moment.
+ */
+export class ToolNameSettlingError extends ToolProvideRefusedError {
+  readonly retryable = true;
+  constructor(error: string, detail: string) {
+    super(409, error, detail);
+    this.name = "ToolNameSettlingError";
+  }
+}
+
+/**
+ * The node ended a `serveTool` stream: `reason` `taken_over` (a new stream of your principal took the name over),
+ * `superseded` (a newer registration of the name on the node serves it), `overflowed` (the stream's events were not
+ * read), `shutting_down` (the node is shutting down), or `stream_ended` (it ended without saying why: the connection
+ * closed). Not thrown when you end the iteration or abort its `signal`.
+ */
+export class ToolWithdrawnError extends Error {
+  constructor(public readonly reason: string, message: string) {
+    super(`tool stream withdrawn (${reason}): ${message}`);
+    this.name = "ToolWithdrawnError";
   }
 }
 
@@ -185,7 +211,9 @@ export function provideRefusal(status: number, body: unknown): Error | undefined
   const error = String(b.error ?? "refused");
   const detail = String(b.detail ?? b.message ?? "");
   if (status === 403) return new ToolProvideForbiddenError(error, detail || error, b.required_scope);
-  if (status === 409) return new ToolNameHeldError(error, detail);
+  if (status === 409) {
+    return error === "tool_name_settling" ? new ToolNameSettlingError(error, detail) : new ToolNameHeldError(error, detail);
+  }
   if (status === 400 || status === 413 || status === 429 || status === 503) return new ToolProvideRefusedError(status, error, detail);
   return undefined;
 }
@@ -1171,16 +1199,18 @@ export class MyceliumAgent {
    * {@link ToolCall}. **Callable only through the connected node's gateway**: other nodes' gateways do not list or
    * call it, and the node refuses a member's direct `mcp.invoke` of it. Answer each with {@link respondTool}. Ending
    * the iteration (or `signal`) closes the stream: the node withdraws the tool, and a call you were handed and had not
-   * answered is answered an error. The stream also ends, its last event `withdrawn`, when a new `serveTool` of the
-   * name by the same principal takes it over (a reconnect) or a newer registration on the node supersedes it.
+   * answered is answered an error. When the node ends the stream the iteration throws {@link ToolWithdrawnError} naming
+   * why: a new `serveTool` of the name by the same principal took it over (a reconnect), a newer registration on the
+   * node superseded it, the node is shutting down, or the connection closed. Reconnect by calling `serveTool` again.
    *
    * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`); `description` is listed with it, and may
    * not differ from a `description` in the schema. `stopsOnCancel` declares that you stop a call's work when it is
    * cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule. Calls come one at a time:
-   * the next is handed out once you answer this one; the node stops waiting after five sixths of its `/mcp` wait (25
-   * s). Scope `mcp:provide`. A name another principal holds on the node throws {@link ToolNameHeldError}; any other
-   * refusal (a cap: 16 streams per principal, 256 per node) {@link ToolProvideRefusedError} or, for a missing scope,
-   * {@link ToolProvideForbiddenError}.
+   * the next is handed out once you answer this one; the node stops waiting 25 s after the gateway issued the call.
+   * Scope `mcp:provide`. A name another node provides, or another principal holds on the node, throws
+   * {@link ToolNameHeldError}; your own open of the name still being made {@link ToolNameSettlingError} (retry); any
+   * other refusal (a cap: 16 streams per principal, 256 per node, 60 opens a minute) {@link ToolProvideRefusedError} or,
+   * for a missing scope, {@link ToolProvideForbiddenError}.
    */
   async *serveTool(
     name: string,
@@ -1197,7 +1227,12 @@ export class MyceliumAgent {
       url, method: "POST", body: stringifyLossless(request),
       headers: { "content-type": "application/json", ...this.auth },
     };
-    const events = sseStream<ToolCall | null>(target, (data, event) => {
+    type Withdrawn = { withdrawn: string; message: string };
+    const events = sseStream<ToolCall | Withdrawn | null>(target, (data, event) => {
+      if (event === "withdrawn") {
+        const w = JSON.parse(data) as { reason?: string; message?: string };
+        return { withdrawn: String(w.reason ?? "withdrawn"), message: String(w.message ?? "") };
+      }
       if (event === "cancel") {
         const c = JSON.parse(data) as { call_id?: string; reason?: string };
         if (held && held.callId === c.call_id) {
@@ -1216,8 +1251,12 @@ export class MyceliumAgent {
       };
       return held;
     }, { refusal: provideRefusal, signal: options.signal });
-    for await (const call of events) {
-      if (call) yield call;
+    for await (const item of events) {
+      if (item && "withdrawn" in item) throw new ToolWithdrawnError(item.withdrawn, item.message);
+      if (item) yield item;
+    }
+    if (!options.signal?.aborted) {
+      throw new ToolWithdrawnError("stream_ended", "the stream ended without a `withdrawn` event: the connection closed");
     }
   }
 

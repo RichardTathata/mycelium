@@ -13,6 +13,8 @@
 import {
   MyceliumAgent,
   ToolNameHeldError,
+  ToolNameSettlingError,
+  ToolWithdrawnError,
   ToolProvideForbiddenError,
   ToolProvideRefusedError,
   UnknownToolCallError,
@@ -25,10 +27,12 @@ afterAll(() => { globalThis.fetch = realFetch; });
 const CALL = { call_id: "0".repeat(31) + "a", tool: "lookup", principal: "anonymous", carried_mandate: null, arguments: { q: "moss" } };
 const CANCEL = { call_id: CALL.call_id, reason: "cancelled", message: "the call was cancelled" };
 
+let last: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }];
 let seen: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 
-function stub(open: { status: number; body?: unknown } = { status: 200 }, respond: { status: number; body: unknown } = { status: 200, body: { ok: true } }): void {
+function stub(open: { status: number; body?: unknown } = { status: 200 }, respond: { status: number; body: unknown } = { status: 200, body: { ok: true } }, end: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }]): void {
   seen = [];
+  last = end;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input instanceof URL ? input.toString() : input);
     let body: Record<string, unknown> = {};
@@ -45,7 +49,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
           c.enqueue(frame("provided", { tool: "lookup", node: "127.0.0.1:7000" }));
           c.enqueue(frame("call", CALL));
           c.enqueue(frame("cancel", CANCEL));
-          c.enqueue(frame("withdrawn", { tool: "lookup", reason: "taken_over" }));
+          if (last) c.enqueue(frame(last[0], last[1]));
           c.close();
         },
       });
@@ -63,7 +67,9 @@ test("serveTool opens the stream with its declaration, yields the call, and a ca
   const agent = new MyceliumAgent("127.0.0.1", 1);
   const schema = { type: "object", properties: { q: { type: "string" } } };
   const calls: ToolCall[] = [];
-  for await (const c of agent.serveTool("lookup", { schema, description: "Look a thing up", stopsOnCancel: true })) calls.push(c);
+  await expect((async () => {
+    for await (const c of agent.serveTool("lookup", { schema, description: "Look a thing up", stopsOnCancel: true })) calls.push(c);
+  })()).rejects.toBeInstanceOf(ToolWithdrawnError);
   expect(calls.map((c) => c.callId)).toEqual([CALL.call_id]);
   expect([calls[0].tool, calls[0].principal, calls[0].arguments, calls[0].carriedMandate]).toEqual(["lookup", "anonymous", { q: "moss" }, null]);
   expect([calls[0].cancelled, calls[0].cancelReason]).toEqual([true, "cancelled"]);
@@ -75,12 +81,15 @@ test("serveTool opens the stream with its declaration, yields the call, and a ca
 
 test("an undeclared stream sends no stops_on_cancel and a default schema", async () => {
   stub();
-  for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* drain */ }
+  await expect((async () => {
+    for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* drain */ }
+  })()).rejects.toBeInstanceOf(ToolWithdrawnError);
   expect(opened().body).toEqual({ name: "lookup", schema: { type: "object" } });
 });
 
 test.each([
   [409, { error: "tool_name_held", detail: "held" }, ToolNameHeldError],
+  [409, { error: "tool_name_settling", detail: "retry" }, ToolNameSettlingError],
   [400, { error: "invalid_tool_name", detail: "bad" }, ToolProvideRefusedError],
   [413, { error: "request_too_large", detail: "too big" }, ToolProvideRefusedError],
   [429, { error: "too_many_provided_tools", detail: "a cap" }, ToolProvideRefusedError],
@@ -115,4 +124,30 @@ test.each([
   expect(err).toBeInstanceOf(raised);
   if (status === 403) expect((err as ToolProvideForbiddenError).error).toBe("not_your_stream");
   else expect((err as UnknownToolCallError).callId).toBe(CALL.call_id);
+});
+
+test.each([
+  [["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }], "taken_over"],
+  [["withdrawn", { tool: "lookup", reason: "shutting_down", message: "shutting down" }], "shutting_down"],
+  [null, "stream_ended"],
+])("the stream's end throws its reason (%#)", async (end, reason) => {
+  stub({ status: 200 }, { status: 200, body: { ok: true } }, end as [string, unknown] | null);
+  const ids: string[] = [];
+  const err = await (async () => {
+    for await (const c of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) ids.push(c.callId);
+  })().then(() => undefined, (e: unknown) => e);
+  expect(ids).toEqual([CALL.call_id]);
+  expect(err).toBeInstanceOf(ToolWithdrawnError);
+  expect((err as ToolWithdrawnError).reason).toBe(reason);
+});
+
+test("an aborted signal ends the iteration without an error", async () => {
+  stub({ status: 200 }, { status: 200, body: { ok: true } }, null);
+  const ac = new AbortController();
+  const ids: string[] = [];
+  for await (const c of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup", { signal: ac.signal })) {
+    ids.push(c.callId);
+    ac.abort();
+  }
+  expect(ids).toEqual([CALL.call_id]);
 });

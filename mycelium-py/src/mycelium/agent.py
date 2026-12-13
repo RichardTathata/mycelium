@@ -477,8 +477,29 @@ class ToolProvideRefusedError(ValueError):
 
 class ToolNameHeldError(ToolProvideRefusedError):
     """``409 tool_name_held``: the tool's name is already registered on the connected node — by a Rust tool, a bridge
-    or another principal's stream. The node refuses a second registrant rather than let it take the first one's calls.
-    Your own principal's stream is not a holder: a new :meth:`MyceliumAgent.serve_tool` of the name takes it over."""
+    or another principal's stream — or another node provides it, and a stream provides only a name no other node does.
+    The node refuses a second registrant rather than let it take the first one's calls. Your own principal's open stream
+    is not a holder: a new :meth:`MyceliumAgent.serve_tool` of the name takes it over (but see
+    :class:`ToolNameSettlingError`)."""
+
+
+class ToolNameSettlingError(ToolProvideRefusedError):
+    """``409 tool_name_settling``: another open of the same name by your own principal is still being made on the
+    connected node. Retryable: open again in a moment."""
+
+    retryable = True
+
+
+class ToolWithdrawnError(RuntimeError):
+    """The node ended a :meth:`MyceliumAgent.serve_tool` stream: ``reason`` ``taken_over`` (a new stream of your
+    principal took the name over), ``superseded`` (a newer registration of the name on the node serves it),
+    ``overflowed`` (the stream's events were not read), ``shutting_down`` (the node is shutting down), or
+    ``stream_ended`` (the stream ended without saying why: the connection closed). The tool is no longer provided by
+    this stream."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(f"tool stream withdrawn ({reason}): {message}")
+        self.reason = reason
 
 
 class ToolProvideForbiddenError(PermissionError):
@@ -515,6 +536,8 @@ def _provide_refusal(resp: httpx.Response) -> Exception:
         scope = data.get("required_scope")
         return ToolProvideForbiddenError(error, detail or error, str(scope) if scope is not None else None)
     if resp.status_code == 409:
+        if error == "tool_name_settling":
+            return ToolNameSettlingError(409, error, detail)
         return ToolNameHeldError(409, error, detail)
     if resp.status_code in (400, 413, 429, 503):
         return ToolProvideRefusedError(resp.status_code, error, detail)
@@ -544,9 +567,10 @@ def _raise_for_answer(call: "ToolCall", resp: httpx.Response) -> None:
 @dataclass
 class ToolCall:
     """One call of a tool this agent provides, handed over by :meth:`MyceliumAgent.serve_tool` (#974). It came in
-    through the connected node's own ``/mcp``, which checked the ``mcp:invoke`` scope; in a ``tls`` build the client's
-    signature too, and the evaluator's preflight and grants when an evaluator is attached; then the node verified the
-    caller context, and ran provider enforcement when it is on. Which of these ran depends on how the node is
+    through the connected node's own gateway. Through ``/mcp``: the ``mcp:invoke`` scope when the gateway
+    authenticates; in a ``tls`` build the client's signature when the client signed, and the evaluator's preflight and
+    grants when an evaluator is attached; then the node verified the caller context (signed only when it has a TLS
+    identity), and ran provider enforcement when it is on. An embedder's own gateway route runs only its own checks. Which of these ran depends on how the node is
     configured: authorise inside the tool what your configuration does not.
 
     ``principal`` is who is calling; ``carried_mandate`` the mandate the call carried (``None`` without one — carried,
@@ -1666,16 +1690,18 @@ class MyceliumAgent:
                                                description="Look a thing up"):
                 await agent.arespond_tool(call, {"found": find(call.arguments["q"])})
 
-        The iteration also ends, after a ``withdrawn`` event it does not yield, when a new ``serve_tool`` of the name by
-        the same principal takes it over (a reconnect) or a newer registration on the node supersedes it.
+        When the node ends the stream the iteration raises :class:`ToolWithdrawnError` naming why: a new ``serve_tool``
+        of the name by the same principal took it over (a reconnect), a newer registration on the node superseded it,
+        the node is shutting down, or the connection closed. Reconnect by calling ``serve_tool`` again.
 
         ``schema`` is the tool's MCP ``inputSchema`` (default ``{"type": "object"}``); ``description`` is listed with
         it, and may not differ from a ``description`` in the schema. ``stops_on_cancel=True`` declares that you stop a
         call's work when it is cancelled (:attr:`ToolCall.cancelled`); only such a tool is handed a call under a
         cancellable rule. Calls come one at a time: the next is handed out once you answer this one; the node stops
-        waiting after five sixths of its ``/mcp`` wait (25 s). Scope ``mcp:provide``. A name another principal holds on
-        the node raises :class:`ToolNameHeldError`; any other refusal (a cap: 16 streams per principal, 256 per node)
-        :class:`ToolProvideRefusedError` or, for a missing scope, :class:`ToolProvideForbiddenError`.
+        waiting 25 s after the gateway issued the call. Scope ``mcp:provide``. A name another node provides, or another
+        principal holds on the node, raises :class:`ToolNameHeldError`; your own open of the name still being made
+        :class:`ToolNameSettlingError` (retry); any other refusal (a cap: 16 streams per principal, 256 per node, 60
+        opens a minute) :class:`ToolProvideRefusedError` or, for a missing scope, :class:`ToolProvideForbiddenError`.
         """
         import json as _json
         url = f"{self._base_url}/gateway/mcp/provide"
@@ -1699,8 +1725,11 @@ class MyceliumAgent:
                             cancelled.cancelled = True
                             cancelled.cancel_reason = d.get("reason")
                         continue
+                    if event.event == "withdrawn":
+                        d = _json.loads(event.data)
+                        raise ToolWithdrawnError(str(d.get("reason", "withdrawn")), str(d.get("message", "")))
                     if event.event != "call":
-                        continue  # `provided`, the stream's first word; `withdrawn`, its last
+                        continue  # `provided`, the stream's first word
                     d = _json.loads(event.data)
                     call = ToolCall(
                         call_id         = d["call_id"],
@@ -1713,6 +1742,7 @@ class MyceliumAgent:
                     held.clear()
                     held[call.call_id] = call
                     yield call
+                raise ToolWithdrawnError("stream_ended", "the stream ended without a `withdrawn` event: the connection closed")
 
     def respond_tool(self, call: "ToolCall", result: Any = None, error: Optional[str] = None) -> None:
         """Answer a call :meth:`serve_tool` handed you: ``result`` (any JSON value) is the caller's ``tools/call``

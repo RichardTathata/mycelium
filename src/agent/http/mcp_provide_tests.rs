@@ -4,13 +4,32 @@
 //! finding of its review (callable only through its own node's gateway, takeover, caps, `413`, the answer window, a
 //! superseded stream, shutdown).
 
-use crate::agent::call_mint_tests::{node, until, Opts};
-use crate::{GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
+//!
+//! The tests that need `tls` (the preflight, provider enforcement, two nodes) or scoped tokens (several principals, the
+//! scope) run under `compliance`; the rest also run in a build without it (`--no-default-features --features gateway`),
+//! where the caller context is unsigned.
+
+#[cfg(feature = "compliance")]
+use crate::agent::call_mint_tests::{node, Opts};
+#[cfg(feature = "compliance")]
+use crate::{ReferenceEvaluator, Rule};
+use crate::{GossipAgent, GossipConfig, NodeId};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
 fn alloc_port() -> u16 { crate::test_util::alloc_port() }
+
+async fn until(cond: impl Fn() -> bool, within: Duration) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    while std::time::Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cond()
+}
 
 /// An open provide stream, read event by event.
 struct Provided {
@@ -120,6 +139,7 @@ async fn gateway(tokens: Vec<crate::GatewayToken>) -> (Arc<GossipAgent>, String)
     (agent, base)
 }
 
+#[cfg(feature = "compliance")]
 fn token(t: &str, scopes: &[&str]) -> crate::GatewayToken {
     crate::GatewayToken { token: t.into(), scopes: scopes.iter().map(|s| s.to_string()).collect() }
 }
@@ -206,6 +226,7 @@ async fn the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answer
 /// **A name already held on this node is refused `409 tool_name_held`** (decision 2). Otherwise the newest
 /// registration would serve the name (ER10) and a second registrant would take the first provider's calls. Held by an
 /// in-process tool, or by another stream: both refused, and the holder still serves the name.
+#[cfg(feature = "compliance")] // scoped tokens need `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_name_held_on_this_node_is_refused_409() {
     let (agent, base) = gateway(vec![]).await;
@@ -238,6 +259,7 @@ async fn a_name_held_on_this_node_is_refused_409() {
 /// **Another principal cannot answer.** Two principals hold `mcp:provide`; a call handed to the first's stream is
 /// refused to the second (`403 not_your_stream`) and stays waiting; the first answers it, and a second answer finds it
 /// gone (`404 unknown_call`). A call id nobody was handed is `404` too.
+#[cfg(feature = "compliance")] // scoped tokens need `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn another_principal_cannot_answer_a_call() {
     let (agent, base) = gateway(vec![
@@ -273,6 +295,7 @@ async fn another_principal_cannot_answer_a_call() {
 /// **A call the evaluator preflight refuses never reaches the stream.** An evaluator allows `tool:allowed@{node}` and
 /// prohibits `tool:forbidden@{node}`: the forbidden call is answered the decision (-32030) and its stream is sent
 /// nothing; the allowed one reaches its stream.
+#[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_the_preflight_refuses_never_reaches_the_stream() {
     let gossip_port = alloc_port();
@@ -325,6 +348,7 @@ async fn a_call_the_preflight_refuses_never_reaches_the_stream() {
 /// `stops_on_cancel` is not handed the call (refused `door_cannot_stop`, as a tool that cannot stop is). A declaring
 /// stream is handed it; the gateway's cancel lapses its authority: the client is answered `cancelled`, the stream gets a
 /// `cancel` event naming the call, and a later answer finds the call gone.
+#[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel() {
     let n = Arc::new(node(Opts { mint: true, ..Opts::default() }).await);
@@ -337,6 +361,7 @@ async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel
     assert!(undeclared.next(500).await.is_none(), "the refused call never reached the stream");
 
     let mut declared = provide(&base, Some("prov-secret"), "declared", json!({"stops_on_cancel": true})).await;
+    let before = n.ctx().call_issuer.issued_terms();
     let answered = tokio::spawn({
         let n = Arc::clone(&n);
         async move { n.client_call("declared").await }
@@ -347,7 +372,9 @@ async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel
     assert!(ev["carried_mandate"].is_null(), "{ev}");
     assert_eq!(ev["principal"], "token:gw/alice", "the caller's principal: {ev}");
     n.running(1).await;
-    let term = n.ctx().call_issuer.issued_terms().pop().expect("minted");
+    // The declared call's term: `issued_terms` is in no particular order and still holds the refused call's (#974's
+    // second review, I2 — `.pop()` revoked the wrong term in half the runs).
+    let term = n.ctx().call_issuer.issued_terms().into_iter().find(|t| !before.contains(t)).expect("the declared call's term was minted");
     assert_eq!(crate::agent::call_issuer::revoke_call(n.ctx(), &term).await, Ok(true));
     let reply = tokio::time::timeout(Duration::from_secs(10), answered).await.expect("answered").unwrap();
     assert!(reply.to_string().contains("cancelled"), "{reply}");
@@ -363,6 +390,7 @@ async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel
 
 /// **The two closures stay closed** (`deprecations.md` §19 and §52): a raw write under `tools/` is refused to a
 /// `kv:write` token, and `rpc/serve/mcp.invoke` to a `mesh:serve` token — and an `mcp:provide` token gets neither.
+#[cfg(feature = "compliance")] // scoped tokens need `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn raw_tools_writes_and_serving_mcp_invoke_are_still_refused() {
     let (agent, base) = gateway(vec![
@@ -386,6 +414,7 @@ async fn raw_tools_writes_and_serving_mcp_invoke_are_still_refused() {
 
 /// **The scope `mcp:provide` is required** (decision 1), on both routes: `mesh:serve` (serving raw kinds) and
 /// `mcp:invoke` (calling tools) are other powers and are refused naming it.
+#[cfg(feature = "compliance")] // scopes are enforced only with `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_provide_is_its_own_scope() {
     use axum::http::Method;
@@ -445,23 +474,21 @@ async fn an_invalid_request_is_refused() {
 }
 
 /// **A stream-provided tool is callable only through its own node's gateway** (#974's review, finding 1). `g` provides
-/// `lookup` and `quick` through streams; `p` has no `lookup` and its own Rust `quick`. At `p`'s gateway: `tools/list`
-/// does not list `lookup`; `tools/call lookup` is answered `tool not found` (the record passed over, not dispatched to
-/// `g` and refused there); `tools/call quick` goes to `p`'s own tool; and `g`'s streams are handed nothing. A member's
+/// `lookup` through a stream; `p` does not. At `p`'s gateway: `tools/list` does not list `lookup`; `tools/call lookup`
+/// is answered `tool not found` (the record passed over, not dispatched to `g` and refused there); and `g`'s stream is
+/// handed nothing. (A name `p` provides is refused to `g`'s stream: `a_stream_never_takes_a_name_another_node_provides`.) A member's
 /// direct `mcp.invoke` of `lookup` from `p` to `g` is refused by `g` (`gateway_hosted_tool`), its stream handed nothing.
 /// Through `g`'s own gateway the tool is called as before.
+#[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway() {
-    // Plain rules: `p`'s gateway mints no `call:` mandate, so its own `quick` is admitted without one.
+    // Plain rules: no call needs a `call:` mandate.
     let (g, p, cert_dir) = crate::agent::call_mint_tests::pair(Opts { mint: true, plain: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let (g_base, p_base) = (format!("http://127.0.0.1:{}", g.http_port), format!("http://127.0.0.1:{}", p.http_port));
     let mut lookup = provide(&g_base, Some("prov-secret"), "lookup", json!({"stops_on_cancel": true})).await;
-    let mut quick = provide(&g_base, Some("prov-secret"), "quick", json!({"stops_on_cancel": true})).await;
-    for tool in ["lookup", "quick"] {
-        let key = format!("tools/{tool}/{}", g.a.node_id());
-        assert!(until(|| p.kv(&key).is_some(), Duration::from_secs(20)).await, "p holds g's record of {tool}");
-    }
+    let key = format!("tools/lookup/{}", g.a.node_id());
+    assert!(until(|| p.kv(&key).is_some(), Duration::from_secs(20)).await, "p holds g's record of lookup");
     assert!(until(|| crate::agent::gateway_caller::gateway_sends_to(p.ctx(), g.a.node_id()), Duration::from_secs(20)).await, "p may send to g");
 
     let list = mcp(&p_base, Some("alice-secret"), json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
@@ -473,9 +500,6 @@ async fn a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway()
     assert!(v["error"]["data"]["reason"].is_null(), "passed over at p, not dispatched to g and refused there: {v}");
     assert!(lookup.next(500).await.is_none(), "g's stream was handed nothing");
 
-    let v = p.client_call("quick").await;
-    assert!(v["error"].is_null() && v.to_string().contains("done"), "p's own quick served it: {v}");
-    assert!(quick.next(500).await.is_none(), "g's quick stream was handed nothing");
 
     // `p` acting for itself, and `p`'s gateway for its client — what a node that predates the marker sends.
     for principal in [p.gateway(), "token:gw/alice".to_string()] {
@@ -499,7 +523,7 @@ async fn a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway()
     assert_eq!(status, 200);
     let v = answered.await.unwrap();
     assert_eq!(v["result"]["content"][0]["text"], r#""found""#, "{v}");
-    drop((lookup, quick));
+    drop(lookup);
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
@@ -509,6 +533,7 @@ async fn a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway()
 /// review, finding 2: a reconnect after a dropped or half-open connection was answered `409` by the node's own stale
 /// registration). The old stream is told `withdrawn` (`taken_over`) and ends; the call it held is answered an error,
 /// and a late answer to it is `404`. The new stream serves the name, whose record stayed; when it ends, the record goes.
+#[cfg(feature = "compliance")] // scoped tokens need `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_same_principal_takes_its_name_over_and_another_principal_is_refused() {
     let (agent, base) = gateway(vec![
@@ -555,6 +580,7 @@ async fn the_same_principal_takes_its_name_over_and_another_principal_is_refused
 /// **Provide streams are capped per principal and per node** (#974's review, finding 3): one principal opens
 /// `MAX_PROVIDED_PER_PRINCIPAL`, and its next is refused `429 too_many_provided_tools` while another principal still
 /// opens one; at the node's cap (lowered for the test) every principal is refused; closing a stream frees its place.
+#[cfg(feature = "compliance")] // scoped tokens need `compliance`
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn provide_streams_are_capped_per_principal_and_per_node() {
     use super::mcp_provide::{MAX_PROVIDED_PER_PRINCIPAL, TEST_MAX_PROVIDED_PER_NODE};
@@ -640,5 +666,47 @@ async fn an_unanswered_call_does_not_hold_shutdown() {
     let began = std::time::Instant::now();
     agent.shutdown().await;
     assert!(began.elapsed() < Duration::from_secs(4), "shutdown took {:?}", began.elapsed());
+    // The stream's last word says why it ended (#974's second review, M4), after the held call's `cancel`.
+    let mut seen = Vec::new();
+    while let Some((event, data)) = s.next(2_000).await {
+        seen.push((event, data["reason"].clone()));
+    }
+    assert_eq!(seen.last().map(|(e, r)| (e.as_str(), r.as_str())), Some(("withdrawn", Some("shutting_down"))), "{seen:?}");
+}
+
+/// **A stream never takes a name another node provides** (#974's second review, I1). Of two nodes, the stream is on the
+/// one whose id sorts first — where key order would choose it. (a) A name another node's Rust tool provides is refused
+/// `409 tool_name_held` at open. (b) A stream opened before another node's Rust tool of the name was registered serves
+/// it no longer once that record arrives: its own node's `tools/call` goes to the Rust tool and `tools/list` lists the
+/// Rust tool's schema; the stream is handed nothing.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_never_takes_a_name_another_node_provides() {
+    let (g, p, cert_dir) = crate::agent::call_mint_tests::pair(Opts { mint: true, plain: true, ..Opts::default() }).await;
+    let (first, second) = if g.a.node_id().to_string() < p.a.node_id().to_string() { (&g, &p) } else { (&p, &g) };
+    let base = format!("http://127.0.0.1:{}", first.http_port);
+    assert!(until(|| crate::agent::gateway_caller::gateway_sends_to(first.ctx(), second.a.node_id()), Duration::from_secs(20)).await);
+
+    // (a) `p` provides `quick` (the fixture's Rust tool): a stream of it is refused, on either node but `p`.
+    let g_base = format!("http://127.0.0.1:{}", g.http_port);
+    let r = provide_raw(&g_base, Some("prov-secret"), request("quick", json!({}))).await;
+    assert_eq!(r.status(), 409, "a name another node provides");
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "tool_name_held", "{v}");
+
+    // (b) The stream first; then the other node's Rust tool, as if its record had been late.
+    let mut s = provide(&base, Some("prov-secret"), "late", json!({})).await;
+    let _rust = second.a.mcp().register_mcp_tool("late", json!({"type": "object", "description": "the Rust tool"}), |_| async { Ok(json!("rust")) });
+    let key = format!("tools/late/{}", second.a.node_id());
+    assert!(until(|| first.kv(&key).is_some(), Duration::from_secs(20)).await, "the Rust tool's record reached the stream's node");
+    let list = mcp(&base, Some("alice-secret"), json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    let entry = listed(&list, "late").unwrap_or_else(|| panic!("listed: {list}"));
+    assert_eq!(entry["description"], "the Rust tool", "listed as the Rust tool: {entry}");
+    let v = tokio::time::timeout(Duration::from_secs(10), first.client_call("late")).await.expect("answered");
+    assert_eq!(v["result"]["content"][0]["text"], r#""rust""#, "the Rust tool served it: {v}");
+    assert!(s.next(500).await.is_none(), "the stream was handed nothing");
     drop(s);
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
 }

@@ -9,6 +9,8 @@ export {
   ServeEvictedError,
   SupersededError,
   ToolNameHeldError,
+  ToolNameSettlingError,
+  ToolWithdrawnError,
   ToolProvideForbiddenError,
   ToolProvideRefusedError,
   UnknownToolCallError,

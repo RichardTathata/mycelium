@@ -9205,9 +9205,11 @@ hands each call its own gateway admitted to the one stream that provides it (the
   (`{call_id, tool, principal, carried_mandate, arguments}`; `call_id` is 128 random bits — from the operating system
   in a `tls` build, from the simulation seam's generator otherwise), `cancel` (`{call_id, reason, message}`) when the
   node stops waiting for a call — `cancelled` (by its caller, or its authority lapsed or was revoked: the node cannot
-  tell which), `timed_out` (no answer within five sixths of `/mcp`'s wait, 25 s, so the caller is answered the tool's
-  error before `/mcp` gives up) or `shutting_down` — and `withdrawn` (`{tool, reason}`) as the stream's last event when
-  it no longer serves the name. When the stream ends, the registration is withdrawn and a call it was handed and had
+  tell which), `timed_out` (no answer within five sixths of `/mcp`'s wait, 25 s, counted from when the gateway issued
+  the call, so the caller is answered the tool's error before `/mcp` gives up) or `shutting_down` — and `withdrawn`
+  (`{tool, reason, message}`: `taken_over`, `superseded`, `overflowed` — 32 events its client did not read — or
+  `shutting_down`) as the stream's last event when it no longer serves the name; the SDKs raise it as
+  `ToolWithdrawnError`, and an end without one as `ToolWithdrawnError("stream_ended")`. When the stream ends, the registration is withdrawn and a call it was handed and had
   not answered is answered a JSON-RPC error at once.
 - **Callable only through this node's gateway.** The record carries `"x-mycelium-gateway-hosted": true` (an extra key
   in the schema object, so a reader that predates it parses the record as before; this node's `tools/list` strips it).
@@ -9215,27 +9217,37 @@ hands each call its own gateway admitted to the one stream that provides it (the
   over: a stream never takes a call another gateway would have sent elsewhere. The providing node also refuses any call
   of the tool its own gateway did not dispatch — a member's direct `mcp.invoke` (this node's own code included), or
   another node's gateway — with JSON-RPC `-32601`, `data.reason` `gateway_hosted_tool`, before the stream sees it.
+  "Its own gateway" is every door of it that dispatches on a client's behalf: `/mcp`, and an embedder's route calling
+  `rpc_call_as(.., "mcp.invoke", ..)`, which runs only the checks that route runs itself.
+- **A stream never takes a name another node provides.** A name another node provides unmarked — a Rust tool, a bridge,
+  a hosted component — is refused `409 tool_name_held` at open (a snapshot of the records this node holds). A provider
+  whose record arrives after the stream opened wins: this node's `tools/call` and grant door choose an unmarked
+  provider of the name over its own stream's record, and `tools/list` lists that provider's schema.
 - **One registrant per name per node.** A name held on this node by another principal's stream, a Rust tool, a bridge
   or a hosted component is refused `409 tool_name_held`. Checked and registered under one hold of the node's
   registration lock, so two streams racing for a name cannot both take it. Without it the newest registration would
   serve the name (ER10, §137) and a second registrant would take the first one's calls. **The same principal takes
   its own name over**: its new stream registers as the newest and serves at once; the old stream is sent `withdrawn`
   (`taken_over`) and closed, and a call it held is answered an error. A reconnect after a dropped or half-open
-  connection is not locked out by the node's own stale registration.
-- **Caps**: at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`) — each stream's record
-  is gossiped to every node and written to each WAL. Also refused: a body that is not the request (400
-  `invalid_request`), a name outside MCP's alphabet (`A-Z a-z 0-9 _ - .`, 1–128 bytes; 400 `invalid_tool_name`), a
+  connection is not locked out by the node's own stale registration: a stream closed in the last 30 s is taken over
+  too, its registration displaced if the node has not yet withdrawn it. While the same principal's own open of the name
+  is still being made, a second is `409 tool_name_settling` (retryable; `ToolNameSettlingError`).
+- **Caps**: at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60 opens per
+  principal a minute (`429 provide_rate_limited`) — each open's record and each close's tombstone is gossiped to every
+  node and written to each WAL. Also refused: a body that could not be read (400 `request_unreadable`), a body that is
+  not the request (400 `invalid_request`), a name outside MCP's alphabet (`A-Z a-z 0-9 _ - .`, 1–128 bytes; 400 `invalid_tool_name`), a
   schema that is not a JSON object (400 `invalid_schema`), a `description` beside the schema that differs from the
   schema's own (400 `description_conflict`), and a registration the node did not make — its store full, or shutting
   down (503 `not_registered`). A newer unconditional registration of the name on the node (a Rust tool,
   `connect_mcp_server`) serves it under ER10: the stream is then sent `withdrawn` (`superseded`) and ends.
-- **What runs before the stream sees a call**, all on this node: `/mcp`'s `mcp:invoke` scope when the gateway
-  authenticates (an open loopback gateway admits any local process as `anonymous`); the client's signature in a `tls`
-  build; the evaluator preflight and grants (`tool:{name}@{node}`) in a `tls` build with an evaluator attached; the
-  caller-context check, signed by the gateway in a `tls` build; provider enforcement (`Door::McpTool`) in a `tls`
-  build with it on — a stream that did not declare `stops_on_cancel` is a tool that cannot stop, so a call under a
-  cancellable rule is refused `door_cannot_stop`; and the check that the call came in through this node's gateway, in
-  every build — in a build without `tls` it rests on the frame's sender, which nothing authenticates there.
+- **What runs before the stream sees a call through `/mcp`**, all on this node: `/mcp`'s `mcp:invoke` scope when the
+  gateway authenticates (an open loopback gateway admits any local process as `anonymous`); the client's signature in a
+  `tls` build, when the client signed the call; the evaluator preflight and grants (`tool:{name}@{node}`) in a `tls`
+  build with an evaluator attached; the caller-context check, signed by the gateway only when the node has a TLS
+  identity; provider enforcement (`Door::McpTool`) in a `tls` build with it on — a stream that did not declare
+  `stops_on_cancel` is a tool that cannot stop, so a call under a cancellable rule is refused `door_cannot_stop`; and
+  the check that the call came in through this node's gateway, always — it rests on the frame's sender, which nothing
+  authenticates when the node has no TLS identity (a build without `tls`, or a `tls` build with `[tls]` unset).
 - **`POST /gateway/mcp/provide/respond`** (`{call_id, result}` or `{call_id, error}`) answers only a call handed to a
   stream **the same principal** opened: another principal's is `403 not_your_stream`; one answered, cancelled, ended
   or never handed out — or one that ended as the answer arrived — is `404 unknown_call`. A `200` means the caller is
@@ -9244,17 +9256,20 @@ hands each call its own gateway admitted to the one stream that provides it (the
 - **SDKs** (decision 3): `mycelium-py` `MyceliumAgent.serve_tool(name, schema, description, stops_on_cancel)` (an async
   iterator of `ToolCall`), `arespond_tool(call, result, error)` and its blocking form `respond_tool`; `mycelium-ts`
   `serveTool(name, options)` and `respondTool(call, result, error)`. Typed errors: `ToolNameHeldError` (409),
-  `ToolProvideRefusedError` (400, 413, 429, 503), `ToolProvideForbiddenError` (403: the scope, or `not_your_stream`),
+  `ToolNameSettlingError` (409, retryable), `ToolWithdrawnError` (the stream's end), `ToolProvideRefusedError` (400,
+  413, 429, 503), `ToolProvideForbiddenError` (403: the scope, or `not_your_stream`),
   `UnknownToolCallError` (404).
 
 **Will the compiler tell me?** No — an addition: a scope and two routes. What was refused before stays refused (raw
-`tools/` writes, `rpc/serve/mcp.invoke`), and a stream-provided tool takes no call another node's gateway would have
-sent elsewhere: other gateways pass its record over, and its own node refuses any call its gateway did not dispatch.
+`tools/` writes, `rpc/serve/mcp.invoke`), and a stream-provided tool takes no call another provider would have
+served: a stream never takes a name another node provides (refused at open, and passed over for a provider whose
+record arrives later), other gateways pass its record over, and its own node refuses any call its gateway did not
+dispatch.
 The cost: **an application's tool is not reachable from other nodes** — a client of another node's gateway does not see
 it. **On a mesh with nodes older than this release**, an older node does not know the marker: it lists the tool, and
 if the providing node's id sorts first among the name's providers it sends its clients' calls there, where they are
-refused `gateway_hosted_tool` rather than served by another provider of the name. Upgrade every node before giving a
-stream a name another node also provides.
+refused `gateway_hosted_tool` rather than served by another provider of the name. Upgrade every node before relying
+on a stream's name being one no other node provides.
 
 **Migration.** An SDK application that registered a tool by writing `tools/{name}/{node}` (before 2.27.0) or served
 `mcp.invoke` on `rpc/serve` (before 2.36.0) opens `mcp/provide` instead, with a token holding `mcp:provide`, and
@@ -9267,7 +9282,8 @@ it takes the next, as for an in-process tool, so a slow answer delays the calls 
 for the next call. A static token shared by several processes is one principal: any of them can answer a call handed
 to another's stream (the call id, 128 random bits, is the only thing that tells them apart), and any of them can take
 the other's name over — give each its own token. A name a stream let go (closed or dropped) is free to any
-`mcp:provide` holder on the node.
+`mcp:provide` holder on the node once the node has withdrawn its registration. The answer window, the caps and the
+"no other node provides it" check read this node's records and clocks; a record that has not arrived is not seen.
 
 - **Check:** `cargo test --lib --features compliance,a2a -- mcp_provide`
   (`a_provided_tool_is_listed_and_called_through_mcp`, `the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answered`,
@@ -9279,7 +9295,10 @@ the other's name over — give each its own token. A name a stream let go (close
   `the_same_principal_takes_its_name_over_and_another_principal_is_refused`,
   `provide_streams_are_capped_per_principal_and_per_node`, `an_unanswered_call_times_out_before_mcps_own_wait`,
   `a_superseded_stream_is_told_and_ended`, `an_unanswered_call_does_not_hold_shutdown`, `a_tool_name_is_mcps_alphabet`,
-  `the_registered_schema_carries_one_description_and_the_marker`); `mycelium-py/tests/test_serve_tool.py`;
+  `the_registered_schema_carries_one_description_and_the_marker`, `a_stream_never_takes_a_name_another_node_provides`,
+  `a_failed_takeover_does_not_resurrect_an_ended_stream`, `the_same_principals_reconnect_takes_over_or_is_told_to_retry`,
+  `opens_are_rate_limited_per_principal`, `the_answer_window_runs_from_the_calls_issue`; the tests without `tls`
+  also under `--no-default-features --features gateway`); `mycelium-py/tests/test_serve_tool.py`;
   `mycelium-ts/tests/serve_tool.test.ts`.
 - **Code:** `src/agent/http/mcp_provide.rs`; `src/agent/mcp_handle.rs` (`register_gateway_hosted`); `src/agent/mcp.rs`
   (`GATEWAY_HOSTED`, the tool loop's refusal); `src/agent/http/mcp_bridge.rs` (`tool_provider`, `tools/list`);

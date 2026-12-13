@@ -32,7 +32,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `arespond_tool` / `respond_tool` and `mycelium-ts` `serveTool` / `respondTool`, with typed errors
   (`ToolNameHeldError`, `ToolProvideRefusedError`, `ToolProvideForbiddenError`, `UnknownToolCallError`). Not built:
   calls are served one at a time per tool, as for an in-process tool; the answer is bound to the principal, so
-  processes sharing one token can answer, and take over, each other's.
+  processes sharing one token can answer, and take over, each other's. **A stream takes only a name no other node provides**: such a name is refused
+  `409 tool_name_held` at open, and a provider whose record arrives later is chosen over the stream on its own node.
+  `409 tool_name_settling` (retryable) while the same principal's own open is in flight; 60 opens per principal a
+  minute (`429 provide_rate_limited`); a stream whose client stops reading is ended (`withdrawn`, `overflowed`), and
+  the SDKs raise a stream's end as `ToolWithdrawnError` (`ToolNameSettlingError` for the retryable 409).
 
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each

@@ -31,9 +31,13 @@ Tools are registered in code; an external server can also be bridged from the co
   ([`src/agent/http/mcp_provide.rs`](../../src/agent/http/mcp_provide.rs)) and hands it each call **its own `/mcp`**
   admitted, as a `call` event; `POST /gateway/mcp/provide/respond` answers it. The tool is **callable only through that
   node's gateway**: its record carries `x-mycelium-gateway-hosted`, other nodes' `/mcp` and grant door pass it over,
-  and the node refuses a call its gateway did not dispatch (`gateway_hosted_tool`). A name another principal or a Rust
-  tool or bridge holds on the node is refused `409 tool_name_held`; the same principal's new stream takes its name over.
-  At most 16 streams per principal and 256 per node (`429`); a request over 64 KiB is `413`. Which checks run before
+  and the node refuses a call its gateway did not dispatch (`gateway_hosted_tool`) — `/mcp`, or an embedder's route
+  using `rpc_call_as`. **A stream never takes a name another node provides**: refused `409 tool_name_held` at open, and
+  a provider whose record arrives later is chosen over the stream. A name another principal or a Rust tool or bridge
+  holds on the node is refused `409 tool_name_held`; the same principal's new stream takes its name over (`409
+  tool_name_settling`, retryable, while its own open is in flight). At most 16 streams per principal and 256 per node,
+  60 opens per principal a minute (`429`); a request over 64 KiB is `413`. The node ends a stream with `withdrawn`
+  (`taken_over`, `superseded`, `overflowed`, `shutting_down`), raised by the SDKs as `ToolWithdrawnError`. Which checks run before
   the stream sees a call depends on the build and configuration: the table is in
   [guide 06](../guide/06-tool-discovery.md#providing-a-tool-from-an-sdk-application). The raw `tools/` write and
   `rpc/serve/mcp.invoke` stay refused.
@@ -161,7 +165,8 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   served one call at a time, like any tool: a slow answer delays the calls behind it, by at most 25 s each, after which
   the node stops waiting (`cancel`, `timed_out`); a `cancel` is the node's own stop and promises nothing about the SDK
   process's work; an answer is bound to the principal, not the stream, so processes sharing one token can answer each
-  other's calls. A node that predates the marker still lists the tool and sends it calls, which its node refuses.
+  other's calls. A node that predates the marker still lists the tool and sends it calls, which its node refuses. The
+  "no other node provides it" check is a snapshot of the records the node holds.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`
   among the doors.

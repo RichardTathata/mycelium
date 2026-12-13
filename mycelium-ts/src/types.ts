@@ -74,9 +74,10 @@ export interface ScheduleLast {
 
 /**
  * One call of a tool this agent provides, handed over by `serveTool` (#974). It came in through the connected node's own
- * `/mcp`, which checked the `mcp:invoke` scope; in a `tls` build the client's signature too, and the evaluator's
- * preflight and grants when an evaluator is attached; then the node verified the caller context, and ran provider
- * enforcement when it is on. Which of these ran depends on how the node is configured: authorise inside the tool what
+ * gateway. Through `/mcp`: the `mcp:invoke` scope when the gateway authenticates; in a `tls` build the client's
+ * signature when the client signed, and the evaluator's preflight and grants when an evaluator is attached; then the
+ * node verified the caller context (signed only when it has a TLS identity), and ran provider enforcement when it is
+ * on. An embedder's own gateway route runs only its own checks. Which of these ran depends on how the node is configured: authorise inside the tool what
  * your configuration does not.
  */
 export interface ToolCall {

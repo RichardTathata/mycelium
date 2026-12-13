@@ -50,9 +50,14 @@ pub(super) async fn mcp_handler(
         "tools/list" => {
             let mut tool_map: std::collections::HashMap<String, serde_json::Value>
                 = Default::default();
-            for (key, bytes) in
-                crate::store::scan_kv_prefix(&ctx.agent_ctx.kv_state, "tools/")
-            {
+            let records = crate::store::scan_kv_prefix(&ctx.agent_ctx.kv_state, "tools/");
+            // #974's second review, I1: a name some node provides unmarked is listed with that provider's schema, never
+            // this node's own stream's — as `tools/call` sends it there.
+            let provided_unmarked: std::collections::HashSet<&str> = records.iter()
+                .filter(|(_, bytes)| !crate::agent::mcp::is_gateway_hosted(bytes))
+                .filter_map(|(key, _)| key.strip_prefix("tools/")?.split_once('/').map(|(name, _)| name))
+                .collect();
+            for (key, bytes) in &records {
                 let rest = key.strip_prefix("tools/").unwrap_or_default();
                 let Some((name, node_id)) = rest.split_once('/') else { continue };
                 if tool_map.contains_key(name) { continue; }
@@ -64,11 +69,13 @@ pub(super) async fn mcp_handler(
                 }
                 // #974's review, finding 1: a tool provided through another node's gateway stream is that gateway's
                 // alone — listed, as called, only there.
-                if node != ctx.agent_ctx.node_id && crate::agent::mcp::is_gateway_hosted(&bytes) {
+                if crate::agent::mcp::is_gateway_hosted(bytes)
+                    && (node != ctx.agent_ctx.node_id || provided_unmarked.contains(name))
+                {
                     continue;
                 }
                 let mut schema: serde_json::Value =
-                    serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                    serde_json::from_slice(bytes).unwrap_or(json!({}));
                 // The marker is the record's, not the tool's input schema.
                 if let Some(obj) = schema.as_object_mut() {
                     obj.remove(crate::agent::mcp::GATEWAY_HOSTED);
@@ -370,19 +377,38 @@ pub(crate) static TEST_DISPATCH_TIMEOUT_MS: std::sync::LazyLock<papaya::HashMap<
 /// carries [`GATEWAY_HOSTED`](crate::agent::mcp::GATEWAY_HOSTED), and it is callable only through that node's own
 /// gateway. Choosing it by key order let a stream on a node whose id sorted first take every gateway's calls of the
 /// name; it is passed over, so the call goes to another provider of the name, or is answered `tool not found`.
+///
+/// **And this node's own stream serves only a name no one else provides** (#974's second review, I1): while any
+/// unmarked record of the name is held — a Rust tool, a bridge, a hosted component, on any node — only those are
+/// candidates, so a stream opened before another node's record arrived never captures that provider's calls.
 pub(crate) fn tool_provider(
     ctx: &crate::agent::TaskCtx,
     tool: &str,
     door: gateway_caller::PassedOverDoor,
 ) -> gateway_caller::Chosen {
     let prefix = format!("tools/{tool}/");
-    let candidates = crate::store::scan_kv_prefix(&ctx.kv_state, &prefix)
-        .into_iter()
-        .filter_map(|(key, value)| {
-            let node = key.strip_prefix(&prefix)?.parse::<crate::node_id::NodeId>().ok()?;
-            (node == ctx.node_id || !crate::agent::mcp::is_gateway_hosted(&value)).then_some(node)
-        });
+    let mut unmarked = Vec::new();
+    let mut own_stream = Vec::new();
+    for (key, value) in crate::store::scan_kv_prefix(&ctx.kv_state, &prefix) {
+        let Some(node) = key.strip_prefix(&prefix).and_then(|n| n.parse::<crate::node_id::NodeId>().ok()) else { continue };
+        if !crate::agent::mcp::is_gateway_hosted(&value) {
+            unmarked.push(node);
+        } else if node == ctx.node_id {
+            own_stream.push(node);
+        }
+    }
+    let candidates = if unmarked.is_empty() { own_stream } else { unmarked };
     gateway_caller::first_sendable(ctx, door, candidates)
+}
+
+/// **Another node that provides `tool` unmarked** — not through a gateway stream — if one's record is held: a stream
+/// is refused such a name (#974's second review, I1). A snapshot.
+pub(crate) fn other_provider(ctx: &crate::agent::TaskCtx, tool: &str) -> Option<crate::node_id::NodeId> {
+    let prefix = format!("tools/{tool}/");
+    crate::store::scan_kv_prefix(&ctx.kv_state, &prefix).into_iter().find_map(|(key, value)| {
+        let node = key.strip_prefix(&prefix)?.parse::<crate::node_id::NodeId>().ok()?;
+        (node != ctx.node_id && !crate::agent::mcp::is_gateway_hosted(&value)).then_some(node)
+    })
 }
 
 /// Test hook: the last dispatch timeout's diagnostics, per gateway node — what the `warn!` logs.
