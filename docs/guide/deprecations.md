@@ -9426,9 +9426,9 @@ trusted_reviewers` on each host meant to accept it — without one a proposal ne
 ## 220. A withdrawal of this node's own locality is counted, and its log line rate-limited (unreleased, housekeeping after ER38)
 
 **What changes.** With no `locality_path` configured, a node withdraws a live `cap/{self}/locality/self` — its
-previous run's, restored at start or sent back by a peer (ER38, R11-05, §213). Each withdrawal that writes a tombstone
-is now counted: `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals`, and on Prometheus
-`mycelium_locality_withdrawals_total`. A check that finds nothing live counts nothing. The `info` line it logged on every
+previous run's, restored at start or sent back by a peer (ER38, R11-05, §213). Each withdrawal whose tombstone the store
+applies is now counted: `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals`, and on Prometheus
+`mycelium_locality_withdrawals_total`. A check that finds nothing live, or a tombstone a higher-stamped copy beat, counts nothing. The `info` line it logged on every
 withdrawal is logged at most once per 10 s per process, with the running total.
 
 **Why.** A peer that keeps writing this node's locality key made this node withdraw it, and log it, each time, with
@@ -9441,6 +9441,7 @@ nothing to alert on; now the count is the signal, and the log cannot be flooded 
 **What you do.** Add the field to a literal. Alert on a sustained rise of `locality_withdrawals`; a few after a restart
 that dropped the locality are expected.
 
-- ***Check:*** `cargo test --lib -- a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not`;
+- ***Check:*** `cargo test --lib --features metrics -- a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not
+  a_locality_withdrawal_that_loses_lww_is_not_counted the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export`;
   `curl -s $NODE/stats | jq .locality_withdrawals`.
-- **Code:** `src/agent/lifecycle.rs` (`withdraw_own_locality`); `src/agent/mod.rs` (`SystemStats`, `TaskCtx`).
+- **Code:** `src/agent/lifecycle.rs` (`withdraw_own_locality`, `withdraw_locality_at`); `src/agent/mod.rs` (`SystemStats`, `TaskCtx`).

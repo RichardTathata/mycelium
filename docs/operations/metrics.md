@@ -25,6 +25,7 @@ The families:
 | [Emergent / diagnosis](#emergent--diagnosis) | `mycelium_emergent_*` | node (`src/agent/emergent.rs`) | detector loop on |
 | [Consensus / locks](#consensus--locks) | `mycelium_consensus_*`, `mycelium_schema_mismatch` | node (`src/consensus.rs`, `src/agent/emergent.rs`) | `consensus`; detector loop for the two gauges |
 | [Governor](#governor) | `mycelium_governor_*` | node (`src/agent/tuning_governor.rs`) | — |
+| [Node lifecycle](#node-lifecycle) | `mycelium_locality_*` | node (`src/agent/lifecycle.rs`) | — |
 | [Artifact library](#artifact-library) | `mycelium_artifact_*` | `mycelium-wasm-host` | — |
 | [Guardrails](#guardrails) | `mycelium_guardrails_*` | `mycelium-guardrails` | `compliance` (the Tier-C gate) |
 | [Reason routing](#reason-routing) | `mycelium_reason_route_*` | `mycelium-reason` | — |
@@ -54,7 +55,6 @@ The hot-path layer-I/II counters and gauges from `mycelium-core`. The
 | `gossip_kv_deletes_total` | counter | — | KV deletes (tombstones) this node applied to its own store, by every local writer, as `gossip_kv_writes_total` (§191) | — |
 | `gossip_anti_entropy_rounds_total` | counter | — | Merkle anti-entropy reconciliation rounds run — counted at the receiver of each `StateResponse`, so **at a provider each control-lane warm-up from a gateway also counts one** (the lane's empty first frame, and its keepalive each idle window while cancellable calls keep coming, the last one up to 30 s after they stop; #952, [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)) | flat-lining while peers are up = anti-entropy stalled; **while cancellable calls flow, a provider's warm-ups keep it rising, which can mask an anti-entropy stall** there — read it beside `gossip_control_lanes_connected` at the gateways |
 | `mycelium_kv_future_stamps_total` | counter | `door` ∈ `anti_entropy` · `data` · `signed_data` | inbound KV entries stamped beyond this node's wall clock plus `max_clock_drift_ms`, by the door they came through — **counted and still applied** (mirrors `/stats` `kv_future_stamps_by_door`, `SystemStats::kv_future_stamps`; critique plan CR13, step 1). Never emitted with the bound at `0` | any value = **a far-future stamp is in circulation; the count does not say who sent it**. Three causes: a sender's clock ahead; this node's clock behind; and honest senders with good clocks whose own clocks were pulled to the limit by a stamp they heard, so their next writes count everywhere. Entries, not incidents: a held entry is recounted by anti-entropy while its bucket differs, and a member can raise the figure at will. An entry so stamped holds its key until the wall clock passes it — read [observability](observability.md#reading-stats) before acting on it |
-| `mycelium_locality_withdrawals_total` | counter | — | times this node, with no `locality_path` configured, withdrew its own `cap/{self}/locality/self` — its previous run's record, restored at start or sent back by a peer; a check that finds nothing live is not counted (mirrors `/stats` `locality_withdrawals`, `SystemStats::locality_withdrawals`; `deprecations.md` §220) | a few after a restart that dropped the locality; a sustained rate = a peer keeps writing this node's locality key |
 | `gossip_anti_entropy_replies_skipped_total` | counter | — | `StateRequest`s not answered because this node's reply to the same peer was still in flight — at most one per peer (2.32, row B; mirrors `SystemStats::anti_entropy_replies_skipped`) | rising for one peer = that peer accepts and does not read. With SWIM on (default) the requester re-syncs on its resync cooldown; with SWIM off it asks only on first contact or a bootstrap peer's return, so a skip waits for that |
 | `gossip_inbound_frames_stalled_total` | counter | — | inbound gossip connections closed because a frame **being received** stopped moving: no byte for `peer_read_stall_timeout_ms`, or below `peer_min_rate_bytes_per_sec` (1 KiB/s by default) after it (2.32, #602's review; mirrors `SystemStats::inbound_frames_stalled`) | a burst = sockets that start a frame and stop; steady with a healthy peer = its link (shared among its senders) is slower than the floor |
 | `gossip_inbound_per_source_refused_total` | counter | — | inbound connections refused because their source IP was already at `max_connections_per_source` (opt-in; 2.32; mirrors `SystemStats::inbound_per_source_refused`) | rising = one address opening more connections than the cap; behind a NAT, raise the cap |
@@ -188,6 +188,14 @@ the HTTP snapshot. See [dynamic-scaling.md](dynamic-scaling.md).
 | `mycelium_governor_ceiling` | gauge | `param` | governed ceiling (`-1` = unbounded) | a low ceiling capping a param under load explains a scaling stall |
 | `mycelium_governor_ratchet` | gauge | `param` | ratchet direction/state (encoded `u8`) | — |
 | `mycelium_governor_locally_pinned` | gauge | `param` | `1` if this param is locally pinned (a local pin wins over fleet intent) | a pinned param won't follow a `/gateway/govern` intent — expected, but explains "why didn't it move" |
+
+## Node lifecycle
+
+Counters the node (`mycelium`) emits about its own start and the records it keeps about itself.
+
+| Metric | Type | Labels | Meaning | Watch for / alert |
+|---|---|---|---|---|
+| `mycelium_locality_withdrawals_total` | counter | — | times this node, with no `locality_path` configured, withdrew its own `cap/{self}/locality/self` — its previous run's record, restored at start or sent back by a peer — counted when the tombstone is applied; a check that finds nothing live, or a tombstone a higher-stamped copy beat, is not counted (mirrors `/stats` `locality_withdrawals`, `SystemStats::locality_withdrawals`; `deprecations.md` §220) | a few after a restart that dropped the locality; a sustained rate = a peer keeps writing this node's locality key |
 
 ## Contracts axis — receipts, control envelope, authorisation
 

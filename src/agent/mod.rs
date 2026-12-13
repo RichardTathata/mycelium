@@ -823,8 +823,8 @@ pub struct SystemStats {
 
     /// Cumulative count of this node's **own locality withdrawn** (ER38 R11-05's follow-up): with no `locality_path`
     /// configured, a live `cap/{self}/locality/self` — this node's previous run's, restored from its store or arriving
-    /// back from a peer — tombstoned. Counts the withdrawals that wrote; a check that found nothing live counts
-    /// nothing. Expected: at most a handful after a restart that dropped the locality; a value that keeps rising means
+    /// back from a peer — tombstoned. Counts the tombstones the store applied; a check that found nothing live,
+    /// or a tombstone a higher-stamped copy beat under last-writer-wins, counts nothing. Expected: at most a handful after a restart that dropped the locality; a value that keeps rising means
     /// a peer keeps writing this node's locality key. Logged at most once per 10 s. (`deprecations.md` §220.)
     pub locality_withdrawals: u64,
 

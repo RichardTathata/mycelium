@@ -8376,6 +8376,67 @@ async fn a_withdrawn_locality_is_counted_and_a_check_that_finds_none_is_not() {
     fresh.shutdown().await;
 }
 
+/// #979's review: **a withdrawal that loses under last-writer-wins is not counted.** A copy stamped above the tombstone
+/// (one that landed between the read of the held stamp and the write) keeps the key, so nothing was withdrawn. Seen
+/// failing first with the count taken before the apply, as the PR's first commit had it: counted 1.
+#[tokio::test]
+async fn a_locality_withdrawal_that_loses_lww_is_not_counted() {
+    let port = alloc_port();
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let agent = GossipAgent::new(id.clone(), GossipConfig::default());
+    let key: Arc<str> = Arc::from(format!("cap/{id}/locality/self").as_str());
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    let ahead = agent.task_ctx.hlc.tick() + (60_000u64 << crate::hlc::LOGICAL_BITS);
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::clone(&key), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&agent.kv_state, &u);
+    crate::agent::lifecycle::withdraw_locality_at(&agent.task_ctx, &key, ahead - 1);
+    assert!(agent.kv().get(&key).is_some(), "the higher-stamped copy is kept");
+    assert_eq!(agent.system_stats().locality_withdrawals, 0, "a tombstone that lost is not a withdrawal");
+    crate::agent::lifecycle::withdraw_locality_at(&agent.task_ctx, &key, ahead + 1);
+    assert!(agent.kv().get(&key).is_none());
+    assert_eq!(agent.system_stats().locality_withdrawals, 1, "one that won is");
+}
+
+/// #979's review: **the count is on `GET /stats` and in the metrics export.** Seen failing first with the `/stats`
+/// field removed, and with the Prometheus counter's line removed.
+#[cfg(feature = "gateway")]
+#[tokio::test]
+async fn the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export() {
+    let (port, http_port) = (alloc_port(), alloc_port());
+    let id = NodeId::new("127.0.0.1", port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = port;
+    cfg.http_port = Some(http_port);
+    let a = GossipAgent::new(id.clone(), cfg);
+    let key = format!("cap/{id}/locality/self");
+    let old = crate::locality::LocalityPath::new(["eu", "depot-1"].map(String::from));
+    assert!(a.kv().set(key.clone(), old.encode()));
+    a.start().await.unwrap();
+    assert_eq!(a.system_stats().locality_withdrawals, 1);
+    let client = reqwest::Client::new();
+    // The process's metrics recorder is installed when a gateway first serves, which the start-time withdrawal can
+    // precede; so a second withdrawal, of a copy arriving after the gateway answers, is the one the export must show.
+    let _ = client.get(format!("http://127.0.0.1:{http_port}/health")).send().await.unwrap();
+    let ahead = a.task_ctx.hlc.tick() + 1;
+    let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
+    crate::store::apply_and_notify(&a.kv_state, &u);
+    poll_until(|| a.system_stats().locality_withdrawals == 2, 5_000).await;
+    assert_eq!(a.system_stats().locality_withdrawals, 2);
+    let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(stats["locality_withdrawals"], 2, "{stats}");
+    // The recorder is process-wide, so another test's count may be in the series: at least this one.
+    #[cfg(feature = "metrics")]
+    {
+        let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
+        let exported = text.lines()
+            .find(|l| l.starts_with("mycelium_locality_withdrawals_total"))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok());
+        assert!(exported.is_some_and(|v| v >= 1.0), "mycelium_locality_withdrawals_total on /metrics; saw {exported:?}");
+    }
+    a.shutdown().await;
+}
+
 /// ER38 (R10-10), #967's review round 1, item 2(a): the receive path writes a signal's quorum evidence even when the
 /// reply interceptor claims it; the self path skipped a claimed reply altogether. A reply to this node's own RPC is
 /// claimed, and is now evidence of its sender as a received one is. Seen failing first: 0.

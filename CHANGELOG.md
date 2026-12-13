@@ -46,8 +46,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
   ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
-  that writes a tombstone counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and
-  `mycelium_locality_withdrawals_total`; a check that finds nothing live counts nothing. The `info` line is logged at
+  whose tombstone is applied counts on `SystemStats::locality_withdrawals`, `/stats` `locality_withdrawals` and
+  `mycelium_locality_withdrawals_total`; a check that finds nothing live, or a tombstone that lost under last-writer-wins, counts nothing. The `info` line is logged at
   most once per 10 s per process. **Source break:** a `SystemStats` struct literal gains the field.
 
 - **Refusals at the door; wire-check's type-cross warns where an artifact could satisfy it** (engineering review ER34,
