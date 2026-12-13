@@ -303,7 +303,8 @@ const replies = await agent.scatterGather(
 
 Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
 and hands you each call **its own gateway** admitted. Which checks ran first depends on the node: `/mcp`
-checks the `mcp:invoke` scope when the gateway authenticates; a `tls` build also checks the client's
+checks the `mcp:invoke` scope in a `compliance` build whose gateway authenticates (without
+`compliance` no scope is checked, `mcp:provide` included); a `tls` build also checks the client's
 signature when the client signed, and runs the evaluator preflight and grants when an evaluator is
 attached; the node then verifies the caller context (signed only with a TLS identity), and runs provider
 enforcement when it is on. An embedder's own route can also reach the tool, with only its own checks. Authorise inside the tool what your node does not. The tool

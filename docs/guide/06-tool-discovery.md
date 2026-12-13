@@ -224,13 +224,15 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
 - **Only a name no other node provides.** A name another node provides — a Rust tool, a bridge, a hosted
   component — is refused `409 tool_name_held` at open. A provider whose record arrives after the stream
   opened wins: this node's `tools/call` goes to it and `tools/list` shows its schema, so a stream never
-  takes a call another provider would have served.
+  takes a call another provider would have served; within a second the stream is ended (`withdrawn`,
+  `provided_elsewhere`). That holds even while this gateway cannot yet send to that provider (its
+  caller-context marker has not arrived): the name's calls then answer `tool not found` until it can.
 - **What runs before the stream sees a call**, on `/mcp`. It depends on the build and the node's
   configuration:
 
   | Check | Runs |
   |---|---|
-  | `/mcp`'s `mcp:invoke` scope | when the gateway authenticates (tokens or OIDC); an open loopback gateway admits any local process as `anonymous` |
+  | `/mcp`'s `mcp:invoke` scope | in a `compliance` build whose gateway authenticates (scoped or named tokens, or OIDC). A build without `compliance` checks no scope at all — not `mcp:invoke`, not `mcp:provide`: any holder of the legacy token may provide and call tools. An open loopback gateway admits any local process as `anonymous` |
   | the client's signature | `tls` builds, when the client signed the call (`cs`/`cn`); an unsigned call is not checked |
   | evaluator preflight and grants (`tool:{name}@{node}`) | `tls` builds with an evaluator attached |
   | caller-context check | always; signed by the gateway only when the node has a TLS identity (`[tls]` set in a `tls` build) |
@@ -254,14 +256,17 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
 - **The stream owns the tool.** Close it and the node withdraws the tool; a call it held is answered an
   error at once. The node ends the stream with a last `withdrawn` event naming why: `taken_over`,
   `superseded` (a newer registration of the name on the node, a Rust tool or `connect_mcp_server`),
-  `overflowed` (the client stopped reading: 32 events unread) or `shutting_down`. The SDKs raise it as
+  `overflowed` (the client stopped reading: 32 events unread), `provided_elsewhere` or `shutting_down` (after
+  a held call's `cancel`). A stream ended while its client is not reading keeps its TCP connection until
+  the kernel gives up on it; its tool is withdrawn at once. The SDKs raise it as
   `ToolWithdrawnError`, and a stream that ends without one as `ToolWithdrawnError("stream_ended")`.
 - **Cancel.** With `stops_on_cancel`, the stream is served calls under a cancellable rule. It gets a
   `cancel` event (`ToolCall.cancelled`) when the node stops waiting: `cancelled` (by the caller, or the
   call's authority lapsed or was revoked), `timed_out`, or `shutting_down`. Without `stops_on_cancel`,
   such a call is refused `door_cannot_stop`. The node stops waiting five sixths of `/mcp`'s wait (25 s)
   after the gateway issued the call — the provider's own checks count against it — so the caller
-  receives the tool's own timeout error.
+  receives the tool's own timeout error. An issue time ahead of the node's clock, or older than the whole
+  wait, is a clock jump: the full 25 s then runs.
 - **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
 
 ## Bridging an external MCP server

@@ -137,9 +137,12 @@ export class UnservedRunError extends Error {
  * registered.
  */
 export class ToolProvideRefusedError extends Error {
+  /** True for a refusal that passes with time: `tool_name_settling` and `provide_rate_limited`. */
+  readonly retryable: boolean;
   constructor(public readonly status: number, public readonly error: string, public readonly detail: string) {
     super(`tool refused (${status} ${error}): ${detail}`);
     this.name = "ToolProvideRefusedError";
+    this.retryable = error === "tool_name_settling" || error === "provide_rate_limited";
   }
 }
 
@@ -161,7 +164,6 @@ export class ToolNameHeldError extends ToolProvideRefusedError {
  * node. Retryable: open again in a moment.
  */
 export class ToolNameSettlingError extends ToolProvideRefusedError {
-  readonly retryable = true;
   constructor(error: string, detail: string) {
     super(409, error, detail);
     this.name = "ToolNameSettlingError";
@@ -171,13 +173,17 @@ export class ToolNameSettlingError extends ToolProvideRefusedError {
 /**
  * The node ended a `serveTool` stream: `reason` `taken_over` (a new stream of your principal took the name over),
  * `superseded` (a newer registration of the name on the node serves it), `overflowed` (the stream's events were not
- * read), `shutting_down` (the node is shutting down), or `stream_ended` (it ended without saying why: the connection
- * closed). Not thrown when you end the iteration or abort its `signal`.
+ * read), `shutting_down` (the node is shutting down), `provided_elsewhere` (another node provides the name now), or
+ * `stream_ended` (it ended without saying why: the connection closed, or broke — then the read error is `cause`). Not
+ * thrown when you end the iteration or abort its `signal`.
  */
 export class ToolWithdrawnError extends Error {
-  constructor(public readonly reason: string, message: string) {
+  /** The read error behind a `stream_ended` that broke, if any. */
+  readonly cause?: unknown;
+  constructor(public readonly reason: string, message: string, cause?: unknown) {
     super(`tool stream withdrawn (${reason}): ${message}`);
     this.name = "ToolWithdrawnError";
+    if (cause !== undefined) this.cause = cause;
   }
 }
 
@@ -1251,7 +1257,20 @@ export class MyceliumAgent {
       };
       return held;
     }, { refusal: provideRefusal, signal: options.signal });
-    for await (const item of events) {
+    let opened = false;
+    const iterator = events[Symbol.asyncIterator]();
+    for (;;) {
+      let step: IteratorResult<ToolCall | Withdrawn | null>;
+      try {
+        step = await iterator.next();
+      } catch (e) {
+        // A refusal before the stream opened is the caller's typed error; a break after it is the stream's end.
+        if (!opened || options.signal?.aborted) throw e;
+        throw new ToolWithdrawnError("stream_ended", `the connection broke: ${String(e)}`, e);
+      }
+      if (step.done) break;
+      opened = true;
+      const item = step.value;
       if (item && "withdrawn" in item) throw new ToolWithdrawnError(item.withdrawn, item.message);
       if (item) yield item;
     }

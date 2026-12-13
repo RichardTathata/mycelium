@@ -671,7 +671,9 @@ async fn an_unanswered_call_does_not_hold_shutdown() {
     while let Some((event, data)) = s.next(2_000).await {
         seen.push((event, data["reason"].clone()));
     }
-    assert_eq!(seen.last().map(|(e, r)| (e.as_str(), r.as_str())), Some(("withdrawn", Some("shutting_down"))), "{seen:?}");
+    // The held call's `cancel` is drained before the last word (#974's third review, minor 3).
+    let seen: Vec<(&str, Option<&str>)> = seen.iter().map(|(e, r)| (e.as_str(), r.as_str())).collect();
+    assert_eq!(seen, vec![("cancel", Some("shutting_down")), ("withdrawn", Some("shutting_down"))]);
 }
 
 /// **A stream never takes a name another node provides** (#974's second review, I1). Of two nodes, the stream is on the
@@ -704,9 +706,70 @@ async fn a_stream_never_takes_a_name_another_node_provides() {
     assert_eq!(entry["description"], "the Rust tool", "listed as the Rust tool: {entry}");
     let v = tokio::time::timeout(Duration::from_secs(10), first.client_call("late")).await.expect("answered");
     assert_eq!(v["result"]["content"][0]["text"], r#""rust""#, "the Rust tool served it: {v}");
-    assert!(s.next(500).await.is_none(), "the stream was handed nothing");
+    // Handed nothing, and told why it is no longer needed (#974's third review, minor 2).
+    let w = s.expect("withdrawn", 5_000).await;
+    assert_eq!(w["reason"], "provided_elsewhere", "{w}");
     drop(s);
     g.a.shutdown().await;
     p.a.shutdown().await;
     let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **Too many opens are refused `429 provide_rate_limited`** at the route (#974's third review, I-A; the counting is
+/// `opens_are_rate_limited_per_principal`): the window's limit (lowered for the test) reached, a further open of any
+/// name is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn too_many_opens_are_refused_429_at_the_route() {
+    let (agent, base) = gateway(vec![]).await;
+    super::mcp_provide::TEST_MAX_OPENS.pin().insert(agent.node_id().to_string(), 2);
+    let a = provide(&base, None, "r1", json!({})).await;
+    let b = provide(&base, None, "r2", json!({})).await;
+    let r = provide_raw(&base, None, request("r3", json!({}))).await;
+    assert_eq!(r.status(), 429);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "provide_rate_limited", "{v}");
+    super::mcp_provide::TEST_MAX_OPENS.pin().remove(&agent.node_id().to_string());
+    drop((a, b));
+    agent.shutdown().await;
+}
+
+/// **A body the client stops sending is `400 request_unreadable`, not `413`** (#974's second review, M7): the
+/// request announces more bytes than it sends, then closes its side.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_body_cut_short_is_unreadable_not_too_large() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (agent, base) = gateway(vec![]).await;
+    let addr = base.trim_start_matches("http://").to_string();
+    let mut sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    sock.write_all(b"POST /gateway/mcp/provide HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"name\":").await.unwrap();
+    sock.shutdown().await.unwrap();
+    let mut answer = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), sock.read_to_string(&mut answer)).await;
+    assert!(answer.starts_with("HTTP/1.1 400") && answer.contains("request_unreadable"), "{answer}");
+    agent.shutdown().await;
+}
+
+/// **The answer window runs from the call's issue, in the handler** (#974's third review, minor 4): a call this node's
+/// gateway issued longer ago than the window — `/mcp`'s wait lowered to 3 s, the call framed 2.8 s back — is answered
+/// at once that no time was left, and never handed to the stream. Were the handler to time the window from its own
+/// start, the stream would be handed it.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_issued_too_long_ago_is_not_handed_to_the_stream() {
+    let (agent, base) = gateway(vec![]).await;
+    let me = agent.node_id().clone();
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 3_000);
+    let mut s = provide(&base, None, "stale", json!({})).await;
+    let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "stale", "arguments": {}}});
+    let issued = agent.task_ctx.hlc.decision_now_ms() - 2_800;
+    let (framed, _) = crate::agent::gateway_caller::frame_minting(
+        &agent.task_ctx, &me, crate::PRINCIPAL_ANONYMOUS, &["mcp:invoke".to_string()], "mcp.invoke",
+        bytes::Bytes::from(payload.to_string()), None, None, None, None, issued,
+    );
+    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, me.clone(), Arc::from("mcp.invoke"), framed.expect("fits"), Duration::from_secs(10)).await.expect("a reply");
+    let v: Value = serde_json::from_slice(&reply).unwrap();
+    assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("no time was left")), "{v}");
+    assert!(s.next(500).await.is_none(), "never handed to the stream");
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me.to_string());
+    agent.shutdown().await;
 }

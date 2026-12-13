@@ -9208,7 +9208,8 @@ hands each call its own gateway admitted to the one stream that provides it (the
   tell which), `timed_out` (no answer within five sixths of `/mcp`'s wait, 25 s, counted from when the gateway issued
   the call, so the caller is answered the tool's error before `/mcp` gives up) or `shutting_down` — and `withdrawn`
   (`{tool, reason, message}`: `taken_over`, `superseded`, `overflowed` — 32 events its client did not read — or
-  `shutting_down`) as the stream's last event when it no longer serves the name; the SDKs raise it as
+  `shutting_down`, after a held call's `cancel`; `provided_elsewhere`) as the stream's last event when it no longer
+  serves the name; the SDKs raise it as
   `ToolWithdrawnError`, and an end without one as `ToolWithdrawnError("stream_ended")`. When the stream ends, the registration is withdrawn and a call it was handed and had
   not answered is answered a JSON-RPC error at once.
 - **Callable only through this node's gateway.** The record carries `"x-mycelium-gateway-hosted": true` (an extra key
@@ -9222,7 +9223,10 @@ hands each call its own gateway admitted to the one stream that provides it (the
 - **A stream never takes a name another node provides.** A name another node provides unmarked — a Rust tool, a bridge,
   a hosted component — is refused `409 tool_name_held` at open (a snapshot of the records this node holds). A provider
   whose record arrives after the stream opened wins: this node's `tools/call` and grant door choose an unmarked
-  provider of the name over its own stream's record, and `tools/list` lists that provider's schema.
+  provider of the name over its own stream's record, and `tools/list` lists that provider's schema; the stream is
+  ended within a second (`withdrawn`, `provided_elsewhere`), even while this gateway cannot yet send to that provider
+  (the name's calls then answer `tool not found` until it can). Another principal's closed stream's registration is
+  never displaced: while it is live, the open is `409`.
 - **One registrant per name per node.** A name held on this node by another principal's stream, a Rust tool, a bridge
   or a hosted component is refused `409 tool_name_held`. Checked and registered under one hold of the node's
   registration lock, so two streams racing for a name cannot both take it. Without it the newest registration would
@@ -9240,8 +9244,8 @@ hands each call its own gateway admitted to the one stream that provides it (the
   schema's own (400 `description_conflict`), and a registration the node did not make — its store full, or shutting
   down (503 `not_registered`). A newer unconditional registration of the name on the node (a Rust tool,
   `connect_mcp_server`) serves it under ER10: the stream is then sent `withdrawn` (`superseded`) and ends.
-- **What runs before the stream sees a call through `/mcp`**, all on this node: `/mcp`'s `mcp:invoke` scope when the
-  gateway authenticates (an open loopback gateway admits any local process as `anonymous`); the client's signature in a
+- **What runs before the stream sees a call through `/mcp`**, all on this node: `/mcp`'s `mcp:invoke` scope in a `compliance`
+  build whose gateway authenticates (without `compliance` no scope is checked, `mcp:provide` included) (an open loopback gateway admits any local process as `anonymous`); the client's signature in a
   `tls` build, when the client signed the call; the evaluator preflight and grants (`tool:{name}@{node}`) in a `tls`
   build with an evaluator attached; the caller-context check, signed by the gateway only when the node has a TLS
   identity; provider enforcement (`Door::McpTool`) in a `tls` build with it on — a stream that did not declare

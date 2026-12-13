@@ -27,12 +27,14 @@ afterAll(() => { globalThis.fetch = realFetch; });
 const CALL = { call_id: "0".repeat(31) + "a", tool: "lookup", principal: "anonymous", carried_mandate: null, arguments: { q: "moss" } };
 const CANCEL = { call_id: CALL.call_id, reason: "cancelled", message: "the call was cancelled" };
 
+let broken = false;
 let last: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }];
 let seen: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 
 function stub(open: { status: number; body?: unknown } = { status: 200 }, respond: { status: number; body: unknown } = { status: 200, body: { ok: true } }, end: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }]): void {
   seen = [];
   last = end;
+  broken = false;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input instanceof URL ? input.toString() : input);
     let body: Record<string, unknown> = {};
@@ -49,6 +51,11 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
           c.enqueue(frame("provided", { tool: "lookup", node: "127.0.0.1:7000" }));
           c.enqueue(frame("call", CALL));
           c.enqueue(frame("cancel", CANCEL));
+          if (broken) {
+            // After the queued events are read: an error, not a close.
+            setTimeout(() => c.error(new TypeError("terminated")), 50);
+            return;
+          }
           if (last) c.enqueue(frame(last[0], last[1]));
           c.close();
         },
@@ -150,4 +157,31 @@ test("an aborted signal ends the iteration without an error", async () => {
     ac.abort();
   }
   expect(ids).toEqual([CALL.call_id]);
+});
+
+test("a connection that breaks mid-stream throws stream_ended, its cause the read error", async () => {
+  stub();
+  broken = true;
+  const ids: string[] = [];
+  const err = await (async () => {
+    for await (const c of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) ids.push(c.callId);
+  })().then(() => undefined, (e: unknown) => e);
+  expect(ids).toEqual([CALL.call_id]);
+  expect(err).toBeInstanceOf(ToolWithdrawnError);
+  expect((err as ToolWithdrawnError).reason).toBe("stream_ended");
+  expect((err as Error & { cause?: unknown }).cause).toBeInstanceOf(TypeError);
+});
+
+test.each([
+  [429, "provide_rate_limited", true],
+  [409, "tool_name_settling", true],
+  [429, "too_many_provided_tools", false],
+  [409, "tool_name_held", false],
+])("a refusal (%p %s) says whether it is retryable", async (status, error, retryable) => {
+  stub({ status, body: { error, detail: "d" } });
+  const err = await (async () => {
+    for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* drain */ }
+  })().then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(ToolProvideRefusedError);
+  expect((err as ToolProvideRefusedError).retryable).toBe(retryable);
 });

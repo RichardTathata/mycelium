@@ -464,15 +464,20 @@ class UnservedRunError(PermissionError):
 
 class ToolProvideRefusedError(ValueError):
     """The gateway refused to provide a tool (:meth:`MyceliumAgent.serve_tool`, #974): ``status`` 400
-    (``invalid_request``, ``invalid_tool_name``, ``invalid_schema``, ``description_conflict``), 409
-    (``tool_name_held``), 413 (``request_too_large``), 429 (``too_many_provided_tools``) or 503 (``not_registered``);
-    ``error`` names which, ``detail`` says why. Nothing was registered."""
+    (``invalid_request``, ``request_unreadable``, ``invalid_tool_name``, ``invalid_schema``, ``description_conflict``),
+    409 (``tool_name_held``, ``tool_name_settling``), 413 (``request_too_large``), 429 (``too_many_provided_tools``,
+    ``provide_rate_limited``) or 503 (``not_registered``);
+    ``error`` names which, ``detail`` says why. Nothing was registered. ``retryable`` is true for a refusal that passes
+    with time: ``tool_name_settling`` and ``provide_rate_limited``."""
+
+    RETRYABLE = frozenset({"tool_name_settling", "provide_rate_limited"})
 
     def __init__(self, status: int, error: str, detail: str) -> None:
         super().__init__(f"tool refused ({status} {error}): {detail}")
         self.status = status
         self.error = error
         self.detail = detail
+        self.retryable = error in self.RETRYABLE
 
 
 class ToolNameHeldError(ToolProvideRefusedError):
@@ -485,17 +490,16 @@ class ToolNameHeldError(ToolProvideRefusedError):
 
 class ToolNameSettlingError(ToolProvideRefusedError):
     """``409 tool_name_settling``: another open of the same name by your own principal is still being made on the
-    connected node. Retryable: open again in a moment."""
-
-    retryable = True
+    connected node. Retryable (``retryable`` is true): open again in a moment."""
 
 
 class ToolWithdrawnError(RuntimeError):
     """The node ended a :meth:`MyceliumAgent.serve_tool` stream: ``reason`` ``taken_over`` (a new stream of your
     principal took the name over), ``superseded`` (a newer registration of the name on the node serves it),
-    ``overflowed`` (the stream's events were not read), ``shutting_down`` (the node is shutting down), or
-    ``stream_ended`` (the stream ended without saying why: the connection closed). The tool is no longer provided by
-    this stream."""
+    ``overflowed`` (the stream's events were not read), ``shutting_down`` (the node is shutting down),
+    ``provided_elsewhere`` (another node provides the name now), or ``stream_ended`` (the stream ended without saying
+    why: the connection closed, or broke — then the transport error is the ``__cause__``). The tool is no longer
+    provided by this stream."""
 
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(f"tool stream withdrawn ({reason}): {message}")
@@ -567,10 +571,11 @@ def _raise_for_answer(call: "ToolCall", resp: httpx.Response) -> None:
 @dataclass
 class ToolCall:
     """One call of a tool this agent provides, handed over by :meth:`MyceliumAgent.serve_tool` (#974). It came in
-    through the connected node's own gateway. Through ``/mcp``: the ``mcp:invoke`` scope when the gateway
-    authenticates; in a ``tls`` build the client's signature when the client signed, and the evaluator's preflight and
-    grants when an evaluator is attached; then the node verified the caller context (signed only when it has a TLS
-    identity), and ran provider enforcement when it is on. An embedder's own gateway route runs only its own checks. Which of these ran depends on how the node is
+    through the connected node's own gateway. Through ``/mcp``: the ``mcp:invoke`` scope in a ``compliance`` build
+    whose gateway authenticates (without ``compliance`` no scope is checked); in a ``tls`` build the client's signature
+    when the client signed, and the evaluator's preflight and grants when an evaluator is attached; then the node
+    verified the caller context (signed only when it has a TLS identity), and ran provider enforcement when it is on.
+    An embedder's own gateway route runs only its own checks. Which of these ran depends on how the node is
     configured: authorise inside the tool what your configuration does not.
 
     ``principal`` is who is calling; ``carried_mandate`` the mandate the call carried (``None`` without one — carried,
@@ -1717,7 +1722,14 @@ class MyceliumAgent:
                 if resp.status_code >= 400:
                     await resp.aread()
                     raise _provide_refusal(resp)
-                async for event in event_source.aiter_sse():
+                events = event_source.aiter_sse()
+                while True:
+                    try:
+                        event = await events.__anext__()
+                    except StopAsyncIteration:
+                        break
+                    except httpx.TransportError as e:
+                        raise ToolWithdrawnError("stream_ended", f"the connection broke: {e}") from e
                     if event.event == "cancel":
                         d = _json.loads(event.data)
                         cancelled = held.pop(str(d.get("call_id", "")), None)

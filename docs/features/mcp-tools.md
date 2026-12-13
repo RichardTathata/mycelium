@@ -37,7 +37,7 @@ Tools are registered in code; an external server can also be bridged from the co
   holds on the node is refused `409 tool_name_held`; the same principal's new stream takes its name over (`409
   tool_name_settling`, retryable, while its own open is in flight). At most 16 streams per principal and 256 per node,
   60 opens per principal a minute (`429`); a request over 64 KiB is `413`. The node ends a stream with `withdrawn`
-  (`taken_over`, `superseded`, `overflowed`, `shutting_down`), raised by the SDKs as `ToolWithdrawnError`. Which checks run before
+  (`taken_over`, `superseded`, `overflowed`, `shutting_down`, `provided_elsewhere`), raised by the SDKs as `ToolWithdrawnError`. Which checks run before
   the stream sees a call depends on the build and configuration: the table is in
   [guide 06](../guide/06-tool-discovery.md#providing-a-tool-from-an-sdk-application). The raw `tools/` write and
   `rpc/serve/mcp.invoke` stay refused.

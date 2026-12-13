@@ -46,6 +46,7 @@ class _Node(BaseHTTPRequestHandler):
     respond_status = 200
     respond_body: dict = {"ok": True}
     last: tuple = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
+    broken = False
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -57,6 +58,20 @@ class _Node(BaseHTTPRequestHandler):
         try:
             if _Node.open_status != 200:
                 self._json(_Node.open_status, _Node.open_body)
+                return
+            if _Node.broken:
+                # A chunked stream cut mid-chunk: the client's transport fails, as on a reset connection.
+                self.protocol_version = "HTTP/1.1"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                body = "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in
+                               (("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL))).encode()
+                self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n")
+                self.wfile.write(b"ff\r\npartial")
+                self.wfile.flush()
+                self.close_connection = True
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -89,6 +104,7 @@ def port():
     _Node.seen, _Node.open_status, _Node.open_body = [], 200, {}
     _Node.respond_status, _Node.respond_body = 200, {"ok": True}
     _Node.last = ("withdrawn", {"tool": "lookup", "reason": "taken_over", "message": "taken over"})
+    _Node.broken = False
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Node)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -201,3 +217,37 @@ def test_a_refused_answer_raises_its_typed_error(port, status, body, raised):
             assert info.value.error == "not_your_stream"
         else:
             assert info.value.call_id == CALL["call_id"]
+
+
+def test_a_broken_connection_raises_stream_ended(port):
+    """A connection that breaks mid-stream is raised as ``ToolWithdrawnError("stream_ended")``, the transport error its
+    cause (#974's third review, minor 7) — not a bare ``httpx`` error."""
+    import httpx
+    _Node.broken = True
+    agent = MyceliumAgent("127.0.0.1", port)
+
+    async def run() -> tuple[list[str], BaseException]:
+        calls: list[str] = []
+        try:
+            async for c in agent.serve_tool("lookup"):
+                calls.append(c.call_id)
+        except Exception as e:  # noqa: BLE001 - the test inspects what was raised
+            return calls, e
+        raise AssertionError("no error")
+
+    calls, err = asyncio.run(run())
+    assert calls == [CALL["call_id"]]
+    assert isinstance(err, ToolWithdrawnError) and err.reason == "stream_ended", repr(err)
+    assert isinstance(err.__cause__, httpx.TransportError), repr(err.__cause__)
+
+
+@pytest.mark.parametrize(("error", "retryable"), [
+    ("provide_rate_limited", True), ("tool_name_settling", True), ("too_many_provided_tools", False), ("tool_name_held", False),
+])
+def test_a_refusal_says_whether_it_is_retryable(port, error, retryable):
+    _Node.open_status = 409 if error.startswith("tool_name") else 429
+    _Node.open_body = {"error": error, "detail": "d"}
+    agent = MyceliumAgent("127.0.0.1", port)
+    with pytest.raises(ToolProvideRefusedError) as info:
+        asyncio.run(_all_calls(agent))
+    assert info.value.retryable is retryable
