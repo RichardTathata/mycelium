@@ -291,7 +291,12 @@ pub const MAX_SCHEDULE_PERIOD_SECS: u64 = 7 * 86_400;
 /// this node hosts the install named by `while_live` (absent = always). When that install is
 /// withdrawn — its probe failed, the floor moved — the skill is retracted with it, so a router
 /// fails over to a node that still has the model. `max_tokens` / `temperature` are the template's.
+///
+/// Unknown keys are refused (ER37, R14-08, as #636 did for `[[activation]]`): a misspelt `max_token` or
+/// `whilelive` would otherwise load as absent and the stem serve without a word. `while_live` is read by
+/// `ns` and `name` alone, so `validate()` refuses a `schema_id` or `attrs` there.
 #[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ServeDecl {
     #[serde(default = "default_serve_ns")]
     pub ns:   String,
@@ -807,8 +812,11 @@ impl FilterDecl {
     }
 }
 
-/// A capability a group asserts once it has members (`[[group.provides]]`).
+/// A capability as written: what a group asserts once it has members (`[[group.provides]]`), what an
+/// artifact description provides (`[provides]`), and the install a `[[serve]]` waits for (`while_live`).
+/// Unknown keys are refused (ER37, R14-08): a misspelt `atrs` would otherwise declare a capability with none.
 #[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapDecl {
     pub ns:   String,
     pub name: String,
@@ -1402,6 +1410,16 @@ impl NodeCapabilityConfig {
             if sv.api_key_env.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 return Err(invalid("serve.api_key_env", format!("{at}: api_key_env is empty — name the variable that holds the key")));
             }
+            // ER37 (R14-08): the stem waits on the install by `ns`/`name` alone (`serve::is_live_here`), so a
+            // qualifier here would narrow nothing; refused rather than read as a promise the stem does not keep.
+            if let Some(w) = &sv.while_live
+                && (w.schema_id.is_some() || !w.attrs.is_empty())
+            {
+                return Err(invalid("serve.while_live", format!(
+                    "{at}: while_live names an install by ns and name only — the stem does not read its {}; remove it",
+                    if w.schema_id.is_some() { "schema_id" } else { "attrs" }
+                )));
+            }
             if let Some(w) = &sv.while_live
                 && w.ns == sv.ns
                 && w.name == sv.name
@@ -1985,6 +2003,37 @@ max_providers = 4
             Err(e) => e.to_string(),
             Ok(_) => panic!("must be refused:\n{toml}"),
         }
+    }
+
+    /// **ER37 (R14-08): a key the stem would ignore is refused, by name** — an unknown key in a `[[serve]]`, in its
+    /// `while_live`, in a `[[group.provides]]` and in an artifact description's `[provides]` (the three readers of
+    /// `CapDecl`), and a `while_live` qualifier: the stem waits on `ns`/`name` alone (`mycelium-wasm-host`'s
+    /// `serve::is_live_here`), so a `schema_id` or `attrs` there narrowed nothing. The well-formed shapes still load.
+    #[test]
+    fn keys_and_qualifiers_the_stem_ignores_are_refused() {
+        let serve = "[[serve]]\nname = \"m\"\nendpoint = \"http://o/v1\"\nmodel = \"x\"\n";
+        let e = refused(&format!("{serve}max_token = 64\n"));
+        assert!(e.contains("max_token"), "an unknown [[serve]] key: {e}");
+        let e = refused(&format!("{serve}[serve.while_live]\nns = \"llm\"\nname = \"m-deploy\"\nnmae = \"x\"\n"));
+        assert!(e.contains("nmae"), "an unknown while_live key: {e}");
+        let e = refused(&format!("{serve}[serve.while_live]\nns = \"llm\"\nname = \"m-deploy\"\nschema_id = \"s\"\n"));
+        assert!(e.contains("serve.while_live") && e.contains("schema_id"), "a while_live schema_id: {e}");
+        let e = refused(&format!("{serve}[serve.while_live]\nns = \"llm\"\nname = \"m-deploy\"\n[serve.while_live.attrs]\nregion = \"eu\"\n"));
+        assert!(e.contains("serve.while_live") && e.contains("attrs"), "while_live attrs: {e}");
+        NodeCapabilityConfig::from_toml_str(&format!("{serve}[serve.while_live]\nns = \"llm\"\nname = \"m-deploy\"\n"))
+            .expect("ns and name alone load");
+
+        let group = "[[group]]\nname = \"g\"\n[group.filter]\nns = \"a\"\nname = \"b\"\n[[group.provides]]\nns = \"a\"\nname = \"pool\"\n";
+        let e = refused(&format!("{group}atrs = {{ region = \"eu\" }}\n"));
+        assert!(e.contains("atrs"), "an unknown group.provides key: {e}");
+        NodeCapabilityConfig::from_toml_str(&format!("{group}attrs = {{ region = \"eu\" }}\n")).expect("attrs load");
+
+        let artifact = "kind = \"blob\"\n[provides]\nns = \"a\"\nname = \"b\"\n";
+        let e = crate::wire_check::ArtifactDescription::from_toml_str(&format!("{artifact}schema = \"s\"\n"))
+            .expect_err("an unknown [provides] key")
+            .to_string();
+        assert!(e.contains("schema"), "{e}");
+        crate::wire_check::ArtifactDescription::from_toml_str(&format!("{artifact}schema_id = \"s\"\n")).expect("schema_id loads");
     }
 
     /// Post-360 plan row L: a `[[serve]]` names a credential binding — one key form at a time — and a

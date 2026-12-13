@@ -19,7 +19,10 @@ guarantees at every moment.
 
 ## Turn it on
 
-Declare the band in each stem's unit file; a stem refuses `[[presence]]` without `[hosts]`. The catalog demo's
+Declare the band in each stem's unit file; a stem refuses `[[presence]]` without `[hosts]`. `mycelium wire-check`'s
+`presence unhostable` counts every unit that could host a matching artifact toward the floor, declaring or not (plan
+D17, kept by D11), and names the counted hosts that do not declare the band (ER34); a floor met only by counting them
+is the warning `presence met by undeclared hosts`. The catalog demo's
 [`examples/units/catalog/late.toml`](../../examples/units/catalog/late.toml), which CI's wire-check reads, declares a
 floor.
 

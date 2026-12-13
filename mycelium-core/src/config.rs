@@ -1523,7 +1523,8 @@ pub struct GossipConfig {
     pub swim_indirect_probes: usize,
     /// Number of membership updates piggybacked on each `Ping`/`Ack` (SWIM gossip fan-out,
     /// WS-B M5 Stage 3) — bounded so datagrams stay under the MTU. Default `12`. Set via
-    /// `GOSSIP_SWIM_GOSSIP_UPDATES`.
+    /// `GOSSIP_SWIM_GOSSIP_UPDATES`. With the detector on, `validate()` refuses fewer than `2` (ER37): half the
+    /// slots go to the most recent changes and half to random members, and one slot leaves the random half empty.
     pub swim_gossip_updates: usize,
     /// Milliseconds a member may stay `Suspect` before being promoted to `Dead` and evicted
     /// if no refutation arrives (SWIM suspicion timeout). Default `4000`. Set via
@@ -3059,6 +3060,20 @@ impl GossipConfig {
                     });
                 }
             }
+            // ER37 (R8-07): a sample is half most-recently-changed, half uniform-random
+            // (`SwimMembership::gossip_sample`); with one slot the random half is empty, so the roster's long
+            // tail never re-disseminates, and with none only the sender's own state travels.
+            if self.swim_gossip_updates < 2 {
+                return Err(GossipError::InvalidField {
+                    field:  "swim_gossip_updates",
+                    reason: format!(
+                        "is {}; it must be at least 2 when swim_failure_detector is enabled — one slot for the \
+                         most recent change and one for a random member, without which the rest of the roster is \
+                         never re-gossiped",
+                        self.swim_gossip_updates
+                    ),
+                });
+            }
         }
         if self.max_connections == 0 {
             return Err(GossipError::InvalidField { field: "max_connections", reason: "cannot be zero".into() });
@@ -4295,6 +4310,51 @@ mod tests {
         off.swim_failure_detector = false;
         off.swim_probe_interval_ms = 0;
         assert!(off.validate().is_ok(), "a zero interval is inert when the detector is off");
+    }
+
+    /// **ER37 (R8-07): fewer than two SWIM gossip updates per message is refused, at every door.** With one, the
+    /// sample's single slot goes to the recency half and the random half never runs (`gossip_sample`), so the long
+    /// tail of the roster never re-disseminates; with zero, nothing but the sender's own state is carried. The doors:
+    /// a value set in code (`validate()`, which `start()`'s preflight and `doctor` call), the config file and the
+    /// `GOSSIP_SWIM_GOSSIP_UPDATES` override (both through `load_from_file`). Inert, and accepted, with the detector off.
+    #[test]
+    fn swim_gossip_updates_below_two_is_refused_at_every_door() {
+        let refused = |r: Result<GossipConfig, GossipError>, door: &str| match r {
+            Err(GossipError::InvalidField { field: "swim_gossip_updates", reason }) => {
+                assert!(reason.contains("at least 2"), "{door}: the reason names the floor: {reason}");
+            }
+            other => panic!("{door}: expected a refusal naming swim_gossip_updates, got {other:?}"),
+        };
+        for n in [0usize, 1] {
+            let mut cfg = GossipConfig::default();
+            cfg.swim_gossip_updates = n;
+            refused(cfg.validate().map(|_| GossipConfig::default()), &format!("code, {n}"));
+        }
+        let mut two = GossipConfig::default();
+        two.swim_gossip_updates = 2;
+        assert!(two.validate().is_ok(), "two is the floor: one recent and one random slot");
+        let mut off = GossipConfig::default();
+        off.swim_failure_detector = false;
+        off.swim_gossip_updates = 0;
+        assert!(off.validate().is_ok(), "inert when the detector is off");
+
+        let _lock = env_test_lock();
+        let var = "GOSSIP_SWIM_GOSSIP_UPDATES";
+        let _guard = EnvGuard(&_lock, var, std::env::var(var).ok());
+        let path = std::env::temp_dir().join(format!("mycelium-er37-swim-{}.toml", std::process::id()));
+        let body = toml::to_string(&GossipConfig::default()).expect("the default serialises");
+        let with = |n: usize| body.replace("swim_gossip_updates = 12", &format!("swim_gossip_updates = {n}"));
+        assert!(with(1) != body, "precondition: the file carries the key");
+        set_test_env(&_lock, var, None);
+        std::fs::write(&path, with(1)).unwrap();
+        refused(GossipConfig::load_from_file(&path), "file, 1");
+        std::fs::write(&path, with(2)).unwrap();
+        assert!(GossipConfig::load_from_file(&path).is_ok(), "file, 2");
+        set_test_env(&_lock, var, Some("1"));
+        refused(GossipConfig::load_from_file(&path), "env, 1");
+        set_test_env(&_lock, var, Some("0"));
+        refused(GossipConfig::load_from_file(&path), "env, 0");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
