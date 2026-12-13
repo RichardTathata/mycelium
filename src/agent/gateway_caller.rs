@@ -1276,6 +1276,38 @@ pub(crate) fn frame_envelope_at(
     frame_envelope_minting_at(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
+/// How long [`TaskCtx::self_dispatches`] keeps an entry no handler took: four times `/mcp`'s longest wait.
+#[cfg(feature = "gateway")]
+pub(crate) const SELF_DISPATCH_KEEP_MS: u64 = 120_000;
+
+/// The size past which [`TaskCtx::self_dispatches`] is pruned of entries older than [`SELF_DISPATCH_KEEP_MS`].
+#[cfg(feature = "gateway")]
+pub(crate) const SELF_DISPATCH_PRUNE_AT: usize = 4_096;
+
+/// Note when this node framed envelope `id` to itself, on its monotonic clock (#974's fourth review, finding 1).
+#[cfg(feature = "gateway")]
+fn record_self_dispatch(ctx: &TaskCtx, id: u64) {
+    let now = mycelium_core::sim_seam::mono_instant();
+    let map = ctx.self_dispatches.pin();
+    if map.len() > SELF_DISPATCH_PRUNE_AT {
+        // iter + remove, not `retain` (papaya 0.1's `retain` is disallowed: clippy.toml).
+        let old: Vec<u64> = map.iter()
+            .filter(|(_, at)| (mycelium_core::sim_seam::mono_span(at, &now).as_millis() as u64) >= SELF_DISPATCH_KEEP_MS)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in old {
+            map.remove(&id);
+        }
+    }
+    map.insert(id, now);
+}
+
+/// When this node framed envelope `id` to itself, taken: the start of a gateway-hosted call's answer window.
+#[cfg(feature = "gateway")]
+pub(crate) fn take_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<std::time::Instant> {
+    ctx.self_dispatches.pin().remove(&id).copied()
+}
+
 /// What mints an envelope's `call:` mandate (`cm`, identity-and-lifecycle I4): given the envelope's id `n`, the
 /// `PresentedCallMandate` for term `c{n}` as JSON, or `None` for no mandate.
 pub(crate) type CallMint<'a> = &'a (dyn Fn(u64) -> Option<serde_json::Value> + 'a);
@@ -1299,6 +1331,10 @@ pub(crate) fn frame_envelope_minting_at(
 ) -> Option<Bytes> {
     let via = ctx.node_id.to_string();
     let id = ctx.hlc.tick();
+    #[cfg(feature = "gateway")]
+    if *target == ctx.node_id {
+        record_self_dispatch(ctx, id);
+    }
     let to = target.to_string();
     let (k, sig, sn) = attest(ctx, principal, &via, scopes, issued_at_ms, id, &to, &app);
     let so = ot.and_then(|ot| sign_ot(ctx, id, &to, ot));

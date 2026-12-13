@@ -224,8 +224,8 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
 - **Only a name no other node provides.** A name another node provides — a Rust tool, a bridge, a hosted
   component — is refused `409 tool_name_held` at open. A provider whose record arrives after the stream
   opened wins: this node's `tools/call` goes to it and `tools/list` shows its schema, so a stream never
-  takes a call another provider would have served; within a second the stream is ended (`withdrawn`,
-  `provided_elsewhere`). That holds even while this gateway cannot yet send to that provider (its
+  takes a call another provider would have served; within a second of that record arriving the stream
+  is ended (`withdrawn`, `provided_elsewhere`), however busy it is. That holds even while this gateway cannot yet send to that provider (its
   caller-context marker has not arrived): the name's calls then answer `tool not found` until it can.
 - **What runs before the stream sees a call**, on `/mcp`. It depends on the build and the node's
   configuration:
@@ -245,8 +245,9 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   is refused `409 tool_name_held` (`ToolNameHeldError`). **Your own principal may take its name over**:
   a new stream for the name replaces the old one, open or recently closed, which gets `withdrawn`
   (`taken_over`) and ends. This is how a client reconnects after a dropped or half-open connection.
-  While another open of the name by the same principal is still being made, the answer is `409
-  tool_name_settling` (`ToolNameSettlingError`): retry.
+  While another open of the name by the same principal is still being made, or a closed stream's
+  registration is still being withdrawn, the answer is `409 tool_name_settling` (`ToolNameSettlingError`,
+  `retryable`): retry.
 - **Caps.** At most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60
   opens per principal a minute (`429 provide_rate_limited`): each open writes a gossiped record, and
   each close a tombstone.
@@ -256,7 +257,8 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
 - **The stream owns the tool.** Close it and the node withdraws the tool; a call it held is answered an
   error at once. The node ends the stream with a last `withdrawn` event naming why: `taken_over`,
   `superseded` (a newer registration of the name on the node, a Rust tool or `connect_mcp_server`),
-  `overflowed` (the client stopped reading: 32 events unread), `provided_elsewhere` or `shutting_down` (after
+  `overflowed` (the client stopped reading: 32 events queued in the node once the connection's own
+  buffers are full — a backstop, reached only after the socket and the kernel stop taking writes), `provided_elsewhere` or `shutting_down` (after
   a held call's `cancel`). A stream ended while its client is not reading keeps its TCP connection until
   the kernel gives up on it; its tool is withdrawn at once. The SDKs raise it as
   `ToolWithdrawnError`, and a stream that ends without one as `ToolWithdrawnError("stream_ended")`.
@@ -264,9 +266,9 @@ registration. The stream receives `{call_id, tool, principal, carried_mandate, a
   `cancel` event (`ToolCall.cancelled`) when the node stops waiting: `cancelled` (by the caller, or the
   call's authority lapsed or was revoked), `timed_out`, or `shutting_down`. Without `stops_on_cancel`,
   such a call is refused `door_cannot_stop`. The node stops waiting five sixths of `/mcp`'s wait (25 s)
-  after the gateway issued the call — the provider's own checks count against it — so the caller
-  receives the tool's own timeout error. An issue time ahead of the node's clock, or older than the whole
-  wait, is a clock jump: the full 25 s then runs.
+  after its gateway dispatched the call, measured on the node's monotonic clock — the provider's own checks
+  and the calls served before it count against it — so the caller receives the tool's own timeout error. A
+  call with no time left is refused without reaching the stream.
 - **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
 
 ## Bridging an external MCP server

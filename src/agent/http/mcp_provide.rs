@@ -124,27 +124,36 @@ const ANSWER_IN_FLIGHT_MS: u64 = 1_000;
 const STREAM_ENDED: &str = "the stream providing this tool ended before it answered the call";
 
 /// **How long the node waits for a stream's answer**, in ms, before it stops waiting and tells the stream (`cancel`,
-/// reason `timed_out`): until five sixths of this node's `/mcp` wait (25 s of 30 s) **from when the gateway issued the
-/// call** (`issued_at_ms`), so the provider's own checks — a deferred seat claim among them — count against it too
+/// reason `timed_out`): five sixths of this node's `/mcp` wait (25 s of 30 s), less `elapsed_ms` — the time since this
+/// node's gateway dispatched the call — so the provider's own checks and the calls served before it count against it
 /// (#974's second review, M6). The caller is then answered the stream's own error, and the stream told, before `/mcp`
-/// gives up. Never more than five sixths of the wait; `0` when that is spent.
+/// gives up; `0` when that is spent, and the call is refused rather than handed to a stream nobody waits for.
 ///
-/// **Guarded against the clock** (#974's third review, minor 4): `issued_at_ms` and `now_ms` are this node's HLC, which
-/// a peer's clock can move forward. An issue time ahead of `now`, or one older than the whole `/mcp` wait — which no
-/// call still waited for could have — is a clock jump, not a spent window: then the full window runs (the wait itself
-/// is a monotonic sleep).
-pub(super) fn answer_window_ms(dispatch_timeout_ms: u64, issued_at_ms: u64, now_ms: u64) -> u64 {
-    let window = dispatch_timeout_ms * 5 / 6;
-    match now_ms.checked_sub(issued_at_ms) {
-        None => window,
-        Some(elapsed) if elapsed >= dispatch_timeout_ms => window,
-        Some(elapsed) => window.saturating_sub(elapsed),
+/// `elapsed_ms` is measured on the node's **monotonic** clock from when the gateway framed the call
+/// ([`take_self_dispatch`](crate::agent::gateway_caller::take_self_dispatch)) — the gateway and the handler are one
+/// node — never on the HLC, which a peer's clock can move forward (#974's fourth review, finding 1: the third review's
+/// clamp gave a call older than `/mcp`'s whole wait a fresh window).
+pub(super) fn answer_window_ms(dispatch_timeout_ms: u64, elapsed_ms: u64) -> u64 {
+    (dispatch_timeout_ms * 5 / 6).saturating_sub(elapsed_ms)
+}
+
+/// How long ago this node's gateway dispatched `call`, in ms: on the monotonic clock from the envelope's local
+/// dispatch record; failing that (the record pruned), on the HLC — where an issue time ahead of `now` counts as none
+/// elapsed, and one older than the whole wait as spent.
+fn elapsed_since_dispatch(agent: &crate::agent::TaskCtx, call: &crate::McpCall) -> u64 {
+    let crate::RequestPrincipal::Client(c) = &call.principal else { return 0 };
+    if let Some(start) = c.envelope_id.and_then(|id| crate::agent::gateway_caller::take_self_dispatch(agent, id)) {
+        return mycelium_core::sim_seam::mono_span(&start, &mycelium_core::sim_seam::mono_instant()).as_millis() as u64;
     }
+    agent.hlc.decision_now_ms().saturating_sub(c.issued_at_ms)
 }
 
 /// Test hooks: [`MAX_PROVIDED_PER_NODE`] and [`MAX_OPENS_PER_WINDOW`] in place, per node.
 #[cfg(test)]
 pub(super) static TEST_MAX_PROVIDED_PER_NODE: std::sync::LazyLock<papaya::HashMap<String, usize>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+#[cfg(test)]
+pub(super) static TEST_SHUTDOWN_CANCEL_DELAY_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 #[cfg(test)]
 pub(super) static TEST_MAX_OPENS: std::sync::LazyLock<papaya::HashMap<String, u32>> =
@@ -297,7 +306,9 @@ impl ProvideStreams {
             if inner.slots.get(name).is_some_and(|s| s.seq == seq) {
                 inner.slots.remove(name);
                 match taken_over {
-                    Some(old) if !old.ended() => {
+                    // An open stream, or a closed one's record (its registration may still be withdrawing): put back.
+                    // A stream whose body went while it was being taken over is not (M1).
+                    Some(old) if !old.ended() || old.closed_at.is_some() => {
                         inner.slots.insert(Arc::clone(name), old);
                         None
                     }
@@ -498,9 +509,7 @@ pub(super) async fn gw_mcp_provide(
     let (seq, taken_over) = match ctx.provide_streams.reserve(&name, &principal, limits(&node)) {
         Reserved::Yes { seq, taken_over } => (seq, taken_over),
         Reserved::Held => return held_refusal(&name),
-        Reserved::Settling => return refused(StatusCode::CONFLICT, "tool_name_settling", format!(
-            "another open of `{name}` by this principal is still being made; retry",
-        )),
+        Reserved::Settling => return settling_refusal(&name),
         Reserved::Full(which, limit) => return refused(StatusCode::TOO_MANY_REQUESTS, "too_many_provided_tools", format!(
             "this {which} has {limit} provide streams open, its most; close one first",
         )),
@@ -518,8 +527,10 @@ pub(super) async fn gw_mcp_provide(
     let (handle, registration) = match mcp.register_gateway_hosted(Arc::clone(&name), schema, handler, req.stops_on_cancel, &own) {
         Ok(h) => h,
         Err(why) => {
+            let settling = closed_registration_withdrawing(taken_over.as_ref());
             ctx.provide_streams.release(&name, seq, taken_over);
             return match why {
+                crate::agent::mcp_handle::Unregistered::Held if settling => settling_refusal(&name),
                 crate::agent::mcp_handle::Unregistered::Held => held_refusal(&name),
                 crate::agent::mcp_handle::Unregistered::NotWritten => refused(StatusCode::SERVICE_UNAVAILABLE, "not_registered",
                     "the node did not register the tool: its store is at its cap, or it is shutting down"),
@@ -546,6 +557,8 @@ pub(super) async fn gw_mcp_provide(
         shutdown: ctx.agent_ctx.shutdown_tx.subscribe(),
         _slot: SlotGuard { streams: Arc::clone(&ctx.provide_streams), name: Arc::clone(&name), seq },
         agent: Arc::clone(&ctx.agent_ctx),
+        check: next_check(),
+        name_records: name_records(&ctx.agent_ctx, &name),
         key: Arc::from(format!("tools/{name}/{node}").as_str()),
         registration,
         name,
@@ -583,6 +596,19 @@ fn own_registrations(taken_over: Option<&Slot>, principal: &Arc<str>) -> Vec<u64
     taken_over.filter(|s| s.principal == *principal && s.registration != 0).map(|s| s.registration).into_iter().collect()
 }
 
+/// Whether a registration that refused this open is likely a closed stream's still being withdrawn: the replaced slot
+/// is a closed stream's, with a registration (#974's fourth review, finding 4). Then the refusal passes with time.
+fn closed_registration_withdrawing(taken_over: Option<&Slot>) -> bool {
+    taken_over.is_some_and(|s| s.closed_at.is_some() && s.registration != 0)
+}
+
+fn settling_refusal(name: &str) -> axum::response::Response {
+    refused(StatusCode::CONFLICT, "tool_name_settling", format!(
+        "`{name}` is between streams on this node — an open of it is still being made, or a closed stream's registration \
+         is still being withdrawn; retry",
+    ))
+}
+
 fn held_refusal(name: &str) -> axum::response::Response {
     refused(StatusCode::CONFLICT, "tool_name_held", format!(
         "`{name}` is already registered on this node by another principal's stream, a Rust tool or a bridge; the \
@@ -604,6 +630,24 @@ struct Live {
     ended: bool,
     /// The node is shutting down: the stream drains what is queued (a held call's `cancel`) before its last word.
     shutting: bool,
+    /// The next once-a-second check, kept across events (#974's fourth review, finding 5: recreated on every event, it
+    /// never fired on a stream whose events came less than a second apart).
+    check: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    /// Bumped on every write under `tools/{name}/`: the stream looks for another node's provider only when something
+    /// under the name changed (finding 6), not by scanning the `tools/` bucket each second.
+    name_records: tokio::sync::watch::Receiver<u64>,
+}
+
+/// A stream's next once-a-second check.
+fn next_check() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(mycelium_core::sim_seam::sleep_ms("mcp-provide/holds", HOLDS_CHECK_MS))
+}
+
+/// The watch on `tools/{name}/`, for [`Live::name_records`]; marked changed, so the first check looks.
+fn name_records(agent: &crate::agent::TaskCtx, name: &str) -> tokio::sync::watch::Receiver<u64> {
+    let mut rx = mycelium_core::store::subscribe_prefix_watch(&agent.kv_state, Arc::from(format!("tools/{name}/").as_str()));
+    rx.mark_changed();
+    rx
 }
 
 impl Live {
@@ -637,7 +681,8 @@ impl Live {
                     self.shutting = true;
                     return Some(self.drain_then_shutting_down().await);
                 }
-                _ = mycelium_core::sim_seam::sleep_ms("mcp-provide/holds", HOLDS_CHECK_MS) => {
+                _ = &mut self.check => {
+                    self.check = next_check();
                     if !self.agent.core.soft_state_holders.holds(&self.key, self.registration) {
                         return Some(self.withdrawn("superseded",
                             "a newer registration of this name on the node serves it now"));
@@ -645,7 +690,9 @@ impl Live {
                     // #974's third review, minor 2: another node provides the name now — `tool_provider` prefers it, so
                     // this stream would be handed nothing. Its record may be one this gateway cannot send to yet; the
                     // stream ends all the same, and the name's calls wait for that provider's marker.
-                    if let Some(other) = super::mcp_bridge::other_provider(&self.agent, &self.name) {
+                    let changed = self.name_records.has_changed().unwrap_or(false);
+                    self.name_records.mark_unchanged();
+                    if let Some(other) = changed.then(|| super::mcp_bridge::other_provider(&self.agent, &self.name)).flatten() {
                         return Some(self.withdrawn("provided_elsewhere",
                             &format!("node {other} provides this name now; a stream provides only a name no other node does")));
                     }
@@ -709,14 +756,10 @@ fn call_handler(
             (tx.clone(), Arc::clone(&calls), Arc::clone(&streams), Arc::clone(&principal), Arc::clone(&tool), Arc::clone(&agent));
         Box::pin(async move {
             let mut shutdown = agent.shutdown_tx.subscribe();
-            // The tool loop serves a gateway-hosted tool only a call this node's gateway dispatched, so the caller
-            // context is the gateway's, and its issue time this node's.
-            let issued_at_ms = match &call.principal {
-                crate::RequestPrincipal::Client(c) => c.issued_at_ms,
-                crate::RequestPrincipal::Node(_) => agent.hlc.decision_now_ms(),
-            };
+            // The tool loop serves a gateway-hosted tool only a call this node's gateway dispatched, so its dispatch
+            // was recorded here, on this node's monotonic clock.
             let timeout_ms = super::mcp_bridge::mcp_dispatch_timeout(&agent.node_id).as_millis() as u64;
-            let window = answer_window_ms(timeout_ms, issued_at_ms, agent.hlc.decision_now_ms());
+            let window = answer_window_ms(timeout_ms, elapsed_since_dispatch(&agent, &call));
             if window == 0 {
                 return Err("no time was left on the gateway's wait to hand this call to the stream providing the tool".to_string());
             }
@@ -757,6 +800,14 @@ fn call_handler(
                     Err(STREAM_ENDED.to_string())
                 }
                 _ = crate::agent::mcp::await_shutdown(&mut shutdown) => {
+                    // Test hook: queue the `cancel` late, after the stream has seen the shutdown.
+                    #[cfg(test)]
+                    {
+                        let delay = TEST_SHUTDOWN_CANCEL_DELAY_MS.pin().get(&agent.node_id.to_string()).copied();
+                        if let Some(ms) = delay {
+                            tokio::time::sleep(Duration::from_millis(ms)).await;
+                        }
+                    }
                     clear.cancel = Some((tx, "shutting_down"));
                     Err("the node is shutting down: it stopped waiting for the stream providing this tool".to_string())
                 }
@@ -931,11 +982,10 @@ mod tests {
     /// own checks took comes off it; never more than five sixths of `/mcp`'s wait; nothing when none is left.
     #[test]
     fn the_answer_window_runs_from_the_calls_issue() {
-        assert_eq!(answer_window_ms(30_000, 1_000, 1_000), 25_000);
-        assert_eq!(answer_window_ms(30_000, 1_000, 11_000), 15_000, "10 s spent before the stream was handed it");
-        assert_eq!(answer_window_ms(30_000, 1_000, 27_000), 0, "spent");
-        assert_eq!(answer_window_ms(30_000, 1_000, 40_000), 25_000, "older than the whole wait: a clock jump, the full window");
-        assert_eq!(answer_window_ms(30_000, 50_000, 1_000), 25_000, "an issue time ahead of the clock gives no more");
+        assert_eq!(answer_window_ms(30_000, 0), 25_000);
+        assert_eq!(answer_window_ms(30_000, 10_000), 15_000, "10 s spent before the stream was handed it");
+        assert_eq!(answer_window_ms(30_000, 26_000), 0, "spent");
+        assert_eq!(answer_window_ms(30_000, 44_000), 0, "a call older than /mcp's whole wait is spent, not renewed");
     }
 
     /// **Only the same principal's registration is displaced** (#974's third review, minor 1): another principal's
@@ -989,6 +1039,8 @@ mod tests {
             shutdown: ctx.shutdown_tx.subscribe(),
             _slot: SlotGuard { streams: Arc::clone(&streams), name: Arc::clone(&name), seq },
             agent: Arc::clone(&ctx),
+            check: next_check(),
+            name_records: name_records(&ctx, &name),
             key: Arc::from(key.as_str()),
             registration,
             name: Arc::clone(&name),
@@ -1015,6 +1067,89 @@ mod tests {
         }
         assert!(matches!(streams.reserve(&name, &p, Limits { principal: 1, node: 1, ..ROOMY }), Reserved::Yes { .. }),
             "a reconnect is reserved: the ended stream counts against no cap");
+        agent.shutdown().await;
+    }
+
+    /// **A refusal by a closed stream's registration still being withdrawn passes with time** (#974's fourth review,
+    /// finding 4): `tool_name_settling`, not `tool_name_held`; and the closed slot is kept, so the retry sees it.
+    #[test]
+    fn a_closed_streams_withdrawing_registration_is_settling_not_held() {
+        let slot = |closed: bool, id| Slot {
+            seq: 1, principal: Arc::from("p1"), registration: id, handle: None, close: None,
+            closed_at: closed.then(mycelium_core::sim_seam::mono_instant),
+        };
+        assert!(closed_registration_withdrawing(Some(&slot(true, 7))));
+        assert!(!closed_registration_withdrawing(Some(&slot(false, 7))), "an open stream's: held");
+        assert!(!closed_registration_withdrawing(Some(&slot(true, 0))));
+        assert!(!closed_registration_withdrawing(None));
+        let streams = ProvideStreams::default();
+        let name: Arc<str> = Arc::from("t");
+        let (seq, _body) = open(&streams, &name, &Arc::from("p1"), 7);
+        streams.end(&name, seq, None);
+        let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &Arc::from("p2"), ROOMY) else { panic!("reserved") };
+        streams.release(&name, seq, taken_over);
+        assert!(streams.lock().slots.get(&name).is_some_and(|s| s.closed_at.is_some()), "the closed record is kept");
+    }
+
+    /// **The once-a-second check runs however busy the stream is** (#974's fourth review, finding 5): events every
+    /// 200 ms, and a newer registration of the name; the stream still ends `superseded`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_check_runs_on_a_busy_stream() {
+        let port = crate::test_util::alloc_port();
+        let mut cfg = crate::GossipConfig::default();
+        cfg.bind_port = port;
+        let node = crate::NodeId::new("127.0.0.1", port).unwrap();
+        let agent = Arc::new(crate::GossipAgent::new(node.clone(), cfg));
+        agent.start().await.unwrap();
+        let ctx = Arc::clone(&agent.task_ctx);
+        let streams = Arc::new(ProvideStreams::default());
+        let (name, p): (Arc<str>, Arc<str>) = (Arc::from("busy"), Arc::from("p"));
+        let Reserved::Yes { seq, .. } = streams.reserve(&name, &p, ROOMY) else { panic!("reserved") };
+        let (handle, registration) = crate::McpHandle { ctx: Arc::clone(&ctx) }
+            .register_gateway_hosted(Arc::clone(&name), registered_schema(None, None).ok().unwrap(), |_, _| async { Ok(json!(null)) }, false, &[])
+            .ok().unwrap();
+        let (close_tx, close_rx) = tokio::sync::oneshot::channel();
+        streams.established(&name, seq, registration, handle, close_tx);
+        let (tx, rx) = tokio::sync::mpsc::channel(EVENT_BUFFER);
+        let feeder = tokio::spawn(async move {
+            loop {
+                if tx.send(Event::default().event("tick").data("{}")).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        });
+        let mut live = Live {
+            rx,
+            close: close_rx,
+            shutdown: ctx.shutdown_tx.subscribe(),
+            _slot: SlotGuard { streams: Arc::clone(&streams), name: Arc::clone(&name), seq },
+            agent: Arc::clone(&ctx),
+            check: next_check(),
+            name_records: name_records(&ctx, &name),
+            key: Arc::from(format!("tools/busy/{node}").as_str()),
+            registration,
+            name: Arc::clone(&name),
+            ended: false,
+            shutting: false,
+        };
+        let _newer = agent.mcp().register_mcp_tool("busy", json!({"type": "object"}), |_| async { Ok(json!("native")) });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut last = String::new();
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout_at(deadline, live.next()).await {
+                Ok(Some(event)) => {
+                    last = format!("{event:?}");
+                    if last.contains("withdrawn") {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(last.contains("withdrawn") && last.contains("superseded"), "the check ran: {last}");
+        drop(live);
+        feeder.abort();
         agent.shutdown().await;
     }
 }

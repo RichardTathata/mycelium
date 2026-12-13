@@ -1394,6 +1394,13 @@ pub(crate) struct TaskCtx {
     /// Identity-and-lifecycle I1: calls by a principal with a client certificate on record that carried no `cs`.
     #[cfg(feature = "tls")]
     pub(crate) unsigned_actions: client_sig::UnsignedActions,
+    /// #974's fourth review, finding 1: when this node framed each caller envelope addressed to itself — its own
+    /// gateway's dispatch to itself, by envelope id — on the node's monotonic clock (through the sim seam). A
+    /// gateway-hosted tool's handler times its answer window from it, never from the HLC, which a peer's clock can move.
+    /// Taken by the handler that serves the call; pruned of entries older than [`SELF_DISPATCH_KEEP_MS`](gateway_caller::SELF_DISPATCH_KEEP_MS) once it holds
+    /// more than [`SELF_DISPATCH_PRUNE_AT`](gateway_caller::SELF_DISPATCH_PRUNE_AT). A papaya map, no lock (no lock-order row).
+    #[cfg(feature = "gateway")]
+    pub(crate) self_dispatches: papaya::HashMap<u64, std::time::Instant>,
     /// Identity-and-lifecycle I3 (#754's review, finding 1): the grant requests a decision route is answering on this
     /// node now, one claim per request key, so concurrent copies of one decision are answered once. A papaya set, no
     /// lock (no lock-order row).
@@ -2078,6 +2085,8 @@ impl GossipAgent {
             client_replay: Default::default(),
             #[cfg(feature = "tls")]
             unsigned_actions: Default::default(),
+            #[cfg(feature = "gateway")]
+            self_dispatches: papaya::HashMap::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decisions_in_flight: papaya::HashSet::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

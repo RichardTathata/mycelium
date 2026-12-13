@@ -352,6 +352,8 @@ fn spawn_handler_on(
         client_replay: Default::default(),
         #[cfg(feature = "tls")]
         unsigned_actions: Default::default(),
+        #[cfg(feature = "gateway")]
+        self_dispatches: papaya::HashMap::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
@@ -5963,6 +5965,8 @@ async fn test_subscribe_notified_via_gossip() {
         client_replay: Default::default(),
         #[cfg(feature = "tls")]
         unsigned_actions: Default::default(),
+        #[cfg(feature = "gateway")]
+        self_dispatches: papaya::HashMap::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]
         grant_decisions_in_flight: papaya::HashSet::new(),
         #[cfg(all(feature = "gateway", feature = "tls"))]

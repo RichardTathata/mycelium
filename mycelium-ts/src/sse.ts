@@ -19,6 +19,8 @@ export interface SseOptions {
    * or `undefined` for the generic one. Lets a caller raise its typed refusal instead of an SSE failure.
    */
   refusal?: (status: number, body: unknown) => Error | undefined;
+  /** Called once the request is answered `2xx` with a body, before any event is read: the stream is open. */
+  onOpen?: () => void;
 }
 
 /** A consumer fell further behind than `maxPending`; the stream was closed rather than truncated. */
@@ -93,6 +95,7 @@ export async function* sseStream<T>(
     }
     throw new Error(`SSE request failed: ${resp.status} ${resp.statusText}`);
   }
+  options.onOpen?.();
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   const pending: T[] = [];

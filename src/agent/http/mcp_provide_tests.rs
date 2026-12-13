@@ -663,8 +663,12 @@ async fn an_unanswered_call_does_not_hold_shutdown() {
         }
     });
     let _ = s.expect("call", 5_000).await;
+    // The handler queues its `cancel` 500 ms after the shutdown: the stream must drain, not end at once (#974's fourth
+    // review, finding 3 — without the hook the order was a race the old code could win).
+    super::mcp_provide::TEST_SHUTDOWN_CANCEL_DELAY_MS.pin().insert(agent.node_id().to_string(), 500);
     let began = std::time::Instant::now();
     agent.shutdown().await;
+    super::mcp_provide::TEST_SHUTDOWN_CANCEL_DELAY_MS.pin().remove(&agent.node_id().to_string());
     assert!(began.elapsed() < Duration::from_secs(4), "shutdown took {:?}", began.elapsed());
     // The stream's last word says why it ended (#974's second review, M4), after the held call's `cancel`.
     let mut seen = Vec::new();
@@ -749,27 +753,60 @@ async fn a_body_cut_short_is_unreadable_not_too_large() {
     agent.shutdown().await;
 }
 
-/// **The answer window runs from the call's issue, in the handler** (#974's third review, minor 4): a call this node's
-/// gateway issued longer ago than the window — `/mcp`'s wait lowered to 3 s, the call framed 2.8 s back — is answered
-/// at once that no time was left, and never handed to the stream. Were the handler to time the window from its own
-/// start, the stream would be handed it.
+/// Frame a `tools/call` of `tool` from this node's gateway to itself as `/mcp` frames it, its caller context issued
+/// at `issued_at_ms` (HLC); framing it records its local dispatch.
+#[cfg(feature = "compliance")]
+fn frame_to_self(agent: &GossipAgent, tool: &str, issued_at_ms: u64) -> bytes::Bytes {
+    let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": {}}});
+    let (framed, _) = crate::agent::gateway_caller::frame_minting(
+        &agent.task_ctx, agent.node_id(), crate::PRINCIPAL_ANONYMOUS, &["mcp:invoke".to_string()], "mcp.invoke",
+        bytes::Bytes::from(payload.to_string()), None, None, None, None, issued_at_ms,
+    );
+    framed.expect("fits")
+}
+
+/// **A call dispatched longer ago than the answer window is refused, never handed to the stream** (#974's fourth
+/// review, findings 1 and 2). `/mcp`'s wait is 6 s (a 5 s window); the call is framed, then held 7.5 s before it is
+/// delivered — longer than the whole wait, as a call queued behind a slow seat claim can be. It is answered at once that
+/// no time was left. The third review's HLC clamp gave such a call a fresh window and handed it out.
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_call_issued_too_long_ago_is_not_handed_to_the_stream() {
+async fn a_call_dispatched_longer_ago_than_the_window_is_refused() {
     let (agent, base) = gateway(vec![]).await;
     let me = agent.node_id().clone();
-    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 3_000);
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 6_000);
     let mut s = provide(&base, None, "stale", json!({})).await;
-    let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "stale", "arguments": {}}});
-    let issued = agent.task_ctx.hlc.decision_now_ms() - 2_800;
-    let (framed, _) = crate::agent::gateway_caller::frame_minting(
-        &agent.task_ctx, &me, crate::PRINCIPAL_ANONYMOUS, &["mcp:invoke".to_string()], "mcp.invoke",
-        bytes::Bytes::from(payload.to_string()), None, None, None, None, issued,
-    );
-    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, me.clone(), Arc::from("mcp.invoke"), framed.expect("fits"), Duration::from_secs(10)).await.expect("a reply");
+    let framed = frame_to_self(&agent, "stale", agent.task_ctx.hlc.decision_now_ms());
+    tokio::time::sleep(Duration::from_millis(7_500)).await;
+    let reply = crate::agent::rpc::rpc_call_framed(&agent.task_ctx, me.clone(), Arc::from("mcp.invoke"), framed, Duration::from_secs(10)).await.expect("a reply");
     let v: Value = serde_json::from_slice(&reply).unwrap();
     assert!(v["error"]["message"].as_str().is_some_and(|m| m.contains("no time was left")), "{v}");
     assert!(s.next(500).await.is_none(), "never handed to the stream");
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me.to_string());
+    agent.shutdown().await;
+}
+
+/// **The node's clock moving does not change the window** (#974's fourth review, finding 1): a call whose caller
+/// context reads 100 s old on the HLC — as after a peer's clock moved this node's forward — but that this node's
+/// gateway dispatched just now is handed to the stream: the window runs on the monotonic clock from the dispatch.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_hlc_jump_does_not_change_the_window() {
+    let (agent, base) = gateway(vec![]).await;
+    let me = agent.node_id().clone();
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.to_string(), 6_000);
+    let mut s = provide(&base, None, "jumped", json!({})).await;
+    let framed = frame_to_self(&agent, "jumped", agent.task_ctx.hlc.decision_now_ms() - 100_000);
+    let call = tokio::spawn({
+        let ctx = Arc::clone(&agent.task_ctx);
+        let me = me.clone();
+        async move { crate::agent::rpc::rpc_call_framed(&ctx, me, Arc::from("mcp.invoke"), framed, Duration::from_secs(10)).await }
+    });
+    let ev = s.expect("call", 5_000).await;
+    let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "served"})).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&call.await.unwrap().expect("a reply")).unwrap();
+    assert_eq!(v["result"]["content"][0]["text"], r#""served""#, "{v}");
     super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me.to_string());
     agent.shutdown().await;
 }

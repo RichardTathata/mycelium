@@ -1234,6 +1234,8 @@ export class MyceliumAgent {
       headers: { "content-type": "application/json", ...this.auth },
     };
     type Withdrawn = { withdrawn: string; message: string };
+    // Set once the node answered 2xx: a read error after it is the stream's end, before it the request's own error.
+    let opened = false;
     const events = sseStream<ToolCall | Withdrawn | null>(target, (data, event) => {
       if (event === "withdrawn") {
         const w = JSON.parse(data) as { reason?: string; message?: string };
@@ -1256,20 +1258,20 @@ export class MyceliumAgent {
         arguments: r.arguments, cancelled: false,
       };
       return held;
-    }, { refusal: provideRefusal, signal: options.signal });
-    let opened = false;
+    }, { refusal: provideRefusal, signal: options.signal, onOpen: () => { opened = true; } });
     const iterator = events[Symbol.asyncIterator]();
     for (;;) {
       let step: IteratorResult<ToolCall | Withdrawn | null>;
       try {
         step = await iterator.next();
       } catch (e) {
-        // A refusal before the stream opened is the caller's typed error; a break after it is the stream's end.
+        // A refusal or a failed request before the stream opened is the caller's own error; a read that breaks after
+        // it — even before the first event — is the stream's end. (A malformed event is skipped by `sseStream`, never
+        // thrown, so no parse error is relabelled here.)
         if (!opened || options.signal?.aborted) throw e;
         throw new ToolWithdrawnError("stream_ended", `the connection broke: ${String(e)}`, e);
       }
       if (step.done) break;
-      opened = true;
       const item = step.value;
       if (item && "withdrawn" in item) throw new ToolWithdrawnError(item.withdrawn, item.message);
       if (item) yield item;

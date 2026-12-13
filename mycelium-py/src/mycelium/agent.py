@@ -1695,9 +1695,11 @@ class MyceliumAgent:
                                                description="Look a thing up"):
                 await agent.arespond_tool(call, {"found": find(call.arguments["q"])})
 
-        When the node ends the stream the iteration raises :class:`ToolWithdrawnError` naming why: a new ``serve_tool``
-        of the name by the same principal took it over (a reconnect), a newer registration on the node superseded it,
-        the node is shutting down, or the connection closed. Reconnect by calling ``serve_tool`` again.
+        When the node ends the stream the iteration raises :class:`ToolWithdrawnError` naming why (``reason``):
+        ``taken_over`` (a new ``serve_tool`` of the name by the same principal — a reconnect), ``superseded`` (a newer
+        registration of the name on the node), ``provided_elsewhere`` (another node provides the name now),
+        ``overflowed`` (this process stopped reading the stream), ``shutting_down`` (the node is shutting down), or
+        ``stream_ended`` (the connection closed or broke). Reconnect by calling ``serve_tool`` again.
 
         ``schema`` is the tool's MCP ``inputSchema`` (default ``{"type": "object"}``); ``description`` is listed with
         it, and may not differ from a ``description`` in the schema. ``stops_on_cancel=True`` declares that you stop a

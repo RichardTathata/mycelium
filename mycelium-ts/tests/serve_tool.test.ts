@@ -28,6 +28,7 @@ const CALL = { call_id: "0".repeat(31) + "a", tool: "lookup", principal: "anonym
 const CANCEL = { call_id: CALL.call_id, reason: "cancelled", message: "the call was cancelled" };
 
 let broken = false;
+let brokenAtOnce = false;
 let last: [string, unknown] | null = ["withdrawn", { tool: "lookup", reason: "taken_over", message: "taken over" }];
 let seen: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 
@@ -35,6 +36,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
   seen = [];
   last = end;
   broken = false;
+  brokenAtOnce = false;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input instanceof URL ? input.toString() : input);
     let body: Record<string, unknown> = {};
@@ -48,6 +50,10 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
       const frame = (event: string, data: unknown) => enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       const stream = new ReadableStream<Uint8Array>({
         start(c) {
+          if (brokenAtOnce) {
+            setTimeout(() => c.error(new TypeError("terminated")), 20);
+            return;
+          }
           c.enqueue(frame("provided", { tool: "lookup", node: "127.0.0.1:7000" }));
           c.enqueue(frame("call", CALL));
           c.enqueue(frame("cancel", CANCEL));
@@ -184,4 +190,23 @@ test.each([
   })().then(() => undefined, (e: unknown) => e);
   expect(err).toBeInstanceOf(ToolProvideRefusedError);
   expect((err as ToolProvideRefusedError).retryable).toBe(retryable);
+});
+
+test("a connection that breaks after the 200 but before any event throws stream_ended", async () => {
+  stub();
+  brokenAtOnce = true;
+  const err = await (async () => {
+    for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* none */ }
+  })().then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(ToolWithdrawnError);
+  expect((err as ToolWithdrawnError).reason).toBe("stream_ended");
+});
+
+test("a request that fails before any answer is the request's own error, not stream_ended", async () => {
+  globalThis.fetch = (async () => { throw new TypeError("fetch failed"); }) as typeof fetch;
+  const err = await (async () => {
+    for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* none */ }
+  })().then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(TypeError);
+  expect(err).not.toBeInstanceOf(ToolWithdrawnError);
 });
