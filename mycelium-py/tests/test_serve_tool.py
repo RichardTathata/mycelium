@@ -260,7 +260,10 @@ def test_a_refusal_says_whether_it_is_retryable(port, error, retryable):
     assert info.value.retryable is retryable
 
 
-@pytest.mark.parametrize("data", ["not json", "[1]", json.dumps({"call_id": "x"})])
+@pytest.mark.parametrize("data", [
+    "not json", "[1]", json.dumps({"call_id": "x"}),
+    json.dumps({"call_id": None, "tool": "lookup", "principal": "anonymous"}),
+])
 def test_a_malformed_event_raises_a_typed_protocol_error(port, data):
     """A ``call`` event this SDK cannot read fails fast as :class:`ToolProtocolError` naming the event (#974's fifth
     review, M3) — not a raw ``JSONDecodeError`` or ``KeyError``, and not skipped."""

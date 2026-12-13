@@ -1006,11 +1006,11 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             // envelope is sent, or nothing is sent.
             #[cfg(all(feature = "gateway", feature = "tls"))]
             let (framed, minted) =
-                frame_minting(ctx, &target, &caller.principal, &caller.scopes, &kind, payload, mandate, resource, client, ot.as_deref(), now);
+                frame_minting_with_id(ctx, &target, &caller.principal, &caller.scopes, &kind, payload, mandate, resource, client, ot.as_deref(), now);
             #[cfg(not(all(feature = "gateway", feature = "tls")))]
-            let framed = frame_envelope_at(ctx, &target, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
+            let framed = frame_envelope_at_with_id(ctx, &target, &caller.principal, &caller.scopes, payload, mandate, resource, client, ot.as_deref(), now);
             // Past the cap, nothing is written: the records are written only for an envelope that will be sent.
-            let Some(framed) = framed else {
+            let Some((framed, envelope_id)) = framed else {
                 refused("caller_context_too_large");
                 return Err(GatewayDispatchError::ContextTooLarge);
             };
@@ -1042,7 +1042,7 @@ pub(crate) async fn gateway_rpc_call_with_mandate(
             }
             // #974's fifth review: an `mcp.invoke` to this node is recorded while this dispatch waits, and no longer.
             #[cfg(feature = "gateway")]
-            let _waiting = SelfDispatch::record(ctx, &target, &kind, &framed, timeout);
+            let _waiting = SelfDispatch::record(ctx, &target, &kind, envelope_id, timeout);
             let sent = super::rpc::rpc_call_framed(ctx, target, kind, framed, timeout).await.map_err(dispatch_error);
             // #864: a call that never left this node will not run; its term is revoked on disk, as one cancelled before
             // it was sent is, so the window it opened does not admit it later. Nothing to forward: nothing was sent.
@@ -1074,7 +1074,7 @@ fn dispatch_error(e: RpcError) -> GatewayDispatchError {
 /// (identity-and-lifecycle I4, PR 2; `call_issuer::mints_for`): the mint is drawn once the envelope's id is known, its
 /// term `c{n}`. Returns the framed payload (`None` past [`MAX_ENVELOPE_BYTES`]) and what was minted, whose records the
 /// caller writes ([`call_issuer::record`](super::call_issuer::record)) before it sends — and only if the frame fits.
-#[cfg(all(feature = "gateway", feature = "tls"))]
+#[cfg(all(feature = "gateway", feature = "tls", feature = "compliance", test))]
 #[allow(clippy::too_many_arguments)] // the envelope's fields, each one
 pub(crate) fn frame_minting(
     ctx: &TaskCtx,
@@ -1089,6 +1089,27 @@ pub(crate) fn frame_minting(
     ot: Option<&str>,
     now: u64,
 ) -> (Option<Bytes>, Option<super::call_issuer::Minted>) {
+    let (framed, minted) = frame_minting_with_id(ctx, target, principal, scopes, kind, payload, mandate, resource, client, ot, now);
+    (framed.map(|(f, _)| f), minted)
+}
+
+/// `frame_minting`, with the envelope's id (#974's sixth review: the dispatch record takes it from the framing, not
+/// from a re-parse of the frame).
+#[cfg(all(feature = "gateway", feature = "tls"))]
+#[allow(clippy::too_many_arguments)] // the envelope's fields, each one
+pub(crate) fn frame_minting_with_id(
+    ctx: &TaskCtx,
+    target: &NodeId,
+    principal: &str,
+    scopes: &[String],
+    kind: &str,
+    payload: Bytes,
+    mandate: Option<&serde_json::Value>,
+    resource: Option<&str>,
+    client: Option<&(super::client_sig::ClientSignature, super::client_sig::ClientNonce)>,
+    ot: Option<&str>,
+    now: u64,
+) -> (Option<(Bytes, u64)>, Option<super::call_issuer::Minted>) {
     let minted = std::sync::Mutex::new(None);
     let app = payload.clone();
     let mint = |n: u64| {
@@ -1098,7 +1119,7 @@ pub(crate) fn frame_minting(
         Some(cm)
     };
     let minting = super::call_issuer::mints_for(ctx, kind);
-    let framed = frame_envelope_minting_at(ctx, target, principal, scopes, payload, mandate, resource, client, ot, now, if minting { Some(&mint) } else { None });
+    let framed = frame_envelope_with_id(ctx, target, principal, scopes, payload, mandate, resource, client, ot, now, if minting { Some(&mint) } else { None });
     (framed, minted.into_inner().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -1279,43 +1300,71 @@ pub(crate) fn frame_envelope_at(
     frame_envelope_minting_at(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
-/// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth and fifth reviews): recorded in
-/// [`TaskCtx::self_dispatches`] under the envelope's id — when the dispatch began, on the node's monotonic clock, and
-/// how long the dispatcher waits — for exactly as long as the dispatcher waits. The guard removes it when
-/// `rpc_call_framed` returns, so the map holds only calls in flight and needs no pruning. A gateway-hosted tool's handler
-/// reads it to time its answer window; finding none, it knows nobody is waiting any more.
+/// [`frame_envelope_at`], with the envelope's id.
+#[allow(clippy::too_many_arguments)] // the envelope's fields, each one
+#[cfg(all(feature = "gateway", not(feature = "tls")))]
+pub(crate) fn frame_envelope_at_with_id(
+    ctx: &TaskCtx,
+    target: &NodeId,
+    principal: &str,
+    scopes: &[String],
+    app: Bytes,
+    mandate: Option<&serde_json::Value>,
+    resource: Option<&str>,
+    client: Option<&(super::client_sig::ClientSignature, super::client_sig::ClientNonce)>,
+    ot: Option<&str>,
+    issued_at_ms: u64,
+) -> Option<(Bytes, u64)> {
+    frame_envelope_with_id(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
+}
+
+/// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth to sixth reviews): recorded in
+/// [`TaskCtx::self_dispatches`] under the envelope's id — when the dispatch began, on the node's monotonic clock, how
+/// long the dispatcher waits, and this guard's token — for at most as long as the dispatcher waits. The guard removes
+/// it when `rpc_call_framed` returns, **only if it is still this guard's** (a colliding id at the HLC's ceiling
+/// re-records under another token); a gateway-hosted tool's handler takes it when it hands the call to its stream, so
+/// a second delivery of the envelope finds none and is refused. The map holds only calls in flight.
 #[cfg(feature = "gateway")]
 struct SelfDispatch<'a> {
     ctx: &'a TaskCtx,
     id: u64,
+    token: u64,
 }
+
+/// The token of the next [`SelfDispatch`].
+#[cfg(feature = "gateway")]
+static SELF_DISPATCH_TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[cfg(feature = "gateway")]
 impl<'a> SelfDispatch<'a> {
-    /// Record `framed` if it is an `mcp.invoke` this node sends itself; `None` for anything else.
-    fn record(ctx: &'a TaskCtx, target: &NodeId, kind: &str, framed: &Bytes, wait: Duration) -> Option<Self> {
+    /// Record envelope `id` if it is an `mcp.invoke` this node sends itself; `None` for anything else.
+    fn record(ctx: &'a TaskCtx, target: &NodeId, kind: &str, id: u64, wait: Duration) -> Option<Self> {
         if *target != ctx.node_id || kind != crate::signal::signal_kind::MCP_INVOKE {
             return None;
         }
-        let Frame::Framed { envelope, .. } = split_frame(framed) else { return None };
-        let id = serde_json::from_slice::<Envelope>(&envelope).ok()?.n?;
-        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), wait));
-        Some(Self { ctx, id })
+        let token = SELF_DISPATCH_TOKENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), wait, token));
+        Some(Self { ctx, id, token })
     }
 }
 
 #[cfg(feature = "gateway")]
 impl Drop for SelfDispatch<'_> {
     fn drop(&mut self) {
-        self.ctx.self_dispatches.pin().remove(&self.id);
+        let token = self.token;
+        // Retry-safe: the closure reads only the entry it is handed.
+        self.ctx.self_dispatches.pin().compute(self.id, |existing| match existing {
+            Some((_, (_, _, t))) if *t == token => papaya::Operation::Remove,
+            _ => papaya::Operation::Abort(()),
+        });
     }
 }
 
-/// The dispatch this node's gateway is waiting on for envelope `id`: when it began and how long it waits; `None` when
-/// the dispatcher has stopped waiting (or never was).
+/// **Take** the dispatch this node's gateway is waiting on for envelope `id`: when it began and how long it waits;
+/// `None` when the dispatcher has stopped waiting, never was, or the call was already handed out.
 #[cfg(feature = "gateway")]
-pub(crate) fn self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instant, Duration)> {
-    ctx.self_dispatches.pin().get(&id).copied()
+pub(crate) fn take_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instant, Duration)> {
+    ctx.self_dispatches.pin().remove(&id).map(|(start, wait, _)| (*start, *wait))
 }
 
 /// Test hook: record envelope `id` as a self-dispatch begun at `start`, waiting `wait`.
@@ -1323,7 +1372,7 @@ pub(crate) fn self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instan
 pub(crate) fn test_record_self_dispatch(ctx: &TaskCtx, framed: &Bytes, start: std::time::Instant, wait: Duration) -> u64 {
     let Frame::Framed { envelope, .. } = split_frame(framed) else { panic!("framed") };
     let id = serde_json::from_slice::<Envelope>(&envelope).expect("an envelope").n.expect("an id");
-    ctx.self_dispatches.pin().insert(id, (start, wait));
+    ctx.self_dispatches.pin().insert(id, (start, wait, 0));
     id
 }
 
@@ -1348,6 +1397,24 @@ pub(crate) fn frame_envelope_minting_at(
     issued_at_ms: u64,
     mint: Option<CallMint<'_>>,
 ) -> Option<Bytes> {
+    frame_envelope_with_id(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, mint).map(|(f, _)| f)
+}
+
+/// [`frame_envelope_minting_at`], with the envelope's id `n`.
+#[allow(clippy::too_many_arguments)] // the envelope's fields, each one
+fn frame_envelope_with_id(
+    ctx: &TaskCtx,
+    target: &NodeId,
+    principal: &str,
+    scopes: &[String],
+    app: Bytes,
+    mandate: Option<&serde_json::Value>,
+    resource: Option<&str>,
+    client: Option<&(super::client_sig::ClientSignature, super::client_sig::ClientNonce)>,
+    ot: Option<&str>,
+    issued_at_ms: u64,
+    mint: Option<CallMint<'_>>,
+) -> Option<(Bytes, u64)> {
     let via = ctx.node_id.to_string();
     let id = ctx.hlc.tick();
     let to = target.to_string();
@@ -1383,8 +1450,7 @@ pub(crate) fn frame_envelope_minting_at(
     buf.put_u16(len);
     buf.put_slice(&env_bytes);
     buf.put(app);
-    buf.freeze()
-    .into()
+    Some((buf.freeze(), id))
 }
 
 /// The **self envelope** a secure-profile gateway node wraps around its own RPCs

@@ -1765,16 +1765,16 @@ class MyceliumAgent:
                         raise ToolWithdrawnError(str(d.get("reason", "withdrawn")), str(d.get("message", "")))
                     if event.event != "call":
                         continue  # `provided`, the stream's first word
-                    try:
-                        call = ToolCall(
-                            call_id         = str(d["call_id"]),
-                            tool            = str(d["tool"]),
-                            principal       = str(d["principal"]),
-                            carried_mandate = d.get("carried_mandate"),
-                            arguments       = d.get("arguments"),
-                        )
-                    except KeyError as e:
-                        raise ToolProtocolError("call", f"the event has no {e}") from e
+                    for field in ("call_id", "tool", "principal"):
+                        if not isinstance(d.get(field), str):
+                            raise ToolProtocolError("call", f"the event has no string `{field}`")
+                    call = ToolCall(
+                        call_id         = d["call_id"],
+                        tool            = d["tool"],
+                        principal       = d["principal"],
+                        carried_mandate = d.get("carried_mandate"),
+                        arguments       = d.get("arguments"),
+                    )
                     # Only the call in hand can still be cancelled: the node hands out the next once it has ended.
                     held.clear()
                     held[call.call_id] = call

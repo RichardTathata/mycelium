@@ -140,7 +140,8 @@ pub(super) fn answer_window_ms(wait_ms: u64, elapsed_ms: u64) -> u64 {
 /// (#974's fifth review).
 fn answer_window_for(agent: &crate::agent::TaskCtx, call: &crate::McpCall) -> u64 {
     let crate::RequestPrincipal::Client(c) = &call.principal else { return 0 };
-    let Some((start, wait)) = c.envelope_id.and_then(|id| crate::agent::gateway_caller::self_dispatch(agent, id)) else {
+    // Taken: a second delivery of the envelope finds none and is refused (#974's sixth review, minor 1).
+    let Some((start, wait)) = c.envelope_id.and_then(|id| crate::agent::gateway_caller::take_self_dispatch(agent, id)) else {
         return 0;
     };
     let elapsed = mycelium_core::sim_seam::mono_span(&start, &mycelium_core::sim_seam::mono_instant());
@@ -150,6 +151,9 @@ fn answer_window_for(agent: &crate::agent::TaskCtx, call: &crate::McpCall) -> u6
 /// Test hooks: [`MAX_PROVIDED_PER_NODE`] and [`MAX_OPENS_PER_WINDOW`] in place, per node.
 #[cfg(test)]
 pub(super) static TEST_MAX_PROVIDED_PER_NODE: std::sync::LazyLock<papaya::HashMap<String, usize>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+#[cfg(test)]
+pub(super) static TEST_KEEP_CLOSED_HANDLES: std::sync::LazyLock<papaya::HashMap<String, Option<crate::agent::mcp::McpToolHandle>>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 #[cfg(test)]
 pub(super) static TEST_SHUTDOWN_CANCEL_DELAY_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
@@ -300,11 +304,12 @@ impl ProvideStreams {
     /// The registration was not made: give the name back — to the stream it would have taken over, **if that stream
     /// is still open** (#974's second review, M1: a stream that ended meanwhile is not resurrected; its handle is
     /// dropped, so its registration is withdrawn).
-    /// An open the node refused counts against no rate limit (#974's fifth review, M1): it wrote nothing.
-    fn release(&self, name: &Arc<str>, principal: &Arc<str>, seq: u64, taken_over: Option<Slot>) {
+    /// With `refund`, the open counts against no rate limit — only a refusal that passes with time
+    /// (`tool_name_settling`, #974's fifth review, M1); a held or unwritten name stays counted (sixth review).
+    fn release(&self, name: &Arc<str>, principal: &Arc<str>, seq: u64, taken_over: Option<Slot>, refund: bool) {
         let dropped = {
             let mut inner = self.lock();
-            if let Some((_, n)) = inner.opens.get_mut(principal) {
+            if refund && let Some((_, n)) = inner.opens.get_mut(principal) {
                 *n = n.saturating_sub(1);
             }
             if inner.slots.get(name).is_some_and(|s| s.seq == seq) {
@@ -342,6 +347,15 @@ impl ProvideStreams {
         if let (Some(close), Some(why)) = (close, tell) {
             let _ = close.send(why);
         }
+        // Test hook: keep the handle, so the closed stream's registration stays live while a test opens against it.
+        #[cfg(test)]
+        let handle = match handle {
+            Some(h) if TEST_KEEP_CLOSED_HANDLES.pin().contains_key(name) => {
+                TEST_KEEP_CLOSED_HANDLES.pin().insert(name.to_string(), Some(h));
+                None
+            }
+            other => other,
+        };
         drop(handle);
     }
 }
@@ -532,12 +546,16 @@ pub(super) async fn gw_mcp_provide(
     let (handle, registration) = match mcp.register_gateway_hosted(Arc::clone(&name), schema, handler, req.stops_on_cancel, &own) {
         Ok(h) => h,
         Err(why) => {
-            let key = format!("tools/{name}/{node}");
-            let settling = closed_registration_withdrawing(taken_over.as_ref(), |id| ctx.agent_ctx.core.soft_state_holders.holds(&key, id));
-            ctx.provide_streams.release(&name, &principal, seq, taken_over);
+            // The registry names the registration that refused, under the lock that refused (#974's sixth review): a
+            // closed stream's still being withdrawn passes with time; anything else holds the name.
+            let settling = matches!(why, crate::agent::mcp_handle::Unregistered::Held(holder)
+                if closed_registration_withdrawing(taken_over.as_ref(), holder));
+            // Only a refusal that passes with time is refunded to the rate limit (#974's sixth review, 1): a held or
+            // unwritten name stays counted, so a client looping refused opens is throttled.
+            ctx.provide_streams.release(&name, &principal, seq, taken_over, settling);
             return match why {
-                crate::agent::mcp_handle::Unregistered::Held if settling => settling_refusal(&name),
-                crate::agent::mcp_handle::Unregistered::Held => held_refusal(&name),
+                crate::agent::mcp_handle::Unregistered::Held(_) if settling => settling_refusal(&name),
+                crate::agent::mcp_handle::Unregistered::Held(_) => held_refusal(&name),
                 crate::agent::mcp_handle::Unregistered::NotWritten => refused(StatusCode::SERVICE_UNAVAILABLE, "not_registered",
                     "the node did not register the tool: its store is at its cap, or it is shutting down"),
             };
@@ -564,7 +582,8 @@ pub(super) async fn gw_mcp_provide(
         _slot: SlotGuard { streams: Arc::clone(&ctx.provide_streams), name: Arc::clone(&name), seq },
         agent: Arc::clone(&ctx.agent_ctx),
         check: next_check(),
-        name_records: name_records(&ctx.agent_ctx, &name),
+        name_records: NameWatch::new(&ctx.name_changes, &name),
+        seen: None,
         key: Arc::from(format!("tools/{name}/{node}").as_str()),
         registration,
         name,
@@ -602,11 +621,12 @@ fn own_registrations(taken_over: Option<&Slot>, principal: &Arc<str>) -> Vec<u64
     taken_over.filter(|s| s.principal == *principal && s.registration != 0).map(|s| s.registration).into_iter().collect()
 }
 
-/// Whether the registration that refused this open is a closed stream's still being withdrawn (#974's fourth review,
-/// finding 4): the replaced slot is a closed stream's, and its registration still `holds` the name — not a Rust tool
-/// or bridge that registered since (fifth review, M1). Then the refusal passes with time (`tool_name_settling`).
-fn closed_registration_withdrawing(taken_over: Option<&Slot>, holds: impl Fn(u64) -> bool) -> bool {
-    taken_over.is_some_and(|s| s.closed_at.is_some() && s.registration != 0 && holds(s.registration))
+/// Whether the registration that refused this open (`holder`, as the registry reported it) is a closed stream's still
+/// being withdrawn (#974's fourth review, finding 4): the replaced slot is a closed stream's, and `holder` is its
+/// registration — not a Rust tool or bridge that registered since (fifth review, M1; sixth review: the registry's own
+/// answer, not a second read). Then the refusal passes with time (`tool_name_settling`).
+fn closed_registration_withdrawing(taken_over: Option<&Slot>, holder: u64) -> bool {
+    taken_over.is_some_and(|s| s.closed_at.is_some() && s.registration != 0 && s.registration == holder)
 }
 
 fn settling_refusal(name: &str) -> axum::response::Response {
@@ -640,9 +660,11 @@ struct Live {
     /// The next once-a-second check, kept across events (#974's fourth review, finding 5: recreated on every event, it
     /// never fired on a stream whose events came less than a second apart).
     check: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
-    /// Bumped on every write under `tools/`: the stream looks for another node's provider of its name only when a tool
-    /// record changed (finding 6), at most once a second, not by scanning each second.
-    name_records: tokio::sync::watch::Receiver<u64>,
+    /// This stream's name in [`NameChanges`], and the generation it last looked at: it looks for another node's
+    /// provider of its name only when a record **of its name** changed (#974's sixth review, minor 3), at most once a
+    /// second.
+    name_records: NameWatch,
+    seen: Option<u64>,
 }
 
 /// A stream's next once-a-second check.
@@ -650,12 +672,76 @@ fn next_check() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send
     Box::pin(mycelium_core::sim_seam::sleep_ms("mcp-provide/holds", HOLDS_CHECK_MS))
 }
 
-/// The watch on `tools/`, for [`Live::name_records`]: **one** prefix watcher shared by every stream (#974's fifth
-/// review, M2 — one `starts_with` per KV write, not one per stream); marked changed, so the first check looks.
-fn name_records(agent: &crate::agent::TaskCtx, _name: &str) -> tokio::sync::watch::Receiver<u64> {
-    let mut rx = mycelium_core::store::subscribe_prefix_watch(&agent.kv_state, Arc::from("tools/"));
-    rx.mark_changed();
-    rx
+/// **The names with an open stream, and a generation per name bumped on every write under `tools/{name}/`** (#974's
+/// sixth review, minor 3): fed by **one** predicate watcher on the store's `tools/` writes, which reads the written key's
+/// name and bumps only that name's generation, so a write wakes only the streams of its name, and a stream scans for
+/// another provider only when its own name changed. Lock-free (papaya): no lock-order row; each entry is changed only
+/// by retry-safe `compute`s.
+#[derive(Default)]
+pub(super) struct NameChanges {
+    /// Per name: how many streams watch it, and its generation.
+    names: Arc<papaya::HashMap<Arc<str>, (usize, u64)>>,
+    /// Keeps the store's predicate watcher registered (a watcher whose receivers are gone is evicted).
+    _registered: Option<tokio::sync::watch::Receiver<u64>>,
+}
+
+impl NameChanges {
+    /// One predicate watcher on `tools/` in `kv`, feeding the generations.
+    pub(super) fn install(kv: &mycelium_core::store::KvState) -> Self {
+        let names: Arc<papaya::HashMap<Arc<str>, (usize, u64)>> = Arc::new(papaya::HashMap::new());
+        let (tx, rx) = tokio::sync::watch::channel(0u64);
+        let fed = Arc::clone(&names);
+        let predicate = move |key: &str| {
+            let Some(name) = key.strip_prefix("tools/").and_then(|rest| rest.split('/').next()) else { return false };
+            let guard = fed.pin();
+            if let Some((k, _)) = guard.get_key_value(name) {
+                // Retry-safe: the closure reads only the entry it is handed.
+                guard.compute(Arc::clone(k), |existing| match existing {
+                    Some((_, &(holders, generation))) => papaya::Operation::Insert((holders, generation.wrapping_add(1))),
+                    None => papaya::Operation::Abort(()),
+                });
+            }
+            false // nothing waits on the watcher's own counter
+        };
+        let id = kv.next_pred_watcher_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        kv.prefix_predicate_watchers.pin().insert(id, mycelium_core::store::PrefixPredicateWatcher {
+            prefix: Arc::from("tools/"),
+            predicate: Arc::new(predicate),
+            tx: Arc::new(tx),
+        });
+        Self { names, _registered: Some(rx) }
+    }
+
+    /// `name`'s generation now, or `None` when no stream watches it.
+    fn generation(&self, name: &str) -> Option<u64> {
+        self.names.pin().get(name).map(|&(_, g)| g)
+    }
+}
+
+/// One stream's watch on its name in [`NameChanges`]; dropping it lets the name go when no stream watches it.
+pub(super) struct NameWatch {
+    changes: Arc<NameChanges>,
+    name: Arc<str>,
+}
+
+impl NameWatch {
+    pub(super) fn new(changes: &Arc<NameChanges>, name: &Arc<str>) -> Self {
+        changes.names.pin().compute(Arc::clone(name), |existing| match existing {
+            Some((_, &(holders, generation))) => papaya::Operation::Insert::<_, ()>((holders + 1, generation)),
+            None => papaya::Operation::Insert((1, 0)),
+        });
+        Self { changes: Arc::clone(changes), name: Arc::clone(name) }
+    }
+}
+
+impl Drop for NameWatch {
+    fn drop(&mut self) {
+        self.changes.names.pin().compute(Arc::clone(&self.name), |existing| match existing {
+            Some((_, &(holders, _))) if holders <= 1 => papaya::Operation::Remove,
+            Some((_, &(holders, generation))) => papaya::Operation::Insert((holders - 1, generation)),
+            None => papaya::Operation::Abort(()),
+        });
+    }
 }
 
 impl Live {
@@ -698,8 +784,9 @@ impl Live {
                     // #974's third review, minor 2: another node provides the name now — `tool_provider` prefers it, so
                     // this stream would be handed nothing. Its record may be one this gateway cannot send to yet; the
                     // stream ends all the same, and the name's calls wait for that provider's marker.
-                    let changed = self.name_records.has_changed().unwrap_or(false);
-                    self.name_records.mark_unchanged();
+                    let generation = self.name_records.changes.generation(&self.name);
+                    let changed = generation != self.seen;
+                    self.seen = generation;
                     if let Some(other) = changed.then(|| super::mcp_bridge::other_provider(&self.agent, &self.name)).flatten() {
                         return Some(self.withdrawn("provided_elsewhere",
                             &format!("node {other} provides this name now; a stream provides only a name no other node does")));
@@ -942,14 +1029,14 @@ mod tests {
         let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p1, ROOMY) else { panic!("a takeover") };
         assert_eq!(taken_over.as_ref().map(|s| s.registration), Some(7));
         drop(old_body); // the old stream's body goes while the takeover is in flight
-        streams.release(&name, &p1, seq, taken_over);
+        streams.release(&name, &p1, seq, taken_over, false);
         assert!(!streams.lock().slots.contains_key(&name), "not restored");
         assert!(matches!(streams.reserve(&name, &Arc::from("p2"), ROOMY), Reserved::Yes { .. }), "free to another principal");
         // An open one is restored.
         let streams = ProvideStreams::default();
         let (_, _body) = open(&streams, &name, &p1, 7);
         let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p1, ROOMY) else { panic!("a takeover") };
-        streams.release(&name, &p1, seq, taken_over);
+        streams.release(&name, &p1, seq, taken_over, false);
         assert_eq!(streams.lock().slots.get(&name).map(|s| s.registration), Some(7), "restored");
     }
 
@@ -1009,7 +1096,7 @@ mod tests {
 
     /// A call this node's gateway dispatched to itself, envelope `id`, its dispatch recorded as waiting 30 s.
     fn gateway_call(ctx: &crate::agent::TaskCtx, node: &crate::NodeId, id: u64) -> crate::McpCall {
-        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30)));
+        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30), 0));
         let caller = crate::agent::gateway_caller::GatewayCaller {
             call_mandate: None, client_signed: None, exchanged: None, misplaced_causal: false,
             principal: crate::PRINCIPAL_ANONYMOUS.to_string(), via: node.clone(), scopes: vec![], issued_at_ms: 0,
@@ -1059,7 +1146,8 @@ mod tests {
             _slot: SlotGuard { streams: Arc::clone(&streams), name: Arc::clone(&name), seq },
             agent: Arc::clone(&ctx),
             check: next_check(),
-            name_records: name_records(&ctx, &name),
+            name_records: NameWatch::new(&Arc::new(NameChanges::default()), &name),
+            seen: None,
             key: Arc::from(key.as_str()),
             registration,
             name: Arc::clone(&name),
@@ -1097,20 +1185,19 @@ mod tests {
             seq: 1, principal: Arc::from("p1"), registration: id, handle: None, close: None,
             closed_at: closed.then(mycelium_core::sim_seam::mono_instant),
         };
-        let live = |_| true;
-        assert!(closed_registration_withdrawing(Some(&slot(true, 7)), live));
-        assert!(!closed_registration_withdrawing(Some(&slot(true, 7)), |_| false),
-            "a newer registration holds the name (a Rust tool registered since): held, not settling (fifth review, M1)");
-        assert!(!closed_registration_withdrawing(Some(&slot(false, 7)), live), "an open stream's: held");
-        assert!(!closed_registration_withdrawing(Some(&slot(true, 0)), live));
-        assert!(!closed_registration_withdrawing(None, live));
+        assert!(closed_registration_withdrawing(Some(&slot(true, 7)), 7));
+        assert!(!closed_registration_withdrawing(Some(&slot(true, 7)), 8),
+            "another registration holds the name (a Rust tool registered since): held, not settling (fifth review, M1)");
+        assert!(!closed_registration_withdrawing(Some(&slot(false, 7)), 7), "an open stream's: held");
+        assert!(!closed_registration_withdrawing(Some(&slot(true, 0)), 0));
+        assert!(!closed_registration_withdrawing(None, 7));
         let streams = ProvideStreams::default();
         let name: Arc<str> = Arc::from("t");
         let (seq, _body) = open(&streams, &name, &Arc::from("p1"), 7);
         streams.end(&name, seq, None);
         let p2: Arc<str> = Arc::from("p2");
         let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p2, ROOMY) else { panic!("reserved") };
-        streams.release(&name, &p2, seq, taken_over);
+        streams.release(&name, &p2, seq, taken_over, true);
         assert!(streams.lock().slots.get(&name).is_some_and(|s| s.closed_at.is_some()), "the closed record is kept");
     }
 
@@ -1149,7 +1236,8 @@ mod tests {
             _slot: SlotGuard { streams: Arc::clone(&streams), name: Arc::clone(&name), seq },
             agent: Arc::clone(&ctx),
             check: next_check(),
-            name_records: name_records(&ctx, &name),
+            name_records: NameWatch::new(&Arc::new(NameChanges::default()), &name),
+            seen: None,
             key: Arc::from(format!("tools/busy/{node}").as_str()),
             registration,
             name: Arc::clone(&name),
@@ -1176,14 +1264,19 @@ mod tests {
         agent.shutdown().await;
     }
 
-    /// **A refused open is not counted against the rate limit** (#974's fifth review, M1): it wrote nothing.
+    /// **Only a settling refusal is refunded to the rate limit** (#974's fifth review, M1; sixth review, 1): the
+    /// retry of a `tool_name_settling` open is not rate-limited; a held refusal stays counted.
     #[test]
-    fn a_refused_open_is_not_counted() {
-        let streams = ProvideStreams::default();
+    fn only_a_settling_refusal_is_refunded() {
         let (name, p): (Arc<str>, Arc<str>) = (Arc::from("t"), Arc::from("p"));
         let limits = Limits { opens: 1, ..ROOMY };
+        let streams = ProvideStreams::default();
         let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p, limits) else { panic!("reserved") };
-        streams.release(&name, &p, seq, taken_over); // the registration refused it
+        streams.release(&name, &p, seq, taken_over, true); // settling
         assert!(matches!(streams.reserve(&name, &p, limits), Reserved::Yes { .. }), "the retry is not rate-limited");
+        let streams = ProvideStreams::default();
+        let Reserved::Yes { seq, taken_over } = streams.reserve(&name, &p, limits) else { panic!("reserved") };
+        streams.release(&name, &p, seq, taken_over, false); // held
+        assert!(matches!(streams.reserve(&name, &p, limits), Reserved::RateLimited(1)), "a held refusal stays counted");
     }
 }

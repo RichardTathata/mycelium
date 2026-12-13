@@ -271,6 +271,8 @@ struct HttpCtx {
     /// The open `mcp/provide` streams by tool name (#974's review): who holds each name, for a takeover by the same
     /// principal and the caps. Lock-order row 87.
     provide_streams: Arc<ProvideStreams>,
+    /// Which provided names a `tools/` write touched (#974's sixth review): one store predicate watcher for every stream.
+    name_changes: Arc<NameChanges>,
 }
 
 /// Returns the process-wide Prometheus scrape handle, installing the recorder
@@ -367,6 +369,7 @@ pub(super) async fn run_http_server(
         ctx.config.oidc.clone().map(|c| Arc::new(super::oidc::OidcVerifier::new(c, ctx.config.egress.clone())))
     });
 
+    let name_changes = Arc::new(NameChanges::install(&ctx.kv_state));
     let state = Arc::new(HttpCtx {
         agent_ctx:    ctx,
         gateway_caps: Arc::new(Mutex::new(HashMap::new())),
@@ -386,6 +389,7 @@ pub(super) async fn run_http_server(
         schedule_runs: Arc::new(papaya::HashMap::new()),
         provided_calls: Arc::new(papaya::HashMap::new()),
         provide_streams: Arc::new(ProvideStreams::default()),
+        name_changes,
     });
 
     // ── Language-bridge gateway routes (optionally auth-protected) ────────────

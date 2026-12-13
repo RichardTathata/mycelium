@@ -18,8 +18,8 @@ use crate::signal::signal_kind;
 /// Why [`McpHandle::register_gateway_hosted`] registered nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unregistered {
-    /// Another registration of the name is live on this node.
-    Held,
+    /// Another registration of the name is live on this node: the one holding it (the newest).
+    Held(u64),
     /// The write was refused: the schema too large for a gossip frame, the store at its cap, or the node shutting down.
     NotWritten,
 }
@@ -212,6 +212,18 @@ impl McpHandle {
         let kv_key: Arc<str> = Arc::from(
             format!("tools/{}/{}", name, self.ctx.node_id).as_str(),
         );
+        let value = Bytes::from(schema.to_string().into_bytes());
+        // #974's sixth review: a vacant-only registration that will be refused allocates nothing — no `mcp.invoke`
+        // receiver (whose registration clones the kind's sender list and evicts its client serve streams) — so a
+        // client looping refused opens costs a lookup each. The registration below decides again, under its lock.
+        if let Some(own) = vacant {
+            if let Some(holder) = self.ctx.core.soft_state_holders.holder_other_than(&kv_key, own) {
+                return Err(Unregistered::Held(holder));
+            }
+            if kv_key.len() + value.len() > mycelium_core::framing::MAX_KV_WRITE_BYTES {
+                return Err(Unregistered::NotWritten);
+            }
+        }
         let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
         let shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let ctx         = Arc::clone(&self.ctx);
@@ -222,11 +234,12 @@ impl McpHandle {
         super::gateway_caller::publish_caller_context_marker(&self.ctx);
         // One registration of the name on this node (ER10): the key carries the newest registration's schema, only
         // the newest one's loop serves the name, and dropping this handle withdraws only what this one promised.
-        let value = Bytes::from(schema.to_string().into_bytes());
         let held = if let Some(own) = vacant {
-            // The receiver registered above goes with `rx` when this returns: dropped, it is pruned like any closed one.
-            let Some(held) = mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, own) else {
-                return Err(Unregistered::Held);
+            // The receiver registered above goes with `rx` when this returns (a registration that raced in after the
+            // check): dropped, it is pruned like any closed one.
+            let held = match mycelium_core::kv_persist::HeldKey::register_written_vacant_or_holder(&self.ctx.core, kv_key, value, own) {
+                Ok(held) => held,
+                Err(holder) => return Err(Unregistered::Held(holder)),
             };
             // Id 0: refused at the write (too large, the store full, the gate closed) — it holds nothing.
             if held.registration_id() == 0 {

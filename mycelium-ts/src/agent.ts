@@ -171,13 +171,6 @@ export class ToolNameSettlingError extends ToolProvideRefusedError {
 }
 
 /**
- * The node ended a `serveTool` stream: `reason` `taken_over` (a new stream of your principal took the name over),
- * `superseded` (a newer registration of the name on the node serves it), `overflowed` (the stream's events were not
- * read), `shutting_down` (the node is shutting down), `provided_elsewhere` (another node provides the name now), or
- * `stream_ended` (it ended without saying why: the connection closed, or broke — then the read error is `cause`). Not
- * thrown when you end the iteration or abort its `signal`.
- */
-/**
  * The node sent a `serveTool` stream an event this SDK cannot read (`event` names it): not JSON, not an object, or
  * missing a field. The stream is not read further — fail fast rather than skip a call.
  */
@@ -188,6 +181,13 @@ export class ToolProtocolError extends Error {
   }
 }
 
+/**
+ * The node ended a `serveTool` stream: `reason` `taken_over` (a new stream of your principal took the name over),
+ * `superseded` (a newer registration of the name on the node serves it), `overflowed` (the stream's events were not
+ * read), `shutting_down` (the node is shutting down), `provided_elsewhere` (another node provides the name now), or
+ * `stream_ended` (it ended without saying why: the connection closed, or broke — then the read error is `cause`). Not
+ * thrown when you end the iteration or abort its `signal`.
+ */
 export class ToolWithdrawnError extends Error {
   /** The read error behind a `stream_ended` that broke, if any. */
   readonly cause?: unknown;

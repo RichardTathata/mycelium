@@ -702,6 +702,9 @@ async fn a_stream_never_takes_a_name_another_node_provides() {
 
     // (b) The stream first; then the other node's Rust tool, as if its record had been late.
     let mut s = provide(&base, Some("prov-secret"), "late", json!({})).await;
+    // After the stream's first check has looked and found no other provider: only a change of `late`'s records makes it
+    // look again (#974's sixth review, minor 3).
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
     let _rust = second.a.mcp().register_mcp_tool("late", json!({"type": "object", "description": "the Rust tool"}), |_| async { Ok(json!("rust")) });
     let key = format!("tools/late/{}", second.a.node_id());
     assert!(until(|| first.kv(&key).is_some(), Duration::from_secs(20)).await, "the Rust tool's record reached the stream's node");
@@ -825,9 +828,10 @@ async fn a_call_whose_dispatcher_returned_is_refused() {
     agent.shutdown().await;
 }
 
-/// **The dispatch record lives exactly as long as its dispatcher waits** (#974's fifth review, I1): after calls of a
-/// Rust tool through `/mcp`, and after a gateway-hosted call completes, the node holds no record; while the
-/// gateway-hosted call is in flight it holds one. Recording every self-addressed frame left one per call for good.
+/// **The dispatch record lives at most as long as its dispatcher waits** (#974's fifth review, I1; sixth review, minor
+/// 1): after calls of a Rust tool through `/mcp`, and once a gateway-hosted call is handed to its stream, the node holds
+/// no record — the handler took it, so a second delivery of the envelope would find none. Recording every
+/// self-addressed frame left one per call for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
     let (agent, base) = gateway(vec![]).await;
@@ -844,10 +848,90 @@ async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
         async move { mcp(&base, None, call_body("hosted", json!({}))).await }
     });
     let ev = s.expect("call", 5_000).await;
-    assert_eq!(records(), 1, "one while the call is in flight");
+    assert_eq!(records(), 0, "taken by the handler that handed the call out");
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "done"})).await;
     assert_eq!(status, 200);
     assert!(call.await.unwrap()["error"].is_null());
     assert!(until(|| records() == 0, Duration::from_secs(5)).await, "none once it completed");
+    agent.shutdown().await;
+}
+
+/// **A refused open allocates nothing, and stays counted** (#974's sixth review, 1): opens of a name a Rust tool holds
+/// are refused `409 tool_name_held` without registering an `mcp.invoke` receiver — the kind's receiver count is
+/// unchanged after twenty — and they count against the rate limit (lowered for the test), so the loop is throttled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refused_opens_allocate_nothing_and_are_throttled() {
+    let (agent, base) = gateway(vec![]).await;
+    let _native = agent.mcp().register_mcp_tool("taken", json!({"type": "object"}), |_| async { Ok(json!("native")) });
+    let receivers = || agent.task_ctx.signal_handlers.handler_count("mcp.invoke");
+    let before = receivers();
+    for _ in 0..20 {
+        let r = provide_raw(&base, None, request("taken", json!({}))).await;
+        assert_eq!(r.status(), 409);
+    }
+    assert_eq!(receivers(), before, "no receiver registered for a refused open");
+    super::mcp_provide::TEST_MAX_OPENS.pin().insert(agent.node_id().to_string(), 2);
+    let r = provide_raw(&base, None, request("taken", json!({}))).await;
+    assert_eq!(r.status(), 429, "the held refusals were counted");
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "provide_rate_limited", "{v}");
+    super::mcp_provide::TEST_MAX_OPENS.pin().remove(&agent.node_id().to_string());
+    agent.shutdown().await;
+}
+
+/// **Settling and held, through the route** (#974's sixth review, 2): another principal's closed stream whose
+/// registration is still live (kept by a test hook, as while it is withdrawn) refuses `409 tool_name_settling`; once a
+/// Rust tool registered since holds the name, the refusal is `409 tool_name_held`.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_streams_live_registration_is_settling_and_a_rust_tool_is_held() {
+    use super::mcp_provide::TEST_KEEP_CLOSED_HANDLES;
+    let (agent, base) = gateway(vec![token("p1", &["mcp:provide"]), token("p2", &["mcp:provide"])]).await;
+    TEST_KEEP_CLOSED_HANDLES.pin().insert("kept".to_string(), None);
+    let s = provide(&base, Some("p1"), "kept", json!({})).await;
+    drop(s);
+    assert!(until(|| TEST_KEEP_CLOSED_HANDLES.pin().get("kept").is_some_and(Option::is_some), Duration::from_secs(10)).await,
+        "the stream closed, its handle kept");
+    let r = provide_raw(&base, Some("p2"), request("kept", json!({}))).await;
+    assert_eq!(r.status(), 409);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "tool_name_settling", "the closed stream's registration holds the name: {v}");
+    let _rust = agent.mcp().register_mcp_tool("kept", json!({"type": "object"}), |_| async { Ok(json!("rust")) });
+    let r = provide_raw(&base, Some("p2"), request("kept", json!({}))).await;
+    assert_eq!(r.status(), 409);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "tool_name_held", "a Rust tool registered since holds it: {v}");
+    TEST_KEEP_CLOSED_HANDLES.pin().remove("kept");
+    agent.shutdown().await;
+}
+
+/// **A call queued behind an unanswered one, whose dispatcher's own short wait ends first, never reaches the stream**
+/// (#974's sixth review, minor 9): call A (through `/mcp`) is handed out and held 3 s; call B, through `rpc_call_as`
+/// with a 1 s wait, queues behind it. B's dispatcher gives up at 1 s and its record goes; when A is answered, B's handler
+/// finds no dispatch waiting and refuses it. The stream is handed A only.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "queued", json!({})).await;
+    let a = tokio::spawn({
+        let base = base.clone();
+        async move { mcp(&base, None, call_body("queued", json!({"n": "a"}))).await }
+    });
+    let ev = s.expect("call", 5_000).await;
+    assert_eq!(ev["arguments"]["n"], "a");
+    let caller = crate::agent::gateway_caller::ResolvedPrincipal {
+        principal: crate::PRINCIPAL_ANONYMOUS.to_string(), scopes: vec!["mcp:invoke".to_string()], subject_token: None,
+    };
+    let b = agent.service().rpc_call_as(
+        Some(&caller), agent.node_id().clone(), "mcp.invoke",
+        call_body("queued", json!({"n": "b"})).to_string().into_bytes(), Duration::from_secs(1),
+    ).await;
+    assert!(b.is_err(), "B's dispatcher gave up: {b:?}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "a"})).await;
+    assert_eq!(status, 200);
+    assert!(a.await.unwrap()["error"].is_null());
+    assert!(s.next(1_500).await.is_none(), "B never reached the stream");
     agent.shutdown().await;
 }
