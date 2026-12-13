@@ -23,8 +23,10 @@ The *not built* item #981 left in `deprecations.md` §221 ("a misspelt variable 
   added to `ENV_READ_ELSEWHERE`. `env_overrides_table_names_every_variable_read` (core) still pins `ENV_OVERRIDES`
   to the function — so the new constants sit *above* `ENV_OVERRIDES`, outside the body that test scans.
 - **What the scan does not see:** a non-Rust reader (none today: a repo-wide grep finds no `GOSSIP_` name outside the
-  Rust readers and docs), a name assembled with `concat!` or from parts not starting `"GOSSIP_`, and a misspelt prefix
-  (`GOSIP_…`), which is not looked at.
+  Rust readers and docs), a name split elsewhere (`"GOSS"` + `"IP_X"`) — a `concat!` or `format!` over a bare
+  `"GOSSIP_"`, or over `ENV_PREFIX`, is refused — and a misspelt prefix (`GOSIP_…`), which is not looked at. A
+  `#[cfg(test)]` attribute marks the next module block only when it stands on its own line (or precedes `mod … {` on
+  the same line); `#[cfg(test)] use x;` marks nothing after it (#984's review, round 2).
 - The two-domains template set `GOSSIP_UNUSED=1` as an `env` placeholder; it is now `FLEET_NO_NAMED_TOKENS=1`.
 - Kubernetes service links inject `<SERVICE>_PORT` and the like: a Service named `gossip…` makes each node warn
   (documented in §221; `enableServiceLinks: false`).

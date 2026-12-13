@@ -936,7 +936,9 @@ mod tests {
     /// prefix and filters by it. Not seen: a name split anywhere else (`"GOSS"`, `"IP_X"`). Seen failing first with a
     /// planted `std::env::var("GOSSIP_PLANTED_READER")` in `src/main.rs`, and (#984's review, M1 and M2) with each of
     /// `concat!("GOSSIP_", "X")`, `format!("{}X", "GOSSIP_")` and `format!("{}{}", GossipConfig::ENV_PREFIX, x)`
-    /// planted in `src/main.rs`, and a planted reader placed after a `#[cfg(test)] mod tests { … }` block.
+    /// planted in `src/main.rs`, and a planted reader placed after a `#[cfg(test)] mod tests { … }` block; and (round 2)
+    /// with `#[cfg(test)] use std::fmt as _f;` followed by a production `pub mod planted_real {` holding a reader,
+    /// which an attribute line followed by an item had marked as a test module.
     #[test]
     fn every_gossip_env_var_read_in_the_workspace_is_known() {
         /// Each line's net count of `{` minus `}` in code — outside string, raw-string, char literals and comments,
@@ -1012,12 +1014,17 @@ mod tests {
                     depth += d;
                     continue;
                 }
-                if cfg_test && (t.starts_with("mod ") || t.starts_with("pub mod ")) && t.ends_with('{') {
+                // A module block under `#[cfg(test)]`: the attribute on the line before (attributes and comments
+                // between allowed), or on the same line. An attribute followed by an item on its own line
+                // (`#[cfg(test)] use x;`) applies to that item alone and leaves the next line production code.
+                let is_mod = |s: &str| (s.starts_with("mod ") || s.starts_with("pub mod ")) && s.ends_with('{');
+                let inline = t.strip_prefix("#[cfg(test)]").map(str::trim_start).filter(|r| !r.is_empty());
+                if (cfg_test && is_mod(t)) || inline.is_some_and(is_mod) {
                     depth = d;
                     cfg_test = false;
                     continue;
                 }
-                if t.starts_with("#[cfg(test)]") {
+                if t == "#[cfg(test)]" {
                     cfg_test = true;
                 } else if !(t.is_empty() || t.starts_with("#[") || t.starts_with("//")) {
                     cfg_test = false;
