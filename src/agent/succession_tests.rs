@@ -869,8 +869,11 @@ fn persisted(base: &Path) -> crate::config::PersistenceConfig {
 /// and the restarted node anchored N on older keys.
 /// **Kept on two workers** (#926): its subject includes the identity watcher's fold running on another worker beside
 /// the test's own folds — the livelock of 2026-11-21 hung this test — and the budget's spawned compaction running beside
-/// them. On one thread neither runs concurrently. So a stalled disk can still fail it (an anchor append past the
-/// journal's 5 s); its messages name the counters.
+/// them. On one thread neither runs concurrently. A stalled disk failed it two ways, both now fixed: with appends held in
+/// flight while N rotated past them, the budget refused anchors although N kept sixteen (`journal_anchor` now refuses
+/// nothing while a dropped anchor's append is in flight); and a compaction whose answer was lost counted nothing
+/// removed (the dropped anchors are now counted on disk). Passing under a planted 6 s stall before the identity
+/// journal's first, twentieth or thirty-third append, and before its rewrite; each failed before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
     let base = fresh_dir("compact");
@@ -902,8 +905,16 @@ async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(all_durable(&ledger).await, "every kept certificate is durable: {}", anchor_journal_counters(&ledger));
-    assert_eq!(ledger.anchor_journal_refused.load(std::sync::atomic::Ordering::Relaxed), 0, "no anchor refused by the budget");
-    assert!(ledger.compaction.removed.load(std::sync::atomic::Ordering::Relaxed) >= 8, "dropped anchors left the journal");
+    assert_eq!(ledger.anchor_journal_refused.load(std::sync::atomic::Ordering::Relaxed), 0, "no anchor refused by the budget: {}", anchor_journal_counters(&ledger));
+    // Read from the file, not from `compaction.removed`: that counts only a rewrite whose answer came back within the
+    // journal's 5 s, and a stalled disk loses the answer of one that finished (#926). Without the compaction the file
+    // would hold all forty. An append whose answer was lost is on disk and not counted as journaled — by design the node
+    // may believe a record un-journaled that is on disk, never the reverse — so the budget never counted it and no
+    // compaction is owed for it; a restart reads it back. Each such append is allowed for, and none on a disk that
+    // answers in time (the bound is then 32, the budget).
+    let on_disk = ledger.anchor_certs_on_disk_for_test(&n);
+    let lost = ledger.anchor_append_failed.load(std::sync::atomic::Ordering::Relaxed) as usize;
+    assert!(on_disk <= 40 - 8 + lost, "dropped anchors left the journal: {on_disk} of N's 40 certificates on disk; {}", anchor_journal_counters(&ledger));
     let newest: std::collections::HashSet<[u8; 32]> = keys[24..].iter().copied().collect();
     assert_eq!(a.task_ctx.trusted_keys(&n).into_iter().collect::<std::collections::HashSet<_>>(), newest);
     for p in &paths {

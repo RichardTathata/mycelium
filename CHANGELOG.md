@@ -167,6 +167,27 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A slow disk no longer has the kept-anchor budget refuse an anchor for a node that keeps fewer than the budget**
+  (#926). While the identity journal's appends were held in flight — a stalled disk — and a peer rotated past them, the
+  appends of certificates the node had already dropped still counted against the peer's budget, and the compaction that
+  makes room sees only journaled records. A new certificate then met a full budget with nothing to compact and was
+  refused, warned and counted in `identity_anchor_journal_refused`, although §120 says that counter counts only a node
+  keeping more than the budget at once (under a planted 6 s stall before the journal's first append, eight of an
+  often-rotated peer's forty). The refusal is now decided on §120's condition, read afresh at the moment of refusing:
+  the peer's certificates the node still keeps that are journaled or in flight meet the budget (or the whole journal is
+  full with nothing dead in it). Otherwise — an append of a dropped certificate still in flight, or one that settled
+  between the budget's reads — nothing is refused or counted, a debug line is logged, and the next fold offers the
+  certificate again; meanwhile only `anchors_durable_for` answering `false` shows it is not journaled. The bound is
+  unchanged: the budget check before the early return counts appends in flight, so a peer has at most the budget (32)
+  of its certificates journaled and in flight, plus one per fold running concurrently (the check and the insert are not
+  one step, which predates this change), however fast it rotates; what it keeps is capped by the fold (16 anchors of up
+  to 2 certificates). `change_roots`' warning names the new cause. Tests:
+  `an_anchor_dropped_while_its_append_is_in_flight_refuses_nothing`,
+  `an_append_settling_between_the_budget_reads_refuses_nothing`,
+  `a_peer_rotating_past_a_held_append_never_holds_more_than_the_budget`; `an_often_rotated_peer_…` now counts the
+  dropped anchors in the journal's file, not from `compaction.removed` (which counts only a rewrite whose answer came back
+  in 5 s).
+
 - **A stream whose client stops reading no longer holds its task past shutdown** (housekeeping after #969). The
   gateway's grant stream (`/gateway/grants/stream`), log-group stream (`/gateway/overlay/log/group/subscribe`),
   schedule run stream (`/gateway/schedules/run`: the run's send and its wait for the answer, which the schedule loop
