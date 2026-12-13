@@ -124,10 +124,10 @@ fn refuse_gateway_hosted(ctx: &Arc<TaskCtx>, tool_name: &str, req: &RpcRequest, 
 pub struct McpCall {
     pub principal: RequestPrincipal,
     pub carried_mandate: Option<serde_json::Value>,
-    /// A gateway-hosted tool's call (#974): the dispatch this node's gateway is waiting on for it — when it began, on
-    /// the node's monotonic clock, and how long the dispatcher waits — taken by the tool loop before it serves the call.
-    #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // only a gateway-hosted tool's handler reads it
-    pub(crate) dispatch: Option<(std::time::Instant, std::time::Duration)>,
+    /// A gateway-hosted tool's call (#974): the dispatch this node's gateway is waiting on for it — its envelope id,
+    /// when it began on the node's monotonic clock, and how long the dispatcher waits — claimed by the tool loop.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // only a gateway-hosted tool's loop and handler read it
+    pub(crate) dispatch: Option<(u64, std::time::Instant, std::time::Duration)>,
 }
 
 impl McpCall {
@@ -247,18 +247,30 @@ where
         // taken here, so a second delivery of the envelope finds none. With none, nobody waits for an answer — a
         // duplicate, or a call whose dispatcher gave up — and the call is **dropped unanswered**, as a replay is: an
         // error reply could reach the caller before the real answer.
+        // Claimed, not removed (#974's eighth review): the dispatcher's guard still removes it if the dispatcher gives up
+        // while the provider's checks run, and `serve_mcp_call` drops the call then.
         #[cfg(feature = "gateway")]
-        let dispatch = match &principal {
-            RequestPrincipal::Client(c) if gateway_hosted => {
-                c.envelope_id.and_then(|id| super::gateway_caller::take_self_dispatch(&ctx, id))
-            }
-            _ => None,
+        let envelope_id = match &principal {
+            RequestPrincipal::Client(c) => c.envelope_id,
+            RequestPrincipal::Node(_) => None,
         };
+        #[cfg(feature = "gateway")]
+        let dispatch = envelope_id
+            .filter(|_| gateway_hosted)
+            .and_then(|id| super::gateway_caller::claim_self_dispatch(&ctx, id).map(|(start, wait)| (id, start, wait)));
         #[cfg(not(feature = "gateway"))]
-        let dispatch = None;
+        let (envelope_id, dispatch) = (None::<u64>, None);
         if gateway_hosted && dispatch.is_none() {
-            warn!(tool = %tool_name, "mcp.invoke: dropped unanswered: no dispatcher waits for this call (a second delivery, or its gateway stopped waiting)");
+            drop_unwaited(&ctx, &tool_name, &req, envelope_id, "a second delivery, or its gateway stopped waiting");
             continue;
+        }
+        // Test hook: hold the loop after the claim, as a slow provider check does.
+        #[cfg(all(test, feature = "gateway"))]
+        {
+            let hold = TEST_HOLD_AFTER_CLAIM_MS.pin().get(&ctx.node_id.to_string()).copied();
+            if let Some(ms) = hold.filter(|_| gateway_hosted) {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
         }
         // C10: under a mandate, the handler is cancelled if the mandate lapses while it runs.
         let call = McpCall { principal, carried_mandate, dispatch };
@@ -289,6 +301,21 @@ where
     // of the name holds the key, the older one's schema when this one held it, a tombstone when it was the last —
     // signed before its apply, as `kv_persist`'s is (#611).
     held.withdraw().await;
+}
+
+/// Test hook: how long a gateway-hosted tool's loop holds after claiming a call, per node — a slow provider check.
+#[cfg(all(test, feature = "gateway"))]
+pub(crate) static TEST_HOLD_AFTER_CLAIM_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Drop a gateway-hosted call nobody waits for, unanswered** (#974's seventh and eighth reviews): a second delivery
+/// of its envelope, or one whose dispatcher gave up. An error reply could reach the caller ahead of the real answer, so
+/// none is sent, as for a replay. Logged with the envelope id and the sender, and counted (`GET /stats`
+/// `gateway_hosted_calls_dropped`).
+fn drop_unwaited(ctx: &TaskCtx, tool_name: &str, req: &RpcRequest, envelope_id: Option<u64>, why: &str) {
+    warn!(tool = %tool_name, sender = %req.sender(), envelope_id = ?envelope_id,
+          "mcp.invoke: dropped unanswered: no dispatcher waits for this call ({why})");
+    ctx.caller_replay.gateway_hosted_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Answer a call the provider check refused.
@@ -327,6 +354,16 @@ where
     F: Fn(McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
 {
+    // A gateway-hosted call whose dispatcher gave up while the provider's checks ran: nobody waits for it (#974's
+    // eighth review).
+    #[cfg(feature = "gateway")]
+    if let Some((id, _, _)) = call.dispatch
+        && !super::gateway_caller::self_dispatch_waiting(ctx, id)
+    {
+        let tool = rpc_req["params"]["name"].as_str().unwrap_or("");
+        drop_unwaited(ctx, tool, req, Some(id), "its gateway stopped waiting during the provider's checks");
+        return;
+    }
     let args = decided_arguments(rpc_req);
     #[cfg(all(feature = "gateway", feature = "tls"))]
     let result = super::provider_enforcement::run(&admission, handler(call, args)).await;

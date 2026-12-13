@@ -302,6 +302,7 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
         let r = &ctx.agent_ctx.caller_replay;
         body["caller_envelopes_without_id"] = json!(r.without_id.load(std::sync::atomic::Ordering::Relaxed));
         body["caller_envelopes_replayed"] = json!(r.replayed.load(std::sync::atomic::Ordering::Relaxed));
+        body["gateway_hosted_calls_dropped"] = json!(r.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed));
     }
     // Post-360 row K (#811's review, finding 3): 1 once this node's evidence journal could not be read into the actor
     // histories — every rule with a limit over history is then not established here until a restart over a readable

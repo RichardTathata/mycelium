@@ -138,7 +138,7 @@ pub(super) fn answer_window_ms(wait_ms: u64, elapsed_ms: u64) -> u64 {
 /// clock: the gateway and the handler are one node, so never the HLC, which a peer's clock can move (#974's fourth
 /// review).
 fn answer_window_for(call: &crate::McpCall) -> u64 {
-    let Some((start, wait)) = call.dispatch else { return 0 };
+    let Some((_, start, wait)) = call.dispatch else { return 0 };
     let elapsed = mycelium_core::sim_seam::mono_span(&start, &mycelium_core::sim_seam::mono_instant());
     answer_window_ms(wait.as_millis() as u64, elapsed.as_millis() as u64)
 }
@@ -848,8 +848,8 @@ fn call_handler(
             (tx.clone(), Arc::clone(&calls), Arc::clone(&streams), Arc::clone(&principal), Arc::clone(&tool), Arc::clone(&agent));
         Box::pin(async move {
             let mut shutdown = agent.shutdown_tx.subscribe();
-            // The tool loop serves a gateway-hosted tool only a call this node's gateway dispatched, so its dispatch is
-            // recorded here while its dispatcher waits.
+            // The tool loop serves a gateway-hosted tool only a call this node's gateway dispatched and is still waiting
+            // on: it claimed the dispatch's record (`McpCall::dispatch`) and checked it is still there just before this.
             let window = answer_window_for(&call);
             if window == 0 {
                 return Err("no time was left on the gateway's wait to hand this call to the stream providing the tool".to_string());
@@ -1102,7 +1102,7 @@ mod tests {
         };
         crate::McpCall {
             principal: crate::RequestPrincipal::Client(caller), carried_mandate: None,
-            dispatch: Some((mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30))),
+            dispatch: Some((id, mycelium_core::sim_seam::mono_instant(), Duration::from_secs(30))),
         }
     }
 

@@ -1318,12 +1318,16 @@ pub(crate) fn frame_envelope_at_with_id(
     frame_envelope_with_id(ctx, target, principal, scopes, app, mandate, resource, client, ot, issued_at_ms, None)
 }
 
-/// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth to sixth reviews): recorded in
+/// **A self-addressed `mcp.invoke` this node's gateway is waiting on** (#974's fourth to eighth reviews): recorded in
 /// [`TaskCtx::self_dispatches`] under the envelope's id — when the dispatch began, on the node's monotonic clock, how
-/// long the dispatcher waits, and this guard's token — for at most as long as the dispatcher waits. The guard removes
-/// it when `rpc_call_framed` returns, **only if it is still this guard's** (a colliding id at the HLC's ceiling
-/// re-records under another token); a gateway-hosted tool's handler takes it when it hands the call to its stream, so
-/// a second delivery of the envelope finds none and is refused. The map holds only calls in flight.
+/// long the dispatcher waits, this guard's token, and whether a delivery of it has been claimed — for **exactly** as
+/// long as the dispatcher waits. The guard removes it when `rpc_call_framed` returns, only if it is still this
+/// guard's. A gateway-hosted tool's loop **claims** it (marks it taken, [`claim_self_dispatch`]) when a delivery
+/// arrives, so a second delivery finds it taken and is dropped unanswered; and checks it is still there just before
+/// the handler runs ([`self_dispatch_waiting`]), so a dispatcher that gave up during the provider's checks has its call
+/// dropped too. The map holds only calls in flight. An envelope id that collides at the HLC's ceiling re-records under
+/// another token: the earlier dispatch's call is then claimed against the later one's record, or dropped — never
+/// answered twice.
 #[cfg(feature = "gateway")]
 struct SelfDispatch<'a> {
     ctx: &'a TaskCtx,
@@ -1343,7 +1347,7 @@ impl<'a> SelfDispatch<'a> {
             return None;
         }
         let token = SELF_DISPATCH_TOKENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), wait, token));
+        ctx.self_dispatches.pin().insert(id, (mycelium_core::sim_seam::mono_instant(), wait, token, false));
         Some(Self { ctx, id, token })
     }
 }
@@ -1354,17 +1358,31 @@ impl Drop for SelfDispatch<'_> {
         let token = self.token;
         // Retry-safe: the closure reads only the entry it is handed.
         self.ctx.self_dispatches.pin().compute(self.id, |existing| match existing {
-            Some((_, (_, _, t))) if *t == token => papaya::Operation::Remove,
+            Some((_, (_, _, t, _))) if *t == token => papaya::Operation::Remove,
             _ => papaya::Operation::Abort(()),
         });
     }
 }
 
-/// **Take** the dispatch this node's gateway is waiting on for envelope `id`: when it began and how long it waits;
-/// `None` when the dispatcher has stopped waiting, never was, or the call was already handed out.
+/// **Claim** the dispatch this node's gateway is waiting on for envelope `id` — mark it taken, leaving it for the
+/// dispatcher's guard to remove — and return when it began and how long it waits; `None` when the dispatcher has
+/// stopped waiting, never was, or a delivery of it was already claimed.
 #[cfg(feature = "gateway")]
-pub(crate) fn take_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instant, Duration)> {
-    ctx.self_dispatches.pin().remove(&id).map(|(start, wait, _)| (*start, *wait))
+pub(crate) fn claim_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::Instant, Duration)> {
+    // Retry-safe: the closure reads only the entry it is handed.
+    match ctx.self_dispatches.pin().compute(id, |existing| match existing {
+        Some((_, &(start, wait, token, false))) => papaya::Operation::Insert((start, wait, token, true)),
+        _ => papaya::Operation::Abort(()),
+    }) {
+        papaya::Compute::Updated { old: (_, &(start, wait, _, _)), .. } => Some((start, wait)),
+        _ => None,
+    }
+}
+
+/// Whether the dispatcher of envelope `id` is still waiting (its record not yet removed by its guard).
+#[cfg(feature = "gateway")]
+pub(crate) fn self_dispatch_waiting(ctx: &TaskCtx, id: u64) -> bool {
+    ctx.self_dispatches.pin().contains_key(&id)
 }
 
 /// Test hook: record envelope `id` as a self-dispatch begun at `start`, waiting `wait`.
@@ -1372,7 +1390,7 @@ pub(crate) fn take_self_dispatch(ctx: &TaskCtx, id: u64) -> Option<(std::time::I
 pub(crate) fn test_record_self_dispatch(ctx: &TaskCtx, framed: &Bytes, start: std::time::Instant, wait: Duration) -> u64 {
     let Frame::Framed { envelope, .. } = split_frame(framed) else { panic!("framed") };
     let id = serde_json::from_slice::<Envelope>(&envelope).expect("an envelope").n.expect("an id");
-    ctx.self_dispatches.pin().insert(id, (start, wait, 0));
+    ctx.self_dispatches.pin().insert(id, (start, wait, 0, false));
     id
 }
 
@@ -1951,6 +1969,9 @@ pub(crate) struct ReplayWindows {
     /// Envelopes dropped as replays — repeated, misaddressed, or with the id stripped.
     /// `GET /stats` `caller_envelopes_replayed`.
     pub(crate) replayed: std::sync::atomic::AtomicU64,
+    /// Gateway-hosted calls dropped unanswered because no dispatcher waits for them — a second delivery, or a
+    /// dispatcher that gave up (#974's eighth review). `GET /stats` `gateway_hosted_calls_dropped`.
+    pub(crate) gateway_hosted_dropped: std::sync::atomic::AtomicU64,
     /// Admissions since the last sweep.
     since_sweep: std::sync::atomic::AtomicU64,
 }

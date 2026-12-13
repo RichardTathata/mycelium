@@ -157,7 +157,7 @@ impl<V> Registrations<V> {
     }
 
     /// [`register_vacant`](Self::register_vacant), and when it registers nothing, **which registration holds the key**
-    /// — the newest live one — decided under the same hold of the lock (#974's sixth review: a caller that read it
+    /// — the newest live one **not in `own`** — decided under the same hold of the lock (#974's sixth review: a caller that read it
     /// afterwards could read another).
     pub fn register_vacant_or_holder<R>(&self, key: &Arc<str>, own: &[u64], value: V, then: impl FnOnce(&V) -> R) -> Result<(u64, R), u64> {
         let mut inner = self.lock();
@@ -179,7 +179,7 @@ impl<V> Registrations<V> {
         self.holder_other_than(key, ours).is_some()
     }
 
-    /// The registration holding `key` (the newest live one), when a registration that is not one of `ours` is live for
+    /// The registration holding `key` against `ours` (the newest live one not in `ours`), when a registration that is not one of `ours` is live for
     /// it. A snapshot.
     pub fn holder_other_than(&self, key: &str, ours: &[u64]) -> Option<u64> {
         newest_not_in(self.lock().held.get(key), ours)
@@ -286,7 +286,7 @@ impl HeldKey {
     }
 
     /// [`register_written_vacant`](Self::register_written_vacant), and when the key is held by another registration,
-    /// `Err` naming it — the newest live one, decided under the lock that refused ([`Registrations::register_vacant_or_holder`]).
+    /// `Err` naming it — the newest live one not in `own`, decided under the lock that refused ([`Registrations::register_vacant_or_holder`]).
     pub fn register_written_vacant_or_holder(ctx: &Arc<CoreCtx>, key: Arc<str>, value: Bytes, own: &[u64]) -> Result<Self, u64> {
         Self::written(ctx, key, value, Some(own)).map_err(|(_, _, holder)| holder)
     }

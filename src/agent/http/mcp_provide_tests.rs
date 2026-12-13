@@ -834,9 +834,9 @@ async fn a_call_whose_dispatcher_returned_is_dropped() {
     agent.shutdown().await;
 }
 
-/// **The dispatch record lives at most as long as its dispatcher waits** (#974's fifth review, I1; sixth review, minor
-/// 1): after calls of a Rust tool through `/mcp`, and once a gateway-hosted call is handed to its stream, the node holds
-/// no record — the handler took it, so a second delivery of the envelope would find none. Recording every
+/// **The dispatch record lives exactly as long as its dispatcher waits** (#974's fifth review, I1; sixth to eighth
+/// reviews): after calls of a Rust tool through `/mcp` the node holds no record; while a gateway-hosted call is in flight
+/// it holds one, **claimed** (so a second delivery finds it taken); once the call completes, none. Recording every
 /// self-addressed frame left one per call for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
@@ -854,7 +854,8 @@ async fn the_dispatch_record_lives_only_while_its_dispatcher_waits() {
         async move { mcp(&base, None, call_body("hosted", json!({}))).await }
     });
     let ev = s.expect("call", 5_000).await;
-    assert_eq!(records(), 0, "taken by the handler that handed the call out");
+    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken).collect();
+    assert_eq!(claimed, vec![true], "one record while the call is in flight, claimed by the tool loop");
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "done"})).await;
     assert_eq!(status, 200);
     assert!(call.await.unwrap()["error"].is_null());
@@ -917,7 +918,6 @@ async fn a_closed_streams_live_registration_is_settling_and_a_rust_tool_is_held(
 /// went away. When A is answered, B's window (25 s) still has time on it, but its dispatcher's record went with the
 /// dispatch: B is dropped unanswered, never handed to the stream. (The sixth review's version gave B a 1 s wait, whose
 /// window was already spent, so it passed whether or not the record was removed.)
-#[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
     let (agent, base) = gateway(vec![]).await;
@@ -941,6 +941,8 @@ async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
         }
     });
     tokio::time::sleep(Duration::from_millis(500)).await;
+    // Not vacuous (#974's eighth review, M2): B's dispatch is recorded and waiting, beside A's claimed one.
+    assert_eq!(agent.task_ctx.self_dispatches.pin().len(), 2, "A's record and B's");
     b.abort();
     let _ = b.await;
     tokio::time::sleep(Duration::from_millis(2_500)).await;
@@ -952,11 +954,12 @@ async fn a_queued_call_whose_dispatcher_gave_up_never_reaches_the_stream() {
 }
 
 /// **A second delivery of one envelope is never handed out or answered; the caller gets the real answer** (#974's
-/// seventh review, 3a and 4). The first delivery is handed to the stream, and the handler **took** its dispatch record,
-/// so a delivery of the same envelope finds none and is dropped unanswered (`a_call_whose_dispatcher_returned_is_dropped`
-/// shows a recordless call gets no reply). The second delivery is handed nothing and answered nothing; the first's
-/// caller receives the stream's real answer. This holds in a `tls` build too: with the drop disabled, the second
-/// delivery here reached the tool loop and was answered an error — the replay window did not stop it.
+/// seventh review, 3a and 4; eighth review). The first delivery is handed to the stream, and the tool loop **claimed** its
+/// dispatch record, so a delivery of the same envelope finds it taken and is dropped unanswered. The second delivery is
+/// handed nothing and answered nothing; the first's caller receives the stream's real answer. The test's node has no TLS
+/// identity (`gateway()` sets no `[tls]`), so its envelopes are unsigned and the replay window — which skips unsigned
+/// envelopes — does not stop the duplicate: the claim does. On a node with a TLS identity the replay window drops it
+/// first (`the_mcp_tool_loop_drops_a_replay_unanswered`).
 #[cfg(feature = "compliance")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_answer() {
@@ -972,7 +975,8 @@ async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_an
     };
     let first = send(10);
     let ev = s.expect("call", 5_000).await;
-    assert!(!agent.task_ctx.self_dispatches.pin().contains_key(&id), "the handler took the record: a second delivery finds none");
+    assert!(agent.task_ctx.self_dispatches.pin().get(&id).is_some_and(|&(_, _, _, taken)| taken),
+        "the tool loop claimed the record: a second delivery finds it taken");
     let second = send(3);
     let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "real"})).await;
     assert_eq!(status, 200);
@@ -981,5 +985,38 @@ async fn a_second_delivery_is_dropped_unanswered_and_the_caller_gets_the_real_an
     assert!(s.next(1_000).await.is_none(), "the second delivery was never handed out");
     let dropped = second.await.unwrap();
     assert!(dropped.is_err(), "the second delivery was answered nothing: {dropped:?}");
+    agent.shutdown().await;
+}
+
+/// **A dispatcher that gives up while the provider's checks run never has its call handed out** (#974's eighth review,
+/// I1). The tool loop claims B's record, then holds 2 s (a test hook, as a slow provider check or a deferred seat claim
+/// does); B's dispatcher (30 s wait) is aborted 0.5 s in, its guard removing the record. When the check ends, B's window
+/// still has ~22 s, but nobody waits: the call is dropped unanswered and counted, never handed to the stream. Taking
+/// the record at the claim, with no check before the handler, handed B out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_that_gives_up_during_the_providers_checks_never_reaches_the_stream() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "checked", json!({})).await;
+    crate::agent::mcp::TEST_HOLD_AFTER_CLAIM_MS.pin().insert(agent.node_id().to_string(), 2_000);
+    let b = tokio::spawn({
+        let agent = Arc::clone(&agent);
+        async move {
+            let caller = crate::agent::gateway_caller::ResolvedPrincipal {
+                principal: crate::PRINCIPAL_ANONYMOUS.to_string(), scopes: vec!["mcp:invoke".to_string()], subject_token: None,
+            };
+            let _ = agent.service().rpc_call_as(
+                Some(&caller), agent.node_id().clone(), "mcp.invoke",
+                call_body("checked", json!({})).to_string().into_bytes(), Duration::from_secs(30),
+            ).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let claimed: Vec<bool> = agent.task_ctx.self_dispatches.pin().iter().map(|(_, &(_, _, _, taken))| taken).collect();
+    assert_eq!(claimed, vec![true], "the loop claimed B's record and is in its check");
+    b.abort();
+    let _ = b.await;
+    assert!(s.next(3_500).await.is_none(), "B never reached the stream");
+    assert_eq!(agent.task_ctx.caller_replay.gateway_hosted_dropped.load(std::sync::atomic::Ordering::Relaxed), 1, "dropped and counted");
+    crate::agent::mcp::TEST_HOLD_AFTER_CLAIM_MS.pin().remove(&agent.node_id().to_string());
     agent.shutdown().await;
 }
