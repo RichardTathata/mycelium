@@ -9472,7 +9472,9 @@ that applies the environment calls it: `load_from_file`, the binary with no `-c`
 `unknown_env_vars_in(names)`, pure). A source scan of the workspace holds every `"GOSSIP_…"` name a non-test source reads
 to that set, so a reader added without listing it fails a test rather than being warned about. The two-domains
 template's placeholder variable for a gateway with no token table, `GOSSIP_UNUSED`, is renamed `FLEET_NO_NAMED_TOKENS` so
-it is not warned about.
+it is not warned about. On Kubernetes, service links inject `<SERVICE>_PORT`, `<SERVICE>_SERVICE_HOST` and similar
+variables into every pod, so a Service named `gossip…` (injecting `GOSSIP_PORT`, `GOSSIP_SERVICE_HOST`, …) makes each node
+warn about them: name the Service otherwise, or set `enableServiceLinks: false` on the pod.
 
 **Why warn, not refuse.** Rollback: a node rolled back to an older release must still start from a configuration written
 for a newer one, whose new keys the older binary does not know. A refusal would turn every added key into a node that

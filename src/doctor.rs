@@ -928,13 +928,104 @@ mod tests {
 
     /// **The known set cannot drift from the readers.** Every `"GOSSIP_…"` name a non-test source in the workspace
     /// spells out — the library crates (`src/`, `mycelium-core/`, every `mycelium-*/`), `examples/`, `benches/` and
-    /// `templates/`, each file above its `mod tests` and no `*_tests.rs` or `tests/` file — is read by
+    /// `templates/`, outside every `#[cfg(test)]` module block and no `*_tests.rs` or `tests/` file — is read by
     /// `apply_env_overrides` (`ENV_OVERRIDES`) or listed in `GossipConfig::ENV_READ_ELSEWHERE`, so
-    /// `GossipConfig::unknown_env_vars` never reports a variable some reader consumes. A name built at run time
-    /// (`"GOSSIP_{…}"`) cannot be checked and is refused here by its file. Seen failing first with a planted
-    /// `std::env::var("GOSSIP_PLANTED_READER")` in `src/main.rs`.
+    /// `GossipConfig::unknown_env_vars` never reports a variable some reader consumes. A name built at run time cannot
+    /// be checked and is refused here by its line: `"GOSSIP_{…}"`, a bare `"GOSSIP_"` (`concat!("GOSSIP_", "X")`,
+    /// `format!("{}X", "GOSSIP_")`) and any use of `GossipConfig::ENV_PREFIX` — except where `config.rs` defines the
+    /// prefix and filters by it. Not seen: a name split anywhere else (`"GOSS"`, `"IP_X"`). Seen failing first with a
+    /// planted `std::env::var("GOSSIP_PLANTED_READER")` in `src/main.rs`, and (#984's review, M1 and M2) with each of
+    /// `concat!("GOSSIP_", "X")`, `format!("{}X", "GOSSIP_")` and `format!("{}{}", GossipConfig::ENV_PREFIX, x)`
+    /// planted in `src/main.rs`, and a planted reader placed after a `#[cfg(test)] mod tests { … }` block.
     #[test]
     fn every_gossip_env_var_read_in_the_workspace_is_known() {
+        /// Each line's net count of `{` minus `}` in code — outside string, raw-string, char literals and comments,
+        /// which a test module's `'{'` or `"{x}"` would otherwise unbalance. A lifetime (`'a`) is not a char literal.
+        fn brace_deltas(src: &str) -> Vec<i64> {
+            let c: Vec<char> = src.chars().collect();
+            let mut deltas = vec![0i64];
+            let (mut i, mut block) = (0usize, 0usize);
+            let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+            while i < c.len() {
+                let ch = c[i];
+                if ch == '\n' {
+                    deltas.push(0);
+                    i += 1;
+                    continue;
+                }
+                let line = deltas.len() - 1;
+                if block > 0 {
+                    if ch == '*' && at(i + 1) == '/' { block -= 1; i += 2; } else if ch == '/' && at(i + 1) == '*' { block += 1; i += 2; } else { i += 1; }
+                    continue;
+                }
+                match ch {
+                    '/' if at(i + 1) == '/' => while i < c.len() && c[i] != '\n' { i += 1 },
+                    '/' if at(i + 1) == '*' => { block = 1; i += 2; }
+                    'r' if (at(i + 1) == '"' || at(i + 1) == '#') && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_')) => {
+                        let mut j = i + 1;
+                        let mut hashes = 0;
+                        while at(j) == '#' { hashes += 1; j += 1; }
+                        if at(j) != '"' { i += 1; continue; }
+                        j += 1;
+                        // To the closing quote followed by as many hashes; a newline inside still counts as a line.
+                        loop {
+                            if j >= c.len() { break; }
+                            if c[j] == '\n' { deltas.push(0); }
+                            if c[j] == '"' && (1..=hashes).all(|k| at(j + k) == '#') { j += 1 + hashes; break; }
+                            j += 1;
+                        }
+                        i = j;
+                    }
+                    '"' => {
+                        let mut j = i + 1;
+                        while j < c.len() && c[j] != '"' {
+                            if c[j] == '\\' { j += 1; }
+                            if at(j) == '\n' { deltas.push(0); }
+                            j += 1;
+                        }
+                        i = j + 1;
+                    }
+                    '\'' if at(i + 1) == '\\' => {
+                        let mut j = i + 2;
+                        while j < c.len() && c[j] != '\'' { j += 1; }
+                        i = j + 1;
+                    }
+                    '\'' if at(i + 2) == '\'' => i += 3,
+                    '{' => { deltas[line] += 1; i += 1; }
+                    '}' => { deltas[line] -= 1; i += 1; }
+                    _ => i += 1,
+                }
+            }
+            deltas
+        }
+        /// The lines of `src` outside every `#[cfg(test)]` module block (`mod name {` to its closing brace, counted by
+        /// [`brace_deltas`]), numbered from 1. Production code after a test module is kept; a `mod tests;` line skips
+        /// nothing (its file is a `tests.rs` or `*_tests.rs`, which the walk leaves out). `None` when the file ends
+        /// inside a skipped block, so a miscount fails the test loudly rather than dropping the rest of the file.
+        fn production_lines(src: &str) -> Option<Vec<(usize, &str)>> {
+            let deltas = brace_deltas(src);
+            let (mut out, mut depth, mut cfg_test) = (Vec::new(), 0i64, false);
+            for (i, line) in src.lines().enumerate() {
+                let d = deltas.get(i).copied().unwrap_or(0);
+                let t = line.trim();
+                if depth > 0 {
+                    depth += d;
+                    continue;
+                }
+                if cfg_test && (t.starts_with("mod ") || t.starts_with("pub mod ")) && t.ends_with('{') {
+                    depth = d;
+                    cfg_test = false;
+                    continue;
+                }
+                if t.starts_with("#[cfg(test)]") {
+                    cfg_test = true;
+                } else if !(t.is_empty() || t.starts_with("#[") || t.starts_with("//")) {
+                    cfg_test = false;
+                }
+                out.push((i + 1, line));
+            }
+            (depth == 0).then_some(out)
+        }
         fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
             let Ok(entries) = std::fs::read_dir(dir) else { return };
             for e in entries.flatten() {
@@ -965,19 +1056,39 @@ mod tests {
         let (mut unknown, mut dynamic, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
         for f in &files {
             let Ok(src) = std::fs::read_to_string(f) else { continue };
-            let code = src.find("#[cfg(test)]\nmod tests").map_or(src.as_str(), |i| &src[..i]);
-            for rest in code.split("\"GOSSIP_").skip(1) {
-                let len = rest.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
-                match rest[len..].chars().next() {
-                    Some('"') if len > 0 => {
-                        let var = format!("GOSSIP_{}", &rest[..len]);
-                        if !GossipConfig::is_known_env_var(&var) {
-                            unknown.push(format!("{var} in {}", f.strip_prefix(root).unwrap_or(f).display()));
+            let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
+            let is_config = rel == "mycelium-core/src/config.rs";
+            let Some(lines) = production_lines(&src) else {
+                dynamic.push(format!("{rel}: ends inside a #[cfg(test)] module by brace count; teach production_lines"));
+                continue;
+            };
+            for (n, line) in lines {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue; // prose: a name in a comment reads nothing
+                }
+                let at = format!("{rel}:{n}");
+                // The prefix on its own, or the constant that holds it, builds a name the scan cannot read: refused,
+                // except where `config.rs` defines the prefix and filters by it.
+                if line.contains("ENV_PREFIX")
+                    && !(is_config && (t.starts_with("pub const ENV_PREFIX") || t.contains("starts_with(Self::ENV_PREFIX)")))
+                {
+                    dynamic.push(format!("{at}: ENV_PREFIX"));
+                }
+                for rest in line.split("\"GOSSIP_").skip(1) {
+                    let len = rest.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+                    match rest[len..].chars().next() {
+                        Some('"') if len > 0 => {
+                            let var = format!("GOSSIP_{}", &rest[..len]);
+                            if !GossipConfig::is_known_env_var(&var) {
+                                unknown.push(format!("{var} at {at}"));
+                            }
+                            seen.insert(var);
                         }
-                        seen.insert(var);
+                        Some('"') if !(is_config && t.starts_with("pub const ENV_PREFIX")) => dynamic.push(format!("{at}: a bare \"GOSSIP_\"")),
+                        Some('{') => dynamic.push(format!("{at}: \"GOSSIP_{{…}}\"")),
+                        _ => {}
                     }
-                    Some('{') => dynamic.push(f.strip_prefix(root).unwrap_or(f).display().to_string()),
-                    _ => {}
                 }
             }
         }

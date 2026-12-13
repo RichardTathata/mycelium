@@ -656,8 +656,9 @@ fn doctor_names_the_layer_that_set_a_field_even_at_the_same_value() {
 
 /// `deprecations.md` §221, the environment half: a `GOSSIP_*` variable no reader consumes is named by `doctor` in both
 /// forms and refuses nothing; one `apply_env_overrides` reads and one the binary reads elsewhere (`GOSSIP_RECORD_SEED`)
-/// are not named. Run against the binary, so the environment is the child's own. Seen failing first with no
-/// `unknown_env_vars` field in the document.
+/// are not named, and the warning `apply_env_overrides` logs is on stderr. Run against the binary, so the environment
+/// is the child's own. Seen failing first with no `unknown_env_vars` field in the document, and (#984's review, S1)
+/// with `apply_env_overrides`' warning loop stubbed out.
 #[test]
 fn doctor_names_an_unknown_gossip_env_var() {
     let dir = std::env::temp_dir().join(format!("mycelium-cli-json-doctor-env-{}", std::process::id()));
@@ -677,6 +678,7 @@ fn doctor_names_an_unknown_gossip_env_var() {
             .env("GOSSIP_BIND_PROT", "7001") // misspelt
             .env("GOSSIP_MAX_CONNECTIONS", "512") // read by apply_env_overrides
             .env("GOSSIP_RECORD_SEED", "1") // read by the binary itself
+            .env_remove("RUST_LOG") // the binary's default filter, which shows `warn`
             .output()
             .expect("the mycelium binary runs")
     };
@@ -684,6 +686,9 @@ fn doctor_names_an_unknown_gossip_env_var() {
     let doc: Value = serde_json::from_str(&stdout(&o)).unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}):\n{}\n{}", stdout(&o), String::from_utf8_lossy(&o.stderr)));
     assert_eq!(doc["unknown_env_vars"], serde_json::json!(["GOSSIP_BIND_PROT"]), "the misspelt variable only");
     assert!(doc["refusal"].is_null() || doc["refusal"]["stage"] != "environment", "an unknown variable refuses nothing: {}", doc["refusal"]);
+    let logs = String::from_utf8_lossy(&o.stderr);
+    assert!(logs.contains("unknown environment variable") && logs.contains("`GOSSIP_BIND_PROT`"), "the node warns, on stderr:\n{logs}");
+    assert!(!logs.contains("`GOSSIP_RECORD_SEED`") && !logs.contains("`GOSSIP_MAX_CONNECTIONS`"), "only about the unknown one:\n{logs}");
     let text = stdout(&doctor(&[]));
     assert!(text.contains("unknown environment variables (1, ignored — misspelt, or a newer release's): GOSSIP_BIND_PROT"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);

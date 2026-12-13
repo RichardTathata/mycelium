@@ -27,12 +27,14 @@ Conventions:
   so a node rolled back to an older release still starts from a newer release's file. `mycelium doctor` names them
   (`unknown keys (N, ignored …)`; JSON `unknown_keys`). The list is `GossipConfig::unknown_keys` (pure) and
   `GossipConfig::parse_file_text`, which `load_from_file` calls. Three tables refuse an unknown key instead, at parse:
-  `authority`, `mcp_bridge`, `gateway_consent_principals` (`deny_unknown_fields`). **So is an unknown `GOSSIP_*`
-  variable:** a set variable with the prefix that no reader consumes (`GOSSIP_BIND_PROT`) is logged at `warn` by name each
-  time `apply_env_overrides` runs, and ignored; `mycelium doctor` names them (`unknown environment variables (N, …)`;
+  `authority`, `mcp_bridge`, `gateway_consent_principals` (`deny_unknown_fields`). **An unknown `GOSSIP_*` variable is
+  warned about too, never refused:** a set variable with the prefix that no reader consumes (`GOSSIP_BIND_PROT`) is
+  logged at `warn` by name each time `apply_env_overrides` runs, and ignored; `mycelium doctor` names them (`unknown environment variables (N, …)`;
   JSON `unknown_env_vars`). The known set is this table's variables (`GossipConfig::ENV_OVERRIDES`) and
   `GossipConfig::ENV_READ_ELSEWHERE` (the binary's `GOSSIP_RECORD_BUNDLE_DIR`, `GOSSIP_RECORD_SEED`); a misspelt prefix is
-  not detected. A type also read from the KV (`GroupTopologyPolicy`, a group's `topology_policy`) stays lenient there.
+  not detected. On Kubernetes, service links inject `<SERVICE>_PORT`, `<SERVICE>_SERVICE_HOST` and similar variables
+  into every pod, so a Service named `gossip…` makes each node warn about them; name the Service otherwise or set
+  `enableServiceLinks: false`. A type also read from the KV (`GroupTopologyPolicy`, a group's `topology_policy`) stays lenient there.
 
 ## The fields
 

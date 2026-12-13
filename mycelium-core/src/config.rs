@@ -5498,7 +5498,9 @@ ops = ["kv:read"]
 
     /// **An unknown `GOSSIP_*` variable is warned about, not refused**, through the doors that read the environment:
     /// `unknown_env_vars` reads it from the process, and `apply_env_overrides` and `load_from_file` still succeed, the
-    /// variables they do read applied. With the environment held (`env_test_lock`).
+    /// variables they do read applied, each logging one `warn!` naming it (captured in process). With the environment
+    /// held (`env_test_lock`). Seen failing first (#984's review, S1) with `apply_env_overrides`' warning loop iterating
+    /// an empty list: no warning captured.
     #[test]
     fn an_unknown_gossip_env_var_does_not_stop_the_load() {
         let lock = env_test_lock();
@@ -5511,13 +5513,54 @@ ops = ["kv:read"]
         assert!(unknown.iter().any(|v| v == typo), "the misspelt variable is named: {unknown:?}");
         assert!(!unknown.iter().any(|v| v == "GOSSIP_MAX_SEEN_ENTRIES"), "a read variable is not");
         let mut cfg = GossipConfig::default();
-        cfg.apply_env_overrides().expect("an unknown variable refuses nothing");
+        let warned = warnings_during(|| cfg.apply_env_overrides().expect("an unknown variable refuses nothing"));
         assert_eq!(cfg.max_seen_entries, 4321, "the known variables still apply");
+        let named = |w: &[String]| w.iter().filter(|m| m.contains("unknown environment variable") && m.contains("`GOSSIP_BIND_PROT`")).count();
+        assert_eq!(named(&warned), 1, "apply_env_overrides warns once, by name: {warned:?}");
+        assert!(!warned.iter().any(|m| m.contains("GOSSIP_MAX_SEEN_ENTRIES")), "not about a read variable: {warned:?}");
         let path = std::env::temp_dir().join(format!("mycelium-unknown-env-{}.toml", std::process::id()));
         std::fs::write(&path, "bind_port = 7000\n").unwrap();
-        let loaded = GossipConfig::load_from_file(&path);
+        let mut loaded = None;
+        let warned = warnings_during(|| loaded = Some(GossipConfig::load_from_file(&path)));
         let _ = std::fs::remove_file(&path);
-        assert_eq!(loaded.expect("load_from_file warns and loads").bind_port, 7000);
+        assert_eq!(loaded.expect("ran").expect("load_from_file warns and loads").bind_port, 7000);
+        assert_eq!(named(&warned), 1, "load_from_file warns once, by name: {warned:?}");
+    }
+
+    /// The `warn!` messages logged while `f` runs on this thread: a minimal subscriber, so the test needs no logging
+    /// crate (the shape of `warnings_during` in `src/agent/declared_authority_tests.rs`).
+    fn warnings_during(f: impl FnOnce()) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        struct Capture(Arc<Mutex<Vec<String>>>);
+        struct Message(String);
+        impl Visit for Message {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = format!("{value:?}");
+                }
+            }
+        }
+        impl tracing::Subscriber for Capture {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool { true }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id { tracing::span::Id::from_u64(1) }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, e: &tracing::Event<'_>) {
+                if *e.metadata().level() == tracing::Level::WARN {
+                    let mut m = Message(String::new());
+                    e.record(&mut m);
+                    self.0.lock().unwrap_or_else(|p| p.into_inner()).push(m.0);
+                }
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Capture(Arc::clone(&seen)), f);
+        let out = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        #[allow(clippy::let_and_return)] // the guard must drop before `seen` does
+        out
     }
 
     /// Serialises every test that mutates `GOSSIP_*` env vars: `apply_env_overrides`
