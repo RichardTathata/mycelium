@@ -106,6 +106,16 @@ def texts(agent: Agent) -> list[str]:
     return out
 
 
+def print_log_tails(work: Path) -> None:
+    """The tail of each process's log (its stdout and its tracing output on stderr, RUST_LOG, default warn), so a
+    failure in CI can be diagnosed from the job's output (#990)."""
+    tail = int(os.environ.get("STRANDS_FLEET_LOG_TAIL", "200"))
+    for log in sorted(work.glob("*.log")):
+        lines = log.read_text(errors="replace").splitlines()
+        print(f"--- {log.name}: last {tail} of {len(lines)} lines ---", flush=True)
+        print("\n".join(lines[-tail:]), flush=True)
+
+
 def main() -> None:
     if not NODE.exists():
         raise SystemExit(f"{NODE} is not built: cargo build --example strands_fleet_node --features tls,a2a,compliance")
@@ -117,6 +127,7 @@ def main() -> None:
     except BaseException:
         ok = False
         print(f"\nlogs and journals kept in {work}", flush=True)
+        print_log_tails(work)
         raise
     finally:
         for p in procs.values():

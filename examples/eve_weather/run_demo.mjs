@@ -39,7 +39,14 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), "eve-fleet-"));
 const children = [];
 
 function fail(message) {
-  console.error(`FAILED: ${message}`);
+  console.error(`FAILED: ${message}\n(work directory: ${work})`);
+  // The tail of each node's log (its stderr: the node's tracing output, RUST_LOG, default warn), so a failure in CI
+  // can be diagnosed from the job's output (#990) — run_client_grant.mjs does the same.
+  const tailLines = Number(process.env.EVE_FLEET_LOG_TAIL ?? 200);
+  for (const name of fs.readdirSync(work).filter((f) => /^node-\d+\.log$/.test(f)).sort()) {
+    const lines = fs.readFileSync(path.join(work, name), "utf8").split("\n");
+    console.error(`--- ${name}: last ${tailLines} of ${lines.length} lines ---\n${lines.slice(-tailLines).join("\n")}`);
+  }
   for (const c of children) c.kill("SIGTERM");
   process.exit(1);
 }
