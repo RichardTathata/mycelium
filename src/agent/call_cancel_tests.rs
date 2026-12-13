@@ -245,10 +245,8 @@ async fn notifications_cancelled_cancels_the_callers_own_call_and_no_one_elses()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses() {
     let n = node(Opts { ttl_secs: Some(1), ..Opts::default() }).await;
-    let node_id = n.a.node_id().to_string();
-    let at = |ms: u64| {
-        call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().insert(node_id.clone(), ms);
-    };
+    let clock = TableClock(n.a.node_id().to_string());
+    let at = |ms: u64| clock.set(ms);
     let t0 = n.now();
     at(t0);
     let key = |i: usize| ("token:gw/alice".to_string(), String::new(), i.to_string());
@@ -275,8 +273,37 @@ async fn the_mcp_cancel_table_is_bounded_and_counts_what_it_refuses() {
     assert_eq!(t.full.load(Ordering::Relaxed), 1, "the eviction made room: not counted full");
     assert!(call_cancel::test_hooks::mcp_sink(n.ctx(), &key(MAX_MCP_CANCEL_ENTRIES + 2)).is_some(), "the fresh entry is kept");
     assert!(call_cancel::test_hooks::mcp_sink(n.ctx(), &key(0)).is_none(), "the stale entry is gone");
-    call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().remove(&node_id);
     n.a.shutdown().await;
+}
+
+/// The `/mcp` table's held clock for one node (`test_hooks::MCP_TABLE_NOW_MS`), cleared on drop — so a test that
+/// panics partway does not leave its node's clock held for a later test of the same node id (#961's review nit).
+struct TableClock(String);
+
+impl TableClock {
+    fn set(&self, ms: u64) {
+        call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().insert(self.0.clone(), ms);
+    }
+}
+
+impl Drop for TableClock {
+    fn drop(&mut self) {
+        call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().remove(&self.0);
+    }
+}
+
+/// #961's review nit: **a held table clock is released when its test panics**. Seen failing first with the clear done
+/// by hand after the work (the shape before): the panic skipped it and the clock stayed held.
+#[test]
+fn a_held_table_clock_is_released_when_its_test_panics() {
+    let id = "127.0.0.250:1".to_string();
+    let r = std::panic::catch_unwind(|| {
+        let clock = TableClock(id.clone());
+        clock.set(7);
+        panic!("a test failing partway");
+    });
+    assert!(r.is_err());
+    assert!(call_cancel::test_hooks::MCP_TABLE_NOW_MS.pin().get(&id).is_none(), "the clock is still held");
 }
 
 /// **A cancel that arrives before the mint sends nothing.** The door's handle is cancelled first (`BeforeMint`);

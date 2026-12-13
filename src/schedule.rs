@@ -774,8 +774,9 @@ impl Runner {
                 }
                 Some(Err(RunFailure::Unacknowledged(why))) => {
                     // Handed on and never answered: whether it ran is unknown, so the slot is not recorded. The work
-                    // reports this only when its stream has closed, and the stream owns the loop's handle, so the
-                    // loop ends next — dropping the runner withdraws the holding and the candidacy.
+                    // (`http/schedules.rs`, `hand_run`) reports this when its stream has closed — the stream owns the
+                    // loop's handle — or at the node's shutdown, which the loop also sees; either way the loop ends
+                    // next, and dropping the runner withdraws the holding and the candidacy.
                     self.failures.fetch_add(1, Ordering::Relaxed);
                     self.record(rec.effect(format!(
                         "the run under {key} was handed on and not acknowledged ({why}); the slot is not recorded, and the loop ends with its stream"

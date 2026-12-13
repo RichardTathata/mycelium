@@ -1605,6 +1605,20 @@ async fn a_received_signals_relay_refused_by_a_stopped_shard_is_counted() {
     assert_eq!(dropped.load(Ordering::Relaxed), 0, "a signal's relay is counted by door, not in dropped_frames");
 }
 
+/// #959's review nit: **dropping a `GossipAgent` marks its queues stopping**, as `shutdown()` does (before raising the
+/// stop signal), so a shard the drop closes is read as the stop's and not counted as a loss (#953's doors). Seen failing
+/// first with the `Drop` impl's `mark_stopping` removed: every other test stayed green, this one did not.
+#[tokio::test]
+async fn dropping_an_agent_marks_its_queues_stopping() {
+    let agent = GossipAgent::new(NodeId::new("127.0.0.1", alloc_port()).unwrap(), GossipConfig::default());
+    let ctx = Arc::clone(&agent.task_ctx);
+    let stop = agent.shutdown_tx.subscribe();
+    assert!(!ctx.gossip_txs.is_stopping() && !*stop.borrow(), "a live agent is not stopping");
+    drop(agent);
+    assert!(*stop.borrow(), "the drop raised the stop signal");
+    assert!(ctx.gossip_txs.is_stopping(), "the drop marked the queues stopping");
+}
+
 /// **A forward refused by a shard the node's stop closed is not counted** (#953's review: a clean shutdown is not a
 /// loss). The node is marked stopping and its shard closed, as `shutdown` leaves them; a received write and a received
 /// signal are refused by it, then a second write fences the reader. Nothing is counted: `dropped_frames` and
@@ -5552,9 +5566,13 @@ async fn a_signal_within_this_nodes_ttl_is_relayed_as_before_and_not_counted() {
     send_wire(&mut writer, &ttl960_signal(1, 96_014, SignalScope::Cluster)).await;
     send_wire(&mut writer, &WireMessage::Data(GossipUpdate { ttl: 1, ..data_update("ttl960/fence-first", b"f", 96_095, false) })).await;
     { let s = Arc::clone(&store); poll_until(|| s.pin().contains_key("ttl960/fence-first"), 5_000).await; }
+    // The shard's fill is this channel's length: the delivery's quorum evidence is on it before the drain — what would
+    // make the next Cluster signal's roll non-zero — and `ttl960_relayed` drains it to empty (#973's review, N1: a
+    // `try_recv` after that drain could not fail, so it showed nothing).
+    assert!(!rx.is_empty(), "the delivery's quorum evidence waits on the shard");
     assert!(ttl960_relayed(&mut rx).is_empty(), "the last hop's signal relayed to no one");
     let mut nonces = vec![delivered.try_recv().expect("the last hop's signal is delivered here").nonce];
-    assert!(rx.try_recv().is_err() && delivered.try_recv().is_err(), "both queues drained");
+    assert!(delivered.try_recv().is_err(), "the subscriber is drained");
     assert_eq!(handlers.fill_ratio(&Arc::from("ttl960")), 0.0, "the next Cluster signal is read at fill 0");
 
     send_wire(&mut writer, &ttl960_signal(5, 96_011, SignalScope::Cluster)).await;
