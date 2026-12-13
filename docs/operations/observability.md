@@ -62,7 +62,7 @@ curl -s http://node:8080/stats | jq
   `cap/{self}/locality/self` (ER38 R11-05's follow-up; `deprecations.md` §220): its previous run's record restored at
   start, or a copy arriving back from a peer. A check that finds nothing live, or a tombstone that lost under last-writer-wins, is not counted. A handful after a restart
   that dropped the locality is expected; one that keeps rising means a peer keeps writing this node's locality key.
-  Logged at most once per 10 s per process. On `/metrics` as `mycelium_locality_withdrawals_total`. A withdrawal at start comes before the metrics recorder is installed. It appears on `/stats` at once and on `/metrics` only from the next withdrawal, which reports the running total.
+  Logged at most once per 10 s per process. On `/metrics` as `mycelium_locality_withdrawals_total`. The series counts withdrawals made after the metrics recorder is installed, summed over every node in the process. A withdrawal at start comes before the recorder and appears only on `/stats`.
 - `signal_ttl_clamped` — received signals that asked for more hops than this node's `default_ttl` and were relayed
   with it (#960; `deprecations.md` §212), as a received KV write always was. Detection: the clamp is what limits the
   relay. 0 in a fleet that shares one `default_ttl`; rising = a peer with a larger one, whose signals lose reach here, or a

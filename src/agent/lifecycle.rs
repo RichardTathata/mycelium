@@ -1730,10 +1730,8 @@ pub(crate) fn withdraw_locality_at(ctx: &super::TaskCtx, key: &Arc<str>, stamp: 
     if applied == mycelium_core::receipt::LocalApplication::Applied {
         use std::sync::atomic::Ordering::Relaxed;
         let total = ctx.locality_withdrawals.fetch_add(1, Relaxed) + 1;
-        // The running total, not an increment: a withdrawal at start comes before the metrics recorder is installed (the
-        // gateway task installs it), so an increment there is lost; the next withdrawal reports the whole count.
         #[cfg(feature = "metrics")]
-        metrics::counter!("mycelium_locality_withdrawals_total").absolute(total);
+        metrics::counter!("mycelium_locality_withdrawals_total").increment(1);
         static LAST_LOG_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let now = mycelium_core::sim_seam::wall_now_ms();
         let last = LAST_LOG_MS.load(Relaxed);

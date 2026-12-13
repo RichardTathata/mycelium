@@ -8415,26 +8415,31 @@ async fn the_locality_withdrawal_count_is_on_stats_and_in_the_metrics_export() {
     assert_eq!(a.system_stats().locality_withdrawals, 1);
     let client = reqwest::Client::new();
     // The process's metrics recorder is installed when a gateway first serves, which the start-time withdrawal can
-    // precede; so a second withdrawal, of a copy arriving after the gateway answers, is the one the export must show.
+    // precede; and it is shared by every node in the process (other tests' included). So the series is read before and
+    // after a second withdrawal, of a copy arriving once the gateway answers, and must have risen by at least one.
     let _ = client.get(format!("http://127.0.0.1:{http_port}/health")).send().await.unwrap();
+    #[cfg(feature = "metrics")]
+    let exported = || async {
+        let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
+        text.lines()
+            .find(|l| l.starts_with("mycelium_locality_withdrawals_total"))
+            .and_then(|l| l.split_whitespace().last())
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    #[cfg(feature = "metrics")]
+    let before = exported().await;
     let ahead = a.task_ctx.hlc.tick() + 1;
     let u = crate::framing::make_gossip_update_stamped(&id, 3, Arc::from(key.as_str()), old.encode(), false, ahead);
     crate::store::apply_and_notify(&a.kv_state, &u);
     poll_until(|| a.system_stats().locality_withdrawals == 2, 5_000).await;
     assert_eq!(a.system_stats().locality_withdrawals, 2);
     let stats: serde_json::Value = client.get(format!("http://127.0.0.1:{http_port}/stats")).send().await.unwrap().json().await.unwrap();
-    assert_eq!(stats["locality_withdrawals"], 2, "{stats}");
-    // The series is set to this node's running total at each withdrawal (#979's round 2), so the start-time one, which
-    // the recorder missed, is in it after the second. The recorder is process-wide: another test's node withdrawing
-    // in between would set its own total.
+    assert_eq!(stats["locality_withdrawals"], 2, "this node's own count, on /stats: {stats}");
     #[cfg(feature = "metrics")]
     {
-        let text = client.get(format!("http://127.0.0.1:{http_port}/metrics")).send().await.unwrap().text().await.unwrap();
-        let exported = text.lines()
-            .find(|l| l.starts_with("mycelium_locality_withdrawals_total"))
-            .and_then(|l| l.split_whitespace().last())
-            .and_then(|v| v.parse::<f64>().ok());
-        assert_eq!(exported, Some(2.0), "mycelium_locality_withdrawals_total on /metrics reports /stats' total");
+        let after = exported().await;
+        assert!(after >= before + 1.0, "mycelium_locality_withdrawals_total rose by the withdrawal: {before} -> {after}");
     }
     a.shutdown().await;
 }
