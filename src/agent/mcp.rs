@@ -69,6 +69,50 @@ impl From<super::rpc::RpcError> for McpError {
     }
 }
 
+/// **The marker of a tool an SDK application provides through a gateway stream** (#974's review, finding 1): a
+/// top-level key of the `tools/{name}/{node}` value, `true` on a record `POST /gateway/mcp/provide` wrote. Such a tool
+/// is callable **only through its own node's gateway**: every other node's `/mcp` (`tools/list`, `tools/call`) and
+/// grant door pass a marked record of another node over, and the providing node refuses a call that did not come in
+/// through its own gateway ([`GATEWAY_HOSTED_REFUSED`]). Without it, a stream on a node whose id sorted first took
+/// every gateway's calls of the name. An `x-` key: the value is the tool's JSON Schema, which keeps unknown keywords,
+/// so a reader that predates the marker parses the record as before; `/mcp`'s `tools/list` strips it.
+#[cfg(feature = "gateway")]
+pub(crate) const GATEWAY_HOSTED: &str = "x-mycelium-gateway-hosted";
+
+/// The `data.reason` a providing node answers a call of a gateway-hosted tool that did not come in through its own
+/// gateway (JSON-RPC -32601): a member's direct `mcp.invoke`, or another gateway's dispatch.
+pub(crate) const GATEWAY_HOSTED_REFUSED: &str = "gateway_hosted_tool";
+
+/// Whether a `tools/` record's value marks a gateway-hosted tool ([`GATEWAY_HOSTED`]). A value that is not a JSON
+/// object, or has no marker, is an ordinary tool.
+#[cfg(feature = "gateway")]
+pub(crate) fn is_gateway_hosted(value: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(value)
+        .is_ok_and(|v| v.get(GATEWAY_HOSTED).and_then(serde_json::Value::as_bool) == Some(true))
+}
+
+/// Whether a gateway-hosted tool may be served this call: only a gateway client's call that **this node's own gateway**
+/// dispatched (`via` is the frame's sender, signature-verified under `tls`). A member acting for itself — this node's
+/// own code included — and another node's gateway are refused.
+fn admitted_as_gateway_hosted(ctx: &TaskCtx, principal: &RequestPrincipal) -> bool {
+    matches!(principal, RequestPrincipal::Client(c) if c.via == ctx.node_id)
+}
+
+/// The refusal of a call of a gateway-hosted tool that did not come in through this node's gateway.
+fn refuse_gateway_hosted(ctx: &Arc<TaskCtx>, tool_name: &str, req: &RpcRequest, rpc_req: &serde_json::Value) {
+    warn!(tool = %tool_name, sender = %req.sender(), "mcp.invoke: refused: a gateway-hosted tool is served only through this node's own gateway");
+    let response = json!({
+        "jsonrpc": "2.0",
+        "id": rpc_req["id"],
+        "error": {
+            "code": -32601,
+            "message": format!("tool not found: `{tool_name}` is provided through its node's own gateway only, and this call did not come in through it ({GATEWAY_HOSTED_REFUSED})"),
+            "data": {"reason": GATEWAY_HOSTED_REFUSED},
+        },
+    });
+    rpc_respond_ctx(ctx, req, Bytes::from(response.to_string().into_bytes()));
+}
+
 
 /// What a tool handler is told about the call it is serving: who it is authorised **as**, and the
 /// mandate the request **carried** (not verified — the provider's enforcement point verified it
@@ -108,6 +152,7 @@ pub(super) async fn run_mcp_tool_task<F, Fut>(
     mut rx:          mpsc::Receiver<Signal>,
     handler:         F,
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_variables))] stops: bool,
+    gateway_hosted:  bool,
 )
 where
     F: Fn(McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
@@ -187,6 +232,13 @@ where
                 continue;
             }
         };
+        // #974's review, finding 1: a gateway-hosted tool is served only through this node's own gateway — refused
+        // here too, not only passed over by other gateways, since a node that predates the marker does not pass it over
+        // and a member's direct `mcp.invoke` passes no gateway at all.
+        if gateway_hosted && !admitted_as_gateway_hosted(&ctx, &principal) {
+            refuse_gateway_hosted(&ctx, &tool_name, &req, &rpc_req);
+            continue;
+        }
         // C10: under a mandate, the handler is cancelled if the mandate lapses while it runs.
         let call = McpCall { principal, carried_mandate };
 

@@ -397,25 +397,30 @@ replies = agent.scatter_gather(
 ### Providing an MCP tool (#974)
 
 Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
-so every check an in-process tool's call passes is passed first — the gateway's `mcp:invoke`, the
-client's signature, the evaluator preflight, the caller-context check and provider enforcement. Then
-it hands you each admitted call. Scope `mcp:provide`.
+and hands you each call **its own `/mcp`** admitted. Which checks ran first depends on the node: `/mcp`
+always checks the `mcp:invoke` scope; a `tls` build also checks the client's signature, and runs the
+evaluator preflight and grants when an evaluator is attached; the node then verifies the caller context,
+and runs provider enforcement when it is on. Authorise inside the tool what your node does not. The tool
+is **callable only through the connected node's gateway**: other nodes' gateways do not list or call it,
+and the node refuses a member's direct `mcp.invoke` of it. Scope `mcp:provide`.
 
 ```python
 async for call in agent.serve_tool("lookup", {"type": "object", "properties": {"q": {"type": "string"}}},
-                                   description="Look a thing up", stops_on_cancel=True):
-    if call.cancelled:          # the node stopped waiting for it (read on the stream's next step)
-        continue
-    agent.respond_tool(call, {"found": find(call.arguments["q"])})
-    # or: agent.respond_tool(call, error="nothing found")
+                                   description="Look a thing up"):
+    await agent.arespond_tool(call, {"found": find(call.arguments["q"])})
+    # or: await agent.arespond_tool(call, error="nothing found")   (respond_tool: the blocking form)
 ```
 
 Leaving the loop closes the stream: the node withdraws the tool, and a call you held is answered an
-error. Calls come one at a time. A name already registered on the node raises `ToolNameHeldError`
-(`409`); other refusals `ToolProvideRefusedError` (`400`, `413`, `503`) or `ToolProvideForbiddenError`
-(`403`: the scope missing, or another principal's call). `respond_tool` raises `UnknownToolCallError`
-for a call answered, cancelled or ended. Without `stops_on_cancel`, a call under a cancellable rule
-is refused before it reaches you.
+error. Calls come one at a time; the node stops waiting for an answer after 25 s (`cancel`,
+`timed_out`). A new `serve_tool` of the name by the same principal takes the name over (a reconnect
+after a dropped connection): the old stream ends. A name another principal holds on the node raises
+`ToolNameHeldError` (`409`); other refusals `ToolProvideRefusedError` (`400`, `413`, `429` — at most
+16 streams per principal and 256 per node — `503`) or `ToolProvideForbiddenError` (`403`: the scope
+missing, or another principal's call). `respond_tool` raises `UnknownToolCallError` for a call
+answered, cancelled or ended. With `stops_on_cancel=True` you declare that you stop a call's work on
+its `cancel` (`call.cancelled`, seen while the loop waits for the next call, so run the work as a
+task); without it, a call under a cancellable rule is refused before it reaches you.
 
 ### KV store
 
@@ -857,8 +862,8 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `rpc_call` | `POST /gateway/rpc/call` | |
 | `rpc_serve` | `GET /gateway/rpc/serve/{kind}` | SSE stream |
 | `rpc_respond` | `POST /gateway/rpc/respond` | |
-| `serve_tool` | `GET /gateway/mcp/provide/{name}` | SSE stream (`mcp:provide`) |
-| `respond_tool` | `POST /gateway/mcp/provide/respond` | |
+| `serve_tool` | `POST /gateway/mcp/provide` | SSE stream (`mcp:provide`) |
+| `respond_tool`, `arespond_tool` | `POST /gateway/mcp/provide/respond` | |
 | `scatter_gather` | `POST /gateway/scatter` | |
 | `get` | `GET /gateway/kv?key=K` | |
 | `set` | `POST /gateway/kv` | |

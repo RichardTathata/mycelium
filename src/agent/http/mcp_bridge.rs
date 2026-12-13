@@ -58,11 +58,21 @@ pub(super) async fn mcp_handler(
                 if tool_map.contains_key(name) { continue; }
                 // #802: listed as `tools/call` resolves it — only a provider this gateway may send to offers the tool,
                 // so a client that lists a tool can call it.
-                if !node_id.parse::<crate::node_id::NodeId>().is_ok_and(|n| gateway_caller::gateway_sends_to(&ctx.agent_ctx, &n)) {
+                let Ok(node) = node_id.parse::<crate::node_id::NodeId>() else { continue };
+                if !gateway_caller::gateway_sends_to(&ctx.agent_ctx, &node) {
                     continue;
                 }
-                let schema: serde_json::Value =
+                // #974's review, finding 1: a tool provided through another node's gateway stream is that gateway's
+                // alone — listed, as called, only there.
+                if node != ctx.agent_ctx.node_id && crate::agent::mcp::is_gateway_hosted(&bytes) {
+                    continue;
+                }
+                let mut schema: serde_json::Value =
                     serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                // The marker is the record's, not the tool's input schema.
+                if let Some(obj) = schema.as_object_mut() {
+                    obj.remove(crate::agent::mcp::GATEWAY_HOSTED);
+                }
                 tool_map.insert(name.to_string(), schema);
             }
             let tools: Vec<serde_json::Value> = tool_map.into_iter().map(|(name, schema)| {
@@ -355,6 +365,11 @@ pub(crate) static TEST_DISPATCH_TIMEOUT_MS: std::sync::LazyLock<papaya::HashMap<
 /// gateway is passed over and counted at `door`, and with none left the call is answered `tool not found`, as for a
 /// tool not yet advertised (with `data.reason` `provider_not_promised` when one was passed over). The grant door names
 /// the same provider (`grants.rs`), so a grant is asked for where the call will go.
+///
+/// **A tool another node provides through its gateway stream is never chosen** (#974's review, finding 1): its record
+/// carries [`GATEWAY_HOSTED`](crate::agent::mcp::GATEWAY_HOSTED), and it is callable only through that node's own
+/// gateway. Choosing it by key order let a stream on a node whose id sorted first take every gateway's calls of the
+/// name; it is passed over, so the call goes to another provider of the name, or is answered `tool not found`.
 pub(crate) fn tool_provider(
     ctx: &crate::agent::TaskCtx,
     tool: &str,
@@ -363,7 +378,10 @@ pub(crate) fn tool_provider(
     let prefix = format!("tools/{tool}/");
     let candidates = crate::store::scan_kv_prefix(&ctx.kv_state, &prefix)
         .into_iter()
-        .filter_map(|(key, _)| key.strip_prefix(&prefix)?.parse::<crate::node_id::NodeId>().ok());
+        .filter_map(|(key, value)| {
+            let node = key.strip_prefix(&prefix)?.parse::<crate::node_id::NodeId>().ok()?;
+            (node == ctx.node_id || !crate::agent::mcp::is_gateway_hosted(&value)).then_some(node)
+        });
     gateway_caller::first_sendable(ctx, door, candidates)
 }
 

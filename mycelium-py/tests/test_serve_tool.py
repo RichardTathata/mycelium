@@ -1,12 +1,13 @@
 """Providing an MCP tool through the gateway (#974). No node needed: a stub streams the events a node sends on
-``GET /gateway/mcp/provide/{name}`` and answers ``POST /gateway/mcp/provide/respond`` as it is told.
+``POST /gateway/mcp/provide`` and answers ``POST /gateway/mcp/provide/respond`` as it is told.
 
-* ``serve_tool`` opens the stream with the schema, the description and ``stops_on_cancel``; it yields each ``call``
-  event as a :class:`ToolCall`, skips ``provided``, and a ``cancel`` event marks the call it names.
+* ``serve_tool`` opens the stream with a JSON body — the name, the schema, the description and ``stops_on_cancel``, not
+  the URL (#974's review) — yields each ``call`` event as a :class:`ToolCall`, skips ``provided`` and ``withdrawn``, and
+  a ``cancel`` event marks the call it names.
 * A refused stream raises its typed error: ``409`` :class:`ToolNameHeldError`, ``403``
-  :class:`ToolProvideForbiddenError` naming the scope, ``400`` :class:`ToolProvideRefusedError`.
-* ``respond_tool`` sends ``{"call_id", "result"}`` or ``{"call_id", "error"}``; ``404 unknown_call`` raises
-  :class:`UnknownToolCallError`, ``403 not_your_stream`` :class:`ToolProvideForbiddenError`.
+  :class:`ToolProvideForbiddenError` naming the scope, ``400``, ``413`` and ``429`` :class:`ToolProvideRefusedError`.
+* ``respond_tool`` (sync) and ``arespond_tool`` (async) send ``{"call_id", "result"}`` or ``{"call_id", "error"}``;
+  ``404 unknown_call`` raises :class:`UnknownToolCallError`, ``403 not_your_stream`` :class:`ToolProvideForbiddenError`.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 import pytest
 
@@ -30,7 +31,8 @@ from mycelium import (
 )
 
 CALL = {"call_id": "0" * 31 + "a", "tool": "lookup", "principal": "anonymous", "carried_mandate": None, "arguments": {"q": "moss"}}
-CANCEL = {"call_id": CALL["call_id"], "reason": "authority_lapsed", "message": "the call's authority lapsed"}
+CANCEL = {"call_id": CALL["call_id"], "reason": "cancelled", "message": "the call was cancelled"}
+PROVIDE = "/gateway/mcp/provide"
 
 
 class _Node(BaseHTTPRequestHandler):
@@ -41,8 +43,13 @@ class _Node(BaseHTTPRequestHandler):
     respond_status = 200
     respond_body: dict = {"ok": True}
 
-    def do_GET(self) -> None:  # noqa: N802
-        _Node.seen.append(("GET", self.path, {}))
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        _Node.seen.append(("POST", self.path, body))
+        if self.path != PROVIDE:
+            self._json(_Node.respond_status, _Node.respond_body)
+            return
         try:
             if _Node.open_status != 200:
                 self._json(_Node.open_status, _Node.open_body)
@@ -50,17 +57,13 @@ class _Node(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for event, data in (("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL), ("cancel", CANCEL)):
+            for event, data in (("provided", {"tool": "lookup", "node": "127.0.0.1:7000"}), ("call", CALL), ("cancel", CANCEL),
+                                ("withdrawn", {"tool": "lookup", "reason": "taken_over"})):
                 self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
                 self.wfile.flush()
                 time.sleep(0.05)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-
-    def do_POST(self) -> None:  # noqa: N802
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        _Node.seen.append(("POST", self.path, json.loads(self.rfile.read(length) or b"{}")))
-        self._json(_Node.respond_status, _Node.respond_body)
 
     def _json(self, status: int, body: dict) -> None:
         raw = json.dumps(body).encode()
@@ -98,25 +101,20 @@ def test_serve_tool_opens_the_stream_with_its_declaration_and_yields_calls(port)
     agent = MyceliumAgent("127.0.0.1", port)
     schema = {"type": "object", "properties": {"q": {"type": "string"}}}
     calls = asyncio.run(_all_calls(agent, schema=schema, description="Look a thing up", stops_on_cancel=True))
-    assert [c.call_id for c in calls] == [CALL["call_id"]], "only the call is yielded, not `provided` or `cancel`"
+    assert [c.call_id for c in calls] == [CALL["call_id"]], "only the call is yielded, not `provided`, `cancel` or `withdrawn`"
     call = calls[0]
     assert (call.tool, call.principal, call.arguments, call.carried_mandate) == ("lookup", "anonymous", {"q": "moss"}, None)
-    assert call.cancelled and call.cancel_reason == "authority_lapsed", "the cancel event marks the call it names"
-    path = next(p for (m, p, _) in _Node.seen if m == "GET")
-    url = urlparse(path)
-    assert url.path == "/gateway/mcp/provide/lookup"
-    q = parse_qs(url.query)
-    assert json.loads(q["schema"][0]) == schema
-    assert q["description"] == ["Look a thing up"]
-    assert q["stops_on_cancel"] == ["true"]
+    assert call.cancelled and call.cancel_reason == "cancelled", "the cancel event marks the call it names"
+    path, body = next((p, b) for (_, p, b) in _Node.seen if urlparse(p).path == PROVIDE)
+    assert urlparse(path).query == "", "nothing in the URL"
+    assert body == {"name": "lookup", "schema": schema, "description": "Look a thing up", "stops_on_cancel": True}
 
 
 def test_an_undeclared_stream_sends_no_stops_on_cancel_and_a_default_schema(port):
     agent = MyceliumAgent("127.0.0.1", port)
     asyncio.run(_all_calls(agent))
-    q = parse_qs(urlparse(next(p for (m, p, _) in _Node.seen if m == "GET")).query)
-    assert "stops_on_cancel" not in q
-    assert json.loads(q["schema"][0]) == {"type": "object"}
+    body = next(b for (_, p, b) in _Node.seen if p == PROVIDE)
+    assert body == {"name": "lookup", "schema": {"type": "object"}}
 
 
 @pytest.mark.parametrize(
@@ -124,6 +122,8 @@ def test_an_undeclared_stream_sends_no_stops_on_cancel_and_a_default_schema(port
     [
         (409, {"error": "tool_name_held", "detail": "held"}, ToolNameHeldError),
         (400, {"error": "invalid_tool_name", "detail": "bad"}, ToolProvideRefusedError),
+        (413, {"error": "request_too_large", "detail": "too big"}, ToolProvideRefusedError),
+        (429, {"error": "too_many_provided_tools", "detail": "a cap"}, ToolProvideRefusedError),
         (403, {"error": "insufficient scope", "required_scope": "mcp:provide"}, ToolProvideForbiddenError),
     ],
 )
@@ -143,10 +143,12 @@ def test_respond_tool_sends_the_result_or_the_error(port):
     call = ToolCall(call_id=CALL["call_id"], tool="lookup", principal="anonymous", carried_mandate=None, arguments={})
     agent.respond_tool(call, {"found": True})
     agent.respond_tool(call, error="nothing found")
+    asyncio.run(agent.arespond_tool(call, {"found": "async"}))
     posts = [(p, b) for (m, p, b) in _Node.seen if m == "POST"]
     assert posts == [
         ("/gateway/mcp/provide/respond", {"call_id": CALL["call_id"], "result": {"found": True}}),
         ("/gateway/mcp/provide/respond", {"call_id": CALL["call_id"], "error": "nothing found"}),
+        ("/gateway/mcp/provide/respond", {"call_id": CALL["call_id"], "result": {"found": "async"}}),
     ]
 
 
@@ -161,9 +163,10 @@ def test_a_refused_answer_raises_its_typed_error(port, status, body, raised):
     _Node.respond_status, _Node.respond_body = status, body
     agent = MyceliumAgent("127.0.0.1", port)
     call = ToolCall(call_id=CALL["call_id"], tool="lookup", principal="anonymous", carried_mandate=None, arguments={})
-    with pytest.raises(raised) as info:
-        agent.respond_tool(call, "late")
-    if status == 403:
-        assert info.value.error == "not_your_stream"
-    else:
-        assert info.value.call_id == CALL["call_id"]
+    for respond in (lambda: agent.respond_tool(call, "late"), lambda: asyncio.run(agent.arespond_tool(call, "late"))):
+        with pytest.raises(raised) as info:
+            respond()
+        if status == 403:
+            assert info.value.error == "not_your_stream"
+        else:
+            assert info.value.call_id == CALL["call_id"]

@@ -15,7 +15,7 @@ use {
 };
 use crate::signal::signal_kind;
 
-/// Why [`McpHandle::register_tool_vacant`] registered nothing.
+/// Why [`McpHandle::register_gateway_hosted`] registered nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unregistered {
     /// Another registration of the name is live on this node.
@@ -160,31 +160,39 @@ impl McpHandle {
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
         // An unconditional registration is never refused (only a vacant one is): the inert handle is never returned.
-        self.register_tool_as(name, schema, handler, stops, false)
+        self.register_tool_as(name, schema, handler, stops, None, false)
+            .map(|(handle, _)| handle)
             .unwrap_or_else(|_| McpToolHandle { _cancel: oneshot::channel().0 })
     }
 
-    /// [`register_tool`](Self::register_tool), **only if no registration of the name is live on this node** — checked
-    /// and registered under one hold of the registrations' lock ([`HeldKey::register_written_vacant`]), so two
-    /// registrants racing for a vacant name cannot both take it. What a gateway-provided tool registers with (#974,
-    /// decision 2): without it the newest registration would serve the name (ER10), so a second registrant took the
-    /// first one's calls. `Err` when the name is held, or when nothing was registered (the schema too large for a
-    /// gossip frame, the store at its cap, or the node shutting down); nothing is left registered either way.
+    /// **A gateway-hosted tool's registration** (#974): [`register_tool`](Self::register_tool), **only if no
+    /// registration of the name other than `own` is live on this node** — checked and registered under one hold of the
+    /// registrations' lock ([`HeldKey::register_written_vacant`]), so two registrants racing for a vacant name cannot
+    /// both take it. Without it the newest registration would serve the name (ER10), so a second registrant took the
+    /// first one's calls (decision 2). `own` names the registration a stream of the same principal takes over (#974's
+    /// review, finding 2): the new one becomes the newest and serves the name, and the old one, withdrawn when its
+    /// stream ends, writes nothing over it.
+    ///
+    /// `schema` carries the [`GATEWAY_HOSTED`](super::mcp::GATEWAY_HOSTED) marker, and the tool's loop serves only a
+    /// call this node's own gateway dispatched (#974's review, finding 1). Returns the handle and the registration's
+    /// id. `Err` when the name is held, or when nothing was registered (the schema too large for a gossip frame, the
+    /// store at its cap, or the node shutting down); nothing is left registered either way.
     ///
     /// [`HeldKey::register_written_vacant`]: mycelium_core::kv_persist::HeldKey::register_written_vacant
     #[cfg(feature = "gateway")]
-    pub(crate) fn register_tool_vacant<F, Fut>(
+    pub(crate) fn register_gateway_hosted<F, Fut>(
         &self,
         name:    impl Into<Arc<str>>,
         schema:  serde_json::Value,
         handler: F,
         stops:   bool,
-    ) -> Result<McpToolHandle, Unregistered>
+        own:     &[u64],
+    ) -> Result<(McpToolHandle, u64), Unregistered>
     where
         F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
-        self.register_tool_as(name, schema, handler, stops, true)
+        self.register_tool_as(name, schema, handler, stops, Some(own), true)
     }
 
     fn register_tool_as<F, Fut>(
@@ -193,8 +201,9 @@ impl McpHandle {
         schema:  serde_json::Value,
         handler: F,
         stops:   bool,
-        vacant:  bool,
-    ) -> Result<McpToolHandle, Unregistered>
+        vacant:  Option<&[u64]>,
+        gateway_hosted: bool,
+    ) -> Result<(McpToolHandle, u64), Unregistered>
     where
         F: Fn(crate::McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
@@ -214,9 +223,9 @@ impl McpHandle {
         // One registration of the name on this node (ER10): the key carries the newest registration's schema, only
         // the newest one's loop serves the name, and dropping this handle withdraws only what this one promised.
         let value = Bytes::from(schema.to_string().into_bytes());
-        let held = if vacant {
+        let held = if let Some(own) = vacant {
             // The receiver registered above goes with `rx` when this returns: dropped, it is pruned like any closed one.
-            let Some(held) = mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, &[]) else {
+            let Some(held) = mycelium_core::kv_persist::HeldKey::register_written_vacant(&self.ctx.core, kv_key, value, own) else {
                 return Err(Unregistered::Held);
             };
             // Id 0: refused at the write (too large, the store full, the gate closed) — it holds nothing.
@@ -228,10 +237,11 @@ impl McpHandle {
             mycelium_core::kv_persist::HeldKey::register_written(&self.ctx.core, kv_key, value)
         };
 
+        let id = held.registration_id();
         self.ctx.spawn_task(run_mcp_tool_task(
-            ctx, cancel_rx, shutdown_rx, held, name, rx, handler, stops,
+            ctx, cancel_rx, shutdown_rx, held, name, rx, handler, stops, gateway_hosted,
         ));
-        Ok(McpToolHandle { _cancel: cancel_tx })
+        Ok((McpToolHandle { _cancel: cancel_tx }, id))
     }
 
     /// Connects to an external MCP server at `server_url`, discovers its tools,

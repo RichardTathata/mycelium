@@ -1,11 +1,12 @@
 /**
  * Providing an MCP tool through the gateway (#974). No node needed: `fetch` is stubbed with what a node sends on
- * `GET /gateway/mcp/provide/{name}` and answers on `POST /gateway/mcp/provide/respond`, and records what was sent.
+ * `POST /gateway/mcp/provide` and answers on `POST /gateway/mcp/provide/respond`, and records what was sent.
  *
- * - `serveTool` opens the stream with the schema, the description and `stops_on_cancel`; it yields each `call` event as
- *   a `ToolCall`, skips `provided`, and a `cancel` event marks the call it names.
+ * - `serveTool` opens the stream with a JSON body — the name, the schema, the description and `stops_on_cancel` (not
+ *   the URL: #974's review) — yields each `call` event as a `ToolCall`, skips `provided` and `withdrawn`, and a
+ *   `cancel` event marks the call it names.
  * - A refused stream throws its typed error: `409` `ToolNameHeldError`, `403` `ToolProvideForbiddenError` naming the
- *   scope, `400` `ToolProvideRefusedError`.
+ *   scope, `400`, `413` and `429` `ToolProvideRefusedError`.
  * - `respondTool` sends `{call_id, result}` or `{call_id, error}`; `404 unknown_call` throws `UnknownToolCallError`,
  *   `403 not_your_stream` `ToolProvideForbiddenError`.
  */
@@ -22,7 +23,7 @@ const realFetch = globalThis.fetch;
 afterAll(() => { globalThis.fetch = realFetch; });
 
 const CALL = { call_id: "0".repeat(31) + "a", tool: "lookup", principal: "anonymous", carried_mandate: null, arguments: { q: "moss" } };
-const CANCEL = { call_id: CALL.call_id, reason: "authority_lapsed", message: "the call's authority lapsed" };
+const CANCEL = { call_id: CALL.call_id, reason: "cancelled", message: "the call was cancelled" };
 
 let seen: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
 
@@ -35,7 +36,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
     const method = init?.method ?? "GET";
     seen.push({ url, method, body });
     const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
-    if (method === "GET") {
+    if (new URL(url).pathname === "/gateway/mcp/provide") {
       if (open.status !== 200) return json(open.status, open.body ?? {});
       const enc = new TextEncoder();
       const frame = (event: string, data: unknown) => enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -44,6 +45,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
           c.enqueue(frame("provided", { tool: "lookup", node: "127.0.0.1:7000" }));
           c.enqueue(frame("call", CALL));
           c.enqueue(frame("cancel", CANCEL));
+          c.enqueue(frame("withdrawn", { tool: "lookup", reason: "taken_over" }));
           c.close();
         },
       });
@@ -53,7 +55,7 @@ function stub(open: { status: number; body?: unknown } = { status: 200 }, respon
   }) as typeof fetch;
 }
 
-const openUrl = () => new URL(seen.find((s) => s.method === "GET")!.url);
+const opened = () => seen.find((s) => new URL(s.url).pathname === "/gateway/mcp/provide")!;
 const aCall = (): ToolCall => ({ callId: CALL.call_id, tool: "lookup", principal: "anonymous", carriedMandate: null, arguments: {}, cancelled: false });
 
 test("serveTool opens the stream with its declaration, yields the call, and a cancel marks it", async () => {
@@ -64,24 +66,24 @@ test("serveTool opens the stream with its declaration, yields the call, and a ca
   for await (const c of agent.serveTool("lookup", { schema, description: "Look a thing up", stopsOnCancel: true })) calls.push(c);
   expect(calls.map((c) => c.callId)).toEqual([CALL.call_id]);
   expect([calls[0].tool, calls[0].principal, calls[0].arguments, calls[0].carriedMandate]).toEqual(["lookup", "anonymous", { q: "moss" }, null]);
-  expect([calls[0].cancelled, calls[0].cancelReason]).toEqual([true, "authority_lapsed"]);
-  const u = openUrl();
-  expect(u.pathname).toBe("/gateway/mcp/provide/lookup");
-  expect(JSON.parse(u.searchParams.get("schema")!)).toEqual(schema);
-  expect(u.searchParams.get("description")).toBe("Look a thing up");
-  expect(u.searchParams.get("stops_on_cancel")).toBe("true");
+  expect([calls[0].cancelled, calls[0].cancelReason]).toEqual([true, "cancelled"]);
+  const o = opened();
+  expect(o.method).toBe("POST");
+  expect(new URL(o.url).search).toBe("");
+  expect(o.body).toEqual({ name: "lookup", schema, description: "Look a thing up", stops_on_cancel: true });
 });
 
 test("an undeclared stream sends no stops_on_cancel and a default schema", async () => {
   stub();
   for await (const _ of new MyceliumAgent("127.0.0.1", 1).serveTool("lookup")) { /* drain */ }
-  expect(openUrl().searchParams.get("stops_on_cancel")).toBeNull();
-  expect(JSON.parse(openUrl().searchParams.get("schema")!)).toEqual({ type: "object" });
+  expect(opened().body).toEqual({ name: "lookup", schema: { type: "object" } });
 });
 
 test.each([
   [409, { error: "tool_name_held", detail: "held" }, ToolNameHeldError],
   [400, { error: "invalid_tool_name", detail: "bad" }, ToolProvideRefusedError],
+  [413, { error: "request_too_large", detail: "too big" }, ToolProvideRefusedError],
+  [429, { error: "too_many_provided_tools", detail: "a cap" }, ToolProvideRefusedError],
   [403, { error: "insufficient scope", required_scope: "mcp:provide" }, ToolProvideForbiddenError],
 ])("a refused stream (%p) throws its typed error", async (status, body, raised) => {
   stub({ status, body });
@@ -97,7 +99,7 @@ test("respondTool sends the result or the error", async () => {
   const agent = new MyceliumAgent("127.0.0.1", 1);
   await agent.respondTool(aCall(), { found: true });
   await agent.respondTool(aCall(), undefined, "nothing found");
-  const posts = seen.filter((s) => s.method === "POST").map((s) => [new URL(s.url).pathname, s.body]);
+  const posts = seen.map((s) => [new URL(s.url).pathname, s.body]);
   expect(posts).toEqual([
     ["/gateway/mcp/provide/respond", { call_id: CALL.call_id, result: { found: true } }],
     ["/gateway/mcp/provide/respond", { call_id: CALL.call_id, error: "nothing found" }],

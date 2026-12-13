@@ -1,6 +1,8 @@
-//! #974: an SDK application provides an MCP tool through the gateway — `GET /gateway/mcp/provide/{name}` registers the
-//! tool on this node for as long as the stream is open, and hands it each call the node has admitted;
-//! `POST /gateway/mcp/provide/respond` answers one. One test per promise of the issue's "Done when" list.
+//! #974: an SDK application provides an MCP tool through the gateway — `POST /gateway/mcp/provide` registers the tool on
+//! this node for as long as the stream is open, and hands it each call this node's own `/mcp` admitted;
+//! `POST /gateway/mcp/provide/respond` answers one. One test per promise of the issue's "Done when" list, and one per
+//! finding of its review (callable only through its own node's gateway, takeover, caps, `413`, the answer window, a
+//! superseded stream, shutdown).
 
 use crate::agent::call_mint_tests::{node, until, Opts};
 use crate::{GossipAgent, GossipConfig, NodeId, ReferenceEvaluator, Rule};
@@ -44,17 +46,26 @@ impl Provided {
     }
 }
 
-async fn provide_raw(base: &str, token: Option<&str>, name: &str, query: &[(&str, &str)]) -> reqwest::Response {
-    let mut rb = reqwest::Client::new().get(format!("{base}/gateway/mcp/provide/{name}")).query(query);
+async fn provide_raw(base: &str, token: Option<&str>, body: Value) -> reqwest::Response {
+    let mut rb = reqwest::Client::new().post(format!("{base}/gateway/mcp/provide")).json(&body);
     if let Some(t) = token {
         rb = rb.bearer_auth(t);
     }
     rb.send().await.unwrap()
 }
 
+/// The provide request for `name`, with `extra`'s fields.
+fn request(name: &str, extra: Value) -> Value {
+    let mut body = json!({"name": name});
+    for (k, v) in extra.as_object().cloned().unwrap_or_default() {
+        body[k] = v;
+    }
+    body
+}
+
 /// Open a provide stream and read its `provided` event.
-async fn provide(base: &str, token: Option<&str>, name: &str, query: &[(&str, &str)]) -> Provided {
-    let resp = provide_raw(base, token, name, query).await;
+async fn provide(base: &str, token: Option<&str>, name: &str, extra: Value) -> Provided {
+    let resp = provide_raw(base, token, request(name, extra)).await;
     let status = resp.status();
     if status != 200 {
         panic!("the provide stream did not open: {status} {}", resp.text().await.unwrap_or_default());
@@ -119,13 +130,16 @@ fn token(t: &str, scopes: &[&str]) -> crate::GatewayToken {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_provided_tool_is_listed_and_called_through_mcp() {
     let (agent, base) = gateway(vec![]).await;
-    let schema = r#"{"type":"object","properties":{"q":{"type":"string"}}}"#;
-    let mut s = provide(&base, None, "lookup", &[("schema", schema), ("description", "Look a thing up")]).await;
+    let schema = json!({"type": "object", "properties": {"q": {"type": "string"}}});
+    let mut s = provide(&base, None, "lookup", json!({"schema": schema, "description": "Look a thing up"})).await;
 
     let list = mcp(&base, None, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
     let entry = listed(&list, "lookup").unwrap_or_else(|| panic!("listed: {list}"));
     assert_eq!(entry["description"], "Look a thing up", "{entry}");
     assert_eq!(entry["inputSchema"]["properties"]["q"]["type"], "string", "{entry}");
+    assert!(entry["inputSchema"].get(crate::agent::mcp::GATEWAY_HOSTED).is_none(), "the marker is the record's, not the schema's: {entry}");
+    let record = mycelium_core::ops::kv_get(&agent.task_ctx, &format!("tools/lookup/{}", agent.node_id())).unwrap();
+    assert!(crate::agent::mcp::is_gateway_hosted(&record), "the record is marked gateway-hosted");
 
     let call = tokio::spawn({
         let base = base.clone();
@@ -165,7 +179,7 @@ async fn a_provided_tool_is_listed_and_called_through_mcp() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answered() {
     let (agent, base) = gateway(vec![]).await;
-    let mut s = provide(&base, None, "brief", &[]).await;
+    let mut s = provide(&base, None, "brief", json!({})).await;
     let key = format!("tools/brief/{}", agent.node_id());
     assert!(mycelium_core::ops::kv_get(&agent.task_ctx, &key).is_some(), "registered");
 
@@ -184,7 +198,7 @@ async fn the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answer
     let list = mcp(&base, None, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
     assert!(listed(&list, "brief").is_none(), "no longer listed: {list}");
     // The name is free again.
-    let again = provide(&base, None, "brief", &[]).await;
+    let again = provide(&base, None, "brief", json!({})).await;
     drop(again);
     agent.shutdown().await;
 }
@@ -196,27 +210,29 @@ async fn the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answer
 async fn a_name_held_on_this_node_is_refused_409() {
     let (agent, base) = gateway(vec![]).await;
     let _native = agent.mcp().register_mcp_tool("native", json!({"type": "object"}), |_| async { Ok(json!("native")) });
-    let r = provide_raw(&base, None, "native", &[]).await;
+    let r = provide_raw(&base, None, request("native", json!({}))).await;
     assert_eq!(r.status(), 409, "held by an in-process tool");
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["error"], "tool_name_held", "{v}");
     let answer = mcp(&base, None, call_body("native", json!({}))).await;
     assert_eq!(answer["result"]["content"][0]["text"], r#""native""#, "the holder still serves: {answer}");
 
-    let mut first = provide(&base, None, "streamed", &[]).await;
-    let r = provide_raw(&base, None, "streamed", &[]).await;
-    assert_eq!(r.status(), 409, "held by another stream");
+    let (agent2, base2) = gateway(vec![token("prov-1", &["mcp:provide"]), token("prov-2", &["mcp:provide"]), token("caller", &["mcp:invoke"])]).await;
+    let mut first = provide(&base2, Some("prov-1"), "streamed", json!({})).await;
+    let r = provide_raw(&base2, Some("prov-2"), request("streamed", json!({}))).await;
+    assert_eq!(r.status(), 409, "held by another principal's stream");
     let v: Value = r.json().await.unwrap();
     assert_eq!(v["error"], "tool_name_held", "{v}");
     let call = tokio::spawn({
-        let base = base.clone();
-        async move { mcp(&base, None, call_body("streamed", json!({}))).await }
+        let base = base2.clone();
+        async move { mcp(&base, Some("caller"), call_body("streamed", json!({}))).await }
     });
     let ev = first.expect("call", 5_000).await;
-    let (status, _) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "first"})).await;
+    let (status, _) = respond(&base2, Some("prov-1"), json!({"call_id": ev["call_id"], "result": "first"})).await;
     assert_eq!(status, 200);
     assert_eq!(call.await.unwrap()["result"]["content"][0]["text"], r#""first""#, "the first stream still serves");
     agent.shutdown().await;
+    agent2.shutdown().await;
 }
 
 /// **Another principal cannot answer.** Two principals hold `mcp:provide`; a call handed to the first's stream is
@@ -229,7 +245,7 @@ async fn another_principal_cannot_answer_a_call() {
         token("prov-2", &["mcp:provide"]),
         token("caller", &["mcp:invoke"]),
     ]).await;
-    let mut s = provide(&base, Some("prov-1"), "ledger", &[]).await;
+    let mut s = provide(&base, Some("prov-1"), "ledger", json!({})).await;
     let call = tokio::spawn({
         let base = base.clone();
         async move { mcp(&base, Some("caller"), call_body("ledger", json!({"n": 1}))).await }
@@ -284,8 +300,8 @@ async fn a_call_the_preflight_refuses_never_reaches_the_stream() {
     agent.start().await.unwrap();
     assert!(until(|| std::net::TcpStream::connect(("127.0.0.1", http_port)).is_ok(), Duration::from_secs(20)).await);
     let base = format!("http://127.0.0.1:{http_port}");
-    let mut forbidden = provide(&base, None, "forbidden", &[]).await;
-    let mut allowed = provide(&base, None, "allowed", &[]).await;
+    let mut forbidden = provide(&base, None, "forbidden", json!({})).await;
+    let mut allowed = provide(&base, None, "allowed", json!({})).await;
 
     let answer = mcp(&base, None, call_body("forbidden", json!({}))).await;
     assert_eq!(answer["error"]["code"], -32030, "{answer}");
@@ -314,13 +330,13 @@ async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel
     let n = Arc::new(node(Opts { mint: true, ..Opts::default() }).await);
     let base = format!("http://127.0.0.1:{}", n.http_port);
 
-    let mut undeclared = provide(&base, Some("prov-secret"), "undeclared", &[]).await;
+    let mut undeclared = provide(&base, Some("prov-secret"), "undeclared", json!({})).await;
     let v = n.client_call("undeclared").await;
     assert_eq!(v["error"]["code"], -32031, "{v}");
     assert_eq!(v["error"]["data"]["detail"], "door_cannot_stop", "{v}");
     assert!(undeclared.next(500).await.is_none(), "the refused call never reached the stream");
 
-    let mut declared = provide(&base, Some("prov-secret"), "declared", &[("stops_on_cancel", "true")]).await;
+    let mut declared = provide(&base, Some("prov-secret"), "declared", json!({"stops_on_cancel": true})).await;
     let answered = tokio::spawn({
         let n = Arc::clone(&n);
         async move { n.client_call("declared").await }
@@ -337,6 +353,8 @@ async fn provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel
     assert!(reply.to_string().contains("cancelled"), "{reply}");
     let cancel = declared.expect("cancel", 5_000).await;
     assert_eq!(cancel["call_id"], ev["call_id"], "{cancel}");
+    // A cancel is not called a lapse (#974's review): the node cannot tell the caller's cancel from a revocation here.
+    assert_eq!(cancel["reason"], "cancelled", "{cancel}");
     let (status, v) = respond(&base, Some("prov-secret"), json!({"call_id": ev["call_id"], "result": "late"})).await;
     assert_eq!((status, v["error"].as_str()), (404, Some("unknown_call")), "{v}");
     n.a.shutdown().await;
@@ -371,45 +389,256 @@ async fn raw_tools_writes_and_serving_mcp_invoke_are_still_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mcp_provide_is_its_own_scope() {
     use axum::http::Method;
-    assert_eq!(super::authz::required_scope(&Method::GET, "/gateway/mcp/provide/{name}"), "mcp:provide");
+    assert_eq!(super::authz::required_scope(&Method::POST, "/gateway/mcp/provide"), "mcp:provide");
     assert_eq!(super::authz::required_scope(&Method::POST, "/gateway/mcp/provide/respond"), "mcp:provide");
     let (agent, base) = gateway(vec![token("srv", &["mesh:serve"]), token("inv", &["mcp:invoke"]), token("prov", &["mcp:provide"])]).await;
     for t in ["srv", "inv"] {
-        let r = provide_raw(&base, Some(t), "scoped", &[]).await;
+        let r = provide_raw(&base, Some(t), request("scoped", json!({}))).await;
         assert_eq!(r.status(), 403, "{t} cannot provide");
         let v: Value = r.json().await.unwrap();
         assert_eq!(v["required_scope"], "mcp:provide", "{v}");
         let (status, v) = respond(&base, Some(t), json!({"call_id": format!("{:032x}", 1u128), "result": 1})).await;
         assert_eq!((status, v["required_scope"].as_str()), (403, Some("mcp:provide")), "{t} cannot answer: {v}");
     }
-    let s = provide(&base, Some("prov"), "scoped", &[]).await;
+    let s = provide(&base, Some("prov"), "scoped", json!({})).await;
     drop(s);
     agent.shutdown().await;
 }
 
-/// **A name or schema the node would not register is refused by name, and nothing is registered**: a name outside
-/// MCP's tool-name alphabet (`[A-Za-z0-9_.-]`, 1–128), the reserved `respond` (the answer route's path), and a schema
-/// that is not a JSON object.
+/// **A request the node would not register is refused by name, and nothing is registered**: a name outside MCP's
+/// tool-name alphabet (`[A-Za-z0-9_.-]`, 1–128), a schema that is not a JSON object, a description beside the schema
+/// that differs from the schema's own, a body that is not the request (an unknown field, no name), and — `413`,
+/// reachable now the schema is in the body (#974's review) — a body over the request bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_invalid_name_or_schema_is_refused() {
+async fn an_invalid_request_is_refused() {
     let (agent, base) = gateway(vec![]).await;
     let long = "x".repeat(129);
-    for name in ["bad%20name", "a:b", long.as_str()] {
-        let r = provide_raw(&base, None, name, &[]).await;
+    for name in ["bad name", "a:b", "a/b", long.as_str(), ""] {
+        let r = provide_raw(&base, None, request(name, json!({}))).await;
         assert_eq!(r.status(), 400, "{name}");
         let v: Value = r.json().await.unwrap();
         assert_eq!(v["error"], "invalid_tool_name", "{name}: {v}");
     }
-    let r = provide_raw(&base, None, "respond", &[]).await;
-    assert_eq!(r.status(), 400);
-    let v: Value = r.json().await.unwrap();
-    assert_eq!(v["error"], "invalid_tool_name", "{v}");
-    for schema in ["[1]", "not json"] {
-        let r = provide_raw(&base, None, "fine", &[("schema", schema)]).await;
+    for schema in [json!([1]), json!("not an object")] {
+        let r = provide_raw(&base, None, request("fine", json!({"schema": schema}))).await;
         assert_eq!(r.status(), 400, "{schema}");
         let v: Value = r.json().await.unwrap();
         assert_eq!(v["error"], "invalid_schema", "{schema}: {v}");
     }
+    let r = provide_raw(&base, None, request("fine", json!({"schema": {"description": "mine"}, "description": "theirs"}))).await;
+    assert_eq!(r.status(), 400);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "description_conflict", "{v}");
+    for body in [json!({"name": "fine", "sceham": {}}), json!({"schema": {}})] {
+        let r = provide_raw(&base, None, body.clone()).await;
+        assert_eq!(r.status(), 400, "{body}");
+        let v: Value = r.json().await.unwrap();
+        assert_eq!(v["error"], "invalid_request", "{body}: {v}");
+    }
+    let big = json!({"type": "object", "description": "x".repeat(super::mcp_provide::MAX_PROVIDE_REQUEST_BYTES)});
+    let r = provide_raw(&base, None, request("fine", json!({"schema": big}))).await;
+    assert_eq!(r.status(), 413);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "request_too_large", "{v}");
     assert!(crate::store::scan_kv_prefix(&agent.task_ctx.kv_state, "tools/").is_empty(), "nothing registered");
     agent.shutdown().await;
+}
+
+/// **A stream-provided tool is callable only through its own node's gateway** (#974's review, finding 1). `g` provides
+/// `lookup` and `quick` through streams; `p` has no `lookup` and its own Rust `quick`. At `p`'s gateway: `tools/list`
+/// does not list `lookup`; `tools/call lookup` is answered `tool not found` (the record passed over, not dispatched to
+/// `g` and refused there); `tools/call quick` goes to `p`'s own tool; and `g`'s streams are handed nothing. A member's
+/// direct `mcp.invoke` of `lookup` from `p` to `g` is refused by `g` (`gateway_hosted_tool`), its stream handed nothing.
+/// Through `g`'s own gateway the tool is called as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway() {
+    // Plain rules: `p`'s gateway mints no `call:` mandate, so its own `quick` is admitted without one.
+    let (g, p, cert_dir) = crate::agent::call_mint_tests::pair(Opts { mint: true, plain: true, ..Opts::default() }).await;
+    let g = Arc::new(g);
+    let (g_base, p_base) = (format!("http://127.0.0.1:{}", g.http_port), format!("http://127.0.0.1:{}", p.http_port));
+    let mut lookup = provide(&g_base, Some("prov-secret"), "lookup", json!({"stops_on_cancel": true})).await;
+    let mut quick = provide(&g_base, Some("prov-secret"), "quick", json!({"stops_on_cancel": true})).await;
+    for tool in ["lookup", "quick"] {
+        let key = format!("tools/{tool}/{}", g.a.node_id());
+        assert!(until(|| p.kv(&key).is_some(), Duration::from_secs(20)).await, "p holds g's record of {tool}");
+    }
+    assert!(until(|| crate::agent::gateway_caller::gateway_sends_to(p.ctx(), g.a.node_id()), Duration::from_secs(20)).await, "p may send to g");
+
+    let list = mcp(&p_base, Some("alice-secret"), json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert!(listed(&list, "lookup").is_none(), "p's gateway does not list g's stream-provided tool: {list}");
+    assert!(listed(&list, "quick").is_some(), "p's own quick is listed: {list}");
+
+    let v = p.client_call("lookup").await;
+    assert_eq!(v["error"]["code"], -32601, "{v}");
+    assert!(v["error"]["data"]["reason"].is_null(), "passed over at p, not dispatched to g and refused there: {v}");
+    assert!(lookup.next(500).await.is_none(), "g's stream was handed nothing");
+
+    let v = p.client_call("quick").await;
+    assert!(v["error"].is_null() && v.to_string().contains("done"), "p's own quick served it: {v}");
+    assert!(quick.next(500).await.is_none(), "g's quick stream was handed nothing");
+
+    // `p` acting for itself, and `p`'s gateway for its client — what a node that predates the marker sends.
+    for principal in [p.gateway(), "token:gw/alice".to_string()] {
+        let payload = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "lookup", "arguments": {}}});
+        let (framed, _) = crate::agent::gateway_caller::frame_minting(
+            p.ctx(), g.a.node_id(), &principal, &["mcp:invoke".to_string()], "mcp.invoke",
+            bytes::Bytes::from(payload.to_string()), None, None, None, None, p.now(),
+        );
+        let v = p.send(g.a.node_id(), framed.expect("fits")).await;
+        assert_eq!(v["error"]["data"]["reason"], crate::agent::mcp::GATEWAY_HOSTED_REFUSED, "g refuses {principal}'s direct mcp.invoke: {v}");
+        assert!(lookup.next(500).await.is_none(), "the refused call never reached the stream");
+    }
+
+    // Through g's own gateway, as before.
+    let answered = tokio::spawn({
+        let g = Arc::clone(&g);
+        async move { g.client_call("lookup").await }
+    });
+    let ev = lookup.expect("call", 10_000).await;
+    let (status, _) = respond(&g_base, Some("prov-secret"), json!({"call_id": ev["call_id"], "result": "found"})).await;
+    assert_eq!(status, 200);
+    let v = answered.await.unwrap();
+    assert_eq!(v["result"]["content"][0]["text"], r#""found""#, "{v}");
+    drop((lookup, quick));
+    g.a.shutdown().await;
+    p.a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **The principal holding a name takes it over with a new stream; another principal is still refused** (#974's
+/// review, finding 2: a reconnect after a dropped or half-open connection was answered `409` by the node's own stale
+/// registration). The old stream is told `withdrawn` (`taken_over`) and ends; the call it held is answered an error,
+/// and a late answer to it is `404`. The new stream serves the name, whose record stayed; when it ends, the record goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_same_principal_takes_its_name_over_and_another_principal_is_refused() {
+    let (agent, base) = gateway(vec![
+        token("prov-1", &["mcp:provide"]),
+        token("prov-2", &["mcp:provide"]),
+        token("caller", &["mcp:invoke"]),
+    ]).await;
+    let key = format!("tools/ledger/{}", agent.node_id());
+    let mut old = provide(&base, Some("prov-1"), "ledger", json!({})).await;
+    let held_call = tokio::spawn({
+        let base = base.clone();
+        async move { mcp(&base, Some("caller"), call_body("ledger", json!({"n": 1}))).await }
+    });
+    let held = old.expect("call", 5_000).await;
+
+    let r = provide_raw(&base, Some("prov-2"), request("ledger", json!({}))).await;
+    assert_eq!(r.status(), 409, "another principal");
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "tool_name_held", "{v}");
+
+    let mut new = provide(&base, Some("prov-1"), "ledger", json!({})).await;
+    let w = old.expect("withdrawn", 5_000).await;
+    assert_eq!(w["reason"], "taken_over", "{w}");
+    assert!(old.next(2_000).await.is_none(), "the old stream ended");
+    let answer = tokio::time::timeout(Duration::from_secs(10), held_call).await.expect("answered at once").unwrap();
+    assert!(answer["error"]["message"].as_str().is_some_and(|m| m.contains("stream")), "{answer}");
+    let (status, v) = respond(&base, Some("prov-1"), json!({"call_id": held["call_id"], "result": "late"})).await;
+    assert_eq!((status, v["error"].as_str()), (404, Some("unknown_call")), "{v}");
+
+    assert!(mycelium_core::ops::kv_get(&agent.task_ctx, &key).is_some(), "the record stayed: the old stream's end wrote nothing over the new one's");
+    let call = tokio::spawn({
+        let base = base.clone();
+        async move { mcp(&base, Some("caller"), call_body("ledger", json!({"n": 2}))).await }
+    });
+    let ev = new.expect("call", 5_000).await;
+    let (status, _) = respond(&base, Some("prov-1"), json!({"call_id": ev["call_id"], "result": "new"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(call.await.unwrap()["result"]["content"][0]["text"], r#""new""#);
+    drop(new);
+    assert!(until(|| mycelium_core::ops::kv_get(&agent.task_ctx, &key).is_none(), Duration::from_secs(10)).await, "withdrawn with the new stream");
+    agent.shutdown().await;
+}
+
+/// **Provide streams are capped per principal and per node** (#974's review, finding 3): one principal opens
+/// `MAX_PROVIDED_PER_PRINCIPAL`, and its next is refused `429 too_many_provided_tools` while another principal still
+/// opens one; at the node's cap (lowered for the test) every principal is refused; closing a stream frees its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn provide_streams_are_capped_per_principal_and_per_node() {
+    use super::mcp_provide::{MAX_PROVIDED_PER_PRINCIPAL, TEST_MAX_PROVIDED_PER_NODE};
+    let (agent, base) = gateway(vec![token("p1", &["mcp:provide"]), token("p2", &["mcp:provide"])]).await;
+    let mut open = Vec::new();
+    for i in 0..MAX_PROVIDED_PER_PRINCIPAL {
+        open.push(provide(&base, Some("p1"), &format!("t{i}"), json!({})).await);
+    }
+    let r = provide_raw(&base, Some("p1"), request("one-more", json!({}))).await;
+    assert_eq!(r.status(), 429, "the principal's cap");
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "too_many_provided_tools", "{v}");
+    let other = provide(&base, Some("p2"), "theirs", json!({})).await;
+
+    TEST_MAX_PROVIDED_PER_NODE.pin().insert(agent.node_id().to_string(), MAX_PROVIDED_PER_PRINCIPAL + 1);
+    let r = provide_raw(&base, Some("p2"), request("theirs-2", json!({}))).await;
+    assert_eq!(r.status(), 429, "the node's cap");
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"], "too_many_provided_tools", "{v}");
+
+    drop(other);
+    let key = format!("tools/theirs/{}", agent.node_id());
+    assert!(until(|| mycelium_core::ops::kv_get(&agent.task_ctx, &key).is_none(), Duration::from_secs(10)).await, "closed");
+    let again = provide(&base, Some("p2"), "theirs-2", json!({})).await;
+    TEST_MAX_PROVIDED_PER_NODE.pin().remove(&agent.node_id().to_string());
+    drop((open, again));
+    agent.shutdown().await;
+}
+
+/// **An unanswered call ends before `/mcp`'s own wait** (#974's review): the node stops waiting for the stream at five
+/// sixths of `/mcp`'s timeout, so the caller is answered the stream's error — not `/mcp`'s bare timeout — and the
+/// stream is sent `cancel` (`timed_out`); a late answer is `404`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unanswered_call_times_out_before_mcps_own_wait() {
+    let (agent, base) = gateway(vec![]).await;
+    let me = agent.node_id().to_string();
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().insert(me.clone(), 1_800);
+    let mut s = provide(&base, None, "sleepy", json!({})).await;
+    let call = tokio::spawn({
+        let base = base.clone();
+        async move { mcp(&base, None, call_body("sleepy", json!({}))).await }
+    });
+    let ev = s.expect("call", 5_000).await;
+    let cancel = s.expect("cancel", 5_000).await;
+    assert_eq!((cancel["call_id"].clone(), cancel["reason"].as_str()), (ev["call_id"].clone(), Some("timed_out")), "{cancel}");
+    let answer = call.await.unwrap();
+    assert!(answer["error"]["message"].as_str().is_some_and(|m| m.contains("did not answer within")), "the stream's error, not /mcp's timeout: {answer}");
+    let (status, v) = respond(&base, None, json!({"call_id": ev["call_id"], "result": "late"})).await;
+    assert_eq!((status, v["error"].as_str()), (404, Some("unknown_call")), "{v}");
+    super::TEST_DISPATCH_TIMEOUT_MS.pin().remove(&me);
+    agent.shutdown().await;
+}
+
+/// **A stream whose registration no longer serves the name is told and ended** (#974's review): a later unconditional
+/// registration of the name on the node (a Rust tool here; `connect_mcp_server` alike) serves it under ER10, so the
+/// stream would wait for calls that never come. It is sent `withdrawn` (`superseded`) and ends; the Rust tool serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_superseded_stream_is_told_and_ended() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "shadowed", json!({})).await;
+    let _native = agent.mcp().register_mcp_tool("shadowed", json!({"type": "object"}), |_| async { Ok(json!("native")) });
+    let w = s.expect("withdrawn", 5_000).await;
+    assert_eq!(w["reason"], "superseded", "{w}");
+    assert!(s.next(2_000).await.is_none(), "the stream ended");
+    let answer = mcp(&base, None, call_body("shadowed", json!({}))).await;
+    assert_eq!(answer["result"]["content"][0]["text"], r#""native""#, "{answer}");
+    agent.shutdown().await;
+}
+
+/// **A call the stream has not answered does not hold the node's shutdown** (#974's review): the handler stops waiting
+/// when the node shuts down, so its tool loop ends at once rather than at the shutdown's 5 s bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unanswered_call_does_not_hold_shutdown() {
+    let (agent, base) = gateway(vec![]).await;
+    let mut s = provide(&base, None, "stuck", json!({})).await;
+    let _call = tokio::spawn({
+        let base = base.clone();
+        async move {
+            let _ = reqwest::Client::new().post(format!("{base}/mcp")).json(&call_body("stuck", json!({}))).send().await;
+        }
+    });
+    let _ = s.expect("call", 5_000).await;
+    let began = std::time::Instant::now();
+    agent.shutdown().await;
+    assert!(began.elapsed() < Duration::from_secs(4), "shutdown took {:?}", began.elapsed());
+    drop(s);
 }

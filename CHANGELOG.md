@@ -11,21 +11,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §218). `GET
-  /gateway/mcp/provide/{name}` (SSE) and `POST /gateway/mcp/provide/respond`, under a new scope `mcp:provide`: the
-  node registers `tools/{name}/{node}` and serves the tool itself, as `mycelium-wasm-host` serves a hosted component,
-  and hands each call it admitted to the stream as a `call` event (`{call_id, tool, principal, carried_mandate,
-  arguments}`, the id 128 random bits). Every existing check runs first: `/mcp`'s `mcp:invoke`, the client's signature,
-  the evaluator preflight and grants, the caller-context check and provider enforcement (`Door::McpTool`; a stream that
-  did not declare `stops_on_cancel` is refused a call under a cancellable rule, `door_cannot_stop`). A `cancel` event
-  tells the stream when the node stops waiting — the call's authority lapsed, or no answer within 30 s. A name already
-  registered on the node is refused `409 tool_name_held` (no newest-registration takeover, ER10); an answer is taken
-  only from the principal whose stream was handed the call (`403 not_your_stream`, `404 unknown_call`); closing the
-  stream withdraws the tool and answers a call it held. The closures of §19 (raw `tools/` writes) and §52's tool case
-  (`rpc/serve/mcp.invoke`) stay. SDKs: `mycelium-py` `serve_tool` / `respond_tool` and `mycelium-ts` `serveTool` /
-  `respondTool`, with typed errors (`ToolNameHeldError`, `ToolProvideRefusedError`, `ToolProvideForbiddenError`,
-  `UnknownToolCallError`). Not built: calls are served one at a time per tool, as for an in-process tool; the answer
-  is bound to the principal, so processes sharing one token can answer each other's calls.
+- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §218). `POST
+  /gateway/mcp/provide` (a JSON body of at most 64 KiB, answered with an event stream) and `POST
+  /gateway/mcp/provide/respond`, under a new scope `mcp:provide`: the node registers `tools/{name}/{node}` and serves
+  the tool itself, as `mycelium-wasm-host` serves a hosted component, and hands each call its own `/mcp` admitted to the
+  stream as a `call` event (`{call_id, tool, principal, carried_mandate, arguments}`, the id 128 random bits). **The
+  tool is callable only through that node's gateway**: the record is marked `x-mycelium-gateway-hosted`, other nodes'
+  `/mcp` and grant door pass it over, and the node refuses a call its gateway did not dispatch (JSON-RPC -32601,
+  `gateway_hosted_tool`) — so a stream never takes another node's calls of a name, and its tool is not reachable from
+  other nodes. Which checks run before the stream sees a call depends on the build and configuration (`mcp:invoke` when
+  the gateway authenticates; the client's signature, the evaluator preflight and grants, provider enforcement in `tls`
+  builds as configured; the caller-context check always) — guide 06 tabulates them. A `cancel` event tells the stream
+  when the node stops waiting (`cancelled`, `timed_out` after five sixths of `/mcp`'s wait, `shutting_down`), and a
+  `withdrawn` event ends it when the same principal's new stream takes the name over (`taken_over`, a reconnect) or a
+  newer registration supersedes it. A name another principal, a Rust tool or a bridge holds on the node is refused `409
+  tool_name_held`; at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`); an answer is taken
+  only from the principal whose stream was handed the call (`403 not_your_stream`, `404 unknown_call`), and `200` means
+  the caller gets it; closing the stream withdraws the tool and answers a call it held. The closures of §19 (raw
+  `tools/` writes) and §52's tool case (`rpc/serve/mcp.invoke`) stay. SDKs: `mycelium-py` `serve_tool` /
+  `arespond_tool` / `respond_tool` and `mycelium-ts` `serveTool` / `respondTool`, with typed errors
+  (`ToolNameHeldError`, `ToolProvideRefusedError`, `ToolProvideForbiddenError`, `UnknownToolCallError`). Not built:
+  calls are served one at a time per tool, as for an in-process tool; the answer is bound to the principal, so
+  processes sharing one token can answer, and take over, each other's.
 
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each

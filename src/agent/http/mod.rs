@@ -29,7 +29,7 @@
 //! - `POST   /gateway/rpc/call`               — blocking RPC call to a named node
 //! - `GET    /gateway/rpc/serve/{kind}`        — SSE stream of incoming RPC requests
 //! - `POST   /gateway/rpc/respond`             — send reply to an in-flight RPC request
-//! - `GET    /gateway/mcp/provide/{name}`      — SSE stream that provides an MCP tool from this client (#974)
+//! - `POST   /gateway/mcp/provide`             — SSE stream that provides an MCP tool from this client (#974)
 //! - `POST   /gateway/mcp/provide/respond`     — answer a call a provide stream was handed
 //! - `POST   /gateway/scatter`                 — scatter-gather RPC to multiple targets
 //! - `GET    /gateway/kv?key=K`                — read a KV key
@@ -268,6 +268,9 @@ struct HttpCtx {
     /// Calls handed to `mcp/provide` streams and not yet answered (#974), by call id; each removed by its one answer or
     /// when its call ends. Lock-free (papaya): no lock-order row.
     provided_calls:  Arc<ProvidedCalls>,
+    /// The open `mcp/provide` streams by tool name (#974's review): who holds each name, for a takeover by the same
+    /// principal and the caps. Lock-order row 87.
+    provide_streams: Arc<ProvideStreams>,
 }
 
 /// Returns the process-wide Prometheus scrape handle, installing the recorder
@@ -382,6 +385,7 @@ pub(super) async fn run_http_server(
         served_calls: papaya::HashMap::new(),
         schedule_runs: Arc::new(papaya::HashMap::new()),
         provided_calls: Arc::new(papaya::HashMap::new()),
+        provide_streams: Arc::new(ProvideStreams::default()),
     });
 
     // ── Language-bridge gateway routes (optionally auth-protected) ────────────
@@ -402,8 +406,8 @@ pub(super) async fn run_http_server(
         .route("/rpc/call",               post(gw_rpc_call))
         .route("/rpc/serve/{kind}",       get(gw_rpc_serve))
         .route("/rpc/respond",            post(gw_rpc_respond))
-        .route("/mcp/provide/{name}",     get(gw_mcp_provide))
-        .route("/mcp/provide/respond",    get(gw_mcp_provide_reserved).post(gw_mcp_provide_respond))
+        .route("/mcp/provide",            post(gw_mcp_provide))
+        .route("/mcp/provide/respond",    post(gw_mcp_provide_respond))
         .route("/schedules/run",          get(gw_schedule_run))
         .route("/schedules/ack",          post(gw_schedule_ack))
         .route("/schedules/last",         get(gw_schedule_last))

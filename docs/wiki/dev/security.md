@@ -89,8 +89,10 @@ Four layers, all additive/opt-in (`src/agent/rbac.rs`, gateway middleware in
    receiver verified and ran until 2026-11-13, when #781's review found it never called
    `provider_enforcement::check` — the five receivers the node serves protected work through call both: `rpc_rx`,
    the MCP tool loop, the bridged MCP loop, `rpc/serve` and `handle_llm_invoke` (a tool a gateway client provides,
-   `mcp/provide`, #974, is served by the MCP tool loop, so it is decided there before its stream sees the call —
-   [log](.log/2026-12-12-mcp-provide.md)). **Not every receiver there is:**
+   `mcp/provide`, #974, is served by the MCP tool loop, so it is decided there before its stream sees the call; the
+   loop serves it **only a call this node's own gateway dispatched** — `gateway_hosted_tool` otherwise — and other
+   nodes' `/mcp` pass its marked record over, so a stream never takes another node's calls of a name —
+   [log](.log/2026-12-12-mcp-provide.md), [review log](.log/2026-12-13-mcp-provide-review.md)). **Not every receiver there is:**
    `bulk_serve` carries no caller context and runs no check, and a raw `signal_rx` receiver has no public way to
    run it — each *not built* on `what-is-proven.md` (#785's review; [log](.log/2026-11-13-llm-door-provider-check.md),
    [review log](.log/2026-11-14-llm-door-review.md)). **A hosted capability's `cap.invoke/{ns}/{name}` is protected

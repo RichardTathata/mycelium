@@ -73,8 +73,11 @@ export interface ScheduleLast {
 }
 
 /**
- * One call of a tool this agent provides, handed over by `serveTool` (#974). Every check has run before it reaches
- * you: the gateway's scope, signature and preflight; the node's caller verification and provider enforcement.
+ * One call of a tool this agent provides, handed over by `serveTool` (#974). It came in through the connected node's own
+ * `/mcp`, which checked the `mcp:invoke` scope; in a `tls` build the client's signature too, and the evaluator's
+ * preflight and grants when an evaluator is attached; then the node verified the caller context, and ran provider
+ * enforcement when it is on. Which of these ran depends on how the node is configured: authorise inside the tool what
+ * your configuration does not.
  */
 export interface ToolCall {
   /** Answer it with `respondTool`; only the principal whose stream it was handed to can. */
@@ -87,8 +90,9 @@ export interface ToolCall {
   /** The arguments the call was decided on. */
   arguments: unknown;
   /**
-   * Set when the stream delivers a `cancel` event for this call: the node stopped waiting for it (its authority
-   * lapsed, or no answer came within 30 s). Read on the stream's next step.
+   * Set when the stream delivers a `cancel` event for this call: the node stopped waiting for it (`cancelReason`
+   * `cancelled` — by its caller, or its authority lapsed or was revoked; `timed_out`; `shutting_down`). The event is
+   * read while the iteration is waiting for the next call: run a call's work concurrently and check this to stop it.
    */
   cancelled: boolean;
   cancelReason?: string;

@@ -131,9 +131,10 @@ export class UnservedRunError extends Error {
 }
 
 /**
- * The gateway refused to provide a tool (`serveTool`, #974): `status` 400 (`invalid_tool_name`, `invalid_schema`), 409
- * (`tool_name_held`), 413 (`schema_too_large`) or 503 (`not_registered`); `error` names which, `detail` says why.
- * Nothing was registered.
+ * The gateway refused to provide a tool (`serveTool`, #974): `status` 400 (`invalid_request`, `invalid_tool_name`,
+ * `invalid_schema`, `description_conflict`), 409 (`tool_name_held`), 413 (`request_too_large`), 429
+ * (`too_many_provided_tools`) or 503 (`not_registered`); `error` names which, `detail` says why. Nothing was
+ * registered.
  */
 export class ToolProvideRefusedError extends Error {
   constructor(public readonly status: number, public readonly error: string, public readonly detail: string) {
@@ -144,7 +145,8 @@ export class ToolProvideRefusedError extends Error {
 
 /**
  * `409 tool_name_held`: the tool's name is already registered on the connected node — by a Rust tool, a bridge or
- * another stream. The node refuses a second registrant rather than let it take the first one's calls.
+ * another principal's stream. The node refuses a second registrant rather than let it take the first one's calls. Your
+ * own principal's stream is not a holder: a new `serveTool` of the name takes it over.
  */
 export class ToolNameHeldError extends ToolProvideRefusedError {
   constructor(error: string, detail: string) {
@@ -184,7 +186,7 @@ export function provideRefusal(status: number, body: unknown): Error | undefined
   const detail = String(b.detail ?? b.message ?? "");
   if (status === 403) return new ToolProvideForbiddenError(error, detail || error, b.required_scope);
   if (status === 409) return new ToolNameHeldError(error, detail);
-  if (status === 400 || status === 413 || status === 503) return new ToolProvideRefusedError(status, error, detail);
+  if (status === 400 || status === 413 || status === 429 || status === 503) return new ToolProvideRefusedError(status, error, detail);
   return undefined;
 }
 
@@ -1165,29 +1167,37 @@ export class MyceliumAgent {
 
   /**
    * Provide the MCP tool `name` from this process, for as long as you read the calls (#974). The connected node
-   * registers `tools/{name}/{node}` and serves the tool itself, so every check an in-process tool's call passes is
-   * passed first; it then hands you each call as a {@link ToolCall}. Answer each with {@link respondTool}. Ending the
-   * iteration (or `signal`) closes the stream: the node withdraws the tool, and a call you were handed and had not
-   * answered is answered an error.
+   * registers `tools/{name}/{node}` and serves the tool itself, and hands you each call its own `/mcp` admitted as a
+   * {@link ToolCall}. **Callable only through the connected node's gateway**: other nodes' gateways do not list or
+   * call it, and the node refuses a member's direct `mcp.invoke` of it. Answer each with {@link respondTool}. Ending
+   * the iteration (or `signal`) closes the stream: the node withdraws the tool, and a call you were handed and had not
+   * answered is answered an error. The stream also ends, its last event `withdrawn`, when a new `serveTool` of the
+   * name by the same principal takes it over (a reconnect) or a newer registration on the node supersedes it.
    *
-   * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`). `stopsOnCancel` declares that you stop a
-   * call's work when it is cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule.
-   * Calls come one at a time: the next is handed out once you answer this one. Scope `mcp:provide`. A name already
-   * registered on the node throws {@link ToolNameHeldError}; any other refusal {@link ToolProvideRefusedError} or, for
-   * a missing scope, {@link ToolProvideForbiddenError}.
+   * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`); `description` is listed with it, and may
+   * not differ from a `description` in the schema. `stopsOnCancel` declares that you stop a call's work when it is
+   * cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule. Calls come one at a time:
+   * the next is handed out once you answer this one; the node stops waiting after five sixths of its `/mcp` wait (25
+   * s). Scope `mcp:provide`. A name another principal holds on the node throws {@link ToolNameHeldError}; any other
+   * refusal (a cap: 16 streams per principal, 256 per node) {@link ToolProvideRefusedError} or, for a missing scope,
+   * {@link ToolProvideForbiddenError}.
    */
   async *serveTool(
     name: string,
     options: { schema?: Record<string, unknown>; description?: string; stopsOnCancel?: boolean; signal?: AbortSignal } = {},
   ): AsyncGenerator<ToolCall> {
-    const params: Record<string, string> = { schema: JSON.stringify(options.schema ?? { type: "object" }) };
-    if (options.description !== undefined) params.description = options.description;
-    if (options.stopsOnCancel) params.stops_on_cancel = "true";
-    const url = this._sseUrl(`/gateway/mcp/provide/${encodeURIComponent(name)}`, params);
+    const request: Record<string, unknown> = { name, schema: options.schema ?? { type: "object" } };
+    if (options.description !== undefined) request.description = options.description;
+    if (options.stopsOnCancel) request.stops_on_cancel = true;
+    const url = this._sseUrl("/gateway/mcp/provide");
     type Raw = { call_id: string; tool: string; principal: string; carried_mandate?: unknown; arguments?: unknown };
     // Only the call in hand can still be cancelled: the node hands out the next once it has ended.
     let held: ToolCall | undefined;
-    const events = sseStream<ToolCall | null>({ url, headers: this.auth }, (data, event) => {
+    const target = {
+      url, method: "POST", body: stringifyLossless(request),
+      headers: { "content-type": "application/json", ...this.auth },
+    };
+    const events = sseStream<ToolCall | null>(target, (data, event) => {
       if (event === "cancel") {
         const c = JSON.parse(data) as { call_id?: string; reason?: string };
         if (held && held.callId === c.call_id) {
