@@ -215,7 +215,11 @@ async fn soak_node(port: u16, http_port: u16, o: NodeOpts<'_>) -> Node {
     cfg.gateway_identity_issuer = Some("gw".into());
     cfg.gateway_named_tokens = vec![crate::config::GatewayNamedToken { name: "alice".into(), token: "alice-secret".into(), scopes: vec!["mcp:invoke".into()] }];
     let a = Arc::new(GossipAgent::new(id.clone(), cfg).with_a2a());
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // `Lenient` (#926): these tests are of cancellation, not of evidence durability, and none reads the journal. Under
+    // `Strict` an append the disk does not acknowledge within the journal's 5 s refuses the call as
+    // `evidence_not_recorded`, and the soak failed on a stalled CI disk (run 49096523411). Every record is still
+    // appended and fsynced, so what the measurements time is unchanged.
+    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
     let mut policy = ReferenceEvaluator::new("rev-soak")
         .with_catalogue("cat-soak", "1")
         .map_action("tools/call", "*")
@@ -1360,6 +1364,11 @@ async fn a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlo
     // Past every window + 2·skew + `max_drain_secs` (1 s): the whole backlog is the collector's to delete.
     let floor = n.now() + 1_000 + 2 * SKEW_MS + 1_000;
     assert!(until(|| n.now() > floor, Duration::from_secs(10)).await);
+    // The pass below collects at this instant, not at its own `now`: only the backlog is past its floor. The quiet
+    // calls and `during` (TTL 1 s) are minted after it, so their floors lie beyond it however long the quiet phase
+    // takes; collected at a later `now`, a quiet phase slowed past 2.2 s by a stalled disk let the pass take the quiet
+    // calls' records too (CI run 49096523411: 1 002 against 1 000).
+    let at = n.now();
     // The quiet write is printed for the reader, not asserted: the least of five, since one sample can be an fsync
     // spike (one run saw 758 ms against about 5 ms). The assertion is the sync count below (#824's second round).
     let mut quiet = Duration::MAX;
@@ -1370,8 +1379,8 @@ async fn a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlo
         quiet = quiet.min(asked.elapsed());
     }
     let during = mint().await;
-    // The collector's pass: every expired pair deleted, the two fresh calls kept.
-    let collected = call_issuer::collect(n.ctx(), n.now()).await;
+    // The collector's pass: every expired pair deleted, the fresh calls kept.
+    let collected = call_issuer::collect(n.ctx(), at).await;
     assert_eq!(collected.call_records, 2 * BACKLOG, "the backlog is collected in one pass");
     let wal = Arc::clone(n.ctx().wal.get().expect("persists"));
     let synced_before = wal.syncs_run();

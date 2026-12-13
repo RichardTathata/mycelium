@@ -331,6 +331,22 @@ async fn all_durable(ledger: &revocation::IdentityLedger) -> bool {
     durable_for(ledger, &ledger.kept_certs()).await
 }
 
+/// The kept-anchor journal's counters, for a durability assertion's message, so a failure names its mechanism. The
+/// journal's writer answers a rewrite or an append within 5 s (`journal::ACK_TIMEOUT`) or the caller reads it as lost:
+/// on a stalled disk a compaction then counts `compaction.failed` and an append `anchor_append_failed`, and
+/// `change_roots` answers `Ok` with a kept anchor not journaled (#926; CI run 49096523411). A failure with both at 0
+/// is not that.
+fn anchor_journal_counters(ledger: &revocation::IdentityLedger) -> String {
+    use std::sync::atomic::Ordering::Relaxed;
+    format!(
+        "compaction.failed {}, compaction.removed {}, anchor_append_failed {}, anchor_journal_refused {} (a failed compaction or append on a disk that is not stalled is a defect; one whose acknowledgement missed the journal's 5 s is a stalled disk, #926)",
+        ledger.compaction.failed.load(Relaxed),
+        ledger.compaction.removed.load(Relaxed),
+        ledger.anchor_append_failed.load(Relaxed),
+        ledger.anchor_journal_refused.load(Relaxed),
+    )
+}
+
 async fn started(id: &NodeId, cfg: &GossipConfig) -> Arc<GossipAgent> {
     let a = Arc::new(GossipAgent::new(id.clone(), cfg.clone()));
     a.start().await.unwrap();
@@ -470,7 +486,7 @@ async fn a_kept_anchor_survives_its_record_hidden_and_an_old_ca_one_is_dropped_a
     put(&a.task_ctx, &path, b"hidden");
     refold(&a.task_ctx);
     assert_eq!(a.task_ctx.trusted_keys(&n), vec![kn], "the record left the store; the kept certificate did not");
-    assert!(all_durable(&a.task_ctx.identity_ledger).await, "every kept certificate journaled");
+    assert!(all_durable(&a.task_ctx.identity_ledger).await, "every kept certificate journaled: {}", anchor_journal_counters(&a.task_ctx.identity_ledger));
     a.shutdown().await;
 
     // Restart on the successor's files (the end state the operator reaches), the record still hidden in the store.
@@ -772,7 +788,7 @@ async fn a_failed_anchor_append_is_retried_by_a_later_fold() {
     });
     let a = started(&ia, &cfg).await;
     let ledger = &a.task_ctx.identity_ledger;
-    assert!(all_durable(ledger).await, "start settled");
+    assert!(all_durable(ledger).await, "start settled: {}", anchor_journal_counters(ledger));
     let n = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let (kn, n1) = member_cert(&base, &ca1, &n, None);
     ledger.hook_appends_for_test(None, Some(ledger.anchor_mark()));
@@ -804,7 +820,7 @@ async fn a_dropped_anchor_takes_its_retry_bookkeeping_with_it() {
     });
     let a = started(&ia, &cfg).await;
     let ledger = &a.task_ctx.identity_ledger;
-    assert!(all_durable(ledger).await, "start settled");
+    assert!(all_durable(ledger).await, "start settled: {}", anchor_journal_counters(ledger));
     let n = NodeId::new("127.0.0.1", alloc_port()).unwrap();
     let kn = [0x74u8; 32];
     let until_ms = mycelium_core::sim_seam::wall_now_ms() + 3_000;
@@ -875,7 +891,7 @@ async fn an_often_rotated_peer_does_not_exhaust_the_kept_anchor_budget() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(all_durable(&ledger).await, "every kept certificate is durable");
+    assert!(all_durable(&ledger).await, "every kept certificate is durable: {}", anchor_journal_counters(&ledger));
     assert_eq!(ledger.anchor_journal_refused.load(std::sync::atomic::Ordering::Relaxed), 0, "no anchor refused by the budget");
     assert!(ledger.compaction.removed.load(std::sync::atomic::Ordering::Relaxed) >= 8, "dropped anchors left the journal");
     let newest: std::collections::HashSet<[u8; 32]> = keys[24..].iter().copied().collect();
@@ -916,7 +932,7 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
         newest = Some(k);
         tokio::time::sleep(Duration::from_millis(3)).await;
     }
-    assert!(all_durable(&ledger).await);
+    assert!(all_durable(&ledger).await, "the thirty-two anchors are journaled: {}", anchor_journal_counters(&ledger));
     assert_eq!(ledger.anchors_journaled_count_for_test(&n), 32, "the budget for N is full, sixteen of its records dead");
     ledger.block_spawned_compaction_for_test();
     // Widen, and N's newest key is re-issued under the successor.
@@ -930,8 +946,8 @@ async fn a_change_of_roots_compacts_the_anchor_journal_before_it_answers() {
     let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
     let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
     a.change_roots(a2, vec![der2.clone()]).await.unwrap();
-    assert!(ledger.anchor_journaled_for_test(&n, &n2), "journaled before the change of roots returned");
-    assert!(all_durable(&ledger).await, "every kept certificate is durable again");
+    assert!(ledger.anchor_journaled_for_test(&n, &n2), "journaled before the change of roots returned: {}", anchor_journal_counters(&ledger));
+    assert!(all_durable(&ledger).await, "every kept certificate is durable again: {}", anchor_journal_counters(&ledger));
     assert_eq!(a.task_ctx.trusted_keys(&n), vec![kn]);
     a.shutdown().await;
     let _ = std::fs::remove_dir_all(&base);
@@ -959,7 +975,7 @@ async fn a_compaction_then_a_restart_leaves_a_fail_closed_peer_fail_closed() {
         a.task_ctx.peer_keys.pin().insert(n.clone(), vec![kn]);
         refold(&a.task_ctx);
         assert_eq!(a.task_ctx.trusted_keys(&n), vec![kn]);
-        assert!(all_durable(&a.task_ctx.identity_ledger).await);
+        assert!(all_durable(&a.task_ctx.identity_ledger).await, "every kept certificate journaled: {}", anchor_journal_counters(&a.task_ctx.identity_ledger));
         // A second peer, anchored under CA1 only: its record is dead after the narrow, so the compaction has work.
         let m = NodeId::new("127.0.0.1", alloc_port()).unwrap();
         let (km, m1) = member_cert(&base, &ca1, &m, None);

@@ -2617,6 +2617,15 @@ Three smaller changes came from the same review:
   before the re-commit — the shape of a readiness signal that is not the event under test. Seen again, same message,
   once in the `test-frame-filter` lib run on #775's successor branch (I4's PR 1b, 2026-11-13, a loaded machine); the
   re-run of the line passed, 1 615 of 1 615. The branch touches no consensus or lock code.
+- three tests on one stalled CI disk (#980's CI, run 49096523411, job 151024695752, the strict `compliance,a2a` lib
+  run and the `test-frame-filter` lib run, 2026-12-13), each needing a journal ack or a phase inside a few seconds;
+  #926's family. **Fixed in the tests, 2026-12-13 (flake-disk-stall):**
+  `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` (*evidence_not_recorded*; the soak's
+  journal is now `Lenient`) and `a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog` (*left 1002,
+  right 1000*; it collects at the instant its backlog's wait ended). **Diagnosed, not fixed:**
+  `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (*journaled before the change of roots returned*):
+  a compaction ack past 5 s, and `change_roots` answers `Ok` not durable; its message now names the counters. Whether
+  `change_roots` should answer `Ok` then is open for I2's PR 2b (`docs/wiki/dev/testing/testing.md`).
 
 **Open next:**
 - each delivered row's *not built* list, in its §3.5 block and below — for K2: signed tally entries (a forgery under a

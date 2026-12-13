@@ -1028,8 +1028,31 @@ only an *empty* journal does not depend on the disk and may stay `Strict`.
 **Not yet the rule everywhere.** Other multi-thread tests still open a real-disk `Strict` journal and assert that
 permitted work proceeds. They are listed in #926: `mycelium-reason/tests/gateway.rs`,
 `mycelium-wasm-host/tests/hosted_capability_enforcement.rs`, and the multi-thread tests among the `Strict` sites in
-`src/`. None has been seen to flake. When writing or changing such a test, prefer `Lenient` with a barrier read unless
-its subject is evidence durability.
+`src/`. When writing or changing such a test, prefer `Lenient` with a barrier read unless its subject is evidence
+durability.
+
+**The first one seen to flake: the I4 soak** (2026-12-13, CI run 49096523411, job 151024695752, on #980, whose change
+could not reach it). `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` answered calls
+`evidence_not_recorded` when the job's disk stalled. `soak_node` in `src/agent/call_soak_tests.rs` now opens its journal
+`Lenient`: its tests are of cancellation, none reads the journal, and every record is still appended and fsynced. A
+6 s stall planted before the evidence journal's fifth append fails the soak at its first batch (*"4 of 20 handlers
+started … evidence_not_recorded"*); with `Lenient` it passes under the same plant. The rest of #926's list stands.
+
+**Not only the evidence journal: every `journal::Journal` caller reads a lost ack as a failure.** The same 5 s
+`ACK_TIMEOUT` holds for the identity ledger's kept-anchor journal, so a stalled disk makes an anchor append or a
+compaction count as failed (`anchor_append_failed`, `compaction.failed`), and `change_roots` answers `Ok` with a kept
+anchor not journaled. `a_change_of_roots_compacts_the_anchor_journal_before_it_answers` (`src/agent/succession_tests.rs`)
+failed that way in the same job. Its subject is that durability, so neither `Lenient` nor a current-thread runtime is
+open to it (its re-fold needs a second worker), and no test seam makes the rewrite's ack independent of the disk short
+of widening the timeout. Its durability assertions, and those of its siblings in the file, now print the ledger's
+journal counters, so a failure names a lost ack apart from a defect. Whether `change_roots` should answer `Ok` while a
+kept anchor is not durable is open, for I2's PR 2b.
+
+**A test that collects "now" collects what a slow phase aged.** `a_cancel_is_on_disk_inside_bound_1_while_the_collector_deletes_a_backlog`
+waited until its 500-call backlog (TTL 1 s) was past its floor, minted five quiet calls, then collected at `n.now()`.
+A quiet phase slowed past 2.2 s by the same stall put the quiet calls past their floors too (*left 1002, right 1000*).
+It now collects at the instant captured when the wait ends, before the quiet calls are minted. A planted 2.5 s sleep
+after the quiet revokes failed it (1010 against 1000) and passes it now.
 
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 
