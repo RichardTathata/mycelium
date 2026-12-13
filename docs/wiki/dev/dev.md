@@ -74,7 +74,10 @@ and the chain carries an `AeReference` — identities, verdict, policy revision,
 journal record's **content hash**, so tamper-evidence survives without dissemination. Three failure
 behaviours are tested: saturation and persistence failure refuse; a lost acknowledgement is
 `DeliveryUnknown`, never `Failed`. `EvidenceProfile` decides whether they gate the effect or are
-merely declared.
+merely declared. **A guarantee resolves on the mode that keeps its promise, not on the attachment** (2026-12-13,
+`deprecations.md` §223): every append fsyncs under both profiles, but only under `Strict` does a failed record stop the
+dispatch, so `ae.recorded_before_dispatch` reads `enforced` only for a `Strict` journal and `not_configured` for a
+`Lenient` one. Siblings that still resolve on attachment, `audit.sink` and `audit.chain`, are issue #989.
 **Policy over history (post-360 row K, 2026-10-17):** an evaluator can decide on what an actor has already done —
 `history_request` / `evaluate_with_history` (defaults keep every evaluator as it was), the history built from this
 node's own evidence journal by `HistoryIndex` (`evidence_journal.rs`; loaded at attach, fed by `ae_record`, bounded),

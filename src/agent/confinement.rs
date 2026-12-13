@@ -66,7 +66,8 @@ pub struct ConfinementReport {
     pub audit_sink: Setting,
     /// An action evaluator is attached, so gateway dispatches are authorised at the seam.
     pub action_evaluator: Setting,
-    /// An evidence journal is attached, so every decision is recorded, fsynced, before dispatch.
+    /// An evidence journal opened `Strict` is attached, so every decision is recorded, fsynced, before dispatch; one
+    /// opened `Lenient` lets a dispatch proceed without its record, and reads `Unset` (§223).
     pub evidence_journal: Setting,
     /// **The fleet CA's private key is not on this node** (closure plan C5). A node holding it can
     /// mint itself a new identity after being removed, so removal would only remove a name. `Set`

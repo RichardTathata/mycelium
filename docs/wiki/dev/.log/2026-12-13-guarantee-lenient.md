@@ -6,8 +6,8 @@ be established proceeds without it, so the promise was not kept. Now `Lenient` r
 
 - **Decision (coordinator, 2026-12-13):** keep the promise's text and change the resolution. The report is the node's
   promise about itself; weakening the text would weaken what a `Strict` node can truthfully promise.
-- **Durable rule:** a guarantee's resolver checks the *mode* that keeps the promise, not just the presence of the
-  attachment. Every append fsyncs under both profiles; the difference is whether a failed record stops the dispatch.
+- **Durable rule**, now on [dev](../dev.md) (the evidence-profile paragraph): a guarantee's resolver checks the *mode*
+  that keeps the promise, not just the presence of the attachment. Siblings still on attachment: issue #989.
 - **Readers of a resolution** (the grep: `rg -n 'guarantee::report|guarantee::check|resolve_ignoring_role|guarantee_report\(\)|confinement_report\(\)' src mycelium-*/src`):
   `guarantee::report` (`GossipAgent::guarantee_report`, `GET /gateway/guarantees` in `http/govern.rs`, the start log
   block in `lifecycle.rs`), `guarantee::check` (`lifecycle.rs`, start's profile refusal), `resolve_ignoring_role`
