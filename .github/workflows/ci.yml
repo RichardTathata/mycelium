@@ -1509,6 +1509,10 @@ jobs:
           # The directory, not a file. MYCELIUM_A2A_LIVE_REQUIRED makes a missing node a failure, not a skipped run.
           MYCELIUM_A2A_LIVE_REQUIRED=1 MYCELIUM_A2A_URL=http://127.0.0.1:7312 MYCELIUM_A2A_TOKEN=a2a-sdk-test \
             pytest tests/a2a-sdk -v
+      # On a failure, the tail of the node's log (its tracing output on stderr, RUST_LOG, default warn; #990).
+      - name: the node's log, on failure
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/a2a-node.log" || true
 
   ops-console:
     # Adopter-surface Y3 (D16, D28): the Ops Console is a static page that reads each node's existing routes from the

@@ -56,13 +56,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   code.
 
 - **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples only, no
-  library change). `eve_fleet_node`, `strands_fleet_node` and `confined_fleet_node` installed no tracing subscriber,
+  library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no tracing subscriber,
   so the `RUST_LOG=warn` their drivers set printed nothing — a gateway's `mcp tools/call: the dispatch timed out`
   warning among it. Each now logs to stderr under `RUST_LOG` (default `warn`); stdout stays the drivers' protocol. The
-  three examples now require the `cli` feature (on by default), which brings `tracing-subscriber`. On failure,
+  four examples now require the `cli` feature (on by default), which brings `tracing-subscriber`. On failure,
   `examples/eve_weather/run_demo.mjs` prints the last 200 lines of each `node-N.log` (`EVE_FLEET_LOG_TAIL`) and
   `examples/strands_fleet/run_demo.py` the last 200 of each process's log (`STRANDS_FLEET_LOG_TAIL`), as
-  `run_client_grant.mjs` already did. No timeout changes.
+  `run_client_grant.mjs` already did; the `a2a-sdk` CI job prints the last 200 lines of the node's log when its suite
+  fails. No timeout changes.
 
 - **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
   the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at

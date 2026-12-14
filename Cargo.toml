@@ -308,7 +308,7 @@ required-features = ["tls", "a2a"]             # the action evaluator is gateway
 [[example]]
 name              = "a2a_sdk_node"
 path              = "examples/a2a_sdk_node.rs"
-required-features = ["a2a", "compliance"]      # the node the `a2a-sdk` CI job drives (plan row N); a token table is `compliance`
+required-features = ["a2a", "compliance", "cli"]  # `cli` for its tracing-subscriber; the node the `a2a-sdk` CI job drives (plan row N); a token table is `compliance`
 
 [[example]]
 name              = "strands_fleet_node"
