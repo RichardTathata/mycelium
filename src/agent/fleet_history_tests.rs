@@ -46,6 +46,10 @@ async fn node_with(p: u16, peers: &[u16], policy: ReferenceEvaluator, tune: impl
     let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
     let dir = std::env::temp_dir().join(format!("k2-fleet-{p}"));
     let _ = std::fs::remove_dir_all(&dir);
+    // **Stays `Strict`, and so depends on the disk** (#926): the history a limited rule decides on is the journal's
+    // acknowledged records. Under `Lenient` an append whose acknowledgement misses the journal's 5 s marks the history
+    // lost through that instant, so the next limited call decides `Indeterminate` and is refused anyway
+    // (`HistoryIndex::note_lost`): neither profile takes the disk out of a history-limited verdict.
     agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
     agent.with_action_evaluator(Arc::new(policy));
     agent.start().await.unwrap();
@@ -372,6 +376,7 @@ async fn the_mcp_door_counts_into_the_fleet_counter() {
         let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p).unwrap(), cfg));
         let dir = std::env::temp_dir().join(format!("k2-door-{p}"));
         let _ = std::fs::remove_dir_all(&dir);
+        // Stays `Strict`, as in `node_with` (#926): a history-limited verdict depends on the journal under either profile.
         agent.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
         agent.with_action_evaluator(Arc::new(any_post(HistoryScope::FleetConsensus)));
         agent.start().await.unwrap();
@@ -1046,7 +1051,9 @@ async fn a_wrapper_that_hides_the_fleet_counters_is_not_established() {
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     let dir = std::env::temp_dir().join(format!("k2-wrapper-{p1}"));
     let _ = std::fs::remove_dir_all(&dir);
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // `Lenient` (#926): the subject is a fleet count that is not established, and the verdict a refusal; under `Strict` an
+    // append past the journal's 5 s turns that refusal into `evidence_not_recorded`. Nothing here reads the journal.
+    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
     a.with_action_evaluator(Arc::new(Wrapper(posts(3, TEN_MIN, HistoryScope::FleetConsensus))));
     a.start().await.unwrap();
     let _listener = a.consensus().start_consensus_listener(ConsensusConfig::default());
@@ -2263,6 +2270,8 @@ async fn a_fleet_counter_past_the_bounds_is_not_established_at_the_enforcement_p
     let a = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", p1).unwrap(), cfg));
     let dir = std::env::temp_dir().join(format!("k2-bounds-{p1}"));
     let _ = std::fs::remove_dir_all(&dir);
+    // Stays `Strict`, as in `node_with` (#926): it ends in a permit decided on a history-limited rule, which depends on
+    // the journal under either profile.
     a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
     let naming = Arc::new(Naming(
         posts(3, TEN_MIN, HistoryScope::FleetConsensus),

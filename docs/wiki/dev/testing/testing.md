@@ -1025,11 +1025,27 @@ because the harness passes with the barrier removed and the plant in. The `Stric
 (`a_shadow_door_refuses_what_a_strict_journal_cannot_record`, `src/agent/exposure_tests.rs`). A test that asserts
 only an *empty* journal does not depend on the disk and may stay `Strict`.
 
-**Not yet the rule everywhere.** Other multi-thread tests still open a real-disk `Strict` journal and assert that
-permitted work proceeds. They are listed in #926: `mycelium-reason/tests/gateway.rs`,
-`mycelium-wasm-host/tests/hosted_capability_enforcement.rs`, and the multi-thread tests among the `Strict` sites in
-`src/`. When writing or changing such a test, prefer `Lenient` with a barrier read unless its subject is evidence
-durability.
+**The rule, and its three answers** (#926: all but the `fleet_history` history-limited tests, 2026-12-13). A test that opens a real-disk journal
+and asserts that permitted work proceeds takes one of three shapes. (1) Its subject is not evidence durability: open
+the journal `Lenient` and read records behind a barrier — `EvidenceJournal::settled_for_test` in `src/`, the
+`settled_records` helper in `mycelium-reason/tests/gateway.rs`, `Node::records` in `tests/exposure_doors.rs` — which
+appends a `barrier` record and waits for its ack, so every record queued before it is on disk; readers skip the barrier
+as a record that is not evidence. (2) The journal must stay `Strict` (a guide's snippet, a declared authority, which
+`declared_authority::attach` always opens `Strict`): run on one thread. (3) A history-limited verdict: the history is
+the journal's acknowledged records, and `Lenient` turns a lost ack into a history lost through that instant
+(`HistoryIndex::note_lost`), so the call decides `Indeterminate` — neither profile takes the disk out. The
+`fleet_history_tests` nodes (`node_with`, the door test's `start`, `k2-bounds`) stay `Strict` on multi-thread runtimes and
+say so; they are the sites still exposed. Current-thread tests (`a2a.rs`'s, the C7 matrix and the profile tests in
+`lib_tests.rs`) were never exposed, and passed under the plant below unchanged. A scratch journal no test appends to
+(`a_claim_waiting_on_a_quorum_…`) is empty and may stay `Strict`.
+
+**The plant** (temporary, never committed): in `journal.rs`'s writer, `std::thread::sleep` for 6 s before a stream's
+n-th append or before its rewrite, chosen by environment variables, so one build serves every run. Under a stall
+before each evidence journal's first append: `call_admission_tests` and `llm_door_tests` failed 33 of 44 before and
+pass 44 of 44 after; `mycelium-reason`'s gateway suite failed 8 of 32 and passes; `mycelium-wasm-host`'s two
+enforcement tests failed both and pass. The issuer-down test failed under a 3 s stall (*outside the mandate's window*)
+and passes: it now runs with no evidence journal — **a 2 s window cannot have a 5 s ack wait on its path, whichever
+profile** — and measures its stop from the checkpoint's `issued_at_ms` to the stop record's `requested_ms`.
 
 **The first one seen to flake: the I4 soak** (2026-12-13, CI run 49096523411, job 151024695752, on #980, whose change
 could not reach it). `a_thousand_cancellable_calls_half_cancelled_while_running_all_reconcile` answered calls
@@ -1039,10 +1055,10 @@ could not reach it). `a_thousand_cancellable_calls_half_cancelled_while_running_
 started … evidence_not_recorded"*); with `Lenient` it passes under the same plant. `node` in
 `src/agent/call_mint_tests.rs` had the same exposure (21 multi-thread tests, none reading the journal) and is `Lenient`
 too: a stall before its journal's first append failed 8 of them under `Strict` and 1 under `Lenient`.
-`with_the_issuer_down_a_running_call_ends_at_its_mandates_window` stays exposed: `Lenient` still waits out the 5 s
+`with_the_issuer_down_a_running_call_ends_at_its_mandates_window` stayed exposed: `Lenient` still waits out the 5 s
 ack before the call proceeds, which is past that test's 2 s window. **`Lenient` removes the refusal, not the wait.**
-Still standing under #926: `call_admission_tests` (it reads the journal, so it needs a barrier read), `llm_door_tests`,
-`fleet_history_tests`, three `lib_tests` sites, `a2a.rs`'s tests, `mycelium-reason` and `mycelium-wasm-host`.
+The rest of #926 (that test, `call_admission_tests`, `llm_door_tests`, `fleet_history_tests`, `lib_tests`, `a2a.rs`,
+`mycelium-reason`, `mycelium-wasm-host`) is answered in the paragraph above.
 
 **Not only the evidence journal: every `journal::Journal` caller reads a lost ack as a failure.** The same 5 s
 `ACK_TIMEOUT` holds for the identity ledger's kept-anchor journal, so a stalled disk makes an anchor append or a

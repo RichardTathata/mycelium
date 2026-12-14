@@ -25,7 +25,7 @@ use super::gateway_authority::{arguments_digest, call_mint, possession_request, 
 use super::gateway_caller::{frame_envelope_minting_at, node_principal};
 use super::llm::{LlmBackend, LlmError, LlmResult};
 use super::provider_enforcement::ENFORCEMENT_POINT_PROVIDER;
-use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
+use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile, BARRIER};
 use crate::knowledge::issuer::TrustedExternalIssuers;
 use crate::knowledge::IssuerId;
 use crate::mandate::authority::{ClockModel, ExecutionGate, FreshnessPolicy, ResourceTier, RevocationCheckpoint, SignedRevocationCheckpoint};
@@ -161,7 +161,10 @@ async fn door(opts: Opts) -> Door {
     }
     let a = Arc::new(GossipAgent::new(id.clone(), cfg));
     let at = |name: &str| format!("prompt:review/{name}@{id}");
-    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Strict).unwrap());
+    // `Lenient` (#926): these tests are of the `llm.invoke` door, not of evidence durability. Under `Strict` an append
+    // the disk does not acknowledge within the journal's 5 s refuses the call `evidence_not_recorded`; the records they
+    // read are read behind a barrier ([`Door::provider_records`]).
+    a.with_evidence_journal(EvidenceJournal::open(dir.join("evidence.log"), EvidenceProfile::Lenient).unwrap());
     if opts.evaluator {
         a.with_action_evaluator(Arc::new(
             ReferenceEvaluator::new("rev-llm-door")
@@ -309,15 +312,17 @@ impl Door {
         let grant = SignedMandateGrant { signature: mycelium_core::tls::sign_bytes(&self.operator, &m.canonical_bytes()).to_vec(), mandate: m };
         serde_json::to_value(PresentedMandate { grant, possession: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, proof) }).unwrap()
     }
-    /// The provider's records in the journal.
-    fn provider_records(&self) -> Vec<AeEvidence> {
-        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
+    /// The provider's records in the journal — read once every record already handed to the journal is on disk (its
+    /// barrier, #926), and skipping the barriers' own records (only those: any other record that does not parse fails the test).
+    async fn provider_records(&self) -> Vec<AeEvidence> {
+        self.a.task_ctx.evidence_journal.get().expect("a journal").settled_for_test().await;
+        crate::read_evidence_journal(&self.dir.join("evidence.log")).unwrap().iter().filter(|b| b.as_slice() != BARRIER).map(|b| serde_json::from_slice::<AeEvidence>(b).unwrap())
             .filter(|e| e.enforcement_point == ENFORCEMENT_POINT_PROVIDER)
             .collect()
     }
     /// The provider's execution records saying nothing ran.
-    fn nothing_ran(&self) -> usize {
-        self.provider_records().iter().filter(|e| e.kind == RecordKind::Execution && e.execution == Execution::None).count()
+    async fn nothing_ran(&self) -> usize {
+        self.provider_records().await.iter().filter(|e| e.kind == RecordKind::Execution && e.execution == Execution::None).count()
     }
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.http_port)
@@ -389,7 +394,7 @@ async fn a_rule_on_llm_invoke_is_applied_at_the_built_in_provider() {
         assert_refused(&d.send(framed).await, "malformed_call");
     }
 
-    let decided: Vec<(String, DecisionKind)> = d.provider_records().into_iter().filter(|e| e.kind == RecordKind::Decided).map(|e| (e.resource, e.decision)).collect();
+    let decided: Vec<(String, DecisionKind)> = d.provider_records().await.into_iter().filter(|e| e.kind == RecordKind::Decided).map(|e| (e.resource, e.decision)).collect();
     assert!(decided.contains(&(d.resource("denied"), DecisionKind::Deny)), "{decided:?}");
     assert!(decided.contains(&(d.resource("plain"), DecisionKind::Permit)), "{decided:?}");
     assert!(decided.iter().all(|(r, _)| r.starts_with("prompt:review/")), "every decision names the payload's skill: {decided:?}");
@@ -404,11 +409,11 @@ async fn a_rule_on_llm_invoke_is_applied_at_the_built_in_provider() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancellable_rule_refuses_llm_invoke_without_a_call_mandate() {
     let d = door(Opts::default()).await;
-    let before = d.nothing_ran();
+    let before = d.nothing_ran().await;
     let (reply, _) = d.call("slow", Cm::None).await;
     assert_not_established(&reply, "no_call_mandate");
     assert_eq!((d.slow.counts(), d.authority.running_count()), ((0, 0), 0), "the backend was not called and nothing is registered");
-    assert_eq!(d.nothing_ran(), before + 1, "the journal says nothing ran");
+    assert_eq!(d.nothing_ran().await, before + 1, "the journal says nothing ran");
     d.a.shutdown().await;
 }
 
@@ -490,7 +495,7 @@ async fn with_enforcement_off_llm_invoke_is_unchanged() {
     assert_eq!(d.fast.counts(), (3, 3));
     let framed = super::gateway_caller::frame_with_context(&d.a.task_ctx, d.a.node_id(), "oidc:idp/alice", &[], Bytes::from_static(b"not json")).unwrap();
     assert_eq!(d.send(framed).await["error"], "parse_error");
-    assert!(d.provider_records().is_empty(), "the provider decided nothing and recorded nothing");
+    assert!(d.provider_records().await.is_empty(), "the provider decided nothing and recorded nothing");
     d.a.shutdown().await;
 }
 
@@ -633,7 +638,7 @@ mod with_member_keys {
             let (framed, id) = d.frame(name, Some(&d.resource(name)), Cm::Honest);
             let (reached, resume) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
             PAUSE.pin().insert(d.me(), (Arc::clone(&reached), Arc::clone(&resume)));
-            let before = d.nothing_ran();
+            let before = d.nothing_ran().await;
             let d2 = Arc::clone(&d);
             let sent = tokio::spawn(async move { d2.send(framed).await });
             tokio::time::timeout(Duration::from_secs(20), reached.notified()).await.expect("the call reached the window after its preflight");
@@ -641,7 +646,7 @@ mod with_member_keys {
             resume.notify_one();
             assert_not_established(&sent.await.unwrap(), "revoked");
             assert_eq!((d.slow.counts(), d.fast.counts(), d.authority.running_count()), ((0, 0), (0, 0), 0), "{name}: no backend was called, and nothing is left registered");
-            assert_eq!(d.nothing_ran(), before + 1, "{name}: the journal says nothing ran");
+            assert_eq!(d.nothing_ran().await, before + 1, "{name}: the journal says nothing ran");
         }
         d.a.shutdown().await;
     }
