@@ -546,6 +546,8 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
             body["audit_unverified_records"] = json!(count);
             body["audit_unverified_from_seq"] = json!(unverified.map(|(a, _)| a));
             body["audit_malformed_keys"] = json!(malformed);
+            // #989: sealed records the attached sink never received (channel full or closed, or queued at shutdown).
+            body["audit_sink_unmirrored"] = json!(ctx.agent_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed));
         }
     }
     Json(body)

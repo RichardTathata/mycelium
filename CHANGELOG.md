@@ -69,6 +69,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Fail-first: `a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch` read `enforced` on the unfixed
   code.
 
+- **Audit guarantees resolve on what keeps their promise; a seal the store refuses is an error** (#989,
+  `deprecations.md` §225). `audit.chain` rev 2 reads `not_configured` on a node with a live-entry cap
+  (`max_store_entries` ≠ 0), where the store can refuse a sealed record — so `start()` under `secure-single-domain` or
+  `secure-multi-domain` refuses such a node by name. `seal_and_write` (`GossipAgent::audit`, every gateway seal)
+  answers `Err` when the store did not keep the record, where it answered `Ok`; on a cap or size refusal the chain
+  head is put back, so no gap is left, and a governance change is counted `governance_unaudited`. `audit.sink` rev 2
+  promises a best-effort mirror whose losses are counted: new `/stats` counter `audit_sink_unmirrored` (the drain full
+  or closed, or records queued at shutdown). `ae.authorised_at_seam` rev 2 names the doors its check runs at, in
+  place of "every gateway dispatch" — the check is unchanged. Fail-first: on the unfixed code the capped node read
+  `audit.chain` `enforced`, the refused seal answered `Ok`, and a blocked sink's drops were not counted.
+
 - **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples and CI only, no
   library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no
   tracing subscriber, so the `RUST_LOG=warn` the Eve and Strands drivers set printed nothing — a gateway's

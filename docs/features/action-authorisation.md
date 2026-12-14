@@ -50,6 +50,10 @@ which MCP tools an agent may call at the gateway, run in CI. [`a2a_skill_authori
   before the work runs; a refused mandate denies before policy runs.
 - **Guarantees:** [`ae.authorised_at_seam`](../reference/guarantee-catalogue.md#ae.authorised_at_seam) and
   [`ae.recorded_before_dispatch`](../reference/guarantee-catalogue.md#ae.recorded_before_dispatch).
+  `ae.authorised_at_seam` (rev 2) names its doors: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/stream`,
+  `/gateway/federation/call`, the grant decision routes and a companion route that calls `gateway_preflight` are
+  always decided; a take, claim or emit door only when an exposure rule selects it; any other call on
+  `/gateway/rpc/call` or `/gateway/scatter` is dispatched undecided (a protected kind is refused there).
 - **Contract:** the evaluator-neutral cases in [`ae_contract.rs`](../../src/agent/ae_contract.rs) (`cases`, `run`),
   which a replacement evaluator must pass or decline
   ([guide 20 § Checking your evaluator against the contract](../guide/20-authorising-actions.md#checking-your-evaluator-against-the-contract)).

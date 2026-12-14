@@ -1492,6 +1492,11 @@ pub(crate) struct TaskCtx {
     /// `seal_and_write` mirrors each sealed record here (bounded, drop-on-full).
     #[cfg(feature = "compliance")]
     pub(crate) audit_sink_tx: std::sync::OnceLock<tokio::sync::mpsc::Sender<audit::SignedAuditRecord>>,
+    /// Sealed records the sink never received (#989): the drain channel full or closed when `seal_and_write`
+    /// mirrored one, or still queued when the drain stopped at shutdown. On `/stats` as `audit_sink_unmirrored`;
+    /// each stays in the chain, re-exportable from `sys/audit/`. Relaxed — diagnostic.
+    #[cfg(feature = "compliance")]
+    pub(crate) audit_sink_unmirrored: AtomicU64,
     /// The decision trace this node's embedder writes as it drains its sink (adopter-surface Y4), declared with
     /// [`GossipAgent::with_decision_trace_file`] so the by-hash read route can serve a record that has left the sink.
     #[cfg(feature = "compliance")]
@@ -2142,6 +2147,8 @@ impl GossipAgent {
             audit_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]
             audit_sink_tx: std::sync::OnceLock::new(),
+            #[cfg(feature = "compliance")]
+            audit_sink_unmirrored: AtomicU64::new(0),
             #[cfg(feature = "compliance")]
             decision_trace_file: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]

@@ -4,8 +4,9 @@
 
 In a build with `compliance`, the gateway seals each governance action it takes into a per-node, hash-linked audit
 chain, signed with the node's identity, so an edited or missing record is detectable. The chain is replicated KV
-under `sys/audit/`. An external sink can mirror every sealed record to a SIEM or WORM store, keeping the original
-bytes, and a signed checkpoint lets old records be pruned while the remaining chain still verifies. The evaluator's
+under `sys/audit/`. An external sink mirrors sealed records to a SIEM or WORM store, keeping the original bytes,
+best-effort — a record it did not receive is counted (`audit_sink_unmirrored` on `/stats`) and stays in the chain —
+and a signed checkpoint lets old records be pruned while the remaining chain still verifies. The evaluator's
 decisions reach the chain only as references to the [evidence journal](evidence-journal.md).
 
 ## When to use it, and when not
@@ -23,6 +24,9 @@ This feature is turned on in code: build with `compliance` (on `mycelium`, which
 identity, which the records are sealed with.
 
 - [`tls`](../reference/configuration.md#tls): without `[tls]` nothing is sealed.
+- [`max_store_entries`](../reference/configuration.md#max_store_entries): leave it `0`. At a live-entry cap the store
+  refuses a sealed record's new key; `audit()` then answers an error, a governance change is counted
+  `governance_unaudited`, and `audit.chain` reads `not_configured` (#989).
 - [`with_audit_sink`](../../src/agent/mod.rs): attach an [`AuditSink`](../../src/agent/audit.rs) before `start()`;
   a sink on a node with no `[tls]` refuses the start by name.
 - [`audit_checkpoint`](../../src/agent/mod.rs) and [`audit_prune_to_checkpoint`](../../src/agent/mod.rs): the
@@ -30,7 +34,9 @@ identity, which the records are sealed with.
 - The snippets in [audit § 4](../operations/audit.md#4-export-to-an-external-siem--worm-soc-2-ws-c) and § 5 are not
   run as written; the tests below run the same calls.
 - `test_audit_sink_mirrors_sealed_records`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs):
-  sealed records reach the sink in order while the chain still verifies.
+  sealed records reach the sink in order while the chain still verifies;
+  `every_sealed_record_reaches_the_sink_or_is_counted` and `a_seal_the_store_refuses_is_an_error_and_leaves_no_gap`
+  beside it: a blocked sink's losses counted, and a capped store's refusal answered, with no gap left in the chain.
 
 ## See it work
 
@@ -40,11 +46,14 @@ edited, and can you erase one person, each answered by running the mechanism. CI
 
 ## What it guarantees, and what it does not
 
-- **Guarantees:** [`audit.chain`](../reference/guarantee-catalogue.md#audit.chain) — governance actions at the
-  gateway sealed into the tamper-evident chain; [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) —
-  sealed records mirrored to an external sink, original bytes kept.
+- **Guarantees:** [`audit.chain`](../reference/guarantee-catalogue.md#audit.chain) (rev 2) — governance actions at
+  the gateway sealed into the tamper-evident chain, enforced with `[tls]` on a store with no live-entry cap;
+  [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) (rev 2) — sealed records offered to an external sink,
+  original bytes kept, every one it did not receive counted (`audit_sink_unmirrored`) and kept in the chain
+  ([deprecations §225](../guide/deprecations.md)).
 - **Not built:** the chain is per node and proves a record was not edited, not that a node recorded everything it
-  did; the sink's mirror copy can be dropped under back-pressure; full verification from genesis after pruning is
+  did; a seal that fails does not refuse the action it records (it is warned about, and a governance change counted
+  `governance_unaudited`); the sink's mirror copy can be dropped under back-pressure, and nothing re-sends it; full verification from genesis after pruning is
   offline, against the exported archive ([audit § 5](../operations/audit.md#5-retention--checkpoint-export-prune-soc-2-ws-d)).
 - **Evidence:** the ledger row
   [persisted state is repaired before the first acknowledged append](../operations/what-is-proven.md#persisted-state-repaired-before-first-acknowledged),

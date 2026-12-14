@@ -917,6 +917,7 @@ impl GossipAgent {
                 tokio::sync::mpsc::channel::<super::audit::SignedAuditRecord>(4096);
             let _ = self.task_ctx.audit_sink_tx.set(tx);
             let mut srx = self.shutdown_tx.subscribe();
+            let ctx = Arc::clone(&self.task_ctx);
             self.spawn_task(async move {
                 loop {
                     tokio::select! {
@@ -926,6 +927,12 @@ impl GossipAgent {
                             None    => break,
                         }
                     }
+                }
+                // #989: what is still queued when the drain stops is not mirrored — counted, as a seal that finds
+                // the channel closed from here on is by `seal_and_write`.
+                rx.close();
+                while rx.try_recv().is_ok() {
+                    ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             });
         }

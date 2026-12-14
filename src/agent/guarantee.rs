@@ -1015,8 +1015,11 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(feature = "tls"))]
               { let _ = c; Resolution::NotInBuild { feature: "tls" } }
           }),
-        g("ae.authorised_at_seam", 1, "authority", Node,
-          "every gateway dispatch is authorised by policy before it runs — permit, deny or indeterminate",
+        // Rev 2: the promise names the doors the preflight runs at (rev 1 said "every gateway dispatch"). The check is
+        // unchanged: a raw mesh route never runs it, and a take, claim or emit door runs it only when an exposure rule
+        // selects the door (`door::decide`).
+        g("ae.authorised_at_seam", 2, "authority", Node,
+          "a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided)",
           "`gateway` + `tls`; `with_action_evaluator`",
           &["http::ae_preflight"], "docs/guide/20-authorising-actions.md",
           gateway_role,
@@ -1114,19 +1117,31 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
           }),
-        g("audit.chain", 1, "audit", Node,
+        // Rev 2 (#989, §225): only an uncapped store keeps the promise. Under a live-entry cap the store can refuse a
+        // sealed record's new key and the action proceeds unsealed (the seal answers `Err` since #989, the governance
+        // change is counted `governance_unaudited`); rev 1 read `[tls]` alone as enforced.
+        g("audit.chain", 2, "audit", Node,
           "governance actions at the gateway are sealed into the tamper-evident chain",
-          "`compliance`; `[tls]` (records are sealed with the node identity)",
+          "`compliance`; `[tls]` (records are sealed with the node identity); `max_store_entries = 0` (no live-entry cap: a capped store can refuse a sealed record)",
           &["audit::seal_and_write"], "docs/operations/audit.md",
           gateway_role,
           |c| {
               #[cfg(feature = "compliance")]
-              { if c.config.tls.is_some() { Resolution::Enforced } else { Resolution::NotConfigured { missing: "[tls] — audit records require the tls identity; without it nothing is sealed" } } }
+              {
+                  if c.config.tls.is_none() { return Resolution::NotConfigured { missing: "[tls] — audit records require the tls identity; without it nothing is sealed" }; }
+                  if c.config.max_store_entries != 0 {
+                      return Resolution::NotConfigured { missing: "max_store_entries = 0 (this node caps its live entries: at the cap the store refuses a sealed record's new key, and the action proceeds unsealed — counted, not refused)" };
+                  }
+                  Resolution::Enforced
+              }
               #[cfg(not(feature = "compliance"))]
               { let _ = c; Resolution::NotInBuild { feature: "compliance" } }
           }),
-        g("audit.sink", 1, "audit", Node,
-          "sealed records are mirrored to an external sink (SIEM / WORM), original bytes kept",
+        // Rev 2 (#989, §225): the promise states what the drain keeps. The mirror is best-effort — a bounded channel, a
+        // drain that stops at shutdown — and no setting makes it more, so rev 2 promises that a record the sink did not
+        // receive is counted and stays in the chain; rev 1 promised every record mirrored. The resolution is unchanged.
+        g("audit.sink", 2, "audit", Node,
+          "sealed records are offered to an external sink (SIEM / WORM), original bytes kept, through a bounded drain off the write path — a record the sink did not receive (the drain full or closed, or still queued at shutdown) is counted on `/stats` as `audit_sink_unmirrored` and stays in the chain, which is authoritative and re-exportable from `sys/audit/`",
           "`compliance`; `[tls]`; `with_audit_sink`",
           &["lifecycle (sink drain)"], "docs/operations/audit.md",
           gateway_role,
@@ -1540,6 +1555,33 @@ mod tests {
         let r = agent(cfg).guarantee_report();
         assert_eq!(state(&r, "gw.token_tables"), "enforced");
         assert_eq!(state(&r, "gw.not_open"), "enforced", "a token table closes the gateway");
+    }
+
+    /// **#989: `audit.chain` rev 2 resolves on the store that keeps a sealed record.** Under a live-entry cap
+    /// (`max_store_entries`) the store can refuse the record's new key and the governance action proceeds
+    /// unsealed, so the promise is not kept and the guarantee reads `not_configured`, naming the cap — in the
+    /// report, `unmet()` and a profile's `check`. `audit.sink` rev 2 still resolves on the attachment, because its
+    /// promise now states what the drain keeps: a record not mirrored is counted, and stays in the chain. Seen
+    /// failing first: the capped node read `audit.chain` `enforced`.
+    #[cfg(feature = "compliance")]
+    #[test]
+    fn audit_chain_reads_not_configured_under_a_store_cap() {
+        let mut cfg = GossipConfig::default();
+        cfg.http_port = Some(crate::test_util::alloc_port());
+        cfg.tls = Some(crate::TlsConfig::default());
+        let r = agent(cfg.clone()).guarantee_report();
+        assert_eq!(state(&r, "audit.chain"), "enforced", "uncapped, every sealed record is kept");
+        cfg.max_store_entries = 10_000;
+        let r = agent(cfg).guarantee_report();
+        assert_eq!(state(&r, "audit.chain"), "not_configured", "a cap can refuse a sealed record");
+        let Resolution::NotConfigured { missing } = &r.entry("audit.chain").unwrap().resolution else { unreachable!() };
+        assert!(missing.contains("max_store_entries"), "the setting is named: {missing}");
+        assert!(r.unmet().contains(&"audit.chain"));
+        let failure = check(&r, &SECURE_SINGLE_DOMAIN).unwrap_err();
+        assert!(failure.unmet.iter().any(|(i, ..)| *i == "audit.chain"), "a profile requiring it refuses: {failure}");
+        let sink = r.entry("audit.sink").unwrap();
+        assert_eq!(sink.revision, 2);
+        assert!(sink.promise.contains("audit_sink_unmirrored"), "the sink's promise states the count: {}", sink.promise);
     }
 
     /// Persistence: the sync-mode and cipher guarantees apply only once persistence is configured,

@@ -432,22 +432,42 @@ pub(crate) fn seal_and_write(
         // Loop: the head's slot is checked again under the lock (another seal may have moved it).
     };
 
+    let (seq, prev_hash) = (record.seq, record.prev_hash);
     let signed = SignedAuditRecord::sign(record, &tls.signing_key());
-    // Local + WAL write is guaranteed; a dropped gossip dispatch still
-    // anti-entropy-syncs, so a queue-full `false` here is not an error.
-    let _ = mycelium_core::kv_handle::KvHandle::from_core(std::sync::Arc::clone(&ctx.core))
-        .set(key, signed.encode());
+    // Local + WAL write. A dropped gossip dispatch still anti-entropy-syncs, so a queue-full `false` is not an
+    // error; a record the store did not keep is (#989). Under the live-entry cap (`max_store_entries`), or when
+    // oversized, nothing was applied: the head is put back when it is still this record's — the slot is reused, the
+    // chain shows no gap — and the caller hears `Err`, so a governance change is counted unaudited rather than
+    // reported sealed. A newer value already at the key (`Superseded`) keeps the head where it is: the slot is not
+    // this node's to take again, and verification reports the gap.
+    let (_, applied) = mycelium_core::ops::kv_set_reporting(&ctx.core, key.into(), signed.encode());
+    if !applied.is_some_and(|a| a.is_current()) {
+        if applied != Some(mycelium_core::receipt::LocalApplication::Superseded) {
+            let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.next_seq == seq + 1 && guard.last_hash == content {
+                guard.next_seq = seq;
+                guard.last_hash = prev_hash;
+            }
+        }
+        tracing::warn!(node = %ctx.node_id, seq, ?applied, "audit: the store did not keep a sealed record; it is not in the chain");
+        return Err(crate::error::GossipError::InvalidField {
+            field: "audit",
+            reason: format!("the store did not keep the sealed record ({applied:?}: the live-entry cap `max_store_entries`, an oversized record, or a newer value at its key)"),
+        });
+    }
 
     // SOC 2 WS-C: mirror the sealed record to the external sink (SIEM/WORM), off the write
-    // path via a bounded drain channel. The KV chain stays authoritative — a full channel
-    // drops the mirror copy (re-exportable from the chain), never the chain record.
+    // path via a bounded drain channel. The KV chain stays authoritative — a full or closed channel
+    // drops the mirror copy (re-exportable from the chain), never the chain record, and counts it
+    // (`audit_sink_unmirrored`, #989).
     if let Some(tx) = ctx.audit_sink_tx.get()
         && mycelium_core::sim_seam::chan_try_send("audit/export", tx, signed)
             != mycelium_core::sim_seam::ChanVerdict::Sent
     {
+        ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::warn!(
             "audit export sink channel full or closed; a record was not mirrored \
-             (the hash-chain remains authoritative — re-export from KV)"
+             (counted in audit_sink_unmirrored; the hash-chain remains authoritative — re-export from KV)"
         );
     }
     Ok(content)
