@@ -51,16 +51,6 @@ WATCH = [
         "upstream": "https://github.com/apache/arrow-rs-object-store/issues/909",
         "issue": "https://github.com/RichardTathata/mycelium/issues/908",
     },
-    {
-        "id": "RUSTSEC-2026-0542",
-        "crate": "humantime",
-        "via": "object_store",
-        "lockfile": "Cargo.lock",
-        "exit": "an object_store release that no longer depends on humantime (apache/arrow-rs-object-store#938, merged "
-                "2026-12-05, vendors it; not yet released), or a patched humantime",
-        "upstream": "https://github.com/apache/arrow-rs-object-store/pull/938",
-        "issue": "https://github.com/RichardTathata/mycelium/issues/909",
-    },
 ]
 
 

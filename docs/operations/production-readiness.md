@@ -291,11 +291,11 @@ this page is the index + the gate.
   a two-version jump is not. → procedure: [deployment.md § Rolling upgrades](deployment.md#rolling-upgrades);
   policy: `mycelium-core/src/framing.rs` (top).
 - ☐ **`cargo audit` clean** — CI gates it with `--deny warnings` on every tracked lockfile: a vulnerability, or an
-  unmaintained, unsound or yanked advisory, fails the job unless the job names it with a date and a reason. Today three are named, each *unmaintained* with no
-  defect advisory, each on its lockfile's line in `.github/workflows/ci.yml`:
-  - `paste` RUSTSEC-2024-0436, only in the excluded `examples/conway-gpu` crate;
-  - `chrono` RUSTSEC-2026-0543 and `humantime` RUSTSEC-2026-0542, on the root lockfile, both only through
-    `object_store` (the wasm host's optional feature: in the published stem, in no node binary).
+  unmaintained, unsound or yanked advisory, fails the job unless the job names it with a date and a reason. Today one is named, *unmaintained* with no defect
+  advisory, on its lockfile's line in `.github/workflows/ci.yml`:
+  - `chrono` RUSTSEC-2026-0543, on the root lockfile, only through `object_store` (the wasm host's optional feature:
+    in the published stem, in no node binary). `humantime` (RUSTSEC-2026-0542) left with `object_store` 0.14.3 and
+    `paste` (RUSTSEC-2024-0436) with wgpu 31; neither is accepted any more.
 
   Re-run against your locked build.
 - ☐ **Feature set pinned** — you build exactly the features you run (`tls` / `metrics` / `a2a` / `llm`
