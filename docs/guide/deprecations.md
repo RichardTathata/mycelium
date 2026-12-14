@@ -172,6 +172,7 @@ the notice.
 | 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
 | 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
 | 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a set `GOSSIP_*` environment variable no reader consumes (misspelt, or a newer release's); a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key or variable the warning names; a newer release's can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
+| 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | unreleased (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9514,3 +9515,29 @@ full-configuration test holds).
 - **Code:** `mycelium-core/src/config.rs` (`GossipConfig::unknown_keys`, `parse_file_text`, `load_from_file`;
   `ENV_PREFIX`, `ENV_READ_ELSEWHERE`, `unknown_env_vars`, `apply_env_overrides`); `src/doctor.rs` (`Doctor::unknown_keys`,
   `Doctor::unknown_env_vars`).
+
+## 223. A Lenient evidence journal no longer reads as enforcing `ae.recorded_before_dispatch` (unreleased)
+
+**What changes.** The guarantee `ae.recorded_before_dispatch` ("every authorisation decision is journalled, fsynced,
+before dispatch") moves to revision 2. It resolves `enforced` only when the attached evidence journal was opened with
+`EvidenceProfile::Strict`. A journal opened `Lenient` now resolves `not_configured`, naming the `Strict` profile as
+what is missing. Rev 1 read any attached journal as enforced.
+
+**Why.** Every append is fsynced under both profiles; what differs is the failure. Under `Lenient` a dispatch whose
+record could not be established — a full queue, a failed write, a lost acknowledgement — proceeds without it, so the
+promise is not kept. The guarantee report is the node's promise about itself: an `enforced` reading under `Lenient`
+promised what the node does not keep, and weakening the promise's text instead would have weakened what a `Strict`
+node can truthfully say.
+
+**Who is affected.** Only an embedder that attaches a `Lenient` journal in code (`with_evidence_journal`).
+`[authority]` opens its journal `Strict`, and the doctor, which builds its node from the configuration, is unaffected.
+Every reader of the resolution follows it: the report (`guarantee_report()`, `GET /gateway/guarantees`, the start-time
+log block), `unmet()` / `required_unmet()` / `node_requirements_satisfied()`, a profile's `check` — so `start()` under
+`secure-single-domain` or `secure-multi-domain` refuses such a node by name — and `confinement_report().evidence_journal`,
+which reads `Unset`.
+
+**Will the compiler tell me?** No: it is a run-time resolution, and the catalogue's `needs` text names the profile.
+
+- ***Check:*** `cargo test --lib --features tls -- a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch`.
+- **Code:** `src/agent/guarantee.rs` (the `ae.recorded_before_dispatch` entry); `src/agent/evidence_journal.rs`
+  (`EvidenceProfile`).

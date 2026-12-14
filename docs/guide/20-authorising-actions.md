@@ -178,7 +178,8 @@ the condition the check exists for. Set it to the same string your deployment re
 | `Strict` | the dispatch is **refused**. Enforcement and attribution stand or fall together |
 | `Lenient` | the dispatch proceeds, and the evidence says it was produced under a profile that does not gate |
 
-`Lenient` is weaker, and the point of naming it in the evidence is that it is **legible as weaker**.
+`Lenient` is weaker, and the point of naming it in the evidence is that it is **legible as weaker**. The guarantee report says so too: under `Lenient`, `ae.recorded_before_dispatch` reads `not_configured`, so a
+profile that requires it (`secure-single-domain`, `secure-multi-domain`) refuses the node ([§223](deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)).
 
 ---
 

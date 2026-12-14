@@ -160,7 +160,7 @@ IDs are the proposed stable IDs for the registry.
 
 | `report.egress` | *substrate outbound fails closed* | `egress.allow_hosts` | federation client, bulk fetch and OIDC JWKS are ungated; report overclaims | FINDING (medium) | **fixed 2026-10-03** — the federation client is held to the policy (`with_egress` / `set_egress`, `ClientError::Egress` before any byte; the agent applies its policy to clients it is handed) and OIDC discovery + JWKS are gated, a denied issuer refusing `start()` by name; the guarantee's text now says what is gated and that `HttpLibrarySource` is gated only when built `with_egress`. Two tests seen failing first |
 | `at_rest.cipher` | WAL/snapshot encrypted | attach before `start()` | attached after: plaintext, no warning | FINDING (low) | **fixed 2026-10-03** — a cipher attached after `start()` is **rejected** (not set, not reported as enforced, counted as a late attachment; `a_cipher_attached_after_start_is_rejected_and_the_report_says_so`) — G13's *rejected where the API allows it* |
-| `ae.recorded_before_dispatch` | the decision is journalled | `with_evidence_journal` | enforces, records nothing; warns at attach | WARN-ONLY | I3 requires it |
+| `ae.recorded_before_dispatch` | the decision is journalled | `with_evidence_journal` | enforces, records nothing; warns at attach | WARN-ONLY | I3 requires it[^lenient] |
 | `persist.replay` | restart recovers KV and acceptor memory | `persistence` | replay failure warns, continues, then snapshots | WARN-ONLY (fail-open) | **fixed 2026-10-03** — verified first: a corrupt snapshot was skipped and overwritten by the next snapshot, and the merge truncated past a corrupt WAL record (three tests seen failing). Now torn tail ≠ corruption (`WalEnd`), corruption is an error, the snapshot aborts on it, `start()` refuses by default (`persistence.on_unreadable`, `quarantine` moves files aside and never deletes), guarantee `persist.unreadable_refused`; rev 2 of the profile announced |
 
 | `gw.tls_runtime` | a bad gateway TLS config is fatal | — | HTTP task dies, `start()` returns Ok, node reports ready | WARN-ONLY | **fixed 2026-10-03** — the bind and the TLS material are prepared inside `start()` (`http::prepare_gateway`); a busy port or an unreadable certificate is `start()`'s error naming the gateway, the node is not ready. Unconditional (G6), so no registry row. `a_gateway_that_cannot_come_up_fails_the_start` seen failing first |
@@ -182,3 +182,6 @@ does not scan — now the `select` stream, with an RNG-only lint over `mycelium-
 
 **Not audited:** `mycelium-wiki` with `execution-authority` off, `mycelium-effects` with `envelope` off.
 
+[^lenient]: Revision 2 (2026-12-13, `deprecations.md` §223): an attached journal counts only when it was opened
+    `EvidenceProfile::Strict`; one opened `Lenient` resolves `not_configured`, because under it a dispatch whose record
+    could not be established proceeds without it.

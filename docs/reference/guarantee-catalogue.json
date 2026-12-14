@@ -178,11 +178,11 @@
     },
     {
       "id": "ae.recorded_before_dispatch",
-      "revision": 1,
+      "revision": 2,
       "subsystem": "authority",
       "kind": "node_enforced",
       "promise": "every authorisation decision is journalled, fsynced, before dispatch",
-      "needs": "`gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal`",
+      "needs": "`gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal` with `EvidenceProfile::Strict` (`[authority]` opens one)",
       "enforcement_points": [
         "http::ae_record"
       ],

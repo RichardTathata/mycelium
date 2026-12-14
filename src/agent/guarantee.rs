@@ -1026,16 +1026,25 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
               #[cfg(not(all(feature = "gateway", feature = "tls")))]
               { let _ = c; Resolution::NotInBuild { feature: "gateway + tls" } }
           }),
-        g("ae.recorded_before_dispatch", 1, "authority", Node,
+        // Rev 2 (§223): only a `Strict` evidence journal counts. Under `Lenient` a dispatch proceeds when its record
+        // could not be established (a full queue, a failed write, a lost acknowledgement), so the promise is not kept;
+        // rev 1 read any attached journal as enforced.
+        g("ae.recorded_before_dispatch", 2, "authority", Node,
           "every authorisation decision is journalled, fsynced, before dispatch",
-          "`gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal`",
+          "`gateway` + `tls`; `with_action_evaluator` and `with_evidence_journal` with `EvidenceProfile::Strict` (`[authority]` opens one)",
           &["http::ae_record"], "docs/guide/20-authorising-actions.md",
           gateway_role,
           |c| {
               #[cfg(all(feature = "gateway", feature = "tls"))]
               {
                   if c.action_evaluator.get().is_none() { return Resolution::NotConfigured { missing: "with_action_evaluator (nothing decides, so nothing is recorded)" }; }
-                  if c.evidence_journal.get().is_some() { return Resolution::Enforced; }
+                  if let Some(j) = c.evidence_journal.get() {
+                      return if j.profile() == crate::agent::evidence_journal::EvidenceProfile::Strict {
+                          Resolution::Enforced
+                      } else {
+                          Resolution::NotConfigured { missing: "an evidence journal opened with EvidenceProfile::Strict (this one is Lenient: a dispatch whose record could not be established proceeds without it)" }
+                      };
+                  }
                   // A node never started (the doctor) with `[authority]`: `start()` opens the declared journal before
                   // the boundary, or refuses — so the journal is what this node would run with.
                   #[cfg(feature = "compliance")]
@@ -1625,6 +1634,45 @@ mod tests {
             assert_eq!(state(&r, "cons.safety_profile"), "not_applicable");
             assert_eq!(state(&required, "cons.safety_profile"), "not_applicable");
         }
+    }
+
+    /// **`ae.recorded_before_dispatch` rev 2: only a `Strict` evidence journal keeps the promise.** Under `Lenient` a
+    /// dispatch proceeds when its record could not be established (a full queue, a failed write, a lost
+    /// acknowledgement), so "every authorisation decision is journalled, fsynced, before dispatch" is not kept, and the
+    /// guarantee reads `not_configured`, naming the `Strict` profile. Every reader of the resolution follows: the report's
+    /// entry and `unmet()`, a profile's `check` (what `start()` refuses on), and the confinement report's
+    /// `evidence_journal` setting. Seen failing first: the `Lenient` node read `enforced` everywhere.
+    #[cfg(all(feature = "gateway", feature = "tls"))]
+    #[tokio::test]
+    async fn a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch() {
+        use crate::agent::evidence_journal::{EvidenceJournal, EvidenceProfile};
+        let dir = std::env::temp_dir().join(format!("g-lenient-{}", crate::test_util::alloc_port()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for profile in [EvidenceProfile::Strict, EvidenceProfile::Lenient] {
+            let mut cfg = GossipConfig::default();
+            cfg.http_port = Some(crate::test_util::alloc_port());
+            let a = agent(cfg);
+            a.with_evidence_journal(EvidenceJournal::open(dir.join(format!("{profile:?}.log")), profile).unwrap());
+            a.with_action_evaluator(std::sync::Arc::new(crate::ReferenceEvaluator::new("rev-lenient")));
+            let r = a.guarantee_report();
+            let id = "ae.recorded_before_dispatch";
+            let failure = check(&r, &SECURE_SINGLE_DOMAIN).unwrap_err();
+            let in_refusal = failure.unmet.iter().any(|(i, ..)| *i == id);
+            let confined = a.confinement_report().evidence_journal;
+            if profile == EvidenceProfile::Strict {
+                assert_eq!(state(&r, id), "enforced", "a Strict journal keeps the promise");
+                assert!(!r.unmet().contains(&id) && !in_refusal);
+                assert_eq!(confined, crate::agent::confinement::Setting::Set);
+            } else {
+                assert_eq!(state(&r, id), "not_configured", "a Lenient journal lets a dispatch proceed unrecorded");
+                let Resolution::NotConfigured { missing } = &r.entry(id).unwrap().resolution else { unreachable!() };
+                assert!(missing.contains("Strict"), "the remedy is named: {missing}");
+                assert!(r.unmet().contains(&id), "unmet in the report");
+                assert!(in_refusal, "a profile requiring it refuses: {failure}");
+                assert_eq!(confined, crate::agent::confinement::Setting::Unset);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The secure profile's set is pinned (the readiness checklist copies it; a change is a revision

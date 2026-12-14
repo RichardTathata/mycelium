@@ -44,6 +44,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A `Lenient` evidence journal no longer reads as enforcing `ae.recorded_before_dispatch`** (guarantee rev 2,
+  `deprecations.md` §223). The promise ("every authorisation decision is journalled, fsynced, before dispatch") is
+  unchanged; it now resolves `enforced` only for a journal opened `EvidenceProfile::Strict`, and `not_configured`,
+  naming the profile, for one opened `Lenient`. Under `Lenient` a dispatch whose record could not be established
+  proceeds without it, so rev 1's `enforced` claimed what the node does not keep. Every reader follows: the report and
+  `GET /gateway/guarantees`, `unmet()`, a profile's `check` (so `start()` under `secure-single-domain` or
+  `secure-multi-domain` refuses such a node by name), and `confinement_report().evidence_journal` (`Unset`).
+  `[authority]` opens its journal `Strict`, so only an embedder attaching a `Lenient` journal in code is affected.
+  Fail-first: `a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch` read `enforced` on the unfixed
+  code.
 - **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
   the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at
   `warn` at load, as `swim_probe_intervall_ms` or `persistence.snapshot_intervall_secs`, where it was dropped silently;
