@@ -394,6 +394,40 @@ replies = agent.scatter_gather(
 
 ---
 
+### Providing an MCP tool (#974)
+
+Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
+and hands you each call **its own gateway** admitted. Which checks ran first depends on the node: `/mcp`
+checks the `mcp:invoke` scope in a `compliance` build whose gateway authenticates (without
+`compliance` no scope is checked, `mcp:provide` included); a `tls` build also checks the client's
+signature when the client signed, and runs the evaluator preflight and grants when an evaluator is
+attached; the node then verifies the caller context (signed only with a TLS identity), and runs provider
+enforcement when it is on. An embedder's own route can also reach the tool, with only its own checks. Authorise inside the tool what your node does not. The tool
+is **callable only through the connected node's gateway**: other nodes' gateways do not list or call it,
+and the node refuses a member's direct `mcp.invoke` of it. A name another node provides is refused:
+a stream provides only a name nobody else does. Scope `mcp:provide`.
+
+```python
+async for call in agent.serve_tool("lookup", {"type": "object", "properties": {"q": {"type": "string"}}},
+                                   description="Look a thing up"):
+    await agent.arespond_tool(call, {"found": find(call.arguments["q"])})
+    # or: await agent.arespond_tool(call, error="nothing found")   (respond_tool: the blocking form)
+```
+
+Leaving the loop closes the stream: the node withdraws the tool, and a call you held is answered an
+error. Calls come one at a time; the node stops waiting for an answer after 25 s (`cancel`,
+`timed_out`). A new `serve_tool` of the name by the same principal takes the name over (a reconnect
+after a dropped connection): the old stream ends. When the node ends a stream the loop raises
+`ToolWithdrawnError` (`.reason`: `taken_over`, `superseded`, `overflowed`, `shutting_down`, or
+`stream_ended` when the connection closed) — reconnect by calling `serve_tool` again. A name another
+node provides, or another principal holds on the node, raises `ToolNameHeldError` (`409`); your own
+open still in flight `ToolNameSettlingError` (`409`, retry); other refusals `ToolProvideRefusedError`
+(`400`, `413`, `429` — at most 16 streams per principal, 256 per node, 60 opens a minute — `503`) or `ToolProvideForbiddenError` (`403`: the scope
+missing, or another principal's call). `respond_tool` raises `UnknownToolCallError` for a call
+answered, cancelled or ended. With `stops_on_cancel=True` you declare that you stop a call's work on
+its `cancel` (`call.cancelled`, seen while the loop waits for the next call, so run the work as a
+task); without it, a call under a cancellable rule is refused before it reaches you.
+
 ### KV store
 
 ```python
@@ -834,6 +868,8 @@ All methods talk to the embedded HTTP gateway on the Rust node:
 | `rpc_call` | `POST /gateway/rpc/call` | |
 | `rpc_serve` | `GET /gateway/rpc/serve/{kind}` | SSE stream |
 | `rpc_respond` | `POST /gateway/rpc/respond` | |
+| `serve_tool` | `POST /gateway/mcp/provide` | SSE stream (`mcp:provide`) |
+| `respond_tool`, `arespond_tool` | `POST /gateway/mcp/provide/respond` | |
 | `scatter_gather` | `POST /gateway/scatter` | |
 | `get` | `GET /gateway/kv?key=K` | |
 | `set` | `POST /gateway/kv` | |

@@ -25,6 +25,39 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §222). `POST
+  /gateway/mcp/provide` (a JSON body of at most 64 KiB, answered with an event stream) and `POST
+  /gateway/mcp/provide/respond`, under a new scope `mcp:provide`: the node registers `tools/{name}/{node}` and serves
+  the tool itself, as `mycelium-wasm-host` serves a hosted component, and hands each call its own `/mcp` admitted to the
+  stream as a `call` event (`{call_id, tool, principal, carried_mandate, arguments}`, the id 128 random bits). **The
+  tool is callable only through that node's gateway**: the record is marked `x-mycelium-gateway-hosted`, other nodes'
+  `/mcp` and grant door pass it over, and the node refuses a call its gateway did not dispatch (JSON-RPC -32601,
+  `gateway_hosted_tool`) — so a stream never takes another node's calls of a name, and its tool is not reachable from
+  other nodes. Which checks run before the stream sees a call depends on the build and configuration (`mcp:invoke` when
+  the gateway authenticates; the client's signature, the evaluator preflight and grants, provider enforcement in `tls`
+  builds as configured; the caller-context check always) — guide 06 tabulates them. A `cancel` event tells the stream
+  when the node stops waiting (`cancelled`, `timed_out` after five sixths of `/mcp`'s wait, `shutting_down`), and a
+  `withdrawn` event ends it when the same principal's new stream takes the name over (`taken_over`, a reconnect) or a
+  newer registration supersedes it. A name another principal, a Rust tool or a bridge holds on the node is refused `409
+  tool_name_held`; at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`); an answer is taken
+  only from the principal whose stream was handed the call (`403 not_your_stream`, `404 unknown_call`), and `200` means
+  the caller gets it; closing the stream withdraws the tool and answers a call it held. The closures of §19 (raw
+  `tools/` writes) and §52's tool case (`rpc/serve/mcp.invoke`) stay. SDKs: `mycelium-py` `serve_tool` /
+  `arespond_tool` / `respond_tool` and `mycelium-ts` `serveTool` / `respondTool`, with typed errors
+  (`ToolNameHeldError`, `ToolProvideRefusedError`, `ToolProvideForbiddenError`, `UnknownToolCallError`). Not built:
+  calls are served one at a time per tool, as for an in-process tool; the answer is bound to the principal, so
+  processes sharing one token can answer, and take over, each other's. **A stream takes only a name no other node provides**: such a name is refused
+  `409 tool_name_held` at open, and a provider whose record arrives later is chosen over the stream on its own node.
+  `409 tool_name_settling` (retryable) while the same principal's own open is in flight; 60 opens per principal a
+  minute (`429 provide_rate_limited`); a stream whose client stops reading is ended (`withdrawn`, `overflowed`), and
+  the SDKs raise a stream's end as `ToolWithdrawnError` (`ToolNameSettlingError` for the retryable 409; a broken
+  connection is `ToolWithdrawnError("stream_ended")`; `retryable` is true for `tool_name_settling` and
+  `provide_rate_limited`). A stream whose name another node comes to provide is ended (`provided_elsewhere`). The
+  answer window runs on the node's monotonic clock from its gateway's dispatch, for as long as that dispatcher waits;
+  a malformed stream event is `ToolProtocolError` in both SDKs. A gateway-hosted call nobody waits for — a second
+  delivery, or one whose dispatcher gave up — is dropped unanswered and counted in `GET /stats`
+  `gateway_hosted_calls_dropped` (beside `caller_envelopes_replayed`, which counts the replays the replay window drops).
+
 - **The co-op card feed** (`examples/coop`, bin `card_feed`, module `coop::card_feed`; Novus-i2/lens#425 and #511). A
   fleet has no fixed address per agent, so a governance tool cannot fetch an agent's card. The fleet reports it: each
   running copy of the procurement agent sends one `agent_card` record, and the fleet signs the batch with its own key,

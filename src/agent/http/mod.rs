@@ -29,6 +29,8 @@
 //! - `POST   /gateway/rpc/call`               — blocking RPC call to a named node
 //! - `GET    /gateway/rpc/serve/{kind}`        — SSE stream of incoming RPC requests
 //! - `POST   /gateway/rpc/respond`             — send reply to an in-flight RPC request
+//! - `POST   /gateway/mcp/provide`             — SSE stream that provides an MCP tool from this client (#974)
+//! - `POST   /gateway/mcp/provide/respond`     — answer a call a provide stream was handed
 //! - `POST   /gateway/scatter`                 — scatter-gather RPC to multiple targets
 //! - `GET    /gateway/kv?key=K`                — read a KV key
 //! - `POST   /gateway/kv`                      — write a KV key
@@ -127,6 +129,8 @@ mod listener;
 #[cfg(feature = "llm")]
 mod llm_bridge;
 mod mcp_bridge;
+/// #974: an SDK application provides an MCP tool through its stream (`mcp:provide`).
+mod mcp_provide;
 /// The supervisor's door for grants (adopter-surface X3): a grant is signed by the node's identity and decided by the preflight.
 #[cfg(feature = "tls")]
 pub(crate) mod grants;
@@ -159,6 +163,7 @@ use kv::*;
 #[cfg(feature = "llm")]
 use llm_bridge::*;
 use mcp_bridge::*;
+use mcp_provide::*;
 use mesh::*;
 use node::*;
 use overlay::*;
@@ -260,6 +265,14 @@ struct HttpCtx {
     /// Schedule runs handed to clients on `schedules/run` and not yet acknowledged (adopter-surface Y12), by run id;
     /// each removed when its run ends. Lock-free (papaya): no lock-order row.
     schedule_runs:   Arc<PendingRuns>,
+    /// Calls handed to `mcp/provide` streams and not yet answered (#974), by call id; each removed by its one answer or
+    /// when its call ends. Lock-free (papaya): no lock-order row.
+    provided_calls:  Arc<ProvidedCalls>,
+    /// The open `mcp/provide` streams by tool name (#974's review): who holds each name, for a takeover by the same
+    /// principal and the caps. Lock-order row 87.
+    provide_streams: Arc<ProvideStreams>,
+    /// Which provided names a `tools/` write touched (#974's sixth review): one store predicate watcher for every stream.
+    name_changes: Arc<NameChanges>,
 }
 
 /// Returns the process-wide Prometheus scrape handle, installing the recorder
@@ -356,6 +369,7 @@ pub(super) async fn run_http_server(
         ctx.config.oidc.clone().map(|c| Arc::new(super::oidc::OidcVerifier::new(c, ctx.config.egress.clone())))
     });
 
+    let name_changes = Arc::new(NameChanges::install(&ctx.kv_state));
     let state = Arc::new(HttpCtx {
         agent_ctx:    ctx,
         gateway_caps: Arc::new(Mutex::new(HashMap::new())),
@@ -373,6 +387,9 @@ pub(super) async fn run_http_server(
         #[cfg(all(feature = "gateway", feature = "tls"))]
         served_calls: papaya::HashMap::new(),
         schedule_runs: Arc::new(papaya::HashMap::new()),
+        provided_calls: Arc::new(papaya::HashMap::new()),
+        provide_streams: Arc::new(ProvideStreams::default()),
+        name_changes,
     });
 
     // ── Language-bridge gateway routes (optionally auth-protected) ────────────
@@ -393,6 +410,8 @@ pub(super) async fn run_http_server(
         .route("/rpc/call",               post(gw_rpc_call))
         .route("/rpc/serve/{kind}",       get(gw_rpc_serve))
         .route("/rpc/respond",            post(gw_rpc_respond))
+        .route("/mcp/provide",            post(gw_mcp_provide))
+        .route("/mcp/provide/respond",    post(gw_mcp_provide_respond))
         .route("/schedules/run",          get(gw_schedule_run))
         .route("/schedules/ack",          post(gw_schedule_ack))
         .route("/schedules/last",         get(gw_schedule_last))
@@ -682,6 +701,9 @@ mod marker_race_tests;
 /// dispatch and a permit does not.
 #[cfg(all(test, feature = "tls", feature = "compliance"))]
 mod ae_seam_tests;
+/// #974: an SDK application provides an MCP tool through its stream — listed, called, withdrawn, guarded.
+#[cfg(test)]
+mod mcp_provide_tests;
 /// Adopter-surface X4 at the live doors: the causal fields in the payload, refused when malformed, never read from
 /// a header.
 #[cfg(all(test, feature = "tls"))]

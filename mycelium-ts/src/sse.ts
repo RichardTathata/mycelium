@@ -19,6 +19,8 @@ export interface SseOptions {
    * or `undefined` for the generic one. Lets a caller raise its typed refusal instead of an SSE failure.
    */
   refusal?: (status: number, body: unknown) => Error | undefined;
+  /** Called once the request is answered `2xx` with a body, before any event is read: the stream is open. */
+  onOpen?: () => void;
 }
 
 /** A consumer fell further behind than `maxPending`; the stream was closed rather than truncated. */
@@ -30,7 +32,8 @@ export class SseOverflowError extends Error {
 }
 
 /**
- * Reads an SSE stream from `url` (GET request) and yields parsed objects. `parse` receives the
+ * Reads an SSE stream from `url` (a GET request, or `method` with `body`: `mcp/provide` is a POST) and yields parsed
+ * objects. `parse` receives the
  * event's `data` and its `event` name (the gateway sends a signal's kind as the event name).
  *
  * **The stream has a lifetime** (realignment repairs S3; the review's F09). It reads on demand — no
@@ -41,7 +44,7 @@ export class SseOverflowError extends Error {
  * event without bound.
  */
 export async function* sseStream<T>(
-  target: string | { url: string; headers?: Record<string, string> },
+  target: string | { url: string; headers?: Record<string, string>; method?: string; body?: string },
   // `event` is the SSE event name (a string, or undefined). Typed loosely so an existing caller that
   // passes `JSON.parse` — whose second parameter is a reviver — keeps compiling; at run time
   // `JSON.parse` ignores a second argument that is not a function.
@@ -49,7 +52,8 @@ export async function* sseStream<T>(
   parse: (data: string, event?: any) => T,
   options: SseOptions = {},
 ): AsyncGenerator<T> {
-  const { url, headers } = typeof target === "string" ? { url: target, headers: undefined } : target;
+  const { url, headers, method, body } =
+    typeof target === "string" ? { url: target, headers: undefined, method: undefined, body: undefined } : target;
   const maxPending = Math.max(1, options.maxPending ?? 1024);
   // An aborted signal's `abort` event has fired already and does not fire again: read it, and ask for nothing.
   if (options.signal?.aborted) return;
@@ -59,7 +63,7 @@ export async function* sseStream<T>(
 
   let resp: Response;
   try {
-    resp = await fetch(url, { headers, signal: controller.signal });
+    resp = await fetch(url, { method, body, headers, signal: controller.signal });
   } catch (e) {
     options.signal?.removeEventListener("abort", onAbort);
     if (options.signal?.aborted) return;
@@ -91,6 +95,7 @@ export async function* sseStream<T>(
     }
     throw new Error(`SSE request failed: ${resp.status} ${resp.statusText}`);
   }
+  options.onOpen?.();
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   const pending: T[] = [];

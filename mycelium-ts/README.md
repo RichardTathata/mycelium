@@ -299,6 +299,42 @@ const replies = await agent.scatterGather(
 
 ---
 
+### Providing an MCP tool (#974)
+
+Provide a tool from this process: the node registers `tools/{name}/{node}` and serves the tool itself,
+and hands you each call **its own gateway** admitted. Which checks ran first depends on the node: `/mcp`
+checks the `mcp:invoke` scope in a `compliance` build whose gateway authenticates (without
+`compliance` no scope is checked, `mcp:provide` included); a `tls` build also checks the client's
+signature when the client signed, and runs the evaluator preflight and grants when an evaluator is
+attached; the node then verifies the caller context (signed only with a TLS identity), and runs provider
+enforcement when it is on. An embedder's own route can also reach the tool, with only its own checks. Authorise inside the tool what your node does not. The tool
+is **callable only through the connected node's gateway**: other nodes' gateways do not list or call it,
+and the node refuses a member's direct `mcp.invoke` of it. A name another node provides is refused:
+a stream provides only a name nobody else does. Scope `mcp:provide`.
+
+```ts
+const schema = { type: "object", properties: { q: { type: "string" } } };
+for await (const call of agent.serveTool("lookup", { schema, description: "Look a thing up" })) {
+  await agent.respondTool(call, { found: find((call.arguments as { q: string }).q) });
+  // or: await agent.respondTool(call, undefined, "nothing found");
+}
+```
+
+Ending the loop (or `signal`) closes the stream: the node withdraws the tool, and a call you held is
+answered an error. Calls come one at a time; the node stops waiting for an answer after 25 s
+(`cancel`, `timed_out`). A new `serveTool` of the name by the same principal takes the name over (a
+reconnect after a dropped connection): the old stream ends. When the node ends a stream the loop throws
+`ToolWithdrawnError` (`.reason`: `taken_over`, `superseded`, `overflowed`, `shutting_down`, or
+`stream_ended` when the connection closed; not when you break or abort) — reconnect by calling
+`serveTool` again. A name another node provides, or another principal holds on the node, throws
+`ToolNameHeldError` (`409`); your own open still in flight `ToolNameSettlingError` (`409`, retry);
+other refusals `ToolProvideRefusedError` (`400`, `413`, `429` — at most 16 streams per principal, 256
+per node, 60 opens a minute — `503`) or `ToolProvideForbiddenError` (`403`: the
+scope missing, or another principal's call). `respondTool` throws `UnknownToolCallError` for a call
+answered, cancelled or ended. With `stopsOnCancel: true` you declare that you stop a call's work on its
+`cancel` (`call.cancelled`, seen while the loop waits for the next call, so run the work concurrently);
+without it, a call under a cancellable rule is refused before it reaches you.
+
 ### KV store
 
 ```typescript
@@ -791,6 +827,8 @@ MYCELIUM_LIVE_REQUIRED=1 MYCELIUM_TEST_HOST=127.0.0.1 MYCELIUM_TEST_PORT=9311 np
 | `rpcCall` | `POST /gateway/rpc/call` | |
 | `rpcServe` | `GET /gateway/rpc/serve/{kind}` | SSE stream |
 | `rpcRespond` | `POST /gateway/rpc/respond` | |
+| `serveTool` | `POST /gateway/mcp/provide` | SSE stream (`mcp:provide`) |
+| `respondTool` | `POST /gateway/mcp/provide/respond` | |
 | `scatterGather` | `POST /gateway/scatter` | |
 | `get` | `GET /gateway/kv?key=K` | |
 | `set` | `POST /gateway/kv` | |

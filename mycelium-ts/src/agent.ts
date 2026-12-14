@@ -19,6 +19,7 @@ import {
   ScheduleLast,
   ScheduleRun,
   Signal,
+  ToolCall,
   CommitResult,
 } from "./types";
 
@@ -127,6 +128,111 @@ export class UnservedRunError extends Error {
     super(message);
     this.name = "UnservedRunError";
   }
+}
+
+/**
+ * The gateway refused to provide a tool (`serveTool`, #974): `status` 400 (`invalid_request`, `invalid_tool_name`,
+ * `invalid_schema`, `description_conflict`), 409 (`tool_name_held`), 413 (`request_too_large`), 429
+ * (`too_many_provided_tools`) or 503 (`not_registered`); `error` names which, `detail` says why. Nothing was
+ * registered.
+ */
+export class ToolProvideRefusedError extends Error {
+  /** True for a refusal that passes with time: `tool_name_settling` and `provide_rate_limited`. */
+  readonly retryable: boolean;
+  constructor(public readonly status: number, public readonly error: string, public readonly detail: string) {
+    super(`tool refused (${status} ${error}): ${detail}`);
+    this.name = "ToolProvideRefusedError";
+    this.retryable = error === "tool_name_settling" || error === "provide_rate_limited";
+  }
+}
+
+/**
+ * `409 tool_name_held`: the tool's name is already registered on the connected node — by a Rust tool, a bridge or
+ * another principal's stream — or another node provides it, and a stream provides only a name no other node does. The
+ * node refuses a second registrant rather than let it take the first one's calls. Your own principal's open stream is
+ * not a holder: a new `serveTool` of the name takes it over (but see {@link ToolNameSettlingError}).
+ */
+export class ToolNameHeldError extends ToolProvideRefusedError {
+  constructor(error: string, detail: string) {
+    super(409, error, detail);
+    this.name = "ToolNameHeldError";
+  }
+}
+
+/**
+ * `409 tool_name_settling`: another open of the same name by your own principal is still being made on the connected
+ * node. Retryable: open again in a moment.
+ */
+export class ToolNameSettlingError extends ToolProvideRefusedError {
+  constructor(error: string, detail: string) {
+    super(409, error, detail);
+    this.name = "ToolNameSettlingError";
+  }
+}
+
+/**
+ * The node sent a `serveTool` stream an event this SDK cannot read (`event` names it): not JSON, not an object, or
+ * missing a field. The stream is not read further — fail fast rather than skip a call.
+ */
+export class ToolProtocolError extends Error {
+  constructor(public readonly event: string, message: string) {
+    super(`malformed \`${event}\` event on the tool stream: ${message}`);
+    this.name = "ToolProtocolError";
+  }
+}
+
+/**
+ * The node ended a `serveTool` stream: `reason` `taken_over` (a new stream of your principal took the name over),
+ * `superseded` (a newer registration of the name on the node serves it), `overflowed` (the stream's events were not
+ * read), `shutting_down` (the node is shutting down), `provided_elsewhere` (another node provides the name now), or
+ * `stream_ended` (it ended without saying why: the connection closed, or broke — then the read error is `cause`). Not
+ * thrown when you end the iteration or abort its `signal`.
+ */
+export class ToolWithdrawnError extends Error {
+  /** The read error behind a `stream_ended` that broke, if any. */
+  readonly cause?: unknown;
+  constructor(public readonly reason: string, message: string, cause?: unknown) {
+    super(`tool stream withdrawn (${reason}): ${message}`);
+    this.name = "ToolWithdrawnError";
+    if (cause !== undefined) this.cause = cause;
+  }
+}
+
+/**
+ * HTTP 403 on the provide routes (#974): the token lacks the scope `mcp:provide` (`requiredScope` names it), or
+ * `respondTool` answered a call handed to a stream another principal opened (`error` `not_your_stream`).
+ */
+export class ToolProvideForbiddenError extends Error {
+  readonly status = 403;
+  constructor(public readonly error: string, message: string, public readonly requiredScope?: string) {
+    super(message);
+    this.name = "ToolProvideForbiddenError";
+  }
+}
+
+/**
+ * `respondTool` was answered `404 unknown_call`: no call with that id is waiting — it was answered already, cancelled
+ * (the node stopped waiting for it), or its stream ended. Nothing was delivered.
+ */
+export class UnknownToolCallError extends Error {
+  readonly status = 404;
+  constructor(public readonly callId: string, message: string) {
+    super(message);
+    this.name = "UnknownToolCallError";
+  }
+}
+
+/** The typed error for a refused provide route, or `undefined` for one it does not type. */
+export function provideRefusal(status: number, body: unknown): Error | undefined {
+  const b = (body ?? {}) as { error?: string; detail?: string; message?: string; required_scope?: string };
+  const error = String(b.error ?? "refused");
+  const detail = String(b.detail ?? b.message ?? "");
+  if (status === 403) return new ToolProvideForbiddenError(error, detail || error, b.required_scope);
+  if (status === 409) {
+    return error === "tool_name_settling" ? new ToolNameSettlingError(error, detail) : new ToolNameHeldError(error, detail);
+  }
+  if (status === 400 || status === 413 || status === 429 || status === 503) return new ToolProvideRefusedError(status, error, detail);
+  return undefined;
 }
 
 /** The `[[schedule]]` TOML a {@link ScheduleDeclaration} declares — what `scheduleRuns` sends. */
@@ -1100,6 +1206,129 @@ export class MyceliumAgent {
     for await (const run of events) {
       if (run) yield run;
     }
+  }
+
+  // ── Providing an MCP tool (#974) ────────────────────────────────────────────
+
+  /**
+   * Provide the MCP tool `name` from this process, for as long as you read the calls (#974). The connected node
+   * registers `tools/{name}/{node}` and serves the tool itself, and hands you each call its own `/mcp` admitted as a
+   * {@link ToolCall}. **Callable only through the connected node's gateway**: other nodes' gateways do not list or
+   * call it, and the node refuses a member's direct `mcp.invoke` of it. Answer each with {@link respondTool}. Ending
+   * the iteration (or `signal`) closes the stream: the node withdraws the tool, and a call you were handed and had not
+   * answered is answered an error. When the node ends the stream the iteration throws {@link ToolWithdrawnError} naming
+   * why: a new `serveTool` of the name by the same principal took it over (a reconnect), a newer registration on the
+   * node superseded it, the node is shutting down, or the connection closed. Reconnect by calling `serveTool` again.
+   *
+   * `schema` is the tool's MCP `inputSchema` (default `{"type": "object"}`); `description` is listed with it, and may
+   * not differ from a `description` in the schema. `stopsOnCancel` declares that you stop a call's work when it is
+   * cancelled (`call.cancelled`); only such a tool is handed a call under a cancellable rule. Calls come one at a time:
+   * the next is handed out once you answer this one; the node stops waiting 25 s after its gateway dispatched the call
+   * (five sixths of the dispatcher's wait). A malformed event throws {@link ToolProtocolError}.
+   * Scope `mcp:provide`. A name another node provides, or another principal holds on the node, throws
+   * {@link ToolNameHeldError}; your own open of the name still being made {@link ToolNameSettlingError} (retry); any
+   * other refusal (a cap: 16 streams per principal, 256 per node, 60 opens a minute) {@link ToolProvideRefusedError} or,
+   * for a missing scope, {@link ToolProvideForbiddenError}.
+   */
+  async *serveTool(
+    name: string,
+    options: { schema?: Record<string, unknown>; description?: string; stopsOnCancel?: boolean; signal?: AbortSignal } = {},
+  ): AsyncGenerator<ToolCall> {
+    const request: Record<string, unknown> = { name, schema: options.schema ?? { type: "object" } };
+    if (options.description !== undefined) request.description = options.description;
+    if (options.stopsOnCancel) request.stops_on_cancel = true;
+    const url = this._sseUrl("/gateway/mcp/provide");
+    type Raw = { call_id: string; tool: string; principal: string; carried_mandate?: unknown; arguments?: unknown };
+    // Only the call in hand can still be cancelled: the node hands out the next once it has ended.
+    let held: ToolCall | undefined;
+    const target = {
+      url, method: "POST", body: stringifyLossless(request),
+      headers: { "content-type": "application/json", ...this.auth },
+    };
+    type Withdrawn = { withdrawn: string; message: string };
+    type Malformed = { malformed: string; message: string };
+    // Set once the node answered 2xx: a read error after it is the stream's end, before it the request's own error.
+    let opened = false;
+    // `sseStream` skips an event whose mapper throws; a provide stream fails fast instead (#974's fifth review, M3), so
+    // the mapper returns what it could not read, and the loop below throws it as `ToolProtocolError`.
+    const object = (data: string): [Record<string, unknown>, null] | [null, string] => {
+      let v: unknown;
+      try { v = JSON.parse(data); } catch (e) { return [null, `not JSON: ${String(e)}`]; }
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return [null, "not a JSON object"];
+      return [v as Record<string, unknown>, null];
+    };
+    const events = sseStream<ToolCall | Withdrawn | Malformed | null>(target, (data, event) => {
+      if (event !== "withdrawn" && event !== "cancel" && event !== "call") return null; // `provided`, the first word
+      const [d, why] = object(data);
+      if (d === null) return { malformed: event, message: why };
+      if (event === "withdrawn") {
+        return { withdrawn: String(d.reason ?? "withdrawn"), message: String(d.message ?? "") };
+      }
+      if (event === "cancel") {
+        if (held && held.callId === d.call_id) {
+          held.cancelled = true;
+          held.cancelReason = d.reason === undefined ? undefined : String(d.reason);
+          held = undefined;
+        }
+        return null;
+      }
+      for (const field of ["call_id", "tool", "principal"]) {
+        if (typeof d[field] !== "string") return { malformed: "call", message: `the event has no string \`${field}\`` };
+      }
+      const r = d as unknown as Raw;
+      held = {
+        callId: r.call_id, tool: r.tool, principal: r.principal,
+        carriedMandate: (r.carried_mandate ?? null) as Record<string, unknown> | null,
+        arguments: r.arguments, cancelled: false,
+      };
+      return held;
+    }, { refusal: provideRefusal, signal: options.signal, onOpen: () => { opened = true; } });
+    const iterator = events[Symbol.asyncIterator]();
+    for (;;) {
+      let step: IteratorResult<ToolCall | Withdrawn | Malformed | null>;
+      try {
+        step = await iterator.next();
+      } catch (e) {
+        // A refusal or a failed request before the stream opened is the caller's own error; a read that breaks after
+        // it — even before the first event — is the stream's end. (A malformed event never throws from the mapper: it
+        // arrives as `Malformed` below, so no parse error is relabelled here.)
+        if (!opened || options.signal?.aborted) throw e;
+        throw new ToolWithdrawnError("stream_ended", `the connection broke: ${String(e)}`, e);
+      }
+      if (step.done) break;
+      const item = step.value;
+      if (item && "malformed" in item) throw new ToolProtocolError(item.malformed, item.message);
+      if (item && "withdrawn" in item) throw new ToolWithdrawnError(item.withdrawn, item.message);
+      if (item) yield item;
+    }
+    if (!options.signal?.aborted) {
+      throw new ToolWithdrawnError("stream_ended", "the stream ended without a `withdrawn` event: the connection closed");
+    }
+  }
+
+  /**
+   * Answer a call {@link serveTool} handed you: `result` (any JSON value) is the caller's `tools/call` result; with
+   * `error` set, that is its JSON-RPC error instead. Throws {@link UnknownToolCallError} for a call already answered,
+   * cancelled, or whose stream ended, and {@link ToolProvideForbiddenError} for one handed to another principal's
+   * stream.
+   */
+  async respondTool(call: ToolCall, result?: unknown, error?: string): Promise<void> {
+    const body = error !== undefined ? { call_id: call.callId, error } : { call_id: call.callId, result: result ?? null };
+    const resp = await fetch(`${this.base}/gateway/mcp/provide/respond`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...this.auth },
+      body: stringifyLossless(body),
+      signal: AbortSignal.timeout(this.timeout),
+    });
+    if (resp.ok) return;
+    const text = await resp.text().catch(() => "");
+    let parsed: unknown = undefined;
+    try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+    const b = (parsed ?? {}) as { error?: string; detail?: string };
+    if (resp.status === 404 && b.error === "unknown_call") {
+      throw new UnknownToolCallError(call.callId, String(b.detail ?? "unknown_call"));
+    }
+    throw provideRefusal(resp.status, parsed) ?? new Error(`POST /gateway/mcp/provide/respond: ${resp.status} ${text}`);
   }
 
   /**

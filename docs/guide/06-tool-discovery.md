@@ -190,6 +190,94 @@ OLLAMA_MODEL=llama3.2 VERIFIER_MODEL=llama3.1:8b ./start.sh
 60-second timeout. If your tool calls a slow external API or runs heavy
 computation, increase this in the `rpc_call` invocation in `planning_cycle`.
 
+## Providing a tool from an SDK application
+
+A Python or TypeScript application provides a tool through the gateway (#974). It cannot write
+`tools/{name}/{node}` itself (`deprecations.md` §19) or serve `mcp.invoke` on `rpc/serve` (§52): either
+would let one client forge another's registration or answer its calls first. Instead it opens a stream,
+and **the node registers and serves the tool for it**:
+
+```python
+async for call in agent.serve_tool("lookup", {"type": "object", "properties": {"q": {"type": "string"}}},
+                                   description="Look a thing up"):
+    await agent.arespond_tool(call, {"found": find(call.arguments["q"])})
+```
+
+```ts
+for await (const call of agent.serveTool("lookup", { schema, description: "Look a thing up" })) {
+  await agent.respondTool(call, { found: find(call.arguments) });
+}
+```
+
+`POST /gateway/mcp/provide` (scope `mcp:provide`; body `{name, schema, description, stops_on_cancel}`,
+at most 64 KiB, answered with an event stream) registers the tool through the node's own MCP
+registration. The stream receives `{call_id, tool, principal, carried_mandate, arguments}`, and
+`POST /gateway/mcp/provide/respond` answers with `{call_id, result}` or `{call_id, error}`.
+
+- **Only through this node's gateway.** The record is marked `x-mycelium-gateway-hosted`. Other nodes'
+  `/mcp` neither list nor call it, and their grant door does not name it. The node refuses any call its
+  own gateway did not dispatch: a member's direct `mcp.invoke`, or another gateway's (JSON-RPC -32601,
+  `data.reason` `gateway_hosted_tool`). "Its own gateway" means every door of this node's gateway that
+  dispatches on a client's behalf: `/mcp`, and a route an embedder mounts that calls
+  `rpc_call_as(.., "mcp.invoke", ..)` — which runs only the checks that route runs itself. The cost: the
+  tool is not reachable from other nodes.
+- **Only a name no other node provides.** A name another node provides — a Rust tool, a bridge, a hosted
+  component — is refused `409 tool_name_held` at open. A provider whose record arrives after the stream
+  opened wins: this node's `tools/call` goes to it and `tools/list` shows its schema, so a stream never
+  takes a call another provider would have served; within a second of that record arriving the stream
+  is ended (`withdrawn`, `provided_elsewhere`), however busy it is. That holds even while this gateway cannot yet send to that provider (its
+  caller-context marker has not arrived): the name's calls then answer `tool not found` until it can.
+- **What runs before the stream sees a call**, on `/mcp`. It depends on the build and the node's
+  configuration:
+
+  | Check | Runs |
+  |---|---|
+  | `/mcp`'s `mcp:invoke` scope | in a `compliance` build whose gateway authenticates (scoped or named tokens, or OIDC). A build without `compliance` checks no scope at all — not `mcp:invoke`, not `mcp:provide`: any holder of the legacy token may provide and call tools. An open loopback gateway admits any local process as `anonymous` |
+  | the client's signature | `tls` builds, when the client signed the call (`cs`/`cn`); an unsigned call is not checked |
+  | evaluator preflight and grants (`tool:{name}@{node}`) | `tls` builds with an evaluator attached |
+  | caller-context check | always; signed by the gateway only when the node has a TLS identity (`[tls]` set in a `tls` build) |
+  | provider enforcement (`Door::McpTool`) | `tls` builds with provider enforcement on |
+  | the call came in through this node's gateway | always; it rests on the frame's sender, which nothing authenticates when the node has no TLS identity — a build without `tls`, or a `tls` build with `[tls]` unset |
+
+  Authorise inside the tool what your node does not check. The call id is 128 random bits: from the
+  operating system in a `tls` build, from the simulation seam's generator otherwise.
+- **One registrant per name per node.** A name another principal's stream, a Rust tool or a bridge holds
+  is refused `409 tool_name_held` (`ToolNameHeldError`). **Your own principal may take its name over**:
+  a new stream for the name replaces the old one, open or recently closed, which gets `withdrawn`
+  (`taken_over`) and ends. This is how a client reconnects after a dropped or half-open connection.
+  While another open of the name by the same principal is still being made, or a closed stream's
+  registration still holds the name while it is withdrawn, the answer is `409 tool_name_settling`
+  (`ToolNameSettlingError`, `retryable`): retry. A refused open counts against no rate limit. A malformed
+  event fails the SDK's iteration with `ToolProtocolError`.
+- **Caps.** At most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60
+  opens per principal a minute (`429 provide_rate_limited`): each open writes a gossiped record, and
+  each close a tombstone.
+- **Only your own calls.** An answer is taken only from the principal whose stream was handed the call
+  (`403 not_your_stream`); a call answered, cancelled or ended is `404 unknown_call`. A `200` means the
+  caller gets this answer.
+- **The stream owns the tool.** Close it and the node withdraws the tool; a call it held is answered an
+  error at once. The node ends the stream with a last `withdrawn` event naming why: `taken_over`,
+  `superseded` (a newer registration of the name on the node, a Rust tool or `connect_mcp_server`),
+  `overflowed` (the client stopped reading: 32 events queued in the node once the connection's own
+  buffers are full — a backstop, reached only after the socket and the kernel stop taking writes), `provided_elsewhere` or `shutting_down` (after
+  a held call's `cancel`). A stream ended while its client is not reading keeps its TCP connection until
+  the kernel gives up on it; its tool is withdrawn at once. The SDKs raise it as
+  `ToolWithdrawnError`, and a stream that ends without one as `ToolWithdrawnError("stream_ended")`.
+- **Cancel.** With `stops_on_cancel`, the stream is served calls under a cancellable rule. It gets a
+  `cancel` event (`ToolCall.cancelled`) when the node stops waiting: `cancelled` (by the caller, or the
+  call's authority lapsed or was revoked), `timed_out`, or `shutting_down`. Without `stops_on_cancel`,
+  such a call is refused `door_cannot_stop`. The node stops waiting five sixths of the dispatcher's own
+  wait — 25 s of `/mcp`'s 30 s, or of an embedder route's timeout — after its gateway dispatched the call,
+  measured on the node's monotonic clock; the provider's own checks and the calls served before it count
+  against it, so the caller receives the tool's own timeout error. A call with no time left, or whose
+  dispatcher has stopped waiting, never reaches the stream: the first is refused; the second — and a
+  second delivery of the same call — is dropped unanswered, so no error can beat the real answer, and
+  counted (`GET /stats` `gateway_hosted_calls_dropped`). **Known limit:** a dispatcher that gives up
+  *after* the call was handed to the stream is not noticed until the answer window ends; the stream gets
+  its `cancel` (`timed_out`) then. A follow-up would have the handler also wait on the dispatch record's
+  removal and send `cancel` at once.
+- **One call at a time.** The node runs a tool's calls one after another, as for an in-process tool.
+
 ## Bridging an external MCP server
 
 Everything above registers *your* tools for the mesh to discover. The **client** side is the

@@ -1421,6 +1421,19 @@ pub(crate) struct TaskCtx {
     /// Identity-and-lifecycle I1: calls by a principal with a client certificate on record that carried no `cs`.
     #[cfg(feature = "tls")]
     pub(crate) unsigned_actions: client_sig::UnsignedActions,
+    /// #974's fourth and fifth reviews: the `mcp.invoke` calls this node's gateway is dispatching to itself and still
+    /// waiting on, by envelope id — when each dispatch began on the node's monotonic clock (through the sim seam), and
+    /// how long its dispatcher waits, its guard's token, and which tool loop (its registration id) claimed a delivery of
+    /// it, if one did. An entry lives
+    /// exactly as long as its dispatch waits (a drop guard in `gateway_caller::gateway_rpc_call_with_mandate`); the
+    /// tool loop claims it rather than removing it, so the map holds only calls in flight. A gateway-hosted tool's
+    /// handler times its answer window from it. A papaya map, no lock (no lock-order row).
+    #[cfg(feature = "gateway")]
+    pub(crate) self_dispatches: papaya::HashMap<u64, (std::time::Instant, std::time::Duration, u64, Option<u64>)>,
+    /// Gateway-hosted calls dropped unanswered because no dispatcher waits for them — a second delivery, or a
+    /// dispatcher that gave up (#974's eighth and ninth reviews). `GET /stats` `gateway_hosted_calls_dropped`.
+    #[cfg(feature = "gateway")]
+    pub(crate) gateway_hosted_dropped: std::sync::atomic::AtomicU64,
     /// Identity-and-lifecycle I3 (#754's review, finding 1): the grant requests a decision route is answering on this
     /// node now, one claim per request key, so concurrent copies of one decision are answered once. A papaya set, no
     /// lock (no lock-order row).
@@ -2109,6 +2122,10 @@ impl GossipAgent {
             client_replay: Default::default(),
             #[cfg(feature = "tls")]
             unsigned_actions: Default::default(),
+            #[cfg(feature = "gateway")]
+            self_dispatches: papaya::HashMap::new(),
+            #[cfg(feature = "gateway")]
+            gateway_hosted_dropped: std::sync::atomic::AtomicU64::new(0),
             #[cfg(all(feature = "gateway", feature = "tls"))]
             grant_decisions_in_flight: papaya::HashSet::new(),
             #[cfg(all(feature = "gateway", feature = "tls"))]

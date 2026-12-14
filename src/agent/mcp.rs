@@ -69,6 +69,50 @@ impl From<super::rpc::RpcError> for McpError {
     }
 }
 
+/// **The marker of a tool an SDK application provides through a gateway stream** (#974's review, finding 1): a
+/// top-level key of the `tools/{name}/{node}` value, `true` on a record `POST /gateway/mcp/provide` wrote. Such a tool
+/// is callable **only through its own node's gateway**: every other node's `/mcp` (`tools/list`, `tools/call`) and
+/// grant door pass a marked record of another node over, and the providing node refuses a call that did not come in
+/// through its own gateway ([`GATEWAY_HOSTED_REFUSED`]). Without it, a stream on a node whose id sorted first took
+/// every gateway's calls of the name. An `x-` key: the value is the tool's JSON Schema, which keeps unknown keywords,
+/// so a reader that predates the marker parses the record as before; `/mcp`'s `tools/list` strips it.
+#[cfg(feature = "gateway")]
+pub(crate) const GATEWAY_HOSTED: &str = "x-mycelium-gateway-hosted";
+
+/// The `data.reason` a providing node answers a call of a gateway-hosted tool that did not come in through its own
+/// gateway (JSON-RPC -32601): a member's direct `mcp.invoke`, or another gateway's dispatch.
+pub(crate) const GATEWAY_HOSTED_REFUSED: &str = "gateway_hosted_tool";
+
+/// Whether a `tools/` record's value marks a gateway-hosted tool ([`GATEWAY_HOSTED`]). A value that is not a JSON
+/// object, or has no marker, is an ordinary tool.
+#[cfg(feature = "gateway")]
+pub(crate) fn is_gateway_hosted(value: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(value)
+        .is_ok_and(|v| v.get(GATEWAY_HOSTED).and_then(serde_json::Value::as_bool) == Some(true))
+}
+
+/// Whether a gateway-hosted tool may be served this call: only a gateway client's call that **this node's own gateway**
+/// dispatched (`via` is the frame's sender, signature-verified under `tls`). A member acting for itself — this node's
+/// own code included — and another node's gateway are refused.
+fn admitted_as_gateway_hosted(ctx: &TaskCtx, principal: &RequestPrincipal) -> bool {
+    matches!(principal, RequestPrincipal::Client(c) if c.via == ctx.node_id)
+}
+
+/// The refusal of a call of a gateway-hosted tool that did not come in through this node's gateway.
+fn refuse_gateway_hosted(ctx: &Arc<TaskCtx>, tool_name: &str, req: &RpcRequest, rpc_req: &serde_json::Value) {
+    warn!(tool = %tool_name, sender = %req.sender(), "mcp.invoke: refused: a gateway-hosted tool is served only through this node's own gateway");
+    let response = json!({
+        "jsonrpc": "2.0",
+        "id": rpc_req["id"],
+        "error": {
+            "code": -32601,
+            "message": format!("tool not found: `{tool_name}` is provided through its node's own gateway only, and this call did not come in through it ({GATEWAY_HOSTED_REFUSED})"),
+            "data": {"reason": GATEWAY_HOSTED_REFUSED},
+        },
+    });
+    rpc_respond_ctx(ctx, req, Bytes::from(response.to_string().into_bytes()));
+}
+
 
 /// What a tool handler is told about the call it is serving: who it is authorised **as**, and the
 /// mandate the request **carried** (not verified — the provider's enforcement point verified it
@@ -80,6 +124,11 @@ impl From<super::rpc::RpcError> for McpError {
 pub struct McpCall {
     pub principal: RequestPrincipal,
     pub carried_mandate: Option<serde_json::Value>,
+    /// A gateway-hosted tool's call (#974): the dispatch this node's gateway is waiting on for it — its envelope id,
+    /// when it began on the node's monotonic clock, how long the dispatcher waits, and its guard's token — claimed by
+    /// the tool loop.
+    #[cfg_attr(not(feature = "gateway"), allow(dead_code))] // only a gateway-hosted tool's loop and handler read it
+    pub(crate) dispatch: Option<(u64, std::time::Instant, std::time::Duration, u64)>,
 }
 
 impl McpCall {
@@ -108,6 +157,7 @@ pub(super) async fn run_mcp_tool_task<F, Fut>(
     mut rx:          mpsc::Receiver<Signal>,
     handler:         F,
     #[cfg_attr(not(all(feature = "gateway", feature = "tls")), allow(unused_variables))] stops: bool,
+    gateway_hosted:  bool,
 )
 where
     F: Fn(McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
@@ -187,8 +237,57 @@ where
                 continue;
             }
         };
+        // #974's review, finding 1: a gateway-hosted tool is served only through this node's own gateway — refused
+        // here too, not only passed over by other gateways, since a node that predates the marker does not pass it over
+        // and a member's direct `mcp.invoke` passes no gateway at all.
+        if gateway_hosted && !admitted_as_gateway_hosted(&ctx, &principal) {
+            refuse_gateway_hosted(&ctx, &tool_name, &req, &rpc_req);
+            continue;
+        }
+        // #974's fifth to seventh reviews: the dispatch this node's gateway is waiting on for a gateway-hosted call,
+        // taken here, so a second delivery of the envelope finds none. With none, nobody waits for an answer — a
+        // duplicate, or a call whose dispatcher gave up — and the call is **dropped unanswered**, as a replay is: an
+        // error reply could reach the caller before the real answer.
+        // Claimed, not removed (#974's eighth review): the dispatcher's guard still removes it if the dispatcher gives up
+        // while the provider's checks run, and `serve_mcp_call` drops the call then.
+        #[cfg(feature = "gateway")]
+        let envelope_id = match &principal {
+            RequestPrincipal::Client(c) => c.envelope_id,
+            RequestPrincipal::Node(_) => None,
+        };
+        #[cfg(feature = "gateway")]
+        let dispatch = match envelope_id.filter(|_| gateway_hosted) {
+            None => None,
+            Some(id) => match super::gateway_caller::claim_self_dispatch(&ctx, id, held.registration_id()) {
+                super::gateway_caller::Claim::Claimed(start, wait, token) => Some((id, start, wait, token)),
+                // Another loop's call (a takeover's other registration): not a drop (#974's ninth review).
+                super::gateway_caller::Claim::ByOther => {
+                    tracing::debug!(tool = %tool_name, envelope_id = id, "mcp.invoke: claimed by another registration's loop");
+                    continue;
+                }
+                super::gateway_caller::Claim::Again => {
+                    drop_unwaited(&ctx, &tool_name, &req, Some(id), "a second delivery of a call already handed out");
+                    continue;
+                }
+                super::gateway_caller::Claim::Absent => None,
+            },
+        };
+        #[cfg(not(feature = "gateway"))]
+        let (envelope_id, dispatch) = (None::<u64>, None);
+        if gateway_hosted && dispatch.is_none() {
+            drop_unwaited(&ctx, &tool_name, &req, envelope_id, "its gateway stopped waiting, or never dispatched it");
+            continue;
+        }
+        // Test hook: hold the loop after the claim, as a slow provider check does.
+        #[cfg(all(test, feature = "gateway"))]
+        {
+            let hold = TEST_HOLD_AFTER_CLAIM_MS.pin().get(&ctx.node_id.to_string()).copied();
+            if let Some(ms) = hold.filter(|_| gateway_hosted) {
+                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            }
+        }
         // C10: under a mandate, the handler is cancelled if the mandate lapses while it runs.
-        let call = McpCall { principal, carried_mandate };
+        let call = McpCall { principal, carried_mandate, dispatch };
 
         // Closure plan C3: authority is decided here too, not only at a gateway, before the handler
         // sees the call. Inert unless provider enforcement is on.
@@ -216,6 +315,23 @@ where
     // of the name holds the key, the older one's schema when this one held it, a tombstone when it was the last —
     // signed before its apply, as `kv_persist`'s is (#611).
     held.withdraw().await;
+}
+
+/// Test hook: how long a gateway-hosted tool's loop holds after claiming a call, per node — a slow provider check.
+#[cfg(all(test, feature = "gateway"))]
+pub(crate) static TEST_HOLD_AFTER_CLAIM_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Drop a gateway-hosted call nobody waits for, unanswered** (#974's seventh and eighth reviews): a second delivery
+/// of its envelope, or one whose dispatcher gave up. An error reply could reach the caller ahead of the real answer, so
+/// none is sent, as for a replay. Logged with the envelope id and the sender, and counted (`GET /stats`
+/// `gateway_hosted_calls_dropped`).
+#[cfg_attr(not(feature = "gateway"), allow(unused_variables))] // the counter is the gateway's
+fn drop_unwaited(ctx: &TaskCtx, tool_name: &str, req: &RpcRequest, envelope_id: Option<u64>, why: &str) {
+    warn!(tool = %tool_name, sender = %req.sender(), envelope_id = ?envelope_id,
+          "mcp.invoke: dropped unanswered: no dispatcher waits for this call ({why})");
+    #[cfg(feature = "gateway")]
+    ctx.gateway_hosted_dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Answer a call the provider check refused.
@@ -254,6 +370,16 @@ where
     F: Fn(McpCall, serde_json::Value) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<serde_json::Value, String>> + Send + 'static,
 {
+    // A gateway-hosted call whose dispatcher gave up while the provider's checks ran: nobody waits for it (#974's
+    // eighth review).
+    #[cfg(feature = "gateway")]
+    if let Some((id, _, _, token)) = call.dispatch
+        && !super::gateway_caller::self_dispatch_waiting(ctx, id, token)
+    {
+        let tool = rpc_req["params"]["name"].as_str().unwrap_or("");
+        drop_unwaited(ctx, tool, req, Some(id), "its gateway stopped waiting during the provider's checks");
+        return;
+    }
     let args = decided_arguments(rpc_req);
     #[cfg(all(feature = "gateway", feature = "tls"))]
     let result = super::provider_enforcement::run(&admission, handler(call, args)).await;

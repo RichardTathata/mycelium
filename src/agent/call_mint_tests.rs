@@ -74,7 +74,7 @@ pub(super) struct Opts {
 pub(super) struct N {
     pub(super) a: Arc<GossipAgent>,
     pub(super) authority: Arc<ExecutionAuthority>,
-    dir: std::path::PathBuf,
+    pub(super) dir: std::path::PathBuf,
     pub(super) http_port: u16,
     pub(super) started: Arc<AtomicUsize>,
     pub(super) finished: Arc<AtomicUsize>,
@@ -143,6 +143,8 @@ pub(super) async fn node(opts: Opts) -> N {
         crate::config::GatewayNamedToken { name: "bob".into(), token: "bob-secret".into(), scopes: vec!["mcp:invoke".into()] },
         // B1's T4b: a client that may emit signals.
         crate::config::GatewayNamedToken { name: "mesher".into(), token: "mesher-secret".into(), scopes: vec!["mesh:write".into()] },
+        // #974: an SDK application that provides a tool through its stream.
+        crate::config::GatewayNamedToken { name: "prov".into(), token: "prov-secret".into(), scopes: vec!["mcp:provide".into()] },
     ];
     let a = GossipAgent::new(id.clone(), cfg);
     #[cfg(feature = "a2a")]

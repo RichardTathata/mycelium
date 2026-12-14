@@ -1167,6 +1167,12 @@ impl SignalHandlers {
         self.handlers.client_evictions.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Receivers registered for `kind`, closed ones not yet pruned included (tests and diagnostics): what a refused
+    /// registration must not grow (#974's sixth review).
+    pub fn handler_count(&self, kind: &str) -> usize {
+        self.handlers.map.pin().get(kind).map_or(0, |v| v.len())
+    }
+
     /// Senders held in `kind`'s evidence set (tests and diagnostics).
     pub fn evidence_senders(&self, kind: &str) -> usize {
         self.evidence.senders_written.pin().get(kind).map_or(0, |s| s.pin().len())

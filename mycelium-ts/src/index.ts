@@ -8,7 +8,15 @@ export {
   ScheduleRefusedError,
   ServeEvictedError,
   SupersededError,
+  ToolNameHeldError,
+  ToolNameSettlingError,
+  ToolProtocolError,
+  ToolWithdrawnError,
+  ToolProvideForbiddenError,
+  ToolProvideRefusedError,
+  UnknownToolCallError,
   UnservedRunError,
+  provideRefusal,
   scheduleToml,
   tomlBasicString,
 } from "./agent";
@@ -28,6 +36,7 @@ export {
   ScheduleLast,
   ScheduleRun,
   Signal,
+  ToolCall,
 } from "./types";
 export {
   A2aClient,

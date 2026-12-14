@@ -25,6 +25,22 @@ Tools are registered in code; an external server can also be bridged from the co
 - [`register_mcp_tool`](../../src/agent/mcp_handle.rs): a name, a description, a JSON Schema and a handler;
   [`register_mcp_tool_with_principal`](../../src/agent/mcp_handle.rs) and
   [`register_mcp_tool_with_call`](../../src/agent/mcp_handle.rs) give the handler the verified caller or the whole call.
+- **From an SDK application** (#974, [§222](../guide/deprecations.md)): `POST /gateway/mcp/provide` under the scope
+  `mcp:provide` — `mycelium-py` `serve_tool` / `respond_tool` / `arespond_tool`, `mycelium-ts` `serveTool` /
+  `respondTool`. The node registers and serves the tool for the stream
+  ([`src/agent/http/mcp_provide.rs`](../../src/agent/http/mcp_provide.rs)) and hands it each call **its own `/mcp`**
+  admitted, as a `call` event; `POST /gateway/mcp/provide/respond` answers it. The tool is **callable only through that
+  node's gateway**: its record carries `x-mycelium-gateway-hosted`, other nodes' `/mcp` and grant door pass it over,
+  and the node refuses a call its gateway did not dispatch (`gateway_hosted_tool`) — `/mcp`, or an embedder's route
+  using `rpc_call_as`. **A stream never takes a name another node provides**: refused `409 tool_name_held` at open, and
+  a provider whose record arrives later is chosen over the stream. A name another principal or a Rust tool or bridge
+  holds on the node is refused `409 tool_name_held`; the same principal's new stream takes its name over (`409
+  tool_name_settling`, retryable, while its own open is in flight). At most 16 streams per principal and 256 per node,
+  60 opens per principal a minute (`429`); a request over 64 KiB is `413`. The node ends a stream with `withdrawn`
+  (`taken_over`, `superseded`, `overflowed`, `shutting_down`, `provided_elsewhere`), raised by the SDKs as `ToolWithdrawnError`. Which checks run before
+  the stream sees a call depends on the build and configuration: the table is in
+  [guide 06](../guide/06-tool-discovery.md#providing-a-tool-from-an-sdk-application). The raw `tools/` write and
+  `rpc/serve/mcp.invoke` stay refused.
 - [`connect_mcp_server`](../../src/agent/mcp_handle.rs) (`gateway`): bridge an external MCP server's tools; its URL and
   every redirect are checked against the [egress allow-list](egress-allow-list.md).
 - `/mcp` under `mcp:invoke` — a scope checked only in a build with `compliance` (the published node has it); without it
@@ -40,7 +56,11 @@ Tools are registered in code; an external server can also be bridged from the co
   classed by how its call ended, never by its first bytes (R12-04). A bridged MCP server's tool registers the same
   shape: its `inputSchema`, with the server's own `description` for the tool at the top level, so `tools/list` shows it
   (`a_bridged_servers_tool_keeps_its_description`).
-- `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs).
+- `test_mcp_tools_call_round_trip`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs); the
+  provide stream's, in [`src/agent/http/mcp_provide_tests.rs`](../../src/agent/http/mcp_provide_tests.rs) (listed and
+  called, withdrawn, `409`, another principal, preflight, provider enforcement and cancel, the closures, the scope,
+  callable only through its own node's gateway over two nodes, the same principal's takeover, the caps, `413`, the
+  answer window, a superseded stream, shutdown).
 
 ### Declare a bridge in configuration
 
@@ -141,6 +161,12 @@ grows a tool on demand ([hosted components](hosted-components.md)).
   the server's decoded JSON strings carry them; an echo the server encoded otherwise (base64, percent-encoding,
   split across strings) is not masked. A name refused because another source held
   it is not registered later when that source lets it go, until the server's list changes or the bridge re-bridges.
+  **A tool provided from an SDK stream** is reachable only through its own node's gateway, not from other nodes. It is
+  served one call at a time, like any tool: a slow answer delays the calls behind it, by at most 25 s each, after which
+  the node stops waiting (`cancel`, `timed_out`); a `cancel` is the node's own stop and promises nothing about the SDK
+  process's work; an answer is bound to the principal, not the stream, so processes sharing one token can answer each
+  other's calls. A node that predates the marker still lists the tool and sends it calls, which its node refuses. The
+  "no other node provides it" check is a snapshot of the records the node holds.
 - **Evidence:** the ledger row
   [after a revocation every door runs nothing](../operations/what-is-proven.md#revocation-every-door-runs-nothing), `/mcp`
   among the doors.
@@ -150,7 +176,7 @@ grows a tool on demand ([hosted components](hosted-components.md)).
 - **Guide:** [06, tool discovery](../guide/06-tool-discovery.md), including
   [§ Bridging an external MCP server](../guide/06-tool-discovery.md#bridging-an-external-mcp-server);
   [20 § Which tools an agent may actually call](../guide/20-authorising-actions.md#which-tools-an-agent-may-actually-call).
-- **Runbook:** [rbac](../operations/rbac.md) for `mcp:invoke`.
+- **Runbook:** [rbac](../operations/rbac.md) for `mcp:invoke` and `mcp:provide`.
 - **Design:** no design record; the guide is the record.
 - **Code:** [`src/agent/mcp_handle.rs`](../../src/agent/mcp_handle.rs) and [`src/agent/mcp.rs`](../../src/agent/mcp.rs);
   the gateway's `/mcp` in [`src/agent/http/`](../../src/agent/http/mod.rs).

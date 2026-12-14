@@ -127,7 +127,7 @@
 //! | `gcap/{group}/{ns}/{name}/{contrib}`| Group-level capability projections — written by a node that matches the group's filter: on that match for an emergent group, and while it is in `grp/{group}/` for a governed one (ER9) |
 //! | `mailbox/{target}/{kind}/{hlc_hex}/{sender}` | Service Patterns — event mailbox entries (value: `sender_len(2LE) | sender_bytes | payload`); the sender segment keeps two senders' events at one stamp apart (ER1); the 2.40 shape `…/{hlc_hex}` is still read |
 //! | `schemas/{schema_id}`              | Schema registry — authoritative JSON Schema bytes for a capability `schema_id`; written via `publish_schema`; gossip-propagated and WAL-persisted |
-//! | `tools/{name}/{node}`              | Layer IV MCP tool registrations (value: JSON Schema bytes)   |
+//! | `tools/{name}/{node}`              | Layer IV MCP tool registrations (value: JSON Schema bytes). Written by the node only — `register_mcp_tool*`, a bridge, a hosted component, or a gateway client's `POST /gateway/mcp/provide` stream (scope `mcp:provide`, #974), which the node registers for the client, marks `x-mycelium-gateway-hosted` (callable only through that node's gateway) and withdraws when the stream ends; the raw KV routes refuse the prefix (§19) |
 //! | `agent/{node}/state`               | Layer V agent state machine — current state string (gossips to mesh) |
 //! | `agent/{node}/policy`              | Layer V serialised AgentPolicy (readable by monitors/supervisors) |
 //! | `agent/{node}/task/{id}/turn`      | Layer V turn counter for `max_turns` enforcement              |

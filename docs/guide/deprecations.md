@@ -172,6 +172,7 @@ the notice.
 | 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
 | 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
 | 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a set `GOSSIP_*` environment variable no reader consumes (misspelt, or a newer release's); a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key or variable the warning names; a newer release's can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
+| 222 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `POST /gateway/mcp/provide` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `arespond_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; the tool is callable only through its own node's gateway, so it takes no other node's calls and is unreachable from other nodes |
 | 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | unreleased (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
@@ -9515,6 +9516,129 @@ full-configuration test holds).
 - **Code:** `mycelium-core/src/config.rs` (`GossipConfig::unknown_keys`, `parse_file_text`, `load_from_file`;
   `ENV_PREFIX`, `ENV_READ_ELSEWHERE`, `unknown_env_vars`, `apply_env_overrides`); `src/doctor.rs` (`Doctor::unknown_keys`,
   `Doctor::unknown_env_vars`).
+
+## 222. An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide` (unreleased, #974)
+
+**What changes.** A gateway client can provide an MCP tool again — the replacement for §19's closure of raw
+`tools/{name}/{node}` writes and for the tool case of §52's serve door, which refuses `rpc/serve/mcp.invoke`. Both
+closures stay: a raw `tools/` write is still `403 protected_key`, and `rpc/serve/mcp.invoke` still `403`. The new door
+is shaped as `mycelium-wasm-host` serves a hosted component: **the node registers and serves the tool itself**, and
+hands each call its own gateway admitted to the one stream that provides it (the founder's decisions of 2026-12-12).
+
+- **`POST /gateway/mcp/provide`** with the body `{name, schema?, description?, stops_on_cancel?}` (at most 64 KiB,
+  `413 request_too_large`), answered with an event stream, registers `tools/{name}/{this node}` through the node's
+  in-process MCP registration and keeps it while the stream is open. Events: `provided` once, then `call`
+  (`{call_id, tool, principal, carried_mandate, arguments}`; `call_id` is 128 random bits — from the operating system
+  in a `tls` build, from the simulation seam's generator otherwise), `cancel` (`{call_id, reason, message}`) when the
+  node stops waiting for a call — `cancelled` (by its caller, or its authority lapsed or was revoked: the node cannot
+  tell which), `timed_out` (no answer within five sixths of the dispatcher's own wait — 25 s of `/mcp`'s 30 s, or of an
+  embedder route's timeout — counted on this node's monotonic clock from when its gateway dispatched the call, so the
+  caller is answered the tool's error before its dispatcher gives up; a call with no time left is refused before the stream
+  sees it, and one whose dispatcher has stopped waiting, or a second delivery of one, is dropped unanswered and counted in `GET /stats`
+  `gateway_hosted_calls_dropped` — beside `caller_envelopes_replayed`, which counts the replays a node with a TLS
+  identity drops first) or `shutting_down` — and `withdrawn`
+  (`{tool, reason, message}`: `taken_over`, `superseded`, `overflowed` — 32 events its client did not read — or
+  `shutting_down`, after a held call's `cancel`; `provided_elsewhere`) as the stream's last event when it no longer
+  serves the name; the SDKs raise it as
+  `ToolWithdrawnError`, and an end without one as `ToolWithdrawnError("stream_ended")`. When the stream ends, the registration is withdrawn and a call it was handed and had
+  not answered is answered a JSON-RPC error at once.
+- **Callable only through this node's gateway.** The record carries `"x-mycelium-gateway-hosted": true` (an extra key
+  in the schema object, so a reader that predates it parses the record as before; this node's `tools/list` strips it).
+  Every other node's `/mcp` `tools/list` and `tools/call`, and its grant door, pass a marked record of another node
+  over: a stream never takes a call another gateway would have sent elsewhere. The providing node also refuses any call
+  of the tool its own gateway did not dispatch — a member's direct `mcp.invoke` (this node's own code included), or
+  another node's gateway — with JSON-RPC `-32601`, `data.reason` `gateway_hosted_tool`, before the stream sees it.
+  "Its own gateway" is every door of it that dispatches on a client's behalf: `/mcp`, and an embedder's route calling
+  `rpc_call_as(.., "mcp.invoke", ..)`, which runs only the checks that route runs itself.
+- **A stream never takes a name another node provides.** A name another node provides unmarked — a Rust tool, a bridge,
+  a hosted component — is refused `409 tool_name_held` at open (a snapshot of the records this node holds). A provider
+  whose record arrives after the stream opened wins: this node's `tools/call` and grant door choose an unmarked
+  provider of the name over its own stream's record, and `tools/list` lists that provider's schema; the stream is
+  ended within a second (`withdrawn`, `provided_elsewhere`), even while this gateway cannot yet send to that provider
+  (the name's calls then answer `tool not found` until it can). Another principal's closed stream's registration is
+  never displaced: while it is live, the open is `409`.
+- **One registrant per name per node.** A name held on this node by another principal's stream, a Rust tool, a bridge
+  or a hosted component is refused `409 tool_name_held`. Checked and registered under one hold of the node's
+  registration lock, so two streams racing for a name cannot both take it. Without it the newest registration would
+  serve the name (ER10, §137) and a second registrant would take the first one's calls. **The same principal takes
+  its own name over**: its new stream registers as the newest and serves at once; the old stream is sent `withdrawn`
+  (`taken_over`) and closed, and a call it held is answered an error. A reconnect after a dropped or half-open
+  connection is not locked out by the node's own stale registration: a stream closed in the last 30 s is taken over
+  too, its registration displaced if the node has not yet withdrawn it. While the same principal's own open of the name
+  is still being made — or another principal's closed stream's registration still holds the name while it is
+  withdrawn — the open is
+  `409 tool_name_settling` (retryable; `ToolNameSettlingError`); two requests on different threads can see it.
+- **Caps**: at most 16 streams per principal and 256 per node (`429 too_many_provided_tools`), and 60 opens per
+  principal a minute (`429 provide_rate_limited`) — each open's record and each close's tombstone is gossiped to every
+  node and written to each WAL. Also refused: a body that could not be read (400 `request_unreadable`), a body that is
+  not the request (400 `invalid_request`), a name outside MCP's alphabet (`A-Z a-z 0-9 _ - .`, 1–128 bytes; 400 `invalid_tool_name`), a
+  schema that is not a JSON object (400 `invalid_schema`), a `description` beside the schema that differs from the
+  schema's own (400 `description_conflict`), and a registration the node did not make — its store full, or shutting
+  down (503 `not_registered`). A newer unconditional registration of the name on the node (a Rust tool,
+  `connect_mcp_server`) serves it under ER10: the stream is then sent `withdrawn` (`superseded`) and ends.
+- **What runs before the stream sees a call through `/mcp`**, all on this node: `/mcp`'s `mcp:invoke` scope in a `compliance`
+  build whose gateway authenticates (without `compliance` no scope is checked, `mcp:provide` included) (an open loopback gateway admits any local process as `anonymous`); the client's signature in a
+  `tls` build, when the client signed the call; the evaluator preflight and grants (`tool:{name}@{node}`) in a `tls`
+  build with an evaluator attached; the caller-context check, signed by the gateway only when the node has a TLS
+  identity; provider enforcement (`Door::McpTool`) in a `tls` build with it on — a stream that did not declare
+  `stops_on_cancel` is a tool that cannot stop, so a call under a cancellable rule is refused `door_cannot_stop`; and
+  the check that the call came in through this node's gateway, always — it rests on the frame's sender, which nothing
+  authenticates when the node has no TLS identity (a build without `tls`, or a `tls` build with `[tls]` unset).
+- **`POST /gateway/mcp/provide/respond`** (`{call_id, result}` or `{call_id, error}`) answers only a call handed to a
+  stream **the same principal** opened: another principal's is `403 not_your_stream`; one answered, cancelled, ended
+  or never handed out — or one that ended as the answer arrived — is `404 unknown_call`. A `200` means the caller is
+  given this answer.
+- **The scope `mcp:provide`** (decision 1) covers both routes. `mesh:serve` and `mcp:invoke` do not.
+- **SDKs** (decision 3): `mycelium-py` `MyceliumAgent.serve_tool(name, schema, description, stops_on_cancel)` (an async
+  iterator of `ToolCall`), `arespond_tool(call, result, error)` and its blocking form `respond_tool`; `mycelium-ts`
+  `serveTool(name, options)` and `respondTool(call, result, error)`. Typed errors: `ToolNameHeldError` (409),
+  `ToolNameSettlingError` (409, retryable), `ToolWithdrawnError` (the stream's end), `ToolProvideRefusedError` (400,
+  413, 429, 503), `ToolProvideForbiddenError` (403: the scope, or `not_your_stream`),
+  `UnknownToolCallError` (404).
+
+**Will the compiler tell me?** No — an addition: a scope and two routes. What was refused before stays refused (raw
+`tools/` writes, `rpc/serve/mcp.invoke`), and a stream-provided tool takes no call another provider would have
+served: a stream never takes a name another node provides (refused at open, and passed over for a provider whose
+record arrives later), other gateways pass its record over, and its own node refuses any call its gateway did not
+dispatch.
+The cost: **an application's tool is not reachable from other nodes** — a client of another node's gateway does not see
+it. **On a mesh with nodes older than this release**, an older node does not know the marker: it lists the tool, and
+if the providing node's id sorts first among the name's providers it sends its clients' calls there, where they are
+refused `gateway_hosted_tool` rather than served by another provider of the name. Upgrade every node before relying
+on a stream's name being one no other node provides.
+
+**Migration.** An SDK application that registered a tool by writing `tools/{name}/{node}` (before 2.27.0) or served
+`mcp.invoke` on `rpc/serve` (before 2.36.0) opens `mcp/provide` instead, with a token holding `mcp:provide`, and
+answers each `call` with `provide/respond`. The schema is the `tools/` value it wrote; the arguments arrive decided,
+not as a raw JSON-RPC payload. Its clients call it through the gateway of the node it is connected to.
+
+**What it does not do.** Calls are handed one at a time per tool: the node's tool loop runs one call to its end before
+it takes the next, as for an in-process tool, so a slow answer delays the calls behind it (by at most 25 s each). A
+`cancel` is the node's own stop: it promises nothing about work in the SDK process, and the SDK reads it while it waits
+for the next call. A static token shared by several processes is one principal: any of them can answer a call handed
+to another's stream (the call id, 128 random bits, is the only thing that tells them apart), and any of them can take
+the other's name over — give each its own token. A name a stream let go (closed or dropped) is free to any
+`mcp:provide` holder on the node once the node has withdrawn its registration. The answer window, the caps and the
+"no other node provides it" check read this node's records and clocks; a record that has not arrived is not seen.
+
+- **Check:** `cargo test --lib --features compliance,a2a -- mcp_provide`
+  (`a_provided_tool_is_listed_and_called_through_mcp`, `the_tool_is_withdrawn_when_its_stream_ends_and_a_pending_call_is_answered`,
+  `a_name_held_on_this_node_is_refused_409`, `another_principal_cannot_answer_a_call`,
+  `a_call_the_preflight_refuses_never_reaches_the_stream`,
+  `provider_enforcement_refuses_before_the_stream_and_a_lapse_sends_cancel`,
+  `raw_tools_writes_and_serving_mcp_invoke_are_still_refused`, `mcp_provide_is_its_own_scope`,
+  `an_invalid_request_is_refused`, `a_stream_provided_tool_is_callable_only_through_its_own_nodes_gateway`,
+  `the_same_principal_takes_its_name_over_and_another_principal_is_refused`,
+  `provide_streams_are_capped_per_principal_and_per_node`, `an_unanswered_call_times_out_before_mcps_own_wait`,
+  `a_superseded_stream_is_told_and_ended`, `an_unanswered_call_does_not_hold_shutdown`, `a_tool_name_is_mcps_alphabet`,
+  `the_registered_schema_carries_one_description_and_the_marker`, `a_stream_never_takes_a_name_another_node_provides`,
+  `a_failed_takeover_does_not_resurrect_an_ended_stream`, `the_same_principals_reconnect_takes_over_or_is_told_to_retry`,
+  `opens_are_rate_limited_per_principal`, `the_answer_window_runs_from_the_calls_issue`; the tests without `tls`
+  also under `--no-default-features --features gateway`); `mycelium-py/tests/test_serve_tool.py`;
+  `mycelium-ts/tests/serve_tool.test.ts`.
+- **Code:** `src/agent/http/mcp_provide.rs`; `src/agent/mcp_handle.rs` (`register_gateway_hosted`); `src/agent/mcp.rs`
+  (`GATEWAY_HOSTED`, the tool loop's refusal); `src/agent/http/mcp_bridge.rs` (`tool_provider`, `tools/list`);
+  `src/agent/http/authz.rs` (`required_scope`).
 
 ## 223. A Lenient evidence journal no longer reads as enforcing `ae.recorded_before_dispatch` (unreleased)
 
