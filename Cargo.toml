@@ -296,7 +296,7 @@ name              = "confined_fleet_node"
 path              = "examples/confined_fleet_node.rs"
 # Closure plan C7/C12, deployment variants: the node image the confined-fleet kind job builds and runs as the
 # operator, the provider and the gateway (docker/Dockerfile.confined-fleet).
-required-features = ["compliance", "a2a"]
+required-features = ["compliance", "a2a", "cli"]  # `cli`: its logging setup is tracing-subscriber
 
 # Examples that use optional features declare them, so builds without those features skip them rather than failing
 # (`cargo check --all-targets --no-default-features`).
@@ -308,17 +308,17 @@ required-features = ["tls", "a2a"]             # the action evaluator is gateway
 [[example]]
 name              = "a2a_sdk_node"
 path              = "examples/a2a_sdk_node.rs"
-required-features = ["a2a", "compliance"]      # the node the `a2a-sdk` CI job drives (plan row N); a token table is `compliance`
+required-features = ["a2a", "compliance", "cli"]  # `cli` for its tracing-subscriber; the node the `a2a-sdk` CI job drives (plan row N); a token table is `compliance`
 
 [[example]]
 name              = "strands_fleet_node"
 path              = "examples/strands_fleet_node.rs"
-required-features = ["tls", "a2a", "compliance"]  # the Strands fleet demo's operator and nodes (plan row P): evaluator, mandates, evidence, named tokens
+required-features = ["tls", "a2a", "compliance", "cli"]  # `cli` for its tracing-subscriber; the Strands fleet demo's operator and nodes (plan row P): evaluator, mandates, evidence, named tokens
 
 [[example]]
 name              = "eve_fleet_node"
 path              = "examples/eve_fleet_node.rs"
-required-features = ["compliance", "llm"]  # the Eve fleet demo's nodes (adopter-surface Y6): evaluator, evidence, named tokens, prompts, the MCP bridge
+required-features = ["compliance", "llm", "cli"]  # `cli` for its tracing-subscriber; the Eve fleet demo's nodes (adopter-surface Y6): evaluator, evidence, named tokens, prompts, the MCP bridge
 
 [[example]]
 name              = "strict_eligibility"

@@ -27,6 +27,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { logTailLines, printLogTails, printNodeStats } from "./diagnostics.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..");
 const require = createRequire(import.meta.url);
@@ -45,14 +47,17 @@ const measured = { date: new Date().toISOString().slice(0, 10), mycelium: myceli
 
 function fail(message) {
   console.error(`FAILED: ${message}\n(work directory: ${work})`);
-  // The tail of each node's log, so a failure in CI can be diagnosed from the job's output (#794's review, E2).
-  const tailLines = Number(process.env.CLIENT_GRANT_LOG_TAIL ?? 80);
-  for (const name of fs.readdirSync(work).filter((f) => /^node-\d+\.log$/.test(f)).sort()) {
-    const lines = fs.readFileSync(path.join(work, name), "utf8").split("\n");
-    console.error(`--- ${name}: last ${tailLines} of ${lines.length} lines ---\n${lines.slice(-tailLines).join("\n")}`);
+  // Each live node's drop counters, then the tail of each node's log, so a failure in CI can be diagnosed from the
+  // job's output (#794's review, E2; #990). Best-effort: the exit below is this message's, whatever they do.
+  try {
+    printNodeStats([...children].map(([i, c]) => ({ label: `node-${i}`, port: base + 10 + i, alive: c.exitCode === null && c.signalCode === null })));
+    printLogTails(work, logTailLines("CLIENT_GRANT_LOG_TAIL"));
+  } catch (e) {
+    console.error(`(diagnostics failed: ${e})`);
+  } finally {
+    for (const c of children.values()) c.kill("SIGTERM");
+    process.exit(1);
   }
-  for (const c of children.values()) c.kill("SIGTERM");
-  process.exit(1);
 }
 process.on("unhandledRejection", (e) => fail(e instanceof Error ? e.stack : String(e)));
 process.on("exit", () => { for (const c of children.values()) c.kill("SIGTERM"); });
@@ -118,10 +123,11 @@ function nodeToml(i, { authority }) {
 const configs = { 1: nodeToml(1, { authority: true }), 2: nodeToml(2, { authority: false }) };
 
 function startBinary(i) {
-  const child = spawn(i === 2 ? memberBin : myceliumBin, ["-c", configs[i]], { env: { ...process.env, RUST_LOG: process.env.RUST_LOG ?? "warn" }, stdio: ["ignore", "pipe", "pipe"] });
-  const log = fs.createWriteStream(path.join(work, `node-${i}.log`), { flags: "a" });
-  child.stdout.pipe(log);
-  child.stderr.pipe(log);
+  // stdout and stderr go straight to the log file (appended: a restart keeps the first run's lines), not through a
+  // pipe, so a line the node wrote is on disk when fail() reads the log (#990).
+  const logFd = fs.openSync(path.join(work, `node-${i}.log`), "a");
+  const child = spawn(i === 2 ? memberBin : myceliumBin, ["-c", configs[i]], { env: { ...process.env, RUST_LOG: process.env.RUST_LOG ?? "warn" }, stdio: ["ignore", logFd, logFd] });
+  fs.closeSync(logFd);
   children.set(i, child);
   return child;
 }
@@ -153,6 +159,8 @@ const server = await sdk.serveEveTools(agent);
 startBinary(1);
 await readyAt(1);
 startBinary(2);
+const eveLogPath = path.join(work, "node-3.log");
+const eveLogFd = fs.openSync(eveLogPath, "a");
 const eve = spawn(nodeBin, [], {
   env: {
     ...process.env, NAME: "eve-3", DATA_DIR: path.join(work, "node-3"), CA_DIR: ca, PORT: String(node(3).gossip),
@@ -163,12 +171,13 @@ const eve = spawn(nodeBin, [], {
     ...(process.env.PROVIDER_WRITER_IDLE_TIMEOUT_SECS ? { WRITER_IDLE_TIMEOUT_SECS: process.env.PROVIDER_WRITER_IDLE_TIMEOUT_SECS } : {}),
     RUST_LOG: process.env.RUST_LOG ?? "warn",
   },
-  stdio: ["ignore", "pipe", "pipe"],
+  // stderr straight to the log file (#990); stdout is read for `ready` below and appended to the same file. Both
+  // append, so neither overwrites the other's lines.
+  stdio: ["ignore", "pipe", eveLogFd],
 });
+fs.closeSync(eveLogFd);
 children.set(3, eve);
-const eveLog = fs.createWriteStream(path.join(work, "node-3.log"));
-eve.stderr.pipe(eveLog);
-eve.stdout.pipe(eveLog);
+eve.stdout.on("data", (d) => fs.appendFileSync(eveLogPath, d));
 await new Promise((resolve, reject) => {
   let out = "";
   eve.stdout.on("data", (d) => { out += d; if (out.includes("ready eve-3")) resolve(); });

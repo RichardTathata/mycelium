@@ -25,6 +25,16 @@ use mycelium::{capability::Capability, GossipAgent, GossipConfig, NodeId};
 
 #[tokio::main]
 async fn main() {
+    // Node logs on stderr, filtered by RUST_LOG (default `warn`); the CI step keeps them in the node's log and prints
+    // its tail when the suite fails (#990). stdout stays the step's protocol (`ready …`).
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     let gossip: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(7311);
     let mut cfg = GossipConfig::default();
     cfg.bind_port = gossip;

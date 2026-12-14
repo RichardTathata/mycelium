@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -106,6 +108,44 @@ def texts(agent: Agent) -> list[str]:
     return out
 
 
+STATS_FIELDS = re.compile(r"drop|fate_unknown|flood_fallback|refused|^peers$|reply_sender_mismatch")
+
+
+def log_tail_lines() -> int:
+    try:
+        n = int(os.environ.get("STRANDS_FLEET_LOG_TAIL", ""))
+    except ValueError:
+        return 200
+    return n if n > 0 else 200
+
+
+def print_diagnostics(work: Path, procs: dict[str, subprocess.Popen]) -> None:
+    """Each live node's drop counters from ``/stats``, then the tail of each process's log (its stdout and its tracing
+    output on stderr, RUST_LOG, default warn), so a failure in CI can be diagnosed from the job's output (#990).
+    Best-effort: the original failure is re-raised whatever happens here."""
+    for name, (_, http, _) in NODES.items():
+        proc = procs.get(name)
+        if proc is None or proc.poll() is not None:
+            print(f"--- {name} /stats: the node is not running", flush=True)
+            continue
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{http}/stats", timeout=2) as r:
+                stats = json.load(r)
+            picked = {k: v for k, v in stats.items() if STATS_FIELDS.search(k)}
+            print(f"--- {name} /stats: {json.dumps(picked)}", flush=True)
+        except Exception as e:  # noqa: BLE001 — diagnostics only
+            print(f"--- {name} /stats: unavailable ({type(e).__name__})", flush=True)
+    tail = log_tail_lines()
+    for log in sorted(work.glob("*.log")):
+        try:
+            lines = log.read_text(errors="replace").splitlines()
+        except OSError as e:
+            print(f"--- {log.name}: unreadable ({e})", flush=True)
+            continue
+        print(f"--- {log.name}: last {min(tail, len(lines))} of {len(lines)} lines ---", flush=True)
+        print("\n".join(lines[-tail:]), flush=True)
+
+
 def main() -> None:
     if not NODE.exists():
         raise SystemExit(f"{NODE} is not built: cargo build --example strands_fleet_node --features tls,a2a,compliance")
@@ -117,6 +157,10 @@ def main() -> None:
     except BaseException:
         ok = False
         print(f"\nlogs and journals kept in {work}", flush=True)
+        try:
+            print_diagnostics(work, procs)
+        except Exception as e:  # noqa: BLE001 — never mask the failure being reported
+            print(f"(diagnostics failed: {e})", flush=True)
         raise
     finally:
         for p in procs.values():
