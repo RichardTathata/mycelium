@@ -169,7 +169,7 @@
       "revision": 2,
       "subsystem": "authority",
       "kind": "node_enforced",
-      "promise": "a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided)",
+      "promise": "a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `tuple.take_by_key`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided)",
       "needs": "`gateway` + `tls`; `with_action_evaluator`",
       "enforcement_points": [
         "http::ae_preflight"
@@ -243,7 +243,7 @@
       "subsystem": "audit",
       "kind": "node_enforced",
       "promise": "governance actions at the gateway are sealed into the tamper-evident chain",
-      "needs": "`compliance`; `[tls]` (records are sealed with the node identity); `max_store_entries = 0` (no live-entry cap: a capped store can refuse a sealed record)",
+      "needs": "`compliance`; `[tls]` (records are sealed with the node identity); `max_store_entries = 0` (no live-entry cap: a capped store can refuse a sealed record). **Not covered:** a record too large for a KV write (an embedder's `GossipAgent::audit` with a large `detail`) is refused in every configuration — the seal answers an error and nothing is sealed; a record kept by the store but whose fire-and-forget WAL append was dropped (counted as the WAL's `dropped_appends`) is lost at a restart; a seal that fails does not refuse the action it records",
       "enforcement_points": [
         "audit::seal_and_write"
       ],

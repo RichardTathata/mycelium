@@ -1019,7 +1019,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // unchanged: a raw mesh route never runs it, and a take, claim or emit door runs it only when an exposure rule
         // selects the door (`door::decide`).
         g("ae.authorised_at_seam", 2, "authority", Node,
-          "a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided)",
+          "a dispatch through a decided gateway door is authorised by policy before it runs — permit, deny or indeterminate: `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant decision routes, and a companion route that calls `gateway_preflight`; at a take, claim or emit door (`tuple.take`, `tuple.take_by_key`, `bb.claim`, `mailbox.deliver`, `shard.emit`, `signal.emit`, `overlay.emit_reliable`, and `/gateway/rpc/call` or `/gateway/scatter` of a kind a companion registered as a door) only when an exposure rule selects it. **Not covered:** a door no exposure rule selects, and every other call on `/gateway/rpc/call` or `/gateway/scatter`, which is dispatched undecided (a protected kind is refused there, not decided)",
           "`gateway` + `tls`; `with_action_evaluator`",
           &["http::ae_preflight"], "docs/guide/20-authorising-actions.md",
           gateway_role,
@@ -1122,7 +1122,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // change is counted `governance_unaudited`); rev 1 read `[tls]` alone as enforced.
         g("audit.chain", 2, "audit", Node,
           "governance actions at the gateway are sealed into the tamper-evident chain",
-          "`compliance`; `[tls]` (records are sealed with the node identity); `max_store_entries = 0` (no live-entry cap: a capped store can refuse a sealed record)",
+          "`compliance`; `[tls]` (records are sealed with the node identity); `max_store_entries = 0` (no live-entry cap: a capped store can refuse a sealed record). **Not covered:** a record too large for a KV write (an embedder's `GossipAgent::audit` with a large `detail`) is refused in every configuration — the seal answers an error and nothing is sealed; a record kept by the store but whose fire-and-forget WAL append was dropped (counted as the WAL's `dropped_appends`) is lost at a restart; a seal that fails does not refuse the action it records",
           &["audit::seal_and_write"], "docs/operations/audit.md",
           gateway_role,
           |c| {

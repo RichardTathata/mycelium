@@ -36,7 +36,10 @@ identity, which the records are sealed with.
 - `test_audit_sink_mirrors_sealed_records`, in [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs):
   sealed records reach the sink in order while the chain still verifies;
   `every_sealed_record_reaches_the_sink_or_is_counted` and `a_seal_the_store_refuses_is_an_error_and_leaves_no_gap`
-  beside it: a blocked sink's losses counted, and a capped store's refusal answered, with no gap left in the chain.
+  beside it: a blocked sink's losses counted, and a capped store's refusal answered, with no gap left in the chain
+  unless another seal moved the head in between (`concurrent_refused_seals_leave_a_gap_verification_reports`: then
+  verification reports the gap); `a_superseded_seal_still_reaches_the_sink` and
+  `a_sink_attached_after_start_counts_what_it_misses`.
 
 ## See it work
 

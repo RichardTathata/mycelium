@@ -208,7 +208,10 @@ Semantics: the drain channel is bounded (4096); if your sink can't keep up, the 
 dropped with a `warn!` — never the chain record, which you can always re-export from
 `sys/audit/`. So a slow sink degrades to "re-export from the chain", never to lost audit data.
 Every record the sink did not receive — the channel full or closed, or still queued when the drain
-stops at shutdown — is counted on `/stats` as `audit_sink_unmirrored` (#989); alert on it and
+stops at shutdown, or a sink attached after `start()`, which has no drain — is counted on `/stats` as
+`audit_sink_unmirrored` (#989). Not counted: copies still queued when `export` panics (the drain
+ends) or when `shutdown_with_timeout` aborts the drain. A record kept by the store can still be lost
+at a restart if its WAL append was dropped (the WAL's `dropped_appends`). Alert on the counter and
 re-export from the chain from the first missing `seq`. That is what the guarantee
 [`audit.sink`](../reference/guarantee-catalogue.md#audit.sink) promises since rev 2
 ([deprecations §225](../guide/deprecations.md)): a best-effort mirror whose losses are counted, not
@@ -254,7 +257,8 @@ by design (the chain is meant to notice).
 | `verified: false`, `UnknownSigner` | owner's identity key not learned | confirm peering + shared CA; the key arrives via `sys/identity/` gossip |
 | `verified: false`, `BrokenLink`/`BadSignature` | records tampered or store hand-edited | treat as an incident; cite the offending `seq` + `content_hash` |
 | trail not shrinking | by design — no time-eviction of live keys | export + size the store; see §4 |
-| `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, the head is put back (#989); `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none) |
+| `audit()` errors "the store did not keep the sealed record"; `governance_unaudited` rising | the live-entry cap (`max_store_entries`) refused the record's new key — nothing was sealed, and the head is put back so no gap is left, unless another seal moved it in between (then `audit_verify` reports a `SequenceGap` at that slot) (#989); also an oversized `detail`, refused in any configuration; `audit.chain` reads `not_configured` on a capped node | raise or remove the cap (`0` = none); keep `detail` small |
+| `audit_verify` reports a gap at a slot holding a non-record value | a member planted a newer value at `sys/audit/{node}/{seq}`; the seal answered an error and the record went to the sink only | treat as an incident; the record is in the sink's archive |
 | `audit_sink_unmirrored` rising on `/stats` | the sink is slower than sealing (4096 queued), or records were queued at shutdown | re-export the missing `seq`s from `sys/audit/`; make `export` non-blocking |
 | at `start()`: `audit: the persisted stream stops verifying at …` | a record in this node's own persisted stream did not verify (planted, edited, or signed by a key since revoked — see §1 on rotate-and-revoke) — the head resumed after the verified prefix and the next seal overwrote it | treat as an incident; the log names the `seq`; the overwritten bytes survive in `snapshot.bin`/`wal.bin` only until the next periodic snapshot compacts them — copy the persistence directory first |
 

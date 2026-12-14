@@ -74,11 +74,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`max_store_entries` ≠ 0), where the store can refuse a sealed record — so `start()` under `secure-single-domain` or
   `secure-multi-domain` refuses such a node by name. `seal_and_write` (`GossipAgent::audit`, every gateway seal)
   answers `Err` when the store did not keep the record, where it answered `Ok`; on a cap or size refusal the chain
-  head is put back, so no gap is left, and a governance change is counted `governance_unaudited`. `audit.sink` rev 2
-  promises a best-effort mirror whose losses are counted: new `/stats` counter `audit_sink_unmirrored` (the drain full
-  or closed, or records queued at shutdown). `ae.authorised_at_seam` rev 2 names the doors its check runs at, in
+  head is put back, so no gap is left unless another seal moved the head in between (then verification reports the
+  gap), and a governance change is counted `governance_unaudited`. A record superseded by a newer value at its key
+  (one a member planted) is still offered to the sink. `audit.sink` rev 2 promises a best-effort mirror whose losses
+  are counted: new `/stats` counter `audit_sink_unmirrored` (the drain full or closed, records queued at shutdown, or
+  a sink attached after `start()`); a sink that panics in `export`, or a drain aborted by `shutdown_with_timeout`,
+  loses queued copies uncounted. `ae.authorised_at_seam` rev 2 names the doors its check runs at, in
   place of "every gateway dispatch" — the check is unchanged. Fail-first: on the unfixed code the capped node read
-  `audit.chain` `enforced`, the refused seal answered `Ok`, and a blocked sink's drops were not counted.
+  `audit.chain` `enforced`, the refused seal answered `Ok`, a blocked sink's drops and a late-attached sink's misses
+  were not counted, and a superseded record never reached the sink.
 
 - **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples and CI only, no
   library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no

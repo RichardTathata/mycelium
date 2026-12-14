@@ -7,8 +7,11 @@ its promise, not on attachment).
 - **`audit.chain`:** with `[tls]`, `seal_and_write` can fail only at sequence exhaustion — but the store could refuse
   its write (the live-entry cap, or an oversized record) and the seal answered `Ok` with nothing kept. The mode that
   keeps the promise is an uncapped store; a capped node now reads `not_configured`. The seal answers `Err` on a store
-  refusal and puts the head back when it is still its own (no gap); on `Superseded` it keeps the head (a newer value
-  holds the slot — retrying it would let a planted future-stamped value stall the chain).
+  refusal and puts the head back when it is still its own (no gap, unless another refused seal moved the head in
+  between — then verification reports a `SequenceGap`; the lead declined a min-seq rollback tracker as a
+  review-added mechanism); on `Superseded` it keeps the head (a newer value holds the slot — retrying it would let a
+  planted future-stamped value stall the chain) and still mirrors the record, which then exists only in the sink.
+  A sink attached after `start()` (no drain) counts its misses; a panicking `export` or an aborted drain does not.
 - **`audit.sink`:** no configuration keeps "every record mirrored" (a fixed 4096 channel, a synchronous `export`, a
   drain that stops at shutdown). Decision: the text states the best-effort mirror, and every loss is counted
   (`audit_sink_unmirrored`) — the invariant tested is *mirrored + counted = sealed*.

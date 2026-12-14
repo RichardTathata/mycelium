@@ -3399,6 +3399,10 @@ impl GossipAgent {
     /// it to `sys/audit/{self}/{seq}`. Returns the record's content hash — the
     /// stable, citable identifier of the sealed event.
     ///
+    /// Returns [`GossipError::InvalidField`] when the store did not keep the record —
+    /// the live-entry cap (`max_store_entries`), an oversized `detail`, or a newer value
+    /// at its key (#989): nothing is then in the chain at that slot.
+    ///
     /// Requires the `tls` identity (records are Ed25519-signed); a node without
     /// `GossipConfig::tls` returns [`GossipError::InvalidField`]. The chain head is
     /// advanced under a short lock that is released **before** the KV write, so no
