@@ -8,16 +8,18 @@ use super::*;
 /// Build a `ConsensusEngine` from `TaskCtx`, skipping the opacity/load-balance
 /// heuristics used by `ConsensusHandle::cluster_propose` — those are performance
 /// hints, not correctness requirements, and are not available from `TaskCtx`.
+///
+/// The **topology gate is not a hint**: `group` names the group a proposal is scoped to, and its
+/// policy is read from the one place the library path reads it — the node configuration's
+/// `topology_policies[group]` (`ConsensusHandle::group_propose`) — together with this node's own
+/// `locality_path`, which its self-vote carries into the gate. A cluster-scoped or cross-group
+/// proposal passes `None`, as `cluster_propose` and `cross_group_propose` do. Before this the
+/// gateway built every engine with no policy, so a `Hard` group committed over HTTP on voters the
+/// library would refuse (`docs/guide/deprecations.md` §224).
 #[cfg(feature = "consensus")]
-pub(super) fn overlay_make_engine(ctx: &Arc<TaskCtx>) -> crate::consensus::ConsensusEngine {
-    crate::consensus::ConsensusEngine {
-        task_ctx:            Arc::clone(ctx),
-        abstain_when_opaque: false,
-        use_trust_slices:    false,
-        max_abstain_ballots: 3,
-        self_locality:       None,
-        topology_policy:     None,
-    }
+pub(super) fn overlay_make_engine(ctx: &Arc<TaskCtx>, group: Option<&str>) -> crate::consensus::ConsensusEngine {
+    let topology_policy = group.and_then(|g| ctx.config.topology_policies.get(g).cloned());
+    super::helpers::make_consensus_engine_ctx(ctx, false, false, 3, topology_policy)
 }
 
 /// Thin system-wide propose from `TaskCtx` (quorum = floor(N/2)+1 over live peers).
@@ -30,7 +32,7 @@ pub(super) async fn overlay_cluster_propose(
 ) -> crate::consensus::ConsensusResult {
     let n_nodes = (ctx.peers.len() + 1).max(1);
     let quorum  = super::helpers::compute_quorum_size(config.quorum_size, n_nodes);
-    overlay_make_engine(ctx)
+    overlay_make_engine(ctx, None)
         .propose(
             crate::signal::SignalScope::Cluster,
             Arc::from(slot),
@@ -92,7 +94,7 @@ pub(super) async fn overlay_group_propose(
     // (`member_ids.len().max(1)`, consensus_handle.rs) commits at quorum 1 (audit 2026-07-15 pass 2).
     let n       = members.len().max(1);
     let quorum  = super::helpers::compute_quorum_size(config.quorum_size, n);
-    overlay_make_engine(ctx)
+    overlay_make_engine(ctx, Some(group))
         .propose(
             crate::signal::SignalScope::Group(Arc::from(group)),
             Arc::from(slot),
@@ -151,7 +153,7 @@ pub(super) async fn gw_cross_group_propose(
         return (StatusCode::BAD_REQUEST, Json(json!({"error":"groups must not be empty"}))).into_response();
     }
 
-    let engine = overlay_make_engine(&ctx.agent_ctx);
+    let engine = overlay_make_engine(&ctx.agent_ctx, None);
     let result = engine.cross_propose(
         Arc::from(body.slot.as_str()),
         value,

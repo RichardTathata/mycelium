@@ -3969,3 +3969,86 @@ async fn stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside() {
     assert!(agent.system_stats().store_tombstones >= 3, "and `SystemStats` carries them beside `store_entries`");
     agent.shutdown().await;
 }
+
+/// A node with `locality_path = ["eu", "az1"]` whose `topology_policies` make `council` a Hard group needing two
+/// domains at depth 0, joined to `council` and to an unpoliced `open`, with its consensus listener running.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+async fn hard_topology_node() -> (Arc<GossipAgent>, u16, crate::consensus::ConsensusConfig, crate::ConsensusListenerHandle) {
+    let (gossip_port, http_port) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.gateway_auth_token = Some("t".into());
+    cfg.locality_path = vec!["eu".into(), "az1".into()];
+    cfg.topology_policies.insert("council".into(), crate::GroupTopologyPolicy {
+        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
+        ..crate::GroupTopologyPolicy::default()
+    });
+    cfg.validate().expect("a valid Hard policy");
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+    agent.start().await.unwrap();
+    let listener = agent.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    agent.mesh().join_group("council");
+    agent.mesh().join_group("open");
+    // One ballot, a short phase 1: a solo voter can never span two domains, so waiting longer decides nothing more.
+    let fast = crate::consensus::ConsensusConfig {
+        phase1_timeout: Duration::from_millis(200), max_ballots: 1, ..crate::consensus::ConsensusConfig::default()
+    };
+    (agent, http_port, fast, listener)
+}
+
+/// **The gateway applies the node's topology gate, as the library does** (§224). On a node whose
+/// `topology_policies` make `council` Hard (two domains at depth 0) and whose one voter sits in one domain, the
+/// gateway's group proposal (`overlay_group_propose`, behind `/overlay/elect`, and the lock, consistent-write and
+/// log-claim routes when `council` is the exclusive electorate) ends `TopologyUnsatisfied`, exactly as
+/// `ConsensusHandle::group_propose` does on the same node; a group with no policy, and a cluster-scoped proposal,
+/// still commit. Seen failing first: the gateway committed `council`'s slot (`Committed`), because
+/// `overlay_make_engine` built its engine with `topology_policy: None`.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gateway_applies_the_nodes_topology_gate_as_the_library_does() {
+    use crate::consensus::ConsensusResult;
+    let (agent, _http_port, fast, _listener) = hard_topology_node().await;
+    let ctx = &agent.task_ctx;
+
+    let library = agent.consensus().group_propose("council", "app/lib", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(library, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
+        "the library path refuses: {library:?}");
+    let gateway = super::overlay::overlay_group_propose(ctx, "council", "app/gw", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(gateway, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
+        "the gateway refuses as the library does: {gateway:?}");
+    assert!(agent.consensus().consensus_get("app/gw").is_none(), "nothing was committed");
+
+    // No policy: unchanged.
+    let open = super::overlay::overlay_group_propose(ctx, "open", "app/open", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(open, ConsensusResult::Committed { .. }), "a group with no policy commits: {open:?}");
+    let cluster = super::overlay::overlay_cluster_propose(ctx, "app/cluster", bytes::Bytes::from_static(b"v"), fast).await;
+    assert!(matches!(cluster, ConsensusResult::Committed { .. }), "a cluster proposal carries no policy: {cluster:?}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
+/// **The route answers the refusal** (§224): `POST /gateway/overlay/elect` for the Hard group is **409**
+/// `topology_unsatisfied` and elects nobody; for the unpoliced group it elects this node, as before. The route takes
+/// the default consensus configuration, so the refusal comes after its three ballots. Seen failing first: 200, with
+/// this node as `council`'s leader.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
+    use axum::http::header::AUTHORIZATION;
+    let (agent, http_port, _, _listener) = hard_topology_node().await;
+    let client = reqwest::Client::new();
+    let elect = |group: &'static str| client.post(format!("http://127.0.0.1:{http_port}/gateway/overlay/elect"))
+        .header(AUTHORIZATION, "Bearer t").json(&serde_json::json!({ "group": group })).send();
+
+    let r = elect("council").await.unwrap();
+    assert_eq!(r.status(), 409);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["error"], "topology_unsatisfied", "{body}");
+    assert!(agent.consensus().consensus_get("leader/council").is_none(), "nobody was elected");
+
+    let r = elect("open").await.unwrap();
+    assert_eq!(r.status(), 200, "a group with no policy elects as before");
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["leader"].as_str(), Some(agent.task_ctx.node_id.to_string().as_str()), "{body}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}

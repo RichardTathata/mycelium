@@ -48,7 +48,10 @@ No runnable example exists. The tests run each part on its own:
 `apply_locality_pref_strict_filters_and_sorts`, in [`src/agent/wiring.rs`](../../src/agent/wiring.rs), ranks and
 filters providers by shared depth; `evaluate_gate_hard_requires_distinct_domains`, in
 [`src/consensus.rs`](../../src/consensus.rs), refuses two voters in one zone and passes once a third votes from
-another.
+another; `the_gateway_applies_the_nodes_topology_gate_as_the_library_does` and
+`the_elect_route_answers_topology_unsatisfied_under_a_hard_policy`, in
+[`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs), refuse a one-domain voter set for a Hard group
+in process and through the gateway alike.
 
 ## What it guarantees, and what it does not
 
@@ -63,16 +66,20 @@ another.
   frame goes to every member in that set, and to up to `epidemic_extra_peers` non-members from it; with a path
   configured on this node, those non-members are shuffled and then ordered by shared prefix, nearest first
   ([`src/agent/tasks.rs`](../../src/agent/tasks.rs)). Nothing else in forwarding reads locality.
-- **The Hard gate.** Under `enforcement = "Hard"`, an in-process `group_propose` whose quorum is met but whose voters
+- **The Hard gate.** Under `enforcement = "Hard"`, a `group_propose` whose quorum is met but whose voters
   show fewer than `spread_min_distinct` distinct segments at `spread_depth` is not committed: it ends
   `TopologyUnsatisfied` (`CommitError::TopologyUnsatisfied` from the receipt form;
-  [guide 04 § Dev Notes](../guide/04-consensus.md#dev-notes)). The gate compares only the one segment at
+  [guide 04 § Dev Notes](../guide/04-consensus.md#dev-notes)). The gateway's group proposals read the same
+  `topology_policies[group]` (`overlay_make_engine`, [`src/agent/http/overlay.rs`](../../src/agent/http/overlay.rs)):
+  `POST /gateway/overlay/elect`, and the lock and consistent-write routes when they decide in an electorate group
+  with a policy, answer **409** `topology_unsatisfied`
+  ([§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-unreleased)). The gate compares only the one segment at
   `spread_depth`, not the path up to it, so `["eu","az1"]` and `["us","az1"]` count as one domain at depth 1. It counts
   the locality each voter put in its own bound vote (`VoteForValue`, signed with the vote on a TLS node), not the KV
   record; a voter with none, or a path too short, adds no domain. `sys/topology-override/{group}` set to exactly
   `true` lifts the gate for that group, with no lease, and any member can write that key
-  ([owner-signed-records](../wiki/dev/owner-signed-records.md)). `cluster_propose` carries no topology policy, and
-  neither does any HTTP route (*Not built* below).
+  ([owner-signed-records](../wiki/dev/owner-signed-records.md)). `cluster_propose` carries no topology policy, nor does
+  `cross_group_propose`, in process or over HTTP.
 - **The record is soft.** `cap/{node}/locality/self` is not signed and not checked at read: a member that writes
   another node's key changes how every reader ranks that node and whether it picks it as an extra forwarding peer, and nothing detects it while the
   owner has a path configured — *bounded, not detected*
@@ -84,9 +91,7 @@ another.
   ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
   [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)).
   The path is written once at start and not refreshed; a clean shutdown tombstones it.
-- **Not built:** no HTTP route applies the gate: the gateway's consensus routes build their engine with no topology
-  policy (`overlay_make_engine`, [`src/agent/http/overlay.rs`](../../src/agent/http/overlay.rs)), so their
-  `409 topology_unsatisfied` answers cannot occur. `prefer_shared_depth` in a topology policy is parsed and
+- **Not built:** `prefer_shared_depth` in a topology policy is parsed and
   type-checked but read by nothing — it biases neither fan-out
   nor leader selection; a `Soft` policy therefore has no effect. A
   group definition's own `topology_policy` (`[[group]]` in a unit file, [unit-file § group](../reference/unit-file.md#group))

@@ -1737,8 +1737,9 @@ pub struct GossipConfig {
     /// no diversity gate).
     ///
     /// **The only policy the gate reads.** A `CapabilityGroupDef.topology_policy` is carried
-    /// with the group definition but never reaches the gate (not built), and only an in-process
-    /// `group_propose` applies it — no HTTP route does (`docs/features/locality.md`).
+    /// with the group definition but never reaches the gate (not built). Both doors read this map by
+    /// group name: the in-process `group_propose` and the gateway's group proposals
+    /// (`overlay_make_engine`; `docs/features/locality.md`, `deprecations.md` §224).
     pub topology_policies: HashMap<String, GroupTopologyPolicy>,
 
     /// TCP port for the embedded HTTP server (Layer 3 gateway).
