@@ -171,8 +171,9 @@ the notice.
 | 218 | a config with `swim_gossip_updates` of `0` or `1` (file, `GOSSIP_SWIM_GOSSIP_UPDATES`, or code) and the failure detector on; a unit file with an unknown key in `[[serve]]`, `while_live` or `[[group.provides]]`, an artifact description with an unknown key anywhere, or a `schema_id` / `attrs` in `while_live`; a script that read wire-check's exit `1` from a type-cross an artifact could satisfy | unreleased (engineering review ER34, ER37) | set `swim_gossip_updates` to `2` or more; remove or correct the key; name the `while_live` install by `ns` and `name` only; read the type-cross finding's severity | **No** — the file or config refuses to load, naming the field ([§218](#218-refusals-at-the-door-a-swim-gossip-budget-below-two-unknown-keys-in-serve-and-a-capability-table-while_live-qualifiers-wire-checks-type-cross-warns-where-an-artifact-could-satisfy-it-unreleased-engineering-review-er34-er37)) |
 | 219 | a unit file (or a `units/declare` body, or a `schedules/run` query) with an unknown or misspelt key in `[hosts]`, `[[presence]]`, `[[capability]]`, `[[requirement]]`, `[[group]]` (its `filter`, `requires` or `topology_policy`), `[schedule.holders]`, a `ranking` table or `[[lane]]`; a script that read wire-check's exit `0` over a proposed artifact no host could accept; one that read exit `1` from an `unhostable entry` beside an artifact that binds the edge | unreleased (engineering review ER37 follow-up) | remove or correct the key; name a `trusted_reviewers` key on a host meant to accept the proposal, or read the new error `unacceptable proposal` | **No** — the file refuses to load, naming the key ([§219](#219-every-unit-file-section-refuses-an-unknown-key-in-wire-check-a-proposal-no-host-can-accept-binds-nothing-unreleased-engineering-review-er37-follow-up)) |
 | 220 | a `SystemStats` struct literal; a dashboard or log filter that matched the per-withdrawal `no locality configured` info line | unreleased (housekeeping after ER38) | add `locality_withdrawals` to a literal (or build with `..`); read the count from `/stats` `locality_withdrawals` | **Yes** for a `SystemStats` literal; otherwise **no** — the log line is rate-limited at run time ([§220](#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)) |
-| 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key the warning names; a newer release's key can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
+| 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a set `GOSSIP_*` environment variable no reader consumes (misspelt, or a newer release's); a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key or variable the warning names; a newer release's can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
 | 222 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `POST /gateway/mcp/provide` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `arespond_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; the tool is callable only through its own node's gateway, so it takes no other node's calls and is unreachable from other nodes |
+| 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | unreleased (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9461,6 +9462,22 @@ names the keys too: a line `unknown keys (N, ignored — misspelt, or a newer re
 configuration and logs it. This closes §219's *not built* item: a misspelt key under `[topology_policies.<group>]` is
 named.
 
+**And the environment.** A set environment variable that starts `GOSSIP_` and that no reader consumes —
+`GOSSIP_BIND_PROT`, `GOSSIP_SWIM_PROBE_INTERVALL_MS`, or a variable only a newer release reads — is logged once per
+`GossipConfig::apply_env_overrides` call, at `warn`, by name, and ignored; until now it was ignored silently. Every door
+that applies the environment calls it: `load_from_file`, the binary with no `-c`, `mycelium test --faults`,
+`mycelium-stem`, `mycelium doctor`, and an embedder that calls it. `mycelium doctor` names them on a line
+`unknown environment variables (N, ignored — misspelt, or a newer release's): …` and as `unknown_env_vars` in the JSON form
+(a field added under the same id). The known set is the variables `apply_env_overrides` reads
+(`GossipConfig::ENV_OVERRIDES`) and those read elsewhere (`GossipConfig::ENV_READ_ELSEWHERE`: the binary's
+`GOSSIP_RECORD_BUNDLE_DIR` and `GOSSIP_RECORD_SEED`); the list is `GossipConfig::unknown_env_vars()` (or
+`unknown_env_vars_in(names)`, pure). A source scan of the workspace holds every `"GOSSIP_…"` name a non-test source reads
+to that set, so a reader added without listing it fails a test rather than being warned about. The two-domains
+template's placeholder variable for a gateway with no token table, `GOSSIP_UNUSED`, is renamed `FLEET_NO_NAMED_TOKENS` so
+it is not warned about. On Kubernetes, service links inject `<SERVICE>_PORT`, `<SERVICE>_SERVICE_HOST` and similar
+variables into every pod, so a Service named `gossip…` (injecting `GOSSIP_PORT`, `GOSSIP_SERVICE_HOST`, …) makes each node
+warn about them: name the Service otherwise, or set `enableServiceLinks: false` on the pod.
+
 **Why warn, not refuse.** Rollback: a node rolled back to an older release must still start from a configuration written
 for a newer one, whose new keys the older binary does not know. A refusal would turn every added key into a node that
 cannot be rolled back; a warning names the typo and keeps that property. (The unit file refuses unknown keys, §218 and
@@ -9469,8 +9486,8 @@ cannot be rolled back; a warning names the typo and keeps that property. (The un
 **What does not change.** Every key the configuration reads, its meaning and default; the tables that already refuse an
 unknown key — `[authority]`, `[[mcp_bridge]]`, `[[gateway_consent_principals]]` — still refuse it; `GroupTopologyPolicy`
 read from the KV (a group's `topology_policy`) and every other record read from the KV stay lenient — only the file load
-warns. The `GOSSIP_*` environment overlay reads a fixed list of variables (`GossipConfig::ENV_OVERRIDES`); a misspelt
-variable is not detected (*not built*). In a build without `compliance` an `[oidc]` table is held whole and refused by
+warns. A variable without the `GOSSIP_` prefix is not looked at, so a misspelt prefix (`GOSIP_BIND_PORT`) is not detected
+(*not built*); the names are compared as spelt (upper-cased on Windows, whose environment is case-insensitive). In a build without `compliance` an `[oidc]` table is held whole and refused by
 `start()` by name, so its keys are not listed. No metric is added: the count is `mycelium doctor`'s.
 
 **Will the compiler tell me?** Yes for a `Doctor` struct literal or an exhaustive destructure (a `let Doctor { … }`
@@ -9492,9 +9509,13 @@ full-configuration test holds).
 
 - ***Check:*** `cargo test -p mycelium-core --lib -- unknown_node_config_keys_are_named_with_their_dotted_paths
   a_correct_node_config_names_no_unknown_key a_node_config_key_from_a_newer_release_still_loads`;
-  `cargo test --lib -- doctor_names_the_files_unknown_keys`; `mycelium doctor node.toml | grep 'unknown keys'`.
-- **Code:** `mycelium-core/src/config.rs` (`GossipConfig::unknown_keys`, `parse_file_text`, `load_from_file`);
-  `src/doctor.rs` (`Doctor::unknown_keys`).
+  `cargo test --lib -- doctor_names_the_files_unknown_keys`; `mycelium doctor node.toml | grep 'unknown keys'`. The
+  environment: `cargo test -p mycelium-core --lib -- an_unknown_gossip_env_var`; `cargo test --lib --
+  doctor_names_the_unknown_env_vars every_gossip_env_var_read_in_the_workspace_is_known`; `cargo test --test cli_json --
+  doctor_names_an_unknown_gossip_env_var`; `GOSSIP_BIND_PROT=1 mycelium doctor | grep 'unknown environment'`.
+- **Code:** `mycelium-core/src/config.rs` (`GossipConfig::unknown_keys`, `parse_file_text`, `load_from_file`;
+  `ENV_PREFIX`, `ENV_READ_ELSEWHERE`, `unknown_env_vars`, `apply_env_overrides`); `src/doctor.rs` (`Doctor::unknown_keys`,
+  `Doctor::unknown_env_vars`).
 
 ## 222. An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide` (unreleased, #974)
 
@@ -9618,3 +9639,29 @@ the other's name over — give each its own token. A name a stream let go (close
 - **Code:** `src/agent/http/mcp_provide.rs`; `src/agent/mcp_handle.rs` (`register_gateway_hosted`); `src/agent/mcp.rs`
   (`GATEWAY_HOSTED`, the tool loop's refusal); `src/agent/http/mcp_bridge.rs` (`tool_provider`, `tools/list`);
   `src/agent/http/authz.rs` (`required_scope`).
+
+## 223. A Lenient evidence journal no longer reads as enforcing `ae.recorded_before_dispatch` (unreleased)
+
+**What changes.** The guarantee `ae.recorded_before_dispatch` ("every authorisation decision is journalled, fsynced,
+before dispatch") moves to revision 2. It resolves `enforced` only when the attached evidence journal was opened with
+`EvidenceProfile::Strict`. A journal opened `Lenient` now resolves `not_configured`, naming the `Strict` profile as
+what is missing. Rev 1 read any attached journal as enforced.
+
+**Why.** Every append is fsynced under both profiles; what differs is the failure. Under `Lenient` a dispatch whose
+record could not be established — a full queue, a failed write, a lost acknowledgement — proceeds without it, so the
+promise is not kept. The guarantee report is the node's promise about itself: an `enforced` reading under `Lenient`
+promised what the node does not keep, and weakening the promise's text instead would have weakened what a `Strict`
+node can truthfully say.
+
+**Who is affected.** Only an embedder that attaches a `Lenient` journal in code (`with_evidence_journal`).
+`[authority]` opens its journal `Strict`, and the doctor, which builds its node from the configuration, is unaffected.
+Every reader of the resolution follows it: the report (`guarantee_report()`, `GET /gateway/guarantees`, the start-time
+log block), `unmet()` / `required_unmet()` / `node_requirements_satisfied()`, a profile's `check` — so `start()` under
+`secure-single-domain` or `secure-multi-domain` refuses such a node by name — and `confinement_report().evidence_journal`,
+which reads `Unset`.
+
+**Will the compiler tell me?** No: it is a run-time resolution, and the catalogue's `needs` text names the profile.
+
+- ***Check:*** `cargo test --lib --features tls -- a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch`.
+- **Code:** `src/agent/guarantee.rs` (the `ae.recorded_before_dispatch` entry); `src/agent/evidence_journal.rs`
+  (`EvidenceProfile`).

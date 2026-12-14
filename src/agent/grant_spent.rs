@@ -324,9 +324,13 @@ impl SpentDecisions {
     }
 
     /// Rewrite the journal to the answers still held at `now_ms`: each entry carries its own bound, so the rewrite
-    /// needs nothing else. A failure before the rename leaves the journal as it was; one after it poisons the writer,
-    /// and every later answer is refused `not_durable` until a restart reopens the journal — the safe side. A lost
-    /// answer (`DeliveryUnknown`) or a full queue (`Saturated`) poisons nothing.
+    /// needs nothing else. A failure before the rename leaves the journal as it was. One after it poisons the writer
+    /// (`Failed`, as is a writer an earlier failure already poisoned): every later append is refused until a restart
+    /// reopens the journal, so a new refusal or issue at the grant-decision door answers `503 not_durable` (a re-ask
+    /// of a key this node holds an answer for is answered `already_answered` first) — the safe side — while a revocation is still written, its journal failure counted (`revocation_journal_failures`) and a
+    /// withdrawal not journaled. A full queue (`Saturated`) attempted nothing and poisons nothing; a gone writer
+    /// (`Closed`) attempted nothing and refuses every later append as a poisoned one does. A lost answer
+    /// (`DeliveryUnknown`) leaves the rewrite's fate unknown: it may have finished, or failed either side of the rename.
     async fn compact(&self, now_ms: u64) {
         let Some(j) = self.journal.load_full() else { return };
         let cap = self.hold_cap_ms();
@@ -345,10 +349,22 @@ impl SpentDecisions {
             }
             Err(e) => {
                 self.compactions_failed.fetch_add(1, Ordering::Relaxed);
-                // Only a `Failed` answer is a failure after the rename, which poisons the writer: answers are then refused
-                // `not_durable` until a restart. A lost answer (`DeliveryUnknown`, the rewrite past the journal's
-                // `ACK_TIMEOUT`) or a full queue (`Saturated`) poisons nothing, and the writer goes on appending.
-                tracing::warn!(error = %e, "grant-decision journal: a compaction failed after its rename, or its answer was lost; if the writer failed, answers are refused not_durable until a restart");
+                // Each answer says only what is known: `Failed` is a poisoned writer (this rewrite failed after its
+                // rename, or an earlier failure had poisoned it); `DeliveryUnknown` is the rewrite past the journal's
+                // `ACK_TIMEOUT`, its fate unknown; `Saturated` and `Closed` attempted nothing.
+                let what = match &e {
+                    super::journal::JournalError::Failed(_) => "a compaction failed after its rename, or the writer had \
+                        already failed: the writer is poisoned, so a new grant refusal or issue answers 503 not_durable until \
+                        a restart (a revocation is still written, its journal failure counted)",
+                    super::journal::JournalError::DeliveryUnknown => "a compaction's answer was lost: it may have finished, \
+                        or failed before or after its rename; if it poisoned the writer, a new grant refusal or issue answers \
+                        503 not_durable until a restart",
+                    super::journal::JournalError::Saturated => "a compaction was not queued (the journal's queue is full); \
+                        the journal is as it was",
+                    super::journal::JournalError::Closed => "a compaction was not attempted: the journal's writer is gone, \
+                        so a new grant refusal or issue answers 503 not_durable until a restart",
+                };
+                tracing::warn!(error = %e, "grant-decision journal: {what}");
             }
         }
     }

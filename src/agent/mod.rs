@@ -3063,7 +3063,7 @@ impl GossipAgent {
             durable = ledger.anchors_durable_for(&ledger.kept_certs()).await;
         }
         if !durable {
-            tracing::warn!("a change of roots: a kept anchor is not journaled (a failed append, or more anchors kept at once than the budget); those anchors are kept in this process only");
+            tracing::warn!("a change of roots: a kept anchor is not journaled (a failed append, an append of a dropped certificate still in flight while the budget is full, or more anchors kept at once than the budget); those anchors are kept in this process only");
         }
         Ok(())
     }

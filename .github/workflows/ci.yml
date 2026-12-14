@@ -108,13 +108,14 @@ jobs:
       # And the seams under `sim`: without this the routed path is never built in CI, and
       # `sim_seam` would be a module that compiles only on the author's machine.
       - run: ./scripts/ci-retest.sh -p mycelium-core --features sim
-      # Core's `tls`-gated unit tests (erasure's crypto-shred, tls's key extraction, framing's TLS cases)
-      # ran in no step until 2026-10-06 — found by the test inventory once it counted library unit tests.
-      - run: ./scripts/ci-retest.sh -p mycelium-core --features tls
-      # The `compliance` arm of core's doc-tests: `OidcConfig` exists only under it, so its CR12 pair (a
+      # The `compliance` arm of core: `OidcConfig` exists only under it, so its CR12 doc-test pair (a
       # `default()`-plus-assignment build and the `compile_fail` struct literal, `#[non_exhaustive]`) runs here and in
-      # no other step. The other three config structs' pairs run in every `-p mycelium-core` line above.
-      - run: ./scripts/ci-retest.sh -p mycelium-core --features compliance --doc
+      # no other step; the other three config structs' pairs run in every `-p mycelium-core` line above. Every target,
+      # not `--doc` only (#926): core's unit tests under `compliance` (config's `[oidc]` read field by field, held whole
+      # without it) ran in no step. `compliance` enables `tls`, so this step also runs core's `tls`-gated unit tests
+      # (erasure's crypto-shred, tls's key extraction, framing's TLS cases), which ran in no step until 2026-10-06 and
+      # had a step of their own (`--features tls`) until this one subsumed it.
+      - run: ./scripts/ci-retest.sh -p mycelium-core --features compliance
       # In-suite decoder mini-fuzz (gated behind fuzz-internals). The fuzz/
       # targets existed for the whole project's life but were never executed
       # in CI, and an unbounded-allocation decode DoS sat uncaught (M2 Run-20).
@@ -1165,7 +1166,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-audit
       # Fails on a vulnerability and, since R9 of the external review (2026-11-06), on any warning — unmaintained,
       # unsound, yanked (`--deny warnings`) — unless the lockfile's line below names it with a date and a reason. Only
-      # the root lockfile accepts anything (two ids, dated below); every other lockfile accepts nothing. A newly published
+      # the root lockfile accepts anything (one id, dated below); every other lockfile accepts nothing. A newly published
       # advisory therefore turns this job red without a code change; accept it here, per lockfile and in the open, or fix
       # it. Every accepted id has a row in scripts/check-advisory-exits.py, which the `advisory-exits` job runs to say
       # when its way out opens (rust-ecosystem-watch, "Watched advisories").
@@ -1181,13 +1182,13 @@ jobs:
             audited=$((audited + 1)); [ "$lock" = "Cargo.lock" ] && root=1
             ignore=()
             case "$lock" in
-              # 2026-11-17 — `chrono` 0.4.45 (RUSTSEC-2026-0543) and `humantime` 2.4.0 (RUSTSEC-2026-0542), both
-              # *unmaintained* (no defect advisory, no fixed version). Both reach the tree only through `object_store`
-              # 0.14.2, the wasm host's optional `object_store` feature: in the published stem, in no node binary.
-              # Mycelium calls neither. The maintainer accepted them on 2026-11-17 (rust-ecosystem-watch W9); a defect
-              # in either would be a new advisory id and still fail this step. Remove when `object_store` drops them:
-              # the `advisory-exits` job checks for that release (#908, #909).
-              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0542) ;;
+              # 2026-11-17 — `chrono` 0.4.45 (RUSTSEC-2026-0543), *unmaintained* (no defect advisory, no fixed
+              # version). It reaches the tree only through `object_store` 0.14.3, the wasm host's optional
+              # `object_store` feature: in the published stem, in no node binary. Mycelium does not call it. The
+              # maintainer accepted it on 2026-11-17 (rust-ecosystem-watch W9); a defect would be a new advisory id and
+              # still fail this step. Remove when `object_store` drops it: the `advisory-exits` job checks for that
+              # release (#908). (`humantime`, RUSTSEC-2026-0542, left the tree with `object_store` 0.14.3, #909.)
+              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543) ;;
             esac
             cargo audit --deny warnings "${ignore[@]}" -f "$lock" || { status=1; echo "::error file=$lock::cargo audit failed for $lock (an advisory, or the audit could not run)"; }
             echo "::endgroup::"
@@ -1508,6 +1509,10 @@ jobs:
           # The directory, not a file. MYCELIUM_A2A_LIVE_REQUIRED makes a missing node a failure, not a skipped run.
           MYCELIUM_A2A_LIVE_REQUIRED=1 MYCELIUM_A2A_URL=http://127.0.0.1:7312 MYCELIUM_A2A_TOKEN=a2a-sdk-test \
             pytest tests/a2a-sdk -v
+      # On a failure, the tail of the node's log (its tracing output on stderr, RUST_LOG, default warn; #990).
+      - name: the node's log, on failure
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/a2a-node.log" || true
 
   ops-console:
     # Adopter-surface Y3 (D16, D28): the Ops Console is a static page that reads each node's existing routes from the
@@ -1543,7 +1548,10 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install ./mycelium-py ./strands-session-mycelium cryptography httpx
+      # Warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's log (#990).
       - run: python examples/strands_fleet/run_demo.py
+        env:
+          RUST_LOG: warn,mycelium::agent::tasks=debug
 
   eve-fleet:
     # Adopter-surface Y6: Eve's own tiny example, its `agent/` directory unmodified and pinned by version (eve 0.80.0),
@@ -1572,9 +1580,12 @@ jobs:
       - run: npm ci --prefix mycelium-ts && npm run build --prefix mycelium-ts
       # The fleet CA, made by the node binary itself before the driver starts the fleet from it.
       - run: ./target/debug/examples/eve_fleet_node ca-init "$RUNNER_TEMP/eve-ca"
+      # RUST_LOG: warnings, and the mesh's "No writer for …; frame dropped" (debug in the agent's tasks), in each node's
+      # log, which the driver prints on a failure with each node's /stats drop counters (#990).
       - run: node examples/eve_weather/run_demo.mjs | tee "$RUNNER_TEMP/eve-fleet.log"
         env:
           EVE_FLEET_CA: ${{ runner.temp }}/eve-ca
+          RUST_LOG: warn,mycelium::agent::tasks=debug
       - run: grep -q '^EVE FLEET OK$' "$RUNNER_TEMP/eve-fleet.log"
       # Identity-and-lifecycle I1's exit: the same tool on a fleet whose gateway is the `mycelium` binary with
       # `[authority]`, called under a grant held by the service `token:fleet/forecaster` (its client certificate from
@@ -1583,6 +1594,8 @@ jobs:
       # refused. Debug builds of the release's features here; the local release builds' run is the dated row on
       # what-is-proven.md.
       - run: node examples/eve_weather/run_client_grant.mjs | tee "$RUNNER_TEMP/client-grant.log"
+        env:
+          RUST_LOG: warn,mycelium::agent::tasks=debug
       - run: grep -q '^CLIENT GRANT OK$' "$RUNNER_TEMP/client-grant.log"
 
   oidc-exchange-live:

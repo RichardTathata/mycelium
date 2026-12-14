@@ -93,6 +93,10 @@ pub struct Doctor {
     /// `persistence.snapshot_intervall_secs`): misspelt, or a newer release's. The node warns about each and loads
     /// (`deprecations.md` §221); empty with no file. In the JSON form, `unknown_keys`.
     pub unknown_keys: Vec<String>,
+    /// The set `GOSSIP_*` environment variables no reader consumes (`GossipConfig::unknown_env_vars`): misspelt
+    /// (`GOSSIP_BIND_PROT`), or a newer release's. The node warns about each and loads (`deprecations.md` §221). In
+    /// the JSON form, `unknown_env_vars`.
+    pub unknown_env_vars: Vec<String>,
     pub refusal: Option<Refusal>,
     pub report: Option<GuaranteeReport>,
     pub confinement: Option<ConfinementReport>,
@@ -186,6 +190,7 @@ fn run_inner(config_path: Option<&Path>, attach: Option<Attach<'_>>) -> Doctor {
         attached: attach.is_some(),
         effective: Vec::new(),
         unknown_keys: Vec::new(),
+        unknown_env_vars: GossipConfig::unknown_env_vars(),
         refusal: None,
         report: None,
         confinement: None,
@@ -512,6 +517,9 @@ impl Doctor {
         }
         if !self.unknown_keys.is_empty() {
             let _ = writeln!(s, "unknown keys ({}, ignored — misspelt, or a newer release's): {}", self.unknown_keys.len(), self.unknown_keys.join(", "));
+        }
+        if !self.unknown_env_vars.is_empty() {
+            let _ = writeln!(s, "unknown environment variables ({}, ignored — misspelt, or a newer release's): {}", self.unknown_env_vars.len(), self.unknown_env_vars.join(", "));
         }
         if let Some(c) = &self.confinement {
             let unmet = c.unmet();
@@ -898,6 +906,205 @@ mod tests {
         let clean = write_cfg("known", &format!("bind_port = {port}\n"));
         assert!(run(Some(&clean)).unknown_keys.is_empty(), "a correct file names none");
         assert!(!run(Some(&clean)).render().contains("unknown keys"), "and prints no line");
+    }
+
+    /// `deprecations.md` §221, the environment half: the run reports what `GossipConfig::unknown_env_vars` finds in this
+    /// process's environment, and both forms name each variable. (The environment is not set here — this crate's tests
+    /// do not write it; `tests/cli_json.rs`' `doctor_names_an_unknown_gossip_env_var` sets one in the child.)
+    #[tokio::test]
+    async fn doctor_names_the_unknown_env_vars() {
+        let port = crate::test_util::alloc_port();
+        let clean = write_cfg("env-known", &format!("bind_port = {port}\n"));
+        let mut d = run(Some(&clean));
+        assert_eq!(d.unknown_env_vars, GossipConfig::unknown_env_vars(), "the run reads the process's environment");
+        d.unknown_env_vars = vec!["GOSSIP_BIND_PROT".into(), "GOSSIP_FANOUTT".into()];
+        let text = d.render();
+        assert!(text.contains("unknown environment variables (2, ignored — misspelt, or a newer release's): GOSSIP_BIND_PROT, GOSSIP_FANOUTT"), "{text}");
+        let json = serde_json::to_value(&d).expect("json");
+        assert_eq!(json["unknown_env_vars"], serde_json::json!(["GOSSIP_BIND_PROT", "GOSSIP_FANOUTT"]));
+        d.unknown_env_vars.clear();
+        assert!(!d.render().contains("unknown environment variables"), "none, no line");
+    }
+
+    /// **The known set cannot drift from the readers.** Every `"GOSSIP_…"` name a non-test source in the workspace
+    /// spells out — the library crates (`src/`, `mycelium-core/`, every `mycelium-*/`), `examples/`, `benches/` and
+    /// `templates/`, outside every `#[cfg(test)]` module block and no `*_tests.rs` or `tests/` file — is read by
+    /// `apply_env_overrides` (`ENV_OVERRIDES`) or listed in `GossipConfig::ENV_READ_ELSEWHERE`, so
+    /// `GossipConfig::unknown_env_vars` never reports a variable some reader consumes. A name built at run time cannot
+    /// be checked and is refused here by its line: `"GOSSIP_{…}"`, a bare `"GOSSIP_"` (`concat!("GOSSIP_", "X")`,
+    /// `format!("{}X", "GOSSIP_")`) and any use of `GossipConfig::ENV_PREFIX` — except where `config.rs` defines the
+    /// prefix and filters by it. Not seen: a name split anywhere else (`"GOSS"`, `"IP_X"`). Seen failing first with a
+    /// planted `std::env::var("GOSSIP_PLANTED_READER")` in `src/main.rs`, and (#984's review, M1 and M2) with each of
+    /// `concat!("GOSSIP_", "X")`, `format!("{}X", "GOSSIP_")` and `format!("{}{}", GossipConfig::ENV_PREFIX, x)`
+    /// planted in `src/main.rs`, and a planted reader placed after a `#[cfg(test)] mod tests { … }` block; and (round 2)
+    /// with `#[cfg(test)] use std::fmt as _f;` followed by a production `pub mod planted_real {` holding a reader,
+    /// which an attribute line followed by an item had marked as a test module.
+    #[test]
+    fn every_gossip_env_var_read_in_the_workspace_is_known() {
+        /// Each line's net count of `{` minus `}` in code — outside string, raw-string, char literals and comments,
+        /// which a test module's `'{'` or `"{x}"` would otherwise unbalance. A lifetime (`'a`) is not a char literal.
+        fn brace_deltas(src: &str) -> Vec<i64> {
+            let c: Vec<char> = src.chars().collect();
+            let mut deltas = vec![0i64];
+            let (mut i, mut block) = (0usize, 0usize);
+            let at = |i: usize| c.get(i).copied().unwrap_or('\0');
+            while i < c.len() {
+                let ch = c[i];
+                if ch == '\n' {
+                    deltas.push(0);
+                    i += 1;
+                    continue;
+                }
+                let line = deltas.len() - 1;
+                if block > 0 {
+                    if ch == '*' && at(i + 1) == '/' { block -= 1; i += 2; } else if ch == '/' && at(i + 1) == '*' { block += 1; i += 2; } else { i += 1; }
+                    continue;
+                }
+                match ch {
+                    '/' if at(i + 1) == '/' => while i < c.len() && c[i] != '\n' { i += 1 },
+                    '/' if at(i + 1) == '*' => { block = 1; i += 2; }
+                    'r' if (at(i + 1) == '"' || at(i + 1) == '#') && !(i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_')) => {
+                        let mut j = i + 1;
+                        let mut hashes = 0;
+                        while at(j) == '#' { hashes += 1; j += 1; }
+                        if at(j) != '"' { i += 1; continue; }
+                        j += 1;
+                        // To the closing quote followed by as many hashes; a newline inside still counts as a line.
+                        loop {
+                            if j >= c.len() { break; }
+                            if c[j] == '\n' { deltas.push(0); }
+                            if c[j] == '"' && (1..=hashes).all(|k| at(j + k) == '#') { j += 1 + hashes; break; }
+                            j += 1;
+                        }
+                        i = j;
+                    }
+                    '"' => {
+                        let mut j = i + 1;
+                        while j < c.len() && c[j] != '"' {
+                            if c[j] == '\\' { j += 1; }
+                            if at(j) == '\n' { deltas.push(0); }
+                            j += 1;
+                        }
+                        i = j + 1;
+                    }
+                    '\'' if at(i + 1) == '\\' => {
+                        let mut j = i + 2;
+                        while j < c.len() && c[j] != '\'' { j += 1; }
+                        i = j + 1;
+                    }
+                    '\'' if at(i + 2) == '\'' => i += 3,
+                    '{' => { deltas[line] += 1; i += 1; }
+                    '}' => { deltas[line] -= 1; i += 1; }
+                    _ => i += 1,
+                }
+            }
+            deltas
+        }
+        /// The lines of `src` outside every `#[cfg(test)]` module block (`mod name {` to its closing brace, counted by
+        /// [`brace_deltas`]), numbered from 1. Production code after a test module is kept; a `mod tests;` line skips
+        /// nothing (its file is a `tests.rs` or `*_tests.rs`, which the walk leaves out). `None` when the file ends
+        /// inside a skipped block, so a miscount fails the test loudly rather than dropping the rest of the file.
+        fn production_lines(src: &str) -> Option<Vec<(usize, &str)>> {
+            let deltas = brace_deltas(src);
+            let (mut out, mut depth, mut cfg_test) = (Vec::new(), 0i64, false);
+            for (i, line) in src.lines().enumerate() {
+                let d = deltas.get(i).copied().unwrap_or(0);
+                let t = line.trim();
+                if depth > 0 {
+                    depth += d;
+                    continue;
+                }
+                // A module block under `#[cfg(test)]`: the attribute on the line before (attributes and comments
+                // between allowed), or on the same line. An attribute followed by an item on its own line
+                // (`#[cfg(test)] use x;`) applies to that item alone and leaves the next line production code.
+                let is_mod = |s: &str| (s.starts_with("mod ") || s.starts_with("pub mod ")) && s.ends_with('{');
+                let inline = t.strip_prefix("#[cfg(test)]").map(str::trim_start).filter(|r| !r.is_empty());
+                if (cfg_test && is_mod(t)) || inline.is_some_and(is_mod) {
+                    depth = d;
+                    cfg_test = false;
+                    continue;
+                }
+                if t == "#[cfg(test)]" {
+                    cfg_test = true;
+                } else if !(t.is_empty() || t.starts_with("#[") || t.starts_with("//")) {
+                    cfg_test = false;
+                }
+                out.push((i + 1, line));
+            }
+            (depth == 0).then_some(out)
+        }
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else { return };
+            for e in entries.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if p.is_dir() {
+                    if !matches!(name.as_str(), "tests" | "target" | "node_modules" | ".git") {
+                        walk(&p, out);
+                    }
+                } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+                    out.push(p);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut roots: Vec<PathBuf> = ["src", "examples", "benches", "templates"].iter().map(|d| root.join(d)).collect();
+        for e in std::fs::read_dir(root).expect("the workspace root").flatten() {
+            if e.file_name().to_string_lossy().starts_with("mycelium-") && e.path().is_dir() {
+                roots.push(e.path());
+            }
+        }
+        let mut files = Vec::new();
+        for r in &roots {
+            walk(r, &mut files);
+        }
+        assert!(files.iter().any(|f| f.ends_with("mycelium-core/src/config.rs")), "the scan reaches the core's config");
+        assert!(files.iter().any(|f| f.ends_with("src/main.rs")), "the scan reaches the binary");
+        let (mut unknown, mut dynamic, mut seen) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for f in &files {
+            let Ok(src) = std::fs::read_to_string(f) else { continue };
+            let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
+            let is_config = rel == "mycelium-core/src/config.rs";
+            let Some(lines) = production_lines(&src) else {
+                dynamic.push(format!("{rel}: ends inside a #[cfg(test)] module by brace count; teach production_lines"));
+                continue;
+            };
+            for (n, line) in lines {
+                let t = line.trim_start();
+                if t.starts_with("//") {
+                    continue; // prose: a name in a comment reads nothing
+                }
+                let at = format!("{rel}:{n}");
+                // The prefix on its own, or the constant that holds it, builds a name the scan cannot read: refused,
+                // except where `config.rs` defines the prefix and filters by it.
+                if line.contains("ENV_PREFIX")
+                    && !(is_config && (t.starts_with("pub const ENV_PREFIX") || t.contains("starts_with(Self::ENV_PREFIX)")))
+                {
+                    dynamic.push(format!("{at}: ENV_PREFIX"));
+                }
+                for rest in line.split("\"GOSSIP_").skip(1) {
+                    let len = rest.find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')).unwrap_or(rest.len());
+                    match rest[len..].chars().next() {
+                        Some('"') if len > 0 => {
+                            let var = format!("GOSSIP_{}", &rest[..len]);
+                            if !GossipConfig::is_known_env_var(&var) {
+                                unknown.push(format!("{var} at {at}"));
+                            }
+                            seen.insert(var);
+                        }
+                        Some('"') if !(is_config && t.starts_with("pub const ENV_PREFIX")) => dynamic.push(format!("{at}: a bare \"GOSSIP_\"")),
+                        Some('{') => dynamic.push(format!("{at}: \"GOSSIP_{{…}}\"")),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(seen.contains("GOSSIP_BIND_PORT") && seen.contains("GOSSIP_RECORD_SEED"), "the scan sees the readers: {seen:?}");
+        assert_eq!(unknown, Vec::<String>::new(), "a `GOSSIP_*` variable is read here but is in neither ENV_OVERRIDES nor ENV_READ_ELSEWHERE: add it to ENV_READ_ELSEWHERE (or to apply_env_overrides), or unknown_env_vars warns about a variable that is read");
+        assert_eq!(dynamic, Vec::<String>::new(), "a `GOSSIP_*` name built at run time cannot be held to the known set");
+        for var in GossipConfig::ENV_READ_ELSEWHERE {
+            assert!(seen.contains(*var), "ENV_READ_ELSEWHERE lists {var}, which no source reads: remove it");
+        }
     }
 
     /// A secret is shown as `set`, never its value — in the text and in the JSON form.

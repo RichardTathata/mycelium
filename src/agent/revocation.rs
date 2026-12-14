@@ -364,6 +364,10 @@ struct AppendTally {
     /// Panic the append task numbered `panic_plus1 - 1` before it appends.
     #[cfg(test)]
     panic_plus1: AtomicU64,
+    /// A test's plant, run by `journal_anchor` between its first budget reads and its decision to refuse — where an
+    /// append may settle or fail.
+    #[cfg(test)]
+    between_budget_reads: arc_swap::ArcSwapOption<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// One kept-anchor append, settled exactly once: by [`SettleAppend::finish`] with its result, or — if the task panics
@@ -785,6 +789,16 @@ impl IdentityLedger {
         }
     }
 
+    /// How many of `node`'s certificates this node still keeps are journaled or in flight: what §120's "keeps more than
+    /// the budget at once" counts ([`Self::journal_anchor`] refuses only when this meets the budget).
+    fn kept_held(&self, node: &NodeId) -> usize {
+        let kept: HashSet<[u8; 32]> = self.anchors_seen.pin().get(node).map(|m| m.values().flat_map(|a| a.certs.iter()).map(|c| Sha256::digest(&c.der).into()).collect()).unwrap_or_default();
+        let t = &self.anchor_tally;
+        let mut held: HashSet<[u8; 32]> = t.journaled.pin().get(node).cloned().unwrap_or_default();
+        held.extend(t.inflight.pin().get(node).cloned().unwrap_or_default());
+        held.iter().filter(|d| kept.contains(*d)).count()
+    }
+
     /// **Compact the kept-anchor journal** (identity-and-lifecycle I2; the maintainer's decision of 2026-11-17: the
     /// budget of [`ANCHOR_JOURNAL_PER_NODE`] applies to the anchors a node keeps **now**, not to every one it ever
     /// kept). Every journaled `Anchor` record whose certificate this node no longer keeps is left out of a rewritten
@@ -863,6 +877,24 @@ impl IdentityLedger {
             // Only a node keeping more than the budget at once is refused, by name.
             if (node_full && self.dead_journaled(Some(node)) > 0) || (all_full && self.dead_journaled(None) > 0) {
                 self.spawn_compaction(j);
+                return;
+            }
+            #[cfg(test)]
+            if let Some(plant) = t.between_budget_reads.load_full() {
+                plant();
+            }
+            // Refused only on §120's condition — this node keeps more than the budget **at once** — read afresh here, at
+            // the moment of refusing: the peer's certificates journaled or in flight that the node still keeps, or the
+            // whole journal full with nothing dead in it. The reads above are separate, and an append settling or
+            // failing between them changes what they say. Anything else is room to come: an append of a certificate the
+            // node has dropped is still in flight (a slow disk holds appends while the peer rotates past them — #926: a
+            // 6 s stall before the journal's first append had eight anchors refused), or one settled since the first
+            // read and the next fold compacts it out. Nothing is refused or counted; the next fold offers this one again.
+            // Only `anchors_durable_for` answering `false` shows the certificate is not journaled meanwhile.
+            let over = (node_full && self.kept_held(node) >= ANCHOR_JOURNAL_PER_NODE)
+                || (all_full && t.journaled_total.load(Ordering::Relaxed) >= ANCHOR_JOURNAL_TOTAL && self.dead_journaled(None) == 0);
+            if !over {
+                tracing::debug!(%node, "identity journal: the kept-anchor budget is full with room to come (an append of a dropped certificate in flight, or one just settled); the next fold offers this anchor again");
                 return;
             }
             self.refuse_once(node, digest, &format!("this node keeps more than the kept-anchor budget at once ({ANCHOR_JOURNAL_PER_NODE} per node, {ANCHOR_JOURNAL_TOTAL} in all)"));
@@ -973,6 +1005,30 @@ impl IdentityLedger {
     #[cfg(test)]
     pub(super) fn anchors_journaled_count_for_test(&self, node: &NodeId) -> usize {
         self.anchor_tally.journaled.pin().get(node).map_or(0, |s| s.len())
+    }
+
+    /// How many of `node`'s certificates have an append in flight (the in-flight bound's test).
+    #[cfg(test)]
+    pub(super) fn anchors_inflight_count_for_test(&self, node: &NodeId) -> usize {
+        self.anchor_tally.inflight.pin().get(node).map_or(0, |s| s.len())
+    }
+
+    /// How many distinct certificates of `node`'s the journal's file holds as `Anchor` records — what is on disk, read
+    /// back, not what an acknowledged compaction counted (#926: a compaction's answer lost to a stalled disk counts
+    /// nothing removed, though the rewrite finished).
+    #[cfg(test)]
+    pub(super) fn anchor_certs_on_disk_for_test(&self, node: &NodeId) -> usize {
+        let Some(j) = self.journal.load_full() else { return 0 };
+        let name = node.to_string();
+        let on_disk: HashSet<[u8; 32]> = super::journal::read_journal(j.path())
+            .unwrap()
+            .iter()
+            .filter_map(|b| match mycelium_core::serde_fixint::from_slice::<JournalEntry>(b) {
+                Ok(JournalEntry::Anchor { node, der }) if node == name => Some(Sha256::digest(&der).into()),
+                _ => None,
+            })
+            .collect();
+        on_disk.len()
     }
 
     fn remember_journaled(&self, node: &NodeId, path: String, bytes: Vec<u8>) -> bool {
@@ -2296,6 +2352,109 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(ledger.compaction.removed.load(Ordering::Relaxed), 0, "every journaled anchor is kept: nothing to compact");
         assert_eq!(ledger.anchors_journaled_count_for_test(&n), ANCHOR_JOURNAL_PER_NODE);
+    }
+
+    /// **#926: an anchor dropped while its append is in flight is not a node keeping more than the budget.** The append
+    /// of N's first certificate is held — a stalled disk — while 31 more are journaled; N then stops keeping the first
+    /// and keeps a new one, which meets a full budget with nothing journaled dead. Nothing is refused: the held append
+    /// becomes a dead record once it settles, the next offer compacts it out, and the one after journals the new
+    /// certificate. Seen failing first without the in-flight check: the new certificate was refused and counted (an
+    /// often-rotated peer under a 6 s stall before the journal's first append had eight refused).
+    #[tokio::test]
+    async fn an_anchor_dropped_while_its_append_is_in_flight_refuses_nothing() {
+        let ledger = IdentityLedger::default();
+        ledger.open_journal(&temp_journal("inflight-dead")).unwrap();
+        let n: NodeId = "127.0.0.1:9108".parse().unwrap();
+        ledger.hook_appends_for_test(Some(ledger.anchor_mark()), None);
+        ledger.keep_raw_for_test(&n, key_of(0), &cert_of(0), true);
+        ledger.journal_anchor(&n, &cert_of(0));
+        keep_and_journal(&ledger, &n, 1..ANCHOR_JOURNAL_PER_NODE).await;
+        ledger.keep_raw_for_test(&n, key_of(0), &cert_of(0), false);
+        let fresh = cert_of(701);
+        ledger.keep_raw_for_test(&n, key_of(701), &fresh, true);
+        ledger.journal_anchor(&n, &fresh);
+        assert_eq!(ledger.anchor_journal_refused.load(Ordering::Relaxed), 0, "a dead append in flight is room to come, not a refusal");
+        ledger.release_held_for_test();
+        let first = [(n.clone(), digest(&cert_of(0)))];
+        until_true("the held append settled", || ledger.anchor_journaled_for_test(&n, &cert_of(0))).await;
+        assert!(ledger.anchors_durable_for(&first).await, "the held append is on disk");
+        ledger.journal_anchor(&n, &fresh);
+        until_true("the compaction removed the dead record", || ledger.compaction.removed.load(Ordering::Relaxed) == 1).await;
+        ledger.journal_anchor(&n, &fresh);
+        assert!(ledger.anchors_durable_for(&ledger.kept_certs()).await, "every kept certificate is journaled");
+        assert_eq!(ledger.anchor_journal_refused.load(Ordering::Relaxed), 0, "nothing was refused");
+    }
+
+    /// **#987's review, S1: the refusal reads the budget afresh.** N's first certificate is held in flight and then
+    /// dropped, 31 more are journaled, and a new one is offered: the first reads see the budget full and nothing dead
+    /// journaled. Between them and the refusal the held append settles (the plant does what its settle does), so the
+    /// dropped certificate is journaled and dead, and N's kept certificates journaled or in flight are 31 of 32. Nothing
+    /// is refused. Seen failing first with the refusal decided on the first reads (and the in-flight check read after
+    /// the plant): refused 1.
+    #[tokio::test]
+    async fn an_append_settling_between_the_budget_reads_refuses_nothing() {
+        let ledger = IdentityLedger::default();
+        ledger.open_journal(&temp_journal("budget-reads")).unwrap();
+        let n: NodeId = "127.0.0.1:9110".parse().unwrap();
+        ledger.hook_appends_for_test(Some(ledger.anchor_mark()), None);
+        ledger.keep_raw_for_test(&n, key_of(0), &cert_of(0), true);
+        ledger.journal_anchor(&n, &cert_of(0));
+        keep_and_journal(&ledger, &n, 1..ANCHOR_JOURNAL_PER_NODE).await;
+        ledger.keep_raw_for_test(&n, key_of(0), &cert_of(0), false);
+        let (tally, node, first) = (Arc::clone(&ledger.anchor_tally), n.clone(), digest(&cert_of(0)));
+        ledger.anchor_tally.between_budget_reads.store(Some(Arc::new(Box::new(move || {
+            // What `SettleAppend::finish(true)` does for the held append.
+            if set_edit(&tally.journaled, &node, first, true) {
+                tally.journaled_total.fetch_add(1, Ordering::Relaxed);
+            }
+            set_edit(&tally.inflight, &node, first, false);
+        }))));
+        let fresh = cert_of(702);
+        ledger.keep_raw_for_test(&n, key_of(702), &fresh, true);
+        ledger.journal_anchor(&n, &fresh);
+        ledger.anchor_tally.between_budget_reads.store(None);
+        assert_eq!(ledger.anchor_journal_refused.load(Ordering::Relaxed), 0, "31 kept and held of 32: room to come, not a refusal");
+        ledger.release_held_for_test();
+    }
+
+    /// **The bound under "refuse nothing while a dropped anchor's append is in flight"** (#926's split). A peer rotates
+    /// four hundred times while the node keeps its sixteen newest: in the first two hundred no append settles (the test's
+    /// thread never yields to them — a disk that has stopped), so every offer past the budget meets the early return; in
+    /// the next two hundred the appends and compactions run between rotations. Throughout, the node never has more than
+    /// [`ANCHOR_JOURNAL_PER_NODE`] of the peer's certificates journaled and in flight together, and nothing is refused.
+    /// The early return appends and keeps nothing: what a peer can make the node journal is bounded by the budget check
+    /// before it, which counts appends in flight — at most the budget, plus one per fold running concurrently (the check
+    /// and the insert are not one step, which predates the early return); what it keeps, by the fold's caps
+    /// ([`MAX_CERTS_PER_NODE`] anchors of [`KEPT_CERTS_PER_ANCHOR`] certificates, 32), which this test, keeping raw
+    /// certificates, does not exercise. Seen failing with the budget check taken out (`node_full` never true): 33 held at
+    /// rotation 32; and with the refusal decided without the fresh count, the budget refused.
+    #[tokio::test]
+    async fn a_peer_rotating_past_a_held_append_never_holds_more_than_the_budget() {
+        let ledger = IdentityLedger::default();
+        ledger.open_journal(&temp_journal("inflight-bound")).unwrap();
+        let n: NodeId = "127.0.0.1:9109".parse().unwrap();
+        ledger.hook_appends_for_test(Some(ledger.anchor_mark()), None);
+        let mut most = 0;
+        for i in 0..400 {
+            ledger.keep_raw_for_test(&n, key_of(i), &cert_of(i), true);
+            if i >= MAX_CERTS_PER_NODE {
+                ledger.keep_raw_for_test(&n, key_of(i - MAX_CERTS_PER_NODE), &cert_of(i - MAX_CERTS_PER_NODE), false);
+            }
+            ledger.journal_anchor(&n, &cert_of(i));
+            if i == 200 {
+                ledger.release_held_for_test();
+            }
+            if i >= 200 {
+                for _ in 0..4 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let held = ledger.anchors_journaled_count_for_test(&n) + ledger.anchors_inflight_count_for_test(&n);
+            most = most.max(held);
+            assert!(held <= ANCHOR_JOURNAL_PER_NODE, "rotation {i}: {held} journaled and in flight");
+            assert_eq!(ledger.anchor_journal_refused.load(Ordering::Relaxed), 0, "rotation {i}: nothing refused");
+        }
+        assert_eq!(most, ANCHOR_JOURNAL_PER_NODE, "the rotations filled the budget, so the bound was exercised");
     }
 
     /// **The decision of 2026-11-17: the budget counts the anchors a node keeps now, not every one it ever kept.** A

@@ -9,6 +9,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **`object_store` 0.14.3; `humantime` (RUSTSEC-2026-0542, unmaintained) leaves the tree** (#909; rust-ecosystem-watch
+  W9). `object_store` 0.14.3 (published 2026-12-13, MSRV 1.95) vendors what it used of `humantime`
+  (apache/arrow-rs-object-store#938), so the root `Cargo.lock` no longer contains it. `mycelium-wasm-host`'s optional
+  `object_store` dependency now requires `0.14.3` (was `0.14`), so a downstream build resolves the same. CI's `audit`
+  job no longer ignores RUSTSEC-2026-0542, and its row is gone from `scripts/check-advisory-exits.py`; RUSTSEC-2026-0543
+  (`chrono`, through the same crate) stays accepted and watched (#908). The other lock changes all come through
+  `object_store` 0.14.3 and reach only the wasm host's `object_store` feature (in the published stem, in no node
+  binary): `nix` 0.31.3 → 0.32.0, `quick-xml` 0.41.0 → 0.42.0, `cfg_aliases` 0.2.1 → 0.2.2 (a build-script helper of
+  `nix`; `cargo tree -i cfg_aliases` shows it under `nix` only), and new `parking_lot` 0.13.0 (`parking_lot_core`
+  0.10.0, `lock_api` 0.5.0, `redox_syscall` 0.9.5) and `windows-sys` 0.101.0 (`windows-link` 0.101.0) beside the
+  versions already locked. No Mycelium code changes.
+
 ### Added
 
 - **An SDK application provides an MCP tool through the gateway** (#974; `deprecations.md` §222). `POST
@@ -77,6 +91,31 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A `Lenient` evidence journal no longer reads as enforcing `ae.recorded_before_dispatch`** (guarantee rev 2,
+  `deprecations.md` §223). The promise ("every authorisation decision is journalled, fsynced, before dispatch") is
+  unchanged; it now resolves `enforced` only for a journal opened `EvidenceProfile::Strict`, and `not_configured`,
+  naming the profile, for one opened `Lenient`. Under `Lenient` a dispatch whose record could not be established
+  proceeds without it, so rev 1's `enforced` claimed what the node does not keep. Every reader follows: the report and
+  `GET /gateway/guarantees`, `unmet()`, a profile's `check` (so `start()` under `secure-single-domain` or
+  `secure-multi-domain` refuses such a node by name), and `confinement_report().evidence_journal` (`Unset`).
+  `[authority]` opens its journal `Strict`, so only an embedder attaching a `Lenient` journal in code is affected.
+  Fail-first: `a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch` read `enforced` on the unfixed
+  code.
+
+- **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples and CI only, no
+  library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no
+  tracing subscriber, so the `RUST_LOG=warn` the Eve and Strands drivers set printed nothing — a gateway's
+  `mcp tools/call: the dispatch timed out` warning among it. Each now logs to stderr, without colour codes, under
+  `RUST_LOG` (default `warn`); stdout stays the drivers' protocol. The four examples now require the `cli` feature (on
+  by default), which brings `tracing-subscriber`. On a failure, `examples/eve_weather/run_demo.mjs`,
+  `run_client_grant.mjs` and `examples/strands_fleet/run_demo.py` print each live node's drop counters from `/stats`
+  and the last 200 lines of each node's log (`EVE_FLEET_LOG_TAIL`, `CLIENT_GRANT_LOG_TAIL` — whose default was 80 —
+  and `STRANDS_FLEET_LOG_TAIL`; a value that is not a positive integer means 200). The Eve drivers now hand each node
+  its log file directly rather than through a pipe, so a line the node wrote is on disk when the driver reads it. In
+  CI the Eve and Strands steps run with `RUST_LOG=warn,mycelium::agent::tasks=debug`, so a frame dropped for want of
+  a writer is logged, and the `a2a-sdk` job prints the last 200 lines of its node's log when any earlier step fails.
+  No timeout changes.
+
 - **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
   the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at
   `warn` at load, as `swim_probe_intervall_ms` or `persistence.snapshot_intervall_secs`, where it was dropped silently;
@@ -87,6 +126,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exhaustive destructure no longer compiles (build it with `doctor::run` / `run_attached`, match with `..`); a field
   added later breaks no one. A program with no `tracing` subscriber (the templates) shows no warning — run
   `mycelium doctor <file>`.
+
+- **An unknown `GOSSIP_*` environment variable is warned about, by name** (`deprecations.md` §221, its environment
+  half). A set variable starting `GOSSIP_` that no reader consumes — `GOSSIP_BIND_PROT`, or a newer release's — is
+  logged at `warn` each time `GossipConfig::apply_env_overrides` runs, where it was ignored silently; nothing is
+  refused. `mycelium doctor` names them (text line `unknown environment variables (N, ignored …)`, JSON
+  `unknown_env_vars`). New: `GossipConfig::ENV_PREFIX`, `ENV_READ_ELSEWHERE` (the binary's `GOSSIP_RECORD_BUNDLE_DIR`
+  and `GOSSIP_RECORD_SEED`), `is_known_env_var`, `unknown_env_vars` and `unknown_env_vars_in` (pure). A source scan of
+  the workspace (`every_gossip_env_var_read_in_the_workspace_is_known`) fails when a reader's name is in neither list.
+  The two-domains template's placeholder `GOSSIP_UNUSED` is now `FLEET_NO_NAMED_TOKENS`.
 
 - **A withdrawal of this node's own locality is counted, and its log line rate-limited** (`deprecations.md` §220;
   ER38 R11-05's follow-up). With no `locality_path` configured, each withdrawal of a live `cap/{self}/locality/self`
@@ -190,6 +238,36 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `a_signed_write_is_forwarded_with_its_ttl_clamped` (each seen failing with its clamp taken out).
 
 ### Fixed
+
+- **A slow disk no longer has the kept-anchor budget refuse an anchor for a node that keeps fewer than the budget**
+  (#926). While the identity journal's appends were held in flight — a stalled disk — and a peer rotated past them, the
+  appends of certificates the node had already dropped still counted against the peer's budget, and the compaction that
+  makes room sees only journaled records. A new certificate then met a full budget with nothing to compact and was
+  refused, warned and counted in `identity_anchor_journal_refused`, although §120 says that counter counts only a node
+  keeping more than the budget at once (under a planted 6 s stall before the journal's first append, eight of an
+  often-rotated peer's forty). The refusal is now decided on §120's condition, read afresh at the moment of refusing:
+  the peer's certificates the node still keeps that are journaled or in flight meet the budget (or the whole journal is
+  full with nothing dead in it). Otherwise — an append of a dropped certificate still in flight, or one that settled
+  between the budget's reads — nothing is refused or counted, a debug line is logged, and the next fold offers the
+  certificate again; meanwhile only `anchors_durable_for` answering `false` shows it is not journaled. The bound is
+  unchanged: the budget check before the early return counts appends in flight, so a peer has at most the budget (32)
+  of its certificates journaled and in flight, plus one per fold running concurrently (the check and the insert are not
+  one step, which predates this change), however fast it rotates; what it keeps is capped by the fold (16 anchors of up
+  to 2 certificates). `change_roots`' warning names the new cause. Tests:
+  `an_anchor_dropped_while_its_append_is_in_flight_refuses_nothing`,
+  `an_append_settling_between_the_budget_reads_refuses_nothing`,
+  `a_peer_rotating_past_a_held_append_never_holds_more_than_the_budget`; `an_often_rotated_peer_…` now counts the
+  dropped anchors in the journal's file, not from `compaction.removed` (which counts only a rewrite whose answer came back
+  in 5 s).
+
+- **Tests whose verdict depended on the disk** (#926, after #982): the issuer-down test in `call_mint_tests` runs with
+  no evidence journal and bounds both its stop's request and its confirmation from the mint's records;
+  `call_admission_tests`, `llm_door_tests` and `mycelium-reason`'s classified-pair tests open their journals `Lenient`
+  and read records behind a barrier; a `fleet_history_tests` refusal test, which reads no record, opens its journal
+  `Lenient` as a precaution (it could not be shown failing first); `mycelium-reason`'s guide-20 snippet test and
+  `mycelium-wasm-host`'s two enforcement tests, whose journals stay `Strict`, run on one thread. CI now runs every
+  target of `mycelium-core` under `compliance`, not its doc-tests only; that step subsumes core's `--features tls` step,
+  which is removed.
 
 - **A stream whose client stops reading no longer holds its task past shutdown** (housekeeping after #969). The
   gateway's grant stream (`/gateway/grants/stream`), log-group stream (`/gateway/overlay/log/group/subscribe`),
@@ -404,6 +482,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Documentation
 
+- **Topology locality has a feature page** (`docs/features/locality.md`, registry entry; the rule-5 gap #979 named),
+  each claim checked against the code. Stated *not built* there and beside the code: no HTTP route applies the Hard topology gate (the gateway's `409 topology_unsatisfied` cannot answer; guide 04 and
+  `diagnostics.md` corrected; the gate reads each voter's `VoteForValue`, not the KV record); a topology policy's
+  `prefer_shared_depth` is read by nothing (a `Soft` policy has no effect), and a group definition's own
+  `topology_policy` never reaches the gate, which reads only the node's `topology_policies` (`config.rs`,
+  `capability.rs`, `unit-file.md`, guide 04). Guide 02's locality text corrected: only the `_with_locality` calls rank
+  by locality, `PreferShared`'s number is not read, the locality record is a `LocalityPath`, not a capability, and the
+  snippet calls through `capabilities()` with `signal_wired_via_locality`'s argument order. The grant-decision
+  journal's compaction warning now names what each failure means (`grant_spent.rs`): with a poisoned writer a new grant
+  refusal or issue answers `503 not_durable` until a restart, while a revocation is still written; a lost answer leaves
+  the compaction's fate unknown; a full queue attempted nothing. No behaviour changed.
 - **Sentences that over-claim, corrected** (engineering review ER35; each checked against the code, no behaviour
   changed). R7-10: a condensation's *verdict class* stays its sources', but its standing expires on its own `at_ms`
   or its oldest ancestor's (down `DerivedFrom`), whichever is first (`src/knowledge/selection.rs`, `context-selection.md`, guide 23). R8-08:

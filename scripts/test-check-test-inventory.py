@@ -65,7 +65,7 @@ MUTATIONS = {
     # library unit tests and their features
     "all --lib steps removed": regex(CI, r"^.*cargo test --lib.*\n|^.*ci-retest\.sh --lib.*\n", ""),
     "commitment (lib tests only) removed": regex(CI, r"^.*-p mycelium-commitment(?! --example).*\n", ""),
-    "core tls step removed": regex(CI, r"^.*-p mycelium-core --features tls\s*\n", ""),
+    "core compliance step removed": regex(CI, r"^.*-p mycelium-core --features compliance\s*\n", ""),
     "wasm-host step narrowed to --test '*'": edit(CI, WASM, WASM + " --test '*'"),
     "wasm-host step loses llm": edit(CI, WASM, "./scripts/ci-retest.sh -p mycelium-wasm-host --features stem,gateway"),
     # gates the check must evaluate, not ignore
@@ -78,14 +78,14 @@ MUTATIONS = {
         regex(CI, r"^.*--test decision_trace_replay.*\n", "")),
     "decision_trace_replay step removed": regex(CI, r"^.*--test decision_trace_replay.*\n", ""),
     # steps that do not run tests
-    "step if: false": regex(CI, r"^(\s*)- run: \./scripts/ci-retest\.sh -p mycelium-core --features tls",
-                            r"\1- if: false\n\1  run: ./scripts/ci-retest.sh -p mycelium-core --features tls"),
-    "--no-run": edit(CI, "-p mycelium-core --features tls", "-p mycelium-core --features tls --no-run"),
-    "-- --list": regex(CI, r"(-p mycelium-core --features tls)\s*$", r"\1 -- --list"),
-    "-- --ignored": regex(CI, r"(-p mycelium-core --features tls)\s*$", r"\1 -- --ignored"),
-    "echo cargo test": edit(CI, "./scripts/ci-retest.sh -p mycelium-core --features tls",
-                            "echo ./scripts/ci-retest.sh -p mycelium-core --features tls"),
-    "a name filter that selects one test": regex(CI, r"(-p mycelium-core --features tls)\s*$", r"\1 key_extract"),
+    "step if: false": regex(CI, r"^(\s*)- run: \./scripts/ci-retest\.sh -p mycelium-core --features compliance",
+                            r"\1- if: false\n\1  run: ./scripts/ci-retest.sh -p mycelium-core --features compliance"),
+    "--no-run": edit(CI, "-p mycelium-core --features compliance", "-p mycelium-core --features compliance --no-run"),
+    "-- --list": regex(CI, r"(-p mycelium-core --features compliance)\s*$", r"\1 -- --list"),
+    "-- --ignored": regex(CI, r"(-p mycelium-core --features compliance)\s*$", r"\1 -- --ignored"),
+    "echo cargo test": edit(CI, "./scripts/ci-retest.sh -p mycelium-core --features compliance",
+                            "echo ./scripts/ci-retest.sh -p mycelium-core --features compliance"),
+    "a name filter that selects one test": regex(CI, r"(-p mycelium-core --features compliance)\s*$", r"\1 key_extract"),
     "--exclude the crate": regex(CI, r"^.*-p mycelium-commitment(?! --example).*\n",
                                  "      - run: cargo test --workspace --exclude mycelium-commitment --lib\n"),
     "workflow only on workflow_dispatch": regex(CI, r"^on:(\n  .*)+", "on:\n  workflow_dispatch:"),
@@ -112,7 +112,8 @@ MUTATIONS = {
 }
 
 LIB_TESTS = "src/lib_tests.rs"
-CORE_TLS = "./scripts/ci-retest.sh -p mycelium-core --features tls"
+# The core step that runs its `tls` unit tests: `compliance` (which enables `tls`) since #926.
+CORE_TLS = "./scripts/ci-retest.sh -p mycelium-core --features compliance"
 
 
 def append(path, text):

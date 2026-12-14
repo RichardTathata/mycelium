@@ -204,12 +204,18 @@ async fn the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(h
     h.agent.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// **Both arms on one thread** (#926). The declared authority opens its journal `Strict` (`declared_authority::attach`),
+/// and the in-code arm does the same, so the two arms differ only in where the authority comes from. On a multi-thread
+/// runtime the journal's writer blocks one worker in its fsync while an append's 5 s timeout fires on another, and a
+/// stalled disk refused a permitted call `evidence_not_recorded`. On one thread the writer's blocking fsync runs on the
+/// only thread and its acknowledgement is sent before the append's timeout is polled.
+#[tokio::test(flavor = "current_thread")]
 async fn under_provider_enforcement_the_bridge_is_decided_once_as_the_client_and_a_direct_call_as_the_member() {
     the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(Authority::InCode).await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// On one thread, as the in-code arm and for its reason (#926).
+#[tokio::test(flavor = "current_thread")]
 async fn under_an_authority_table_the_bridge_is_decided_once_as_the_client_and_a_direct_call_as_the_member() {
     the_bridge_is_decided_once_and_a_direct_call_is_decided_as_the_member(Authority::Declared).await;
 }

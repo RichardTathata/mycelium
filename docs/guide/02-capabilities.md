@@ -60,10 +60,12 @@ graph LR
 `Bool`, `Int`). The resolver can filter on these — e.g. "give me an
 `llm/inference` node with `ctx >= 32768`" — before ranking.
 
-**Locality ranking.** When multiple providers exist, Mycelium ranks by
-locality first: nodes in the same datacenter or rack are preferred. Locality
-is itself a capability (`locality/self` with a region tag), so the ranking
-logic is emergent from the same KV substrate.
+**Locality ranking.** When multiple providers exist, the locality-aware calls
+(`resolve_with_locality`, `signal_wired_via_locality`) rank them by how much of
+their declared locality path they share with the caller — same zone, then same
+rack. The path is written under the capability prefix (`cap/{node}/locality/self`,
+a `LocalityPath`, not a capability), so it travels on the same KV substrate; the
+plain calls do not rank by it ([feature page](../features/locality.md)).
 
 **Demand pressure.** Nodes can declare requirements — the counterpart to
 capabilities. If a required capability is absent from the mesh, the node
@@ -427,26 +429,26 @@ config.locality_path = vec!["az1".to_string(), "rack2".to_string(), "host3".to_s
 
 // resolve_with_locality returns (NodeId, Capability, depth) sorted by depth desc.
 // depth = length of shared locality prefix between this node and the provider.
-let candidates = agent.resolve_with_locality(
+let candidates = agent.capabilities().resolve_with_locality(
     &CapFilter::new("render", "job"),
-    LocalityPreference::PreferShared(0),  // prefer closest; fall back to any
+    LocalityPreference::PreferShared(0),  // closest first; every provider kept
 );
 for (node_id, _cap, depth) in &candidates {
     println!("  {node_id} depth={depth}");
 }
 
 // Route to locality-closest provider via wiring
-agent.signal_wired_via_locality(
+let outcome = agent.capabilities().signal_wired_via_locality(
     &CapFilter::new("render", "job"),
-    LocalityPreference::PreferShared(0),
     "render-job",
     payload,
-).await;
+    LocalityPreference::PreferShared(0),
+);
 ```
 
 `LocalityPreference` variants:
 - `Any` — no locality preference; returns all providers
-- `PreferShared(min_depth)` — prefer providers at shared depth ≥ min_depth; fall back to any
-- `Strict(min_depth)` — only providers at depth ≥ min_depth; empty if none qualify
+- `PreferShared(_)` — every provider, sorted by shared depth, deepest first (the number is not read)
+- `Strict(min_depth)` — only providers at depth ≥ min_depth, deepest first; empty if none qualify
 
 ---

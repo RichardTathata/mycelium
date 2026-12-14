@@ -127,7 +127,7 @@ membership intent is **governed**, and `POST /gateway/units/declare` refuses to 
 |---|---|---|---|
 | `name` | string | required | Group name. Refused when empty or holding a `/`. |
 | `filter` | table | required | Who may join: the same fields as a `[[requirement]]` (`ns`, `name`, `schema_id`, `attrs`, `ranking`). |
-| `topology_policy` | table | absent | How a group's quorum spreads across locality levels: `prefer_shared_depth` (integer, default `0`), `spread_depth` (integer, absent), `spread_min_distinct` (integer, default `1`), `enforcement` (`"Soft"` or `"Hard"`, default `"Soft"`). |
+| `topology_policy` | table | absent | How a group's quorum spreads across locality levels: `prefer_shared_depth` (integer, default `0`), `spread_depth` (integer, absent), `spread_min_distinct` (integer, default `1`), `enforcement` (`"Soft"` or `"Hard"`, default `"Soft"`). Loaded and gossiped with the definition, but **not read by the topology gate**, which reads only the node configuration's `topology_policies`; `prefer_shared_depth` is read nowhere (not built; [feature page](../features/locality.md)). |
 | `provides` | array of tables | empty | Capabilities the group asserts once it has members: `ns`, `name`, `schema_id`, `attrs` (values, as in `[[capability]]`; the same name rules). |
 | `requires` | array of tables | empty | Filters the group needs, each with the `[[requirement]]` fields. |
 

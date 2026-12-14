@@ -92,6 +92,16 @@ fn to_hex(bytes: &[u8]) -> String {
 
 #[tokio::main]
 async fn main() {
+    // Node logs on stderr, filtered by RUST_LOG (default `warn`), so a gateway's warning (a dispatch timeout, #990) is
+    // in the container's log. stdout stays the helpers' output (`pubkey`, `agent-doors`), which the suite reads.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("pubkey") => println!("{}", to_hex(&SigningKey::from_bytes(&key_from_hex(&args[2])).verifying_key().to_bytes())),
