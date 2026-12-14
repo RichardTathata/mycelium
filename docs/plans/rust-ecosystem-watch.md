@@ -230,8 +230,10 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 
 ### W9. `object_store` and its two unmaintained dependencies
 
-- **State:** `watch`, **mechanically** (the table, the script and the job: #915): two watched advisories (below), each with an exit, a check and an issue. The
-  maintainer's rule (2026-12-06): *update the same week the exit lands.*
+- **State:** `watch`, **mechanically** (the table, the script and the job: #915): one watched advisory left (below),
+  with an exit, a check and an issue. The maintainer's rule (2026-12-06): *update the same week the exit lands.*
+  `humantime`'s exit opened with `object_store` 0.14.3 (published 2026-12-13) and was taken the same day (#909 closed);
+  `chrono` remains.
 - **Upstream:** [object_store on crates.io](https://crates.io/crates/object_store);
   [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) (`chrono` unmaintained) and
   [RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542) (`humantime` unmaintained). The advisory files are dated
@@ -239,13 +241,15 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
 - **Why it is here, given rule 5:** rule 5 leaves security-advisory *upgrades* to the audit job. These two have no
   defect and no fixed version, so there is nothing to upgrade to. This row tracks the exit instead: `object_store`
   dropping or replacing the two crates.
-- **Where Mycelium is:** `object_store = "0.14"` is an optional dependency of `mycelium-wasm-host`
-  (`mycelium-wasm-host/Cargo.toml:88`, feature `object_store`); `Cargo.lock` resolves 0.14.2, which pulls `chrono`
-  0.4.45 and `humantime` 2.4.0. The published stem is built with the feature (`release.yml`, `STEM_FEATURES`); no node
-  binary contains either crate. Mycelium calls neither crate itself.
+- **Where Mycelium is:** `object_store = "0.14.3"` is an optional dependency of `mycelium-wasm-host`
+  (`mycelium-wasm-host/Cargo.toml:94`, feature `object_store`; 0.14.3 is the floor, the first release without
+  `humantime`); `Cargo.lock` resolves 0.14.3, which pulls `chrono` 0.4.45. `humantime` is no longer in `Cargo.lock`.
+  The published stem is built with the feature (`release.yml`, `STEM_FEATURES`); no node binary contains `chrono`.
+  Mycelium does not call it itself.
 - **What was decided (the maintainer, 2026-11-17):** CI's audit step ignores those two advisory ids for the root
-  `Cargo.lock`, with a dated comment (`.github/workflows/ci.yml`, the `audit` job). The ignore names the two ids only:
-  a defect in either crate would be a new advisory and still fail the step.
+  `Cargo.lock`, with a dated comment (`.github/workflows/ci.yml`, the `audit` job). The ignore names the ids only:
+  a defect in either crate would be a new advisory and still fail the step. Since 2026-12-13 it names RUSTSEC-2026-0543
+  alone.
 - **Cost and risk:** an unmaintained crate gets no fixes. The exposure is the stem's object-store path.
 
 #### Watched advisories
@@ -258,13 +262,18 @@ ignored. Run it by hand with `python3 scripts/check-advisory-exits.py` (`--list`
 
 | Advisory | Crate (locked) | Via | Exit condition | Upstream to follow | Ours | When it opens |
 |---|---|---|---|---|---|---|
-| [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.45 | `object_store` 0.14.2 | an `object_store` release that no longer depends on `chrono`, or a patched `chrono`. `chrono` is in `object_store`'s public API (`ObjectMeta::last_modified`, `GetOptions::if_modified_since`), so this needs upstream's next **breaking** release | [apache/arrow-rs-object-store#909](https://github.com/apache/arrow-rs-object-store/issues/909) (open; upstream prefers `jiff` and taking time types out of the API) | [#908](https://github.com/RichardTathata/mycelium/issues/908) | update the same week it lands |
-| [RUSTSEC-2026-0542](https://rustsec.org/advisories/RUSTSEC-2026-0542) | `humantime` 2.4.0 | `object_store` 0.14.2 | an `object_store` release that no longer depends on `humantime`, or a patched `humantime` | [apache/arrow-rs-object-store#938](https://github.com/apache/arrow-rs-object-store/pull/938), *replace unmaintained humantime dependency with a copy*, **merged 2026-12-05, not yet released** (newest release 0.14.2); its issue [#910](https://github.com/apache/arrow-rs-object-store/issues/910) is closed. The next `object_store` release is the exit | [#909](https://github.com/RichardTathata/mycelium/issues/909) | update the same week it lands |
+| [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543) | `chrono` 0.4.45 | `object_store` 0.14.3 | an `object_store` release that no longer depends on `chrono`, or a patched `chrono`. `chrono` is in `object_store`'s public API (`ObjectMeta::last_modified`, `GetOptions::if_modified_since`), so this needs upstream's next **breaking** release | [apache/arrow-rs-object-store#909](https://github.com/apache/arrow-rs-object-store/issues/909) (open; upstream prefers `jiff` and taking time types out of the API) | [#908](https://github.com/RichardTathata/mycelium/issues/908) | update the same week it lands |
 
-**Check command** (both rows): `python3 scripts/check-advisory-exits.py` — for each row it reads the advisory's
+**Check command** (every row): `python3 scripts/check-advisory-exits.py` — for each row it reads the advisory's
 `patched` list from the RustSec advisory database and the dependencies of the newest stable `object_store` on
 crates.io, and prints the locked and newest versions. Exit status 0: still blocked; 1: an exit is open (or ci.yml and
 the rows disagree); 2: it could not check.
+
+**Exit taken: RUSTSEC-2026-0542** (`humantime` 2.4.0, via `object_store` 0.14.2; [#909](https://github.com/RichardTathata/mycelium/issues/909)).
+Its exit was [apache/arrow-rs-object-store#938](https://github.com/apache/arrow-rs-object-store/pull/938) (*replace
+unmaintained humantime dependency with a copy*, merged 2026-12-05), released in `object_store` 0.14.3 on 2026-12-13
+(MSRV 1.95, under the wasm host's 1.97). The `advisory-exits` job went red on `main` as designed; the same day the
+floor moved to 0.14.3, the lock dropped `humantime`, and its ignore and its row were removed.
 
 **When an exit opens:** upgrade `object_store` in `mycelium-wasm-host/Cargo.toml` (and `cargo update -p
 object_store`), run the wasm host's suites with `--features object_store`, remove the `--ignore` from ci.yml and the row
@@ -329,3 +338,4 @@ security PATCH, not a watch.
 | 2026-12-06 | Claude | **W4:** wasmtime 48.0.11 → 51.0.1, the second of the two PRs agreed on 2026-12-05 (#928), on the 1.97.0 toolchain. `cargo audit` clean before and after; every wasmtime (91) and wasmtime-wasi (11) advisory in RustSec lists 51.0.1 as patched; none is open against 51. Release notes for 49–51 read against the host: wide arithmetic compiles again (Tier 1 on 51 on x86_64; §200 lifts §187), `memory.grow` costs fuel per page (after a successful grow for a run-time count; a constant count of 128 or fewer is charged before). The review of the bump closed three older sandbox gaps: threads (Tier 2) off, the memory cap made the instance's total, tables bounded, `wasmtime-wasi` built without 51's new default `p3`. State stays `watch`: the row's subject, the host's use of WASI 0.3 and async components, has not moved. |
 | 2026-12-08 | maintainer + Claude | **W5 `plan`:** the maintainer agreed a post-quantum plan, [`post-quantum.md`](post-quantum.md): PQ1 (the hybrid key exchange on every TLS path, built in its first PR), PQ2 (crypto agility, a design ADR), PQ3 (hybrid signatures, blocked upstream). W5's spike question answered while building PQ1: an embedder-installed aws-lc-rs default would have reached the mesh and gateway (they read the process default), but not the bulk fetch or federation edge (they named `ring`); and the minimal core TLS build already compiled aws-lc-rs. |
 | 2026-12-09 | Claude | **W5 `adopted`:** PQ1 (#940) released in v2.42.0; W4's wasmtime 51 (#928) and Rust 1.97 (#923) and W10/W11 (#915) released in the same tag. |
+| 2026-12-13 | Claude | **W9:** `humantime`'s exit opened (`object_store` 0.14.3, published 2026-12-13, carries apache/arrow-rs-object-store#938; the `advisory-exits` job failed on `main` naming RUSTSEC-2026-0542) and was taken the same day: the wasm host's floor is `object_store` 0.14.3, `humantime` is out of `Cargo.lock`, and RUSTSEC-2026-0542's ignore and watch row are removed (#909 closed). State stays `watch` for `chrono` (RUSTSEC-2026-0543, #908), which needs upstream's next breaking release. |

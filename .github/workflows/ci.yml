@@ -1181,13 +1181,13 @@ jobs:
             audited=$((audited + 1)); [ "$lock" = "Cargo.lock" ] && root=1
             ignore=()
             case "$lock" in
-              # 2026-11-17 — `chrono` 0.4.45 (RUSTSEC-2026-0543) and `humantime` 2.4.0 (RUSTSEC-2026-0542), both
-              # *unmaintained* (no defect advisory, no fixed version). Both reach the tree only through `object_store`
-              # 0.14.2, the wasm host's optional `object_store` feature: in the published stem, in no node binary.
-              # Mycelium calls neither. The maintainer accepted them on 2026-11-17 (rust-ecosystem-watch W9); a defect
-              # in either would be a new advisory id and still fail this step. Remove when `object_store` drops them:
-              # the `advisory-exits` job checks for that release (#908, #909).
-              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543 --ignore RUSTSEC-2026-0542) ;;
+              # 2026-11-17 — `chrono` 0.4.45 (RUSTSEC-2026-0543), *unmaintained* (no defect advisory, no fixed
+              # version). It reaches the tree only through `object_store` 0.14.3, the wasm host's optional
+              # `object_store` feature: in the published stem, in no node binary. Mycelium does not call it. The
+              # maintainer accepted it on 2026-11-17 (rust-ecosystem-watch W9); a defect would be a new advisory id and
+              # still fail this step. Remove when `object_store` drops it: the `advisory-exits` job checks for that
+              # release (#908). (`humantime`, RUSTSEC-2026-0542, left the tree with `object_store` 0.14.3, #909.)
+              Cargo.lock) ignore=(--ignore RUSTSEC-2026-0543) ;;
             esac
             cargo audit --deny warnings "${ignore[@]}" -f "$lock" || { status=1; echo "::error file=$lock::cargo audit failed for $lock (an advisory, or the audit could not run)"; }
             echo "::endgroup::"
