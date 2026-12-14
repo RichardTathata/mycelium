@@ -4052,3 +4052,62 @@ async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
     assert_eq!(body["leader"].as_str(), Some(agent.task_ctx.node_id.to_string().as_str()), "{body}");
     agent.shutdown_with_timeout(Duration::from_secs(5)).await;
 }
+
+/// **The gateway's self-vote carries this node's locality into the gate** (§224). A proposer that runs no consensus
+/// listener has no vote of its own on the wire, so the locality its engine puts on its self-vote is the only place
+/// its domain comes from. Two nodes in `council` (Hard: two domains at depth 0) — the proposer in `eu` with no
+/// listener, a peer in `us` with one — commit through the gateway's group proposal: the peer's vote is one domain and
+/// the proposer's self-vote the other. Seen failing first with `overlay_make_engine`'s `self_locality` forced to
+/// `None` (the unfixed gateway's value): `TopologyUnsatisfied { distinct_domains: 1, .. }`.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
+    use crate::consensus::ConsensusResult;
+    let hard = || crate::GroupTopologyPolicy {
+        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
+        ..crate::GroupTopologyPolicy::default()
+    };
+    let (a_port, b_port) = (alloc_port(), alloc_port());
+    let (a_id, b_id) = (NodeId::new("127.0.0.1", a_port).unwrap(), NodeId::new("127.0.0.1", b_port).unwrap());
+    let make = |port: u16, seed: &NodeId, zone: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![seed.clone()];
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.locality_path = vec![zone.into()];
+        cfg.topology_policies.insert("council".into(), hard());
+        cfg
+    };
+    let a = Arc::new(GossipAgent::new(a_id.clone(), make(a_port, &b_id, "eu")));
+    let b = Arc::new(GossipAgent::new(b_id.clone(), make(b_port, &a_id, "us")));
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    // Only the peer votes: the proposer's own domain can come from nowhere but its engine's self-vote.
+    let _lb = b.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    // Join once each node's writes reach the other: a peer named in `bootstrap_peers` is in `peers()` before its
+    // connection carries anything, and a membership write sent before then waits for anti-entropy. The probe is
+    // re-written until it lands, so the first write that crosses the connection ends the wait.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = a.kv().set("probe/a-to-b", bytes::Bytes::from_static(b"1"));
+        let _ = b.kv().set("probe/b-to-a", bytes::Bytes::from_static(b"1"));
+        if b.kv().get("probe/a-to-b").is_some() && a.kv().get("probe/b-to-a").is_some() { break; }
+        assert!(tokio::time::Instant::now() < deadline, "the two nodes did not connect");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.mesh().join_group("council");
+    b.mesh().join_group("council");
+    let both_see_two = || [&a, &b].iter().all(|n| n.mesh().group_members("council").len() == 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !both_see_two() {
+        assert!(tokio::time::Instant::now() < deadline, "each node did not see both in `council`: {:?} {:?}",
+            a.mesh().group_members("council"), b.mesh().group_members("council"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let r = super::overlay::overlay_group_propose(&a.task_ctx, "council", "app/two-zones", bytes::Bytes::from_static(b"v"),
+        crate::consensus::ConsensusConfig::default()).await;
+    assert!(matches!(r, ConsensusResult::Committed { .. }), "`eu` (the proposer's self-vote) and `us` (the peer) span two domains: {r:?}");
+    a.shutdown_with_timeout(Duration::from_secs(5)).await;
+    b.shutdown_with_timeout(Duration::from_secs(5)).await;
+}

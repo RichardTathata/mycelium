@@ -51,7 +51,8 @@ filters providers by shared depth; `evaluate_gate_hard_requires_distinct_domains
 another; `the_gateway_applies_the_nodes_topology_gate_as_the_library_does` and
 `the_elect_route_answers_topology_unsatisfied_under_a_hard_policy`, in
 [`src/agent/http/http_tests.rs`](../../src/agent/http/http_tests.rs), refuse a one-domain voter set for a Hard group
-in process and through the gateway alike.
+in process and through the gateway alike, and `the_gateway_self_vote_carries_this_nodes_locality_into_the_gate`
+commits a two-node, two-zone vote through the gateway whose proposer runs no listener.
 
 ## What it guarantees, and what it does not
 
@@ -96,7 +97,8 @@ in process and through the gateway alike.
   nor leader selection; a `Soft` policy therefore has no effect. A
   group definition's own `topology_policy` (`[[group]]` in a unit file, [unit-file § group](../reference/unit-file.md#group))
   is gossiped with the definition but never reaches the gate, which reads only the node's `topology_policies`. No
-  multi-node test runs locality-aware resolution or the Hard gate end to end; the tests above are each part alone.
+  multi-node test runs locality-aware resolution end to end, and the Hard gate's only multi-node test is the
+  two-node commit above (no multi-node refusal).
   Nothing verifies a declared path against where a node runs.
 
 ## Go deeper

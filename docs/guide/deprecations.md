@@ -9699,7 +9699,7 @@ missing domains, or relax the group with `POST /gateway/govern/topology-override
 ([diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied)).
 
 - ***Check:*** `cargo test --lib --features tls,metrics -- the_gateway_applies_the_nodes_topology_gate_as_the_library_does
-  the_elect_route_answers_topology_unsatisfied_under_a_hard_policy`.
+  the_elect_route_answers_topology_unsatisfied_under_a_hard_policy the_gateway_self_vote_carries_this_nodes_locality_into_the_gate`.
 - **Code:** `src/agent/http/overlay.rs` (`overlay_make_engine`); `src/agent/consensus_handle.rs` (`group_propose`, the
   library reader); `src/consensus.rs` (`topology_check`).
 
