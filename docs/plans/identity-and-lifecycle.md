@@ -3954,7 +3954,7 @@ Items found while building a row that the row does not own. Each names its home,
       the future), and what dropping does to the durable write is stated on `cancel`. `cancelled_before_sent` keeps both
       steps together (it has nothing to forward). The A2A door's `-32603` keeps the task so it can be cancelled again;
       it reads as working in `tasks/get` until `A2A_TASK_TTL` (300 s).
-- **O11 · WAL group commit** *(both PRs delivered — PR 1 #824, released in v2.41.0; PR 2 #948, unreleased; **closed on evidence 2026-12-10**; a row of its own by the maintainer's
+- **O11 · WAL group commit** *(both PRs delivered — PR 1 #824, released in v2.41.0; PR 2 #948, released in v2.43.0; **closed on evidence 2026-12-10**; a row of its own by the maintainer's
   decision of 2026-11-20, from O10; **before the wave 1b release**)*. The WAL's writer commits what is queued under one sync, so no synced append waits for a
   sync per record ahead of it — the cause O10's (d) works around for a cancel, and what still holds a mint, a grant's
   revocation, the use markers, `KvHandle`'s required-sync writes and consensus's appends behind each other (and, under

@@ -7,8 +7,8 @@ bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45)
 (2026-12-05, rule 2, read at `main` `d8d1e3cf`, the follow-up the release owner's §5b decision asked for): tier 1's in
 the urgent-fixes file, beside each row's design; ER10–ER33 under each row of §4 below; bucket W below its rows in §9;
 buckets K and T, already in the rows, checked and given their files. Each row's *State now* line names what is *not
-built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. Open: tier 3, ER19,
-D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
+built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. ER26 (#950) and tier 3
+(ER34–ER38: #967–#971, #975, #976) released in v2.43.0. Open: ER19, D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
 thirteen are taken, D1 is open, and the rows are *buildable* accordingly — **the triage and the designs are still
@@ -784,7 +784,7 @@ source's read and verify run inline too (`:595-598`). **Size S. State: buildable
 
 What §3 lists as not fixed. `TaskReservation::complete` returns nothing, so neither caller can know its write was
 refused. R9-02 rides with it. **Size S–M. State: belongs to I4; the non-blocking option by D13.** **State now:
-delivered (branch `er26-a2a-cancel`, unreleased); closed on evidence below (2026-12-10).**
+delivered (branch `er26-a2a-cancel`, released in v2.43.0); closed on evidence below (2026-12-10).**
 
 **ER26, closed on evidence (2026-12-10; rule 2, each promise beside what delivers it; read at the branch's head).**
 Rule 1's enumeration — every reader and writer of an A2A task's state, found by `git grep -n -E
@@ -805,7 +805,7 @@ answers. Push notifications and persistence: none (not served; the table is in m
 | *R9-02: a stream says `working` while a poll says `submitted`* | `a2a.rs:543-565` `TaskMark::set`: the record moves before the event (`:1611`, and `input-required`/`working` from the grant watcher, `:1647`); a record no longer the send's is not moved and nothing is said. Test `a_streams_working_is_what_a_poll_reads` (`call_cancel_tests.rs:597`), seen failing on main: `submitted`. |
 | *`docs/reference/adapter-contract.md:15` still says a task "is done before a cancel can arrive"* | `src/adapter_contract.rs` (the A2A door's and both SDKs' cancellation cells), regenerated into `docs/reference/adapter-contract.md`; `mycelium-py/README.md`, `mycelium-ts/README.md`. |
 | *D13: listed under* Not built*, and refused by name* | `a2a.rs:289-303` (`SendRequest::current`): `configuration.blocking: false` and `configuration.returnImmediately: true` refused `-32004`, naming the option. `docs/features/a2a.md` lists it under *Not built*. Test `a_non_blocking_send_is_refused_by_name` (`a2a_er26_tests.rs:75`), seen failing on main: accepted. |
-| Documents | `docs/features/a2a.md`; `deprecations.md` §208; `CHANGELOG.md` (Unreleased, Fixed); the wiki's `dev/security.md` and `dev/.log/2026-12-10-er26-a2a-one-reading.md`. |
+| Documents | `docs/features/a2a.md`; `deprecations.md` §208; `CHANGELOG.md` ([2.43.0], Fixed); the wiki's `dev/security.md` and `dev/.log/2026-12-10-er26-a2a-one-reading.md`. |
 
 **Review round 1 (2026-12-10, the independent review of f24de43d; the maintainer's rule: the send is answered exactly
 what the task's record says once the cancel has finished deciding; where the cancel's outcome is unknown, the send gets
@@ -1020,10 +1020,10 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
 
 - **ER34 · wire-check's readings** *(R7-05, R7-06)* — the presence floor and the type-cross error, read against
   D17. A warning is the better target for R7-06 than silencing the error. **State: buildable (D11).** **State now:
-  built (PR #975, `er34-37-refusals`, unreleased); closed on evidence below, with ER37.**
+  built (PR #975, `er34-37-refusals`, released in v2.43.0); closed on evidence below, with ER37.**
 - **ER35 · Sentences that over-claim** *(R7-10, R8-08, R9-09, R10-04, R13-04, R13-08 and its R19 extension, R18-01,
   R22 deleted prompt)* — each is a document or doc comment that promises more than the code does; correct the
-  sentence, and for R10-04 state the contract (D12). **State now: delivered (PR `er35-overclaims`, unreleased);
+  sentence, and for R10-04 state the contract (D12). **State now: delivered (PR #969, `er35-overclaims`, released in v2.43.0);
   closed on evidence below (2026-12-12, read at the branch).** R10-04 changed the code to the contract (§215); the
   rest are corrected sentences. Also taken in: R26's chapter-24 item (§9), already delivered by #898.
 
@@ -1042,24 +1042,36 @@ State: buildable.** **State now: partly delivered (tier 2 bucket A, #854): R10-0
   | R18-01: *every stem supervising the band counts the same departure* (`metrics.md`) | Doc: `docs/operations/metrics.md:231` (per stem; counted only by a stem whose round saw the band above its ceiling within 20 s, four advertise intervals; correlate by band, provider and time), `docs/operations/capability-lifecycle.md:206-210`, the wiki's `owner-signed-records.md:245` row. Code read: `DepartureWatch::observe` forgets a band after `DEPARTURE_WINDOW` (`provisioner.rs:1707`, `:1726`). Not a counter change, so nothing here for ER36. |
   | R22 deleted prompt: *the skill becomes unreachable once capability entries expire (≤30 s)* | Doc: `LlmHandle::delete_prompt` (`src/agent/llm_handle.rs:191-197`), `mycelium-ts/src/prompt_skill.ts:174-178`, `mycelium-py/src/mycelium/prompt_skill.py:151-156`, `docs/features/llm-prompt-skills.md:35-37`, `docs/guide/05-skills.md:229`, `:236-239` — the advertisement lives with the serving handle; calls answer `template_not_found` (`src/agent/llm.rs:432`). ***Not built:*** withdrawing the route on delete (a behaviour change). |
   | R26, into ER35: *chapter 24's award example neither compiles nor uses the verified planner* | Already delivered by #898 (`e3119c1b`): `docs/guide/24-commitments.md:98-105` quotes `mycelium-commitment/tests/guide_award.rs`, which compiles and runs it with `plan_award_verified`. |
-  | Compatibility | `docs/guide/deprecations.md` §215 (R10-04 only; the rest change no behaviour); CHANGELOG Unreleased, *Changed* and *Documentation*. |
+  | Compatibility | `docs/guide/deprecations.md` §215 (R10-04 only; the rest change no behaviour); CHANGELOG `[2.43.0]`, *Changed* and *Documentation*. |
   | Review round 1 (#969), finding 1: *a group projection flaps under a short `max_age`* (`gcap/` is rewritten every 60 s) | `group_bound_ms` / `past_group_max_age` (`src/agent/capability_ops.rs`): a `gcap/` entry is judged against `max(max_age, 2 × its refresh interval)`, in `wiring_snapshot`, `demand_snapshot` and every `gcap/` wake through `next_freshness_change_ms`; `cap/` strict. Tests `a_group_projection_is_judged_against_twice_its_own_cadence`, `a_group_projections_wake_is_at_its_widened_bound` (`src/agent/watch_expiry_tests.rs`), each seen failing first. Stated in §215, CHANGELOG, `CapFilter::max_age`, `capability-discovery.md`. |
-  | Round 1, finding 2: *capauthz is enforced only in `resolve_for_caller`* (pre-existing; the docs promise every resolver) | ER35 PR B (`er35-capauthz`): capauthz at every resolver door. Not in this PR. |
+  | Round 1, finding 2: *capauthz is enforced only in `resolve_for_caller`* (pre-existing; the docs promise every resolver) | ER35 PR B (#971, `deprecations.md` §216): closed in its own table below. |
   | Round 1, findings 3–6 | The max_age tests stamp ages with explicit HLCs (`put_stamped`); `stem.rs` "for as long as it is a candidate"; R7-10 "oldest ancestor's"; `duration_ms` saturates (`a_huge_max_age_saturates_and_drops_nothing`, seen failing first). |
   | Round 1, the R7-04 sibling found while reviewing #967: *`watch_capabilities`' un-raced send parks the task past shutdown* | Every send in `watch_capabilities` races `await_shutdown`, biased (`src/agent/capability_handle.rs`). Test `a_full_capability_watch_ends_at_shutdown_and_sends_nothing_more`, seen failing first (70 events after the signal, not 64). `watch_wiring`, `watch_demand`, `watch_requirement` publish on a `watch` channel (no await) and the group `requires` loop sends nothing, so none has the shape. |
   | Lock-order table | No `Mutex`/`RwLock` added. |
+
+  **ER35 PR B, closed on evidence** (#971, 2026-12-12; read at `main` `719d08f5` by the release's reviewer). One gate,
+  `AuthzRead` (`src/agent/capability_ops.rs`): `Door::Caller` counts and warns, `Door::Background` applies the rule silently.
+
+  | Promise | Delivered by |
+  |---|---|
+  | *capauthz at every resolver door* (round 1, finding 2) | `AuthzRead::admits`, read by the shared resolver (`resolve_filter_against_kv`, `resolve_filter_admitted_at`, `resolve_filter_in`: the gateway's lookups and the LLM bridge in `http/caps.rs`, `/a2a`, sharding in `service_handle.rs`, the requirement watch, opacity), `wiring_snapshot` for `cap/` and each `gcap/` contributor (so `resolve_wiring` and wired dispatch), `demand_snapshot` (and `GET /gateway/demand`), `watch_capabilities`' re-read (`capability_watch_view`), `suggest_leader_with_requirements`, the state machine's Planning gate, the membership governor for peers and this node (`eligible_set`), the coverage-gap detector (`emergent.rs`), the group `requires` loop and the A2A card (`card_skill_ids`). Tests (`src/agent/capauthz_door_tests.rs`, under `compliance`): `a_policy_signed_by_a_configured_authority_is_applied_at_every_door`, `this_node_without_the_role_is_not_eligible_for_a_governed_group`, `the_a2a_card_leaves_out_a_skill_only_a_refused_provider_serves`, `a_leader_suggestion_counts_a_refused_advertiser_once`, `the_planning_gate_is_a_caller_facing_door`; each seen failing first (commits `e8862ea7`, `c3202563`). |
+  | Only a policy signed by a configured capauthz authority reaches the doors beyond `resolve` | `CapAuthzAuthorities`, `with_capauthz_authorities`, `set_capability_authz_signed`; an unsigned, member-signed, future-dated or copied policy applies at `resolve` only and is counted on `cap_authz_unsigned_policies`. Tests `a_policy_signed_by_a_members_own_key_reaches_resolve_only`, `with_no_authorities_configured_every_door_behaves_as_main`, `an_unsigned_policy_applies_at_resolve_only_and_is_counted`, `a_future_dated_policy_is_refused_and_counted`, `a_signed_policy_copied_to_another_path_does_not_verify`, `a_watch_reread_matches_resolve_under_an_unsigned_policy`. |
+  | Counted at caller-facing reads only, once per refused advertiser | `AuthzRead`'s `Drop` (`Door::Caller` only; one warning per 10 s). Test `a_background_read_counts_nothing_and_a_caller_read_counts_each_refusal_once`. |
+  | Compatibility, rule 5 | `docs/guide/deprecations.md` §216; CHANGELOG `[2.43.0]`; `docs/features/capability-discovery.md`. |
+  | *Not built* (§216) | R2-1, replay: an older authority-signed policy can be written back over a newer one. R2-2, tombstone: deleting the policy opens every door again (absent means open). Neither is a regression: every door beyond `resolve` was ungated before. |
 - **ER36 · Diagnostics and counters** *(R11-08, R11-09, R12-08 and its R21 second site, R12-09, R14-07, R15-02 with
   R16, R19 delayed markers, R20 host instantiation counter)* — a figure or a message that misleads an operator;
   nothing runs wrongly. `WriterEntry` has carried a `connected` flag since B1 and `connected_peers` does not read
   it.
-  **State now: built (PR #970, unreleased); closed on evidence below, with R27's metrics items.**
+  **State now: built (PR #970, released in v2.43.0); closed on evidence below, with R27's metrics items.**
 - **ER37 · Refusals at the door** *(R8-07, R14-08)* — `validate()` accepts `swim_gossip_updates` of 0 and 1; the
   loader accepts `while_live` qualifiers and unknown keys the stem ignores. **State now: built (PR #975, `er34-37-refusals`,
-  unreleased); closed on evidence below, with ER34. #975's two *Not built* items (the other unit-file sections; the
-  reviewer rule outside the type-cross) built in its follow-up, PR #976 (`unit-file-unknown-keys`, unreleased);
+  released in v2.43.0); closed on evidence below, with ER34. #975's two *Not built* items (the other unit-file sections; the
+  reviewer rule outside the type-cross) built in its follow-up, PR #976 (`unit-file-unknown-keys`, released in v2.43.0);
   closed in their own table below.**
 - **ER38 · Small fixes** *(R6-07, R7-04, R9-04, R9-05, R9-07, R9-11, R10-10, R11-05, R11-12, R11-13, R12-05,
   R12-07, R13-06, R14-05, R14-06)* — each a few lines with its own test; R12-05 is the doc correction and the pin of D5.
+  **State now: built (PR A #967, PR B #968), released in v2.43.0; closed on evidence below.**
 
 **ER38, PR A (the core crate), closed on evidence (2026-12-12; branch `er38-small-fixes`; rule 2, each promise beside
 what delivers it).** Split by size: R7-04, R9-05, R10-10, R11-05 and R12-05 here; R6-07, R9-04, R9-07, R9-11, R11-12,
@@ -1074,7 +1086,7 @@ R11-13, R12-07, R13-06, R14-05 and R14-06 in PR B (the companions and the exampl
 | R12-05 / D5: *the doc comment that says "once exceeded" is corrected, a test pins it, and `max_turns(0)` is documented as the same as 1. No behaviour change.* | `src/agent/state_machine.rs:124` doc; `mycelium-guardrails/src/policy.rs:119` doc and the strength-report clause (`:210`). Pinned by `max_turns_n_makes_turn_n_the_final_answer` (`state_machine.rs:1142`; the plain transition and the grant door `transition_invoking`; 0 and 1 alike; turn 2 of 2 refused) and the clause assertions in `report_tags_each_clause_with_its_tier` (`policy.rs:315`). No `>=` changed. |
 | R7-04's acked sink (#967's review round 1, item 5) | `shutdown_stops_an_acked_stream_blocked_on_a_full_receiver` (`src/agent/mailbox.rs`), seen failing with R7-04's race planted out. |
 | Known sibling, not this PR | `watch_capabilities` (`src/agent/capability_handle.rs`) has R7-04's un-raced blocked send; fixed by ER35 in #969. |
-| Compatibility, rule 5 | `docs/guide/deprecations.md` §213; CHANGELOG Unreleased *Fixed*; `docs/features/mailbox.md`, `span-export.md`, `signal-mesh.md`, `guardrails.md`; `docs/reference/configuration.md` (`locality_path`). |
+| Compatibility, rule 5 | `docs/guide/deprecations.md` §213; CHANGELOG `[2.43.0]` *Fixed*; `docs/features/mailbox.md`, `span-export.md`, `signal-mesh.md`, `guardrails.md`; `docs/reference/configuration.md` (`locality_path`). |
 
 **ER38, PR B (the companions and the example), closed on evidence (2026-12-12; rule 2, each promise beside what
 delivers it; the core half — R7-04, R9-05, R10-10, R11-05, R12-05 — is PR A's).** Every Rust test below was seen failing
@@ -1092,13 +1104,13 @@ on the unchanged code first. `deprecations.md` §214.
 | R14-06: *`.rendered` files survive an uninstall* — account for any other user of the path | `mycelium-wasm-host/src/runtime.rs:1223-1225` (`BlobInstalled::uninstall` removes `rendered_path` under the same owner check — the rendered copy derives from the content-addressed path, so it has the placed file's owner); `activation.rs:183` `rendered_path`, used by `render` and the re-probe (`:450`). Test `runtime::tests::uninstall_removes_the_rendered_copy_with_the_placed_file` (`:1557`). Failed first. A failed activation still leaves the rendered copy for the retry, as it leaves the placed file. |
 | R11-12: *an example loses its completion marker* — write the marker, then ack | `examples/fluid_pipeline/worker/worker.py:138-139`; the handler's comment corrected. Push mode already writes before `rpc_respond` (`:185-190`). The guide's copy of the loop had the same order: `docs/guide/07-pipelines.md` corrected. Exercised by CI's `afn-smoke` job (`.github/workflows/ci.yml`, `examples/fluid_pipeline/ci_smoke.sh both`), which drives the changed worker in pull and push mode (with an unreachable `POSTGRES_DSN` the aggregate stage skips); it does not inject a failed write, so the reorder itself is shown by reading. The same defect in the Rust co-op examples (review round 1): `examples/coop/src/bin/llm_council.rs` and `llm_council_viz.rs` acked the intake item after ignoring a failed fan-out `ts.put`, losing that lane's work; each now acks only when all three puts succeeded and logs a failed put. Checked by `cargo clippy` of the co-op bins (a unit test of an example bin is not practical) and by CI's `coop-smoke`. Seen, not changed: the synthesizers there ack each partial on arrival and join in memory (`llm_council.rs:207`, `llm_council_viz.rs:473`), so a failed `DRAFT` put loses the joined plan — fixing it changes the join's ack discipline, beyond a small fix. |
 | R11-13: *an example's second run reports complete early* — a run id | `examples/fluid_pipeline/coordinator/coordinator.py` `run_id_from_env` / `RUN_ID` (`PIPELINE_RUN_ID`, default a fresh 8-hex id; refused unless `[A-Za-z0-9_-]+`, so never `/` — push mode reads an id as a key's last segment — nor `:`), each article id `{run}:article-NNNN` (`load_articles`); every done count — pull's two, push's progress and total — through `done_so_far` / `count_done`, prefix `pipeline/done/{run}:`, so run `ab` never counts run `ab-cd`'s markers (review round 1). The worker writes `pipeline/done/{id}` with that id unchanged. Test: `examples/fluid_pipeline/ci_smoke.sh` now runs the coordinator twice per mode against the same nodes and workers (`PIPELINE_RUN_ID=smoke-{mode}-{first,second}`) and asserts `2 x ITEMS` done markers after the second — on the old coordinator the second run reuses the first's ids, reports complete at once and leaves `ITEMS`. **Not run fail-first locally:** the smoke starts nodes from a freshly built `three_node_demo`, which this build does not run; CI's `afn-smoke` is the record. *Not built:* the push stage buffers (`pipeline/stage-*/`) are not scoped by run, so a leftover from an aborted run is still drained. Each run adds `ITEM_COUNT` rows to the example's `articles` table (the ids differ per run). |
-| Compatibility | `docs/guide/deprecations.md` §214; CHANGELOG Unreleased *Fixed*. New public: `mycelium_wasm_host::activation::rendered_path` (additive). |
+| Compatibility | `docs/guide/deprecations.md` §214; CHANGELOG `[2.43.0]` *Fixed*. New public: `mycelium_wasm_host::activation::rendered_path` (additive). |
 | Feature pages (rule 5) | `docs/features/reason-router.md`, `docs/features/artifact-library.md`, `docs/features/declared-activation.md`; registry entries unchanged (no new feature). |
 
 #### ER36, closed on evidence (2026-12-12; branch `er36-diagnostics`; rule 2, each promise beside what delivers it)
 
 Each test below failed first — on the code before the fix, or with the fix planted out where the test needs a new
-item to compile; the commit says which. Compatibility: `docs/guide/deprecations.md` §217; CHANGELOG *Unreleased*.
+item to compile; the commit says which. Compatibility: `docs/guide/deprecations.md` §217; CHANGELOG `[2.43.0]`.
 
 | Promise | Delivered by |
 |---|---|
@@ -1117,7 +1129,7 @@ item to compile; the commit says which. Compatibility: `docs/guide/deprecations.
 
 Every ticket re-read against `main` `7114a7cd` first; none was already fixed (the line numbers had moved). Each test
 below failed on the unchanged code first, or with the fix planted out where the test needs the fix's door; the commit
-says which. Compatibility: `docs/guide/deprecations.md` §218; CHANGELOG *Unreleased*, *Changed*.
+says which. Compatibility: `docs/guide/deprecations.md` §218; CHANGELOG `[2.43.0]`, *Changed*.
 
 | Promise | Delivered by |
 |---|---|
@@ -1132,7 +1144,7 @@ says which. Compatibility: `docs/guide/deprecations.md` §218; CHANGELOG *Unrele
 
 The two *Not built* items of #975's R14-08 row, re-read against `main` `774318c5` first: neither was already fixed.
 Each test below failed on the unchanged code first; the commits quote the failures. Compatibility:
-`docs/guide/deprecations.md` §219; CHANGELOG *Unreleased*, *Changed*.
+`docs/guide/deprecations.md` §219; CHANGELOG `[2.43.0]`, *Changed*.
 
 **Readers enumerated (rule 1).** `git grep -n "HostsDecl\|PresenceDecl\|CapabilityProbeEntry\|FilterDecl\|RankingDecl\|GroupDecl\|LaneDecl\|ScheduleDecl\|NodeCapabilityConfig\|GroupTopologyPolicy" -- '*.rs'`:
 the unit loader (`NodeCapabilityConfig::from_toml_str` / `load_from_file`), read by `mycelium wire-check`, the stem
@@ -1166,7 +1178,7 @@ KV.
 | Review item 5 | Each strict mirror's doc says serde attributes on the shared struct (an `alias`, a `default` fn) do not carry over. |
 | The co-op fixture over the proposed library (CI's `wire-check … artifacts-proposed`, `a_proposed_artifact_would_bind_after_acceptance_not_by_provisioning`) | Its depots named no reviewer, so under the rule it read as unacceptable; `tests/fixtures/units/coop/depot-{a,b}.toml` now name `ed25519:coop-reviewer` (a placeholder, like the fixture's `coop-ci` publisher; no stem runs the fixture). The accepted library's golden is unchanged. |
 | Rule 5 | `docs/features/unit-files-and-wire-check.md` (both items), `presence-bands.md` (the field list; the proposal count), `shadow-acceptance.md` (a line pointing at `unacceptable proposal`), `docs/reference/unit-file.md` (the loader paragraph; the `[hosts]` wire-check column), `docs/guide/16-guardrails.md` (*would bind after acceptance* only where a host names a reviewer). Registry entries unchanged: no new feature id. |
-| *Not built* | Deny on `CapabilityProbeEntry` itself (a mixed-version break for the manifest's KV reader). A misspelt key in a node configuration's `[topology_policies.<group>]` still loads as the default — the same fail-open at a sibling door, since `GossipConfig` does not refuse unknown keys; that is a decision for the whole node configuration, not taken here, so `GroupTopologyPolicy` stays lenient. |
+| *Not built* | Deny on `CapabilityProbeEntry` itself (a mixed-version break for the manifest's KV reader). A misspelt key in a node configuration's `[topology_policies.<group>]` still loads as the default — the same fail-open at a sibling door, since `GossipConfig` does not refuse unknown keys; that is a decision for the whole node configuration, not taken here, so `GroupTopologyPolicy` stays lenient. *Built after the row closed* (#981, 2026-12-13, `deprecations.md` §221): the node configuration warns, by dotted path, about a key it does not know; it does not refuse, so a node rolled back can still start, and a misspelt group name under `[topology_policies]` is still a key the map accepts. |
 | Lock-order table | No `Mutex`/`RwLock` added. |
 
 ### No action
@@ -1266,7 +1278,7 @@ surfaces; it does not read the project's plans, the receipts ADR, the soft-state
 - **Upstream packages not consulted:** LangGraph's reference ordering and cursor (R5-01, R21 checkpoint cursor),
   Strands' retry behaviour (R5-02), and the A2A specification's text on cancel and non-blocking sends (R9-01,
   R9-08). *(2026-12-05: LangGraph's was read when ER28 was built — `langgraph-checkpoint` 4.3.2, recorded in
-  `docs/wiki/dev/.log/2026-11-28-er28-python-adapters.md`; nothing records Strands' or the A2A text being consulted.)*
+  `docs/wiki/dev/.log/2026-11-28-er28-python-adapters.md`; nothing records Strands' being consulted; A2A 1.0's `a2a.proto` (`lf.a2a.v1`) was read for ER26, review round 1, item 7.)*
 - **Inferences, reproduced by no one:** the blob-reuse gap (D4); the lost-replicate sibling of R11-01 and the
   three-node consequence of R11-04; whether `sort_by` panics on R10-11's comparator; whether a call during a
   same-name overlap runs in both MCP handlers; whether a live primary is demoted when a publish retry's row is

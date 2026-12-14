@@ -74,7 +74,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
   `topology_policies[group]` (`overlay_make_engine`, [`src/agent/http/overlay.rs`](../../src/agent/http/overlay.rs)):
   `POST /gateway/overlay/elect`, and the lock and consistent-write routes when they decide in an electorate group
   with a policy, answer **409** `topology_unsatisfied`
-  ([§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-unreleased)). The gate compares only the one segment at
+  ([§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-2430)). The gate compares only the one segment at
   `spread_depth`, not the path up to it, so `["eu","az1"]` and `["us","az1"]` count as one domain at depth 1. It counts
   the locality each voter put in its own bound vote (`VoteForValue`, signed with the vote on a TLS node), not the KV
   record; a voter with none, or a path too short, adds no domain. `sys/topology-override/{group}` set to exactly
@@ -90,7 +90,7 @@ commits a two-node, two-zone vote through the gateway whose proposer runs no lis
   and `mycelium_locality_withdrawals_total`. The start-time withdrawal comes before the metrics recorder is installed,
   so it shows on `/stats` only, and the metric is summed over every node in the process
   ([metrics.md § Node lifecycle](../operations/metrics.md#node-lifecycle);
-  [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-unreleased-housekeeping-after-er38)).
+  [§220](../guide/deprecations.md#220-a-withdrawal-of-this-nodes-own-locality-is-counted-and-its-log-line-rate-limited-2430-housekeeping-after-er38)).
   The path is written once at start and not refreshed; a clean shutdown tombstones it.
 - **Not built:** `prefer_shared_depth` in a topology policy is parsed and
   type-checked but read by nothing — it biases neither fan-out

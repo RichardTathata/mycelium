@@ -441,7 +441,7 @@ different code default), else `-32602`. The default is a name, not a grant — i
 a node in CI (`a2a-sdk` job, `tests/a2a-sdk/`). Not moved yet: the SDKs' `A2aClient`.
 [`.log/2026-10-17-a2a-current-spec.md`](.log/2026-10-17-a2a-current-spec.md).
 
-**One reading of an A2A task (engineering review ER26, unreleased; `deprecations.md` §208).** The task table
+**One reading of an A2A task (engineering review ER26, 2.43.0; `deprecations.md` §208).** The task table
 (`A2aState::tasks`) is the gateway's one record of a task, and every answer about it is read from the record after the
 write that decides it. Its writers: `reserve_task` (the pending entry), `TaskReservation::settle` (a send's end,
 unary and streamed — it replaced `complete`, which returned nothing, so a send could not know its write was refused),

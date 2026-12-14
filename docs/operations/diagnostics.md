@@ -257,7 +257,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
 ### Consensus refused — `topology_unsatisfied`
 
 - **Means:** a Hard-topology group (`topology_policies`) had quorum by headcount, but its voters did not
-  span `spread_min_distinct` domains at `spread_depth`; nothing was committed. Seen as `ConsensusResult::TopologyUnsatisfied` from `group_propose`, `CommitError::TopologyUnsatisfied` from `group_propose_receipt`, `ConsistencyError::TopologyUnsatisfied` from `elect_leader` / `elect_leader_with`, and from `consistent_set` and `distributed_lock` when their `exclusive_propose` goes to an exclusive electorate group (`group_propose`) whose name has a policy; over HTTP, **409** `topology_unsatisfied` from `POST /gateway/overlay/elect`, and from `/overlay/lock/acquire` and `/overlay/consistent/set` in the same electorate case — the gateway reads the same `topology_policies[group]` (`overlay_make_engine`, `src/agent/http/overlay.rs`; [§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-unreleased);
+  span `spread_min_distinct` domains at `spread_depth`; nothing was committed. Seen as `ConsensusResult::TopologyUnsatisfied` from `group_propose`, `CommitError::TopologyUnsatisfied` from `group_propose_receipt`, `ConsistencyError::TopologyUnsatisfied` from `elect_leader` / `elect_leader_with`, and from `consistent_set` and `distributed_lock` when their `exclusive_propose` goes to an exclusive electorate group (`group_propose`) whose name has a policy; over HTTP, **409** `topology_unsatisfied` from `POST /gateway/overlay/elect`, and from `/overlay/lock/acquire` and `/overlay/consistent/set` in the same electorate case — the gateway reads the same `topology_policies[group]` (`overlay_make_engine`, `src/agent/http/overlay.rs`; [§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-2430);
   [locality](../features/locality.md)).
 - **Read:** `GET /gateway/mesh/group?group=G` for the roster this node sees; `GET /gateway/govern`
   (`govern:read`) for whether an override is in force — `topology_overrides` lists the groups whose override is
@@ -270,7 +270,7 @@ alertable scalar, the snapshot field is the relational detail, and the diagnosis
   domains are missing: the single-consumer claim is refused, each attempt taking `max_ballots × phase1_timeout`
   (about 15 s), and the subscriber retries without end while its stream stays open and empty. A holder whose
   renewals start being refused keeps delivering until its 30 s lease lapses (about 35 s in), then its stream ends
-  ([§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-unreleased)).
+  ([§224](../guide/deprecations.md#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-2430)).
 - **Do:** restore nodes in the missing domains. If the group must commit meanwhile, `POST
   /gateway/govern/topology-override` with `{"group":"G","override":true}` (`govern:write`, `Content-Type:
   application/json`). It does **not** lapse — unlike a governance intent it has no lease — so release it with

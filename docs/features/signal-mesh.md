@@ -83,7 +83,7 @@ does not depend on membership).
   `GET /stats`, with a per-door tally for the kinds an upper layer watches (`watch_drops`; Layer III watches its four,
   `/stats` `consensus_signal_drops`). Counting changes no decision. Tests: `src/consensus_drop_tests.rs`,
   `a_relay_refused_by_a_full_shard_is_counted_by_door_and_kind` (`mycelium-core/src/connection.rs`).
-- **A relay lost past the full-shard door is counted too** (unreleased, #953): a relay refused by a dead gossip
+- **A relay lost past the full-shard door is counted too** (2.43.0, #953): a relay refused by a dead gossip
   shard (door `forward_closed`, `/stats` total `signal_forwards_closed`), a write (local or a received one's forward)
   its shard refuses, and a shard's copy no peer writer takes (all `dropped_frames`). A signal that arrives with its hop
   budget spent (TTL ≤ 1) is delivered and relayed to no one — for a Cluster or Group signal not a loss when other routes
@@ -149,7 +149,7 @@ does not depend on membership).
   cancel-forward and its answer ([mandates](mandates.md), [deprecations §169](../guide/deprecations.md#169-the-cancel-forward-and-its-reply-ride-the-control-lane-a-gateways-cancel-opens-a-second-connection-to-the-provider-2410-b1-pr-2)); the
   answer only for a request that passed the receive boundary signed as its own sender. **A gateway opens the lane when
   it dispatches a cancellable call** ([`ControlLane::warm`](../../mycelium-core/src/control_lane.rs), #952,
-  [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-unreleased-952)):
+  [deprecations §209](../guide/deprecations.md#209-a-gateway-opens-its-control-lane-to-a-provider-when-it-dispatches-a-cancellable-call-not-at-the-calls-cancel-2430-952)):
   only beside a connected data writer to the provider and where no lane writer is live, it spawns the lane writer
   flagged to connect at once — no queued frame, no slot of the 64, nothing counted — and the lane's first frame is an
   empty `StateResponse` (a receiver closes a connection whose first frame has not begun within `handshake_timeout_ms`;
