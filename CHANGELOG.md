@@ -55,15 +55,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Fail-first: `a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch` read `enforced` on the unfixed
   code.
 
-- **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples only, no
-  library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no tracing subscriber,
-  so the `RUST_LOG=warn` their drivers set printed nothing — a gateway's `mcp tools/call: the dispatch timed out`
-  warning among it. Each now logs to stderr under `RUST_LOG` (default `warn`); stdout stays the drivers' protocol. The
-  four examples now require the `cli` feature (on by default), which brings `tracing-subscriber`. On failure,
-  `examples/eve_weather/run_demo.mjs` prints the last 200 lines of each `node-N.log` (`EVE_FLEET_LOG_TAIL`) and
-  `examples/strands_fleet/run_demo.py` the last 200 of each process's log (`STRANDS_FLEET_LOG_TAIL`), as
-  `run_client_grant.mjs` already did; the `a2a-sdk` CI job prints the last 200 lines of the node's log when its suite
-  fails. No timeout changes.
+- **The fleet demonstrations' nodes log, and their drivers print the logs on failure** (#990; examples and CI only, no
+  library change). `eve_fleet_node`, `strands_fleet_node`, `confined_fleet_node` and `a2a_sdk_node` installed no
+  tracing subscriber, so the `RUST_LOG=warn` the Eve and Strands drivers set printed nothing — a gateway's
+  `mcp tools/call: the dispatch timed out` warning among it. Each now logs to stderr, without colour codes, under
+  `RUST_LOG` (default `warn`); stdout stays the drivers' protocol. The four examples now require the `cli` feature (on
+  by default), which brings `tracing-subscriber`. On a failure, `examples/eve_weather/run_demo.mjs`,
+  `run_client_grant.mjs` and `examples/strands_fleet/run_demo.py` print each live node's drop counters from `/stats`
+  and the last 200 lines of each node's log (`EVE_FLEET_LOG_TAIL`, `CLIENT_GRANT_LOG_TAIL` — whose default was 80 —
+  and `STRANDS_FLEET_LOG_TAIL`; a value that is not a positive integer means 200). The Eve drivers now hand each node
+  its log file directly rather than through a pipe, so a line the node wrote is on disk when the driver reads it. In
+  CI the Eve and Strands steps run with `RUST_LOG=warn,mycelium::agent::tasks=debug`, so a frame dropped for want of
+  a writer is logged, and the `a2a-sdk` job prints the last 200 lines of its node's log when any earlier step fails.
+  No timeout changes.
 
 - **An unknown key in the node configuration is warned about, by its dotted path** (`deprecations.md` §221). A key in
   the node's configuration file that `GossipConfig` does not read — misspelt, or a newer release's — is logged once at

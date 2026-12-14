@@ -26,6 +26,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { logTailLines, printLogTails, printNodeStats } from "./diagnostics.mjs";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..");
 const require = createRequire(import.meta.url);
@@ -38,17 +40,23 @@ const base = Number(process.env.EVE_FLEET_BASE_PORT ?? 9450);
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "eve-fleet-"));
 const children = [];
 
+// The fleet's nodes as they start, for fail()'s diagnostics: `{ child, label, port }`, `port` the HTTP port.
+const fleetNodes = [];
+
 function fail(message) {
   console.error(`FAILED: ${message}\n(work directory: ${work})`);
-  // The tail of each node's log (its stderr: the node's tracing output, RUST_LOG, default warn), so a failure in CI
-  // can be diagnosed from the job's output (#990) — run_client_grant.mjs does the same.
-  const tailLines = Number(process.env.EVE_FLEET_LOG_TAIL ?? 200);
-  for (const name of fs.readdirSync(work).filter((f) => /^node-\d+\.log$/.test(f)).sort()) {
-    const lines = fs.readFileSync(path.join(work, name), "utf8").split("\n");
-    console.error(`--- ${name}: last ${tailLines} of ${lines.length} lines ---\n${lines.slice(-tailLines).join("\n")}`);
+  // Each live node's drop counters, then the tail of each node's log (its stderr: the node's tracing output under
+  // RUST_LOG, default warn), so a failure in CI can be diagnosed from the job's output (#990). Best-effort: the exit
+  // below is this message's, whatever the diagnostics do.
+  try {
+    printNodeStats(fleetNodes.map(({ child, label, port }) => ({ label, port, alive: child.exitCode === null && child.signalCode === null })));
+    printLogTails(work, logTailLines("EVE_FLEET_LOG_TAIL"));
+  } catch (e) {
+    console.error(`(diagnostics failed: ${e})`);
+  } finally {
+    for (const c of children) c.kill("SIGTERM");
+    process.exit(1);
   }
-  for (const c of children) c.kill("SIGTERM");
-  process.exit(1);
 }
 process.on("unhandledRejection", (e) => fail(e instanceof Error ? e.stack : String(e)));
 process.on("uncaughtException", (e) => fail(e instanceof Error ? e.stack : String(e)));
@@ -103,10 +111,13 @@ for (const i of [1, 2, 3]) {
     ...(i === 3 ? { EVE_MCP_URL: server.url } : {}),
     RUST_LOG: process.env.RUST_LOG ?? "warn",
   };
-  const child = spawn(nodeBin, [], { env, stdio: ["ignore", "pipe", "pipe"] });
+  // The node's stderr goes straight to its log file, not through a pipe, so a line the node wrote is on disk when
+  // fail() reads the log (#990).
+  const logFd = fs.openSync(path.join(work, `node-${i}.log`), "w");
+  const child = spawn(nodeBin, [], { env, stdio: ["ignore", "pipe", logFd] });
+  fs.closeSync(logFd);
   children.push(child);
-  const log = fs.createWriteStream(path.join(work, `node-${i}.log`));
-  child.stderr.pipe(log);
+  fleetNodes.push({ child, label: `node-${i}`, port: node(i).http });
   ready.push(
     new Promise((resolve, reject) => {
       let out = "";

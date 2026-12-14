@@ -100,6 +100,7 @@ async fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .with_writer(std::io::stderr)
+        .with_ansi(false)
         .try_init();
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
