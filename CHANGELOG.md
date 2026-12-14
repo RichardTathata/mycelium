@@ -91,6 +91,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The gateway's group consensus routes apply the node's topology gate** (`deprecations.md` §224). `POST
+  /gateway/overlay/elect` — and the lock and consistent-write routes, and the log-group claim, when their exclusive proposal goes
+  to an electorate group — now read the group's policy from `topology_policies`, the one source the in-process
+  `group_propose` reads, and carry this node's `locality_path` in the gateway's self-vote. Under a `Hard` policy whose
+  voters span too few domains they answer **409** `topology_unsatisfied` instead of committing; with no policy, or a
+  `Soft` one, nothing changes. Cluster-scoped and cross-group proposals carry no policy, as in the library. A group
+  definition's own `topology_policy` still does not reach the gate (not built). Seen failing first: the gateway
+  committed the Hard group's slot that `group_propose` refused on the same node.
+
 - **A `Lenient` evidence journal no longer reads as enforcing `ae.recorded_before_dispatch`** (guarantee rev 2,
   `deprecations.md` §223). The promise ("every authorisation decision is journalled, fsynced, before dispatch") is
   unchanged; it now resolves `enforced` only for a journal opened `EvidenceProfile::Strict`, and `not_configured`,

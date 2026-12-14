@@ -174,6 +174,7 @@ the notice.
 | 221 | a node configuration file with a misspelt key, or a key only a newer release reads; a set `GOSSIP_*` environment variable no reader consumes (misspelt, or a newer release's); a log filter or alert that treats every `warn` at start as a fault; a `Doctor` struct literal | unreleased (node-configuration unknown keys) | correct or remove the key or variable the warning names; a newer release's can stay; build a `Doctor` only with `doctor::run` / `run_attached`, and match it with `..` | **Yes** for a `Doctor` literal or exhaustive destructure; otherwise **no** — each key is a `warn!` at load, and the node starts as before ([§221](#221-an-unknown-key-in-the-node-configuration-is-warned-about-by-its-dotted-path-unreleased)) |
 | 222 | an SDK application that could not provide an MCP tool since §19 (raw `tools/` writes refused) and §52's serve door (`rpc/serve/mcp.invoke` refused) | unreleased (#974) | `POST /gateway/mcp/provide` + `POST /gateway/mcp/provide/respond` (scope `mcp:provide`); `mycelium-py` `serve_tool` / `arespond_tool` / `respond_tool`, `mycelium-ts` `serveTool` / `respondTool` | No — an addition; the tool is callable only through its own node's gateway, so it takes no other node's calls and is unreachable from other nodes |
 | 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | unreleased (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)) |
+| 224 | an operator who sets a `Hard` entry in `topology_policies` and drives that group's consensus through the gateway (`POST /gateway/overlay/elect`, or `/overlay/lock/acquire`, `/overlay/consistent/set` and `/overlay/log/group/subscribe` when the group is the fleet's exclusive electorate) | unreleased (gateway topology gate) | expect **409** `topology_unsatisfied` where the voters do not span the policy's domains; restore the missing domains, or engage `POST /gateway/govern/topology-override` | **No** — a run-time refusal on routes that committed before ([§224](#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-unreleased)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -9665,6 +9666,42 @@ which reads `Unset`.
 - ***Check:*** `cargo test --lib --features tls -- a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch`.
 - **Code:** `src/agent/guarantee.rs` (the `ae.recorded_before_dispatch` entry); `src/agent/evidence_journal.rs`
   (`EvidenceProfile`).
+
+## 224. The gateway's group consensus routes apply the node's topology gate (unreleased)
+
+**What changes.** A gateway route that proposes in a named group now applies the policy the node's
+`topology_policies` holds for that group, exactly as the in-process `group_propose` does: under `enforcement = "Hard"`, a
+ballot whose voters reach quorum but span fewer than `spread_min_distinct` domains at `spread_depth` is not committed,
+and the route answers **409** `{"error": "topology_unsatisfied"}`. The routes are `POST /gateway/overlay/elect`, and
+`POST /gateway/overlay/lock/acquire` and `POST /gateway/overlay/consistent/set` when their exclusive proposal goes to an
+electorate group whose name has a policy; the single-consumer claim behind `GET /gateway/overlay/log/group/subscribe`
+is then not won either, and the subscriber stands by as it does for any lost claim.
+The gateway's own self-vote now carries this node's `locality_path` into the gate, as the library's does. Before,
+`overlay_make_engine` built every gateway engine with no policy and no locality, so these routes committed on voters
+the library path refuses on the same node, and their `409 topology_unsatisfied` arms could not answer.
+
+**Why.** One node, one policy: a caller must not get a different answer for reaching the same election through a
+socket. The policy is read from the one place the library reads it (`GossipConfig::topology_policies[group]`); no
+second source is introduced.
+
+**Who is affected.** Only an operator who sets a `Hard` policy and drives that group's consensus through the gateway
+(or an SDK that calls these routes). A node with no `topology_policies` entry for the group, or a `Soft` one, behaves as
+before. Cluster-scoped proposals (`/overlay/lock/acquire` and `/overlay/consistent/set` with no exclusive electorate)
+and `POST /gateway/consensus/cross_group_propose` carry no policy, as `cluster_propose` and `cross_group_propose` do.
+
+**What does not change.** A group definition's own `topology_policy` (`[[group]]` in a unit file) still does not reach
+the gate (not built); `sys/topology-override/{group}` still lifts it; the status codes of every other outcome.
+
+**Will the compiler tell me?** No: a run-time refusal.
+
+**What you do.** Treat **409** `topology_unsatisfied` as the library's `TopologyUnsatisfied`: restore nodes in the
+missing domains, or relax the group with `POST /gateway/govern/topology-override {"group": "G", "override": true}`
+([diagnostics § Consensus refused](../operations/diagnostics.md#consensus-refused--topology_unsatisfied)).
+
+- ***Check:*** `cargo test --lib --features tls,metrics -- the_gateway_applies_the_nodes_topology_gate_as_the_library_does
+  the_elect_route_answers_topology_unsatisfied_under_a_hard_policy the_gateway_self_vote_carries_this_nodes_locality_into_the_gate`.
+- **Code:** `src/agent/http/overlay.rs` (`overlay_make_engine`); `src/agent/consensus_handle.rs` (`group_propose`, the
+  library reader); `src/consensus.rs` (`topology_check`).
 
 ## 225. `audit.chain` reads `not_configured` under a store cap; a seal the store refuses is an error; `audit.sink` promises a counted best-effort mirror; `ae.authorised_at_seam` names its doors (unreleased, #989)
 

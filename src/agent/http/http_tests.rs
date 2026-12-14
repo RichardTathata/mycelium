@@ -3969,3 +3969,145 @@ async fn stats_and_the_entry_gauge_count_live_entries_with_tombstones_beside() {
     assert!(agent.system_stats().store_tombstones >= 3, "and `SystemStats` carries them beside `store_entries`");
     agent.shutdown().await;
 }
+
+/// A node with `locality_path = ["eu", "az1"]` whose `topology_policies` make `council` a Hard group needing two
+/// domains at depth 0, joined to `council` and to an unpoliced `open`, with its consensus listener running.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+async fn hard_topology_node() -> (Arc<GossipAgent>, u16, crate::consensus::ConsensusConfig, crate::ConsensusListenerHandle) {
+    let (gossip_port, http_port) = (alloc_port(), alloc_port());
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.http_port = Some(http_port);
+    cfg.gateway_auth_token = Some("t".into());
+    cfg.locality_path = vec!["eu".into(), "az1".into()];
+    cfg.topology_policies.insert("council".into(), crate::GroupTopologyPolicy {
+        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
+        ..crate::GroupTopologyPolicy::default()
+    });
+    cfg.validate().expect("a valid Hard policy");
+    let agent = Arc::new(GossipAgent::new(NodeId::new("127.0.0.1", gossip_port).unwrap(), cfg));
+    agent.start().await.unwrap();
+    let listener = agent.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    agent.mesh().join_group("council");
+    agent.mesh().join_group("open");
+    // One ballot, a short phase 1: a solo voter can never span two domains, so waiting longer decides nothing more.
+    let fast = crate::consensus::ConsensusConfig {
+        phase1_timeout: Duration::from_millis(200), max_ballots: 1, ..crate::consensus::ConsensusConfig::default()
+    };
+    (agent, http_port, fast, listener)
+}
+
+/// **The gateway applies the node's topology gate, as the library does** (§224). On a node whose
+/// `topology_policies` make `council` Hard (two domains at depth 0) and whose one voter sits in one domain, the
+/// gateway's group proposal (`overlay_group_propose`, behind `/overlay/elect`, and the lock, consistent-write and
+/// log-claim routes when `council` is the exclusive electorate) ends `TopologyUnsatisfied`, exactly as
+/// `ConsensusHandle::group_propose` does on the same node; a group with no policy, and a cluster-scoped proposal,
+/// still commit. Seen failing first: the gateway committed `council`'s slot (`Committed`), because
+/// `overlay_make_engine` built its engine with `topology_policy: None`.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gateway_applies_the_nodes_topology_gate_as_the_library_does() {
+    use crate::consensus::ConsensusResult;
+    let (agent, _http_port, fast, _listener) = hard_topology_node().await;
+    let ctx = &agent.task_ctx;
+
+    let library = agent.consensus().group_propose("council", "app/lib", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(library, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
+        "the library path refuses: {library:?}");
+    let gateway = super::overlay::overlay_group_propose(ctx, "council", "app/gw", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(gateway, ConsensusResult::TopologyUnsatisfied { distinct_domains: 1, domains_required: 2, .. }),
+        "the gateway refuses as the library does: {gateway:?}");
+    assert!(agent.consensus().consensus_get("app/gw").is_none(), "nothing was committed");
+
+    // No policy: unchanged.
+    let open = super::overlay::overlay_group_propose(ctx, "open", "app/open", bytes::Bytes::from_static(b"v"), fast.clone()).await;
+    assert!(matches!(open, ConsensusResult::Committed { .. }), "a group with no policy commits: {open:?}");
+    let cluster = super::overlay::overlay_cluster_propose(ctx, "app/cluster", bytes::Bytes::from_static(b"v"), fast).await;
+    assert!(matches!(cluster, ConsensusResult::Committed { .. }), "a cluster proposal carries no policy: {cluster:?}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
+/// **The route answers the refusal** (§224): `POST /gateway/overlay/elect` for the Hard group is **409**
+/// `topology_unsatisfied` and elects nobody; for the unpoliced group it elects this node, as before. The route takes
+/// the default consensus configuration, so the refusal comes after its three ballots. Seen failing first: 200, with
+/// this node as `council`'s leader.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_elect_route_answers_topology_unsatisfied_under_a_hard_policy() {
+    use axum::http::header::AUTHORIZATION;
+    let (agent, http_port, _, _listener) = hard_topology_node().await;
+    let client = reqwest::Client::new();
+    let elect = |group: &'static str| client.post(format!("http://127.0.0.1:{http_port}/gateway/overlay/elect"))
+        .header(AUTHORIZATION, "Bearer t").json(&serde_json::json!({ "group": group })).send();
+
+    let r = elect("council").await.unwrap();
+    assert_eq!(r.status(), 409);
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["error"], "topology_unsatisfied", "{body}");
+    assert!(agent.consensus().consensus_get("leader/council").is_none(), "nobody was elected");
+
+    let r = elect("open").await.unwrap();
+    assert_eq!(r.status(), 200, "a group with no policy elects as before");
+    let body: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(body["leader"].as_str(), Some(agent.task_ctx.node_id.to_string().as_str()), "{body}");
+    agent.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
+
+/// **The gateway's self-vote carries this node's locality into the gate** (§224). A proposer that runs no consensus
+/// listener has no vote of its own on the wire, so the locality its engine puts on its self-vote is the only place
+/// its domain comes from. Two nodes in `council` (Hard: two domains at depth 0) — the proposer in `eu` with no
+/// listener, a peer in `us` with one — commit through the gateway's group proposal: the peer's vote is one domain and
+/// the proposer's self-vote the other. Seen failing first with `overlay_make_engine`'s `self_locality` forced to
+/// `None` (the unfixed gateway's value): `TopologyUnsatisfied { distinct_domains: 1, .. }`.
+#[cfg(all(feature = "gateway", feature = "consensus"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_gateway_self_vote_carries_this_nodes_locality_into_the_gate() {
+    use crate::consensus::ConsensusResult;
+    let hard = || crate::GroupTopologyPolicy {
+        spread_depth: Some(0), spread_min_distinct: 2, enforcement: crate::TopologyEnforcement::Hard,
+        ..crate::GroupTopologyPolicy::default()
+    };
+    let (a_port, b_port) = (alloc_port(), alloc_port());
+    let (a_id, b_id) = (NodeId::new("127.0.0.1", a_port).unwrap(), NodeId::new("127.0.0.1", b_port).unwrap());
+    let make = |port: u16, seed: &NodeId, zone: &str| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = vec![seed.clone()];
+        cfg.health_check_max_jitter_ms = 50;
+        cfg.locality_path = vec![zone.into()];
+        cfg.topology_policies.insert("council".into(), hard());
+        cfg
+    };
+    let a = Arc::new(GossipAgent::new(a_id.clone(), make(a_port, &b_id, "eu")));
+    let b = Arc::new(GossipAgent::new(b_id.clone(), make(b_port, &a_id, "us")));
+    a.start().await.unwrap();
+    b.start().await.unwrap();
+    // Only the peer votes: the proposer's own domain can come from nowhere but its engine's self-vote.
+    let _lb = b.consensus().start_consensus_listener(crate::consensus::ConsensusConfig::default());
+    // Join once each node's writes reach the other: a peer named in `bootstrap_peers` is in `peers()` before its
+    // connection carries anything, and a membership write sent before then waits for anti-entropy. The probe is
+    // re-written until it lands, so the first write that crosses the connection ends the wait.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = a.kv().set("probe/a-to-b", bytes::Bytes::from_static(b"1"));
+        let _ = b.kv().set("probe/b-to-a", bytes::Bytes::from_static(b"1"));
+        if b.kv().get("probe/a-to-b").is_some() && a.kv().get("probe/b-to-a").is_some() { break; }
+        assert!(tokio::time::Instant::now() < deadline, "the two nodes did not connect");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.mesh().join_group("council");
+    b.mesh().join_group("council");
+    let both_see_two = || [&a, &b].iter().all(|n| n.mesh().group_members("council").len() == 2);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !both_see_two() {
+        assert!(tokio::time::Instant::now() < deadline, "each node did not see both in `council`: {:?} {:?}",
+            a.mesh().group_members("council"), b.mesh().group_members("council"));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let r = super::overlay::overlay_group_propose(&a.task_ctx, "council", "app/two-zones", bytes::Bytes::from_static(b"v"),
+        crate::consensus::ConsensusConfig::default()).await;
+    assert!(matches!(r, ConsensusResult::Committed { .. }), "`eu` (the proposer's self-vote) and `us` (the peer) span two domains: {r:?}");
+    a.shutdown_with_timeout(Duration::from_secs(5)).await;
+    b.shutdown_with_timeout(Duration::from_secs(5)).await;
+}
