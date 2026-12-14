@@ -49,7 +49,7 @@ gateway call. Reading one record back by its hash is
   every decision journalled, fsynced, before dispatch. The promise holds under `EvidenceProfile::Strict`; under
   `Lenient` a dispatch proceeds without the acknowledged record, so the report reads the guarantee `not_configured`
   and a profile that requires it refuses the node (rev 2,
-  [§223](../guide/deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-unreleased)).
+  [§223](../guide/deprecations.md#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430)).
 - **Not built:** evidence does not survive the loss of the node's disk (the journal is node-local by design), and the
   chain's reference proves a record matches its hash, not that every decision was exported — a gap is visible to
   the consumer, as [audit § 10](../operations/audit.md#10-evidence-export--what-a-gap-looks-like-to-the-consumer)

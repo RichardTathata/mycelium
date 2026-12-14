@@ -22,6 +22,33 @@ As of 2026-06-21 all v1.x/v2.0 engineering plans were shipped. Since then, **Leg
 The three-verb operator spine — **localize** (`/fleet`) · **explain** (`/explain`) · **diagnose**
 (`/diagnose`) — is shipped, tested, and documented for both audiences.
 
+## v2.43.0 release — 2026-12-14 (tag `v2.43.0`) — an SDK-provided MCP tool, row I4 closed, guarantees that resolve on their promise
+
+A **MINOR** cut from `main` at `719d08f5` (#993) on `release-v2.43.0`. 41 merges since v2.42.0 (#943–#994). **An SDK
+application provides an MCP tool through the gateway** (#974, #985; `mcp/provide`, scope `mcp:provide`; `mycelium-py`
+`serve_tool`, `mycelium-ts` `serveTool`). **Identity-and-lifecycle row I4 closed on evidence** (§9 O11 PR 2, #948, and
+#949): under `flush` the inbound reader queues within a bounded lead instead of awaiting each record's sync, and the
+10⁵-call soak passes over a `flush` gateway; a cancel no longer waits for its control lane's connect (#952, #955).
+**Cancellation:** one reading of a cancelled A2A task (ER26, #950), `forgotten` for a stop the provider no longer keeps
+(#956, #965), a control lane's yield counted once (#944, #945). **Guarantees resolve on what keeps their promise:**
+`ae.recorded_before_dispatch` under a `Lenient` journal (#988), `audit.chain`, `audit.sink` and
+`ae.authorised_at_seam` (#989, #994). **The gateway's group consensus routes apply the topology gate** (#993). **The
+engineering review:** ER35 (#969, #971: `max_age` at every local entry point; capauthz at every resolver door), ER36
+(#970), ER34 and ER37 (#975, #976), ER38 (#967, #968). **Counted:** every door between a received frame and a writer
+queue (#953, #959), a received signal's TTL clamp (#960, #966), the locality withdrawal (#979); unknown node-config keys
+and `GOSSIP_*` variables warned (#981, #984). **The release gate** refuses test-only features and `sim` (#963).
+**Security:** `object_store` 0.14.3, `humantime` out of the tree (#992, W9). **Fixes:** the kept-anchor budget on a
+slow disk (#926, #987), shutdown races in stream sends and the in-process log-group task (#978, #980), the disk-stall
+test family (#982, #986); flakes #942 (#943), #951 (#954), #958 (#961), #962 (#964), #973. **Examples and docs:** the
+co-op card feed (#972), the fleet examples' node logs (#990, #991), locality's feature page (#983), review nits (#977),
+the runtime-gaps rows (#946), a platform-distribution sketch (#947), the scale nightly's post-run hook (#957).
+Companions are not cut with this release: since their tags, `mycelium-py` (0.2.17) and `mycelium-ts` (0.2.10) carry the
+tool stream and `TaskCanceledError`, `mycelium-reason` (0.12.1) ER38's fixes, `mycelium-guardrails` (1.1.1)
+`strength_report()`'s whole filters; `langgraph-checkpoint-mycelium` 0.3.6 and `strands-session-mycelium` 0.1.2
+unchanged. Wire **v12** unchanged; source breaks named by the compiler (§206, §207, §216/§220's `SystemStats`, §217,
+§221's `Doctor`; §208 in `mycelium-ts` under `strictNullChecks`); upgrade notes `deprecations.md` §206–§225. Log:
+`.log/2026-12-14-release-v2.43.0.md`.
+
 ## v2.42.0 release — 2026-12-09 (tag `v2.42.0`) — hybrid post-quantum key exchange, the registered PEN, Lifeguard SWIM
 
 A **MINOR** cut from `main` at `58ea6aaf` (#940) on `release-2.42.0`, approved by the maintainer on 2026-12-09. 28

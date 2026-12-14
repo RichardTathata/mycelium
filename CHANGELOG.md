@@ -9,6 +9,116 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.43.0] — 2026-12-14
+
+Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
+embedder, each named by the compiler: a `mycelium_core::writer::WriterEntry` built by struct expression, or a direct
+call of `run_peer_writer` (§206); a `WalMsg::Append` literal or exhaustive match, which gains `lead` (§207); a
+`SystemStats` built by struct expression (§216, §220); `Stem::activation_confinement()`, which returns a `Vec` (§217);
+and a `Doctor` struct literal or exhaustive destructure, now `#[non_exhaustive]` (§221). In `mycelium-ts`, `tsc` under
+`strictNullChecks` names the one TypeScript break: `TaskStatusUpdate.status` is optional (§208). It carries:
+
+- **An SDK application provides an MCP tool through the gateway** (#974, #985, §222): `POST /gateway/mcp/provide` and
+  `/gateway/mcp/provide/respond` under the new scope `mcp:provide`, with `mycelium-py` `serve_tool` and `mycelium-ts`
+  `serveTool`. The node registers and serves the tool; it is callable only through that node's gateway, and a stream
+  takes only a name no other node provides.
+- **Identity-and-lifecycle row I4 closes on evidence** (§9 O11, PR 2, #948, §207): under `sync_mode = "flush"` the
+  connection reader queues each received record within a bounded lead shared by every reader instead of awaiting its
+  sync, and the 10⁵-call soak passes over a `flush` gateway. Beside it, a cancel no longer waits for its control lane's
+  connect: the gateway opens the lane when it dispatches a cancellable call (#952, #955, §209).
+- **Cancellation reads one way** (engineering review ER26, decision D13, #950, §208): a task cancelled while its skill
+  ran reads `canceled` at its send, its stream and `tasks/get`; a non-blocking A2A send is refused by name; the SDKs'
+  `A2aClient.send` raises `TaskCanceledError`. A provider answers a stop it no longer keeps `forgotten`, and a repeated
+  forward's `not_running` is not decisive (#956, #965, §211). A control lane's yield is counted once (#944, #945, §206).
+- **Guarantees resolve on what keeps their promise**: a `Lenient` evidence journal no longer reads as enforcing
+  `ae.recorded_before_dispatch` (#988, §223); `audit.chain` reads `not_configured` under a store cap, a seal the store
+  refuses is an `Err`, `audit.sink` promises a counted best-effort mirror (`audit_sink_unmirrored`), and
+  `ae.authorised_at_seam` names its doors (#989, #994, §225). Under `secure-single-domain` or `secure-multi-domain`,
+  `start()` refuses such a node by name.
+- **The gateway's group consensus routes apply the node's topology gate** (#993, §224): under a `Hard` policy whose
+  voters span too few domains they answer `409 topology_unsatisfied` instead of committing.
+- **The engineering review of 2026-11-26:** ER35 — a filter's `max_age` bounds every local entry point that takes it
+  (#969, §215), and a capability-authorization policy signed by a configured authority is enforced at every resolver
+  door (#971, §216); ER36 — diagnostics that misled an operator say what happened (#970, §217); ER34 and ER37 —
+  refusals at the door, and every unit-file section refuses an unknown key (#975, #976, §218, §219); ER38 — small fixes
+  in the core crate and the companions (#967, #968, §213, §214).
+- **Counted, not silent:** every door between a received frame and a peer writer's queue (#953, #959, §210); a received
+  signal relayed with at most this node's own `default_ttl` hops, each clamp counted (#960, #966, §212); a withdrawal
+  of this node's own locality (#979, §220); an unknown node-configuration key and an unknown `GOSSIP_*` environment
+  variable, warned about by name and listed by `mycelium doctor` (#981, #984, §221).
+- **The release gate** refuses a test-only feature and `sim` on every path that refuses the provisional OID features,
+  and two holes in its feature graph are closed (#963).
+- **Security:** `object_store` 0.14.3, so `humantime` (RUSTSEC-2026-0542, unmaintained) leaves the tree (#992,
+  rust-ecosystem-watch W9).
+- **Fixes:** the kept-anchor budget refuses nothing for a node that keeps fewer than the budget on a slow disk (#926,
+  #987); a stream whose client stops reading and the in-process log-group subscription end at node shutdown (#978,
+  #980); tests whose verdict depended on the disk (#982, #986), with `mycelium-core`'s every target run under
+  `compliance` in CI; the flakes #942 (#943), #951 (#954), #958 (#961), #962 (#964) and the #960 floor test's on #969
+  (#973).
+- **Examples, documentation and plans:** the co-op card feed (#972); the fleet demonstrations' nodes log and their
+  drivers print the logs on failure (#990, #991); topology locality's feature page (#983); review nits (#977); three
+  runtime-gap rows (#946) and a platform-distribution design sketch (#947); the scale nightly's post-run hook (#957).
+
+Companions are tagged separately. Since their last tags: `mycelium-py` (0.2.17) and `mycelium-ts` (0.2.10) gain the
+tool stream (§222) and `TaskCanceledError` (§208); `mycelium-reason` (0.12.1) carries ER38's fixes (§214);
+`mycelium-guardrails` (1.1.1) names each required filter whole in `strength_report()` and needs this release's
+`impl Display for CapFilter` (§217). Unchanged: `langgraph-checkpoint-mycelium` 0.3.6, `strands-session-mycelium`
+0.1.2.
+
+### Upgrade notes
+
+Each is a section of `docs/guide/deprecations.md`, **§206–§225**; read the ones that touch your deployment before
+upgrading.
+
+**Upgrade order, where a section states one:**
+- **§216** — configure capauthz authorities (`with_capauthz_authorities`) and re-issue each policy signed by one once
+  every node runs v2.43.0; until then every policy applies at `resolve` only, as before, and nothing enforced weakens.
+- **§222** — upgrade every node before relying on a stream-provided tool's name being one no other node provides: an
+  older node lists the tool and may route its clients' calls to a node that refuses them `gateway_hosted_tool`.
+- **§211** — upgrade gateways to fix #956 at `/a2a`; upgrade providers to close the residual case with a provider that
+  predates `forgotten`.
+- **§212** — give every node one `default_ttl`: in a mixed fleet a sender with a larger value loses reach at the first
+  smaller-TTL hop.
+- **§221** — none: a key only a newer release reads can stay in a file shared across versions; an older node warns
+  about it and runs.
+- **§225** — a `compliance` gateway with `[tls]` and a non-zero `max_store_entries` that starts under
+  `secure-single-domain` or `secure-multi-domain` is refused by name: set `max_store_entries = 0` before upgrading it.
+
+**The sections:**
+- **§206** — A control lane's yield is counted once.
+- **§207** — Under `sync_mode = "flush"` the connection reader queues each received record and does not wait for its
+  sync; quorum evidence the store refuses is not persisted.
+- **§208** — A cancelled A2A task reads `canceled` at its send, its stream and `tasks/get`; a stream's `working` is what
+  a poll reads; a non-blocking send is refused.
+- **§209** — A gateway opens its control lane to a provider when it dispatches a cancellable call, not at the call's
+  cancel.
+- **§210** — `dropped_frames` counts every frame lost between a received or local write and a peer writer; a relay into
+  a dead shard has its own door.
+- **§211** — A cancel's `not_running` is read only from a first forward; a provider answers a stop it no longer keeps
+  `forgotten`.
+- **§212** — A received signal is relayed with at most this node's own `default_ttl` hops, as a received write is.
+- **§213** — Four small behaviour fixes in the core crate: a mailbox watcher stops while blocked, a failed span
+  collection keeps its batch, a local delivery writes quorum evidence, a restart retracts a locality it no longer has.
+- **§214** — Small fixes in the companions: a model query's range keeps both bounds; an Ollama error reply keeps the
+  last-good ad; a repeated profile key replaces in either order; a held empty artifact crosses the mesh; activation
+  placeholders expand once; uninstall removes the rendered copy.
+- **§215** — A filter's `max_age` bounds every local entry point that takes it, not only `resolve`.
+- **§216** — A capability-authorization policy signed by a configured authority is enforced at every resolver door, not
+  only `resolve`.
+- **§217** — Diagnostics that misled an operator say what happened: `connected_peers`, a cross-group timeout's
+  `quorum_required`, a required capability's name, install progress, the wasm host's counters, an activation's recorded
+  reason, Seatbelt's availability.
+- **§218** — Refusals at the door: a SWIM gossip budget below two, unknown keys in `[[serve]]` and a capability table,
+  `while_live` qualifiers; wire-check's type-cross warns where an artifact could satisfy it.
+- **§219** — Every unit-file section refuses an unknown key; in wire-check a proposal no host can accept binds nothing.
+- **§220** — A withdrawal of this node's own locality is counted, and its log line rate-limited.
+- **§221** — An unknown key in the node configuration is warned about, by its dotted path.
+- **§222** — An SDK application provides an MCP tool through the gateway: `mcp/provide`, scope `mcp:provide`.
+- **§223** — A Lenient evidence journal no longer reads as enforcing `ae.recorded_before_dispatch`.
+- **§224** — The gateway's group consensus routes apply the node's topology gate.
+- **§225** — `audit.chain` reads `not_configured` under a store cap; a seal the store refuses is an error; `audit.sink`
+  promises a counted best-effort mirror; `ae.authorised_at_seam` names its doors.
+
 ### Security
 
 - **`object_store` 0.14.3; `humantime` (RUSTSEC-2026-0542, unmaintained) leaves the tree** (#909; rust-ecosystem-watch
