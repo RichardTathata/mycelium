@@ -200,8 +200,8 @@ is the state of play).
   (hybrid signatures) blocked upstream.
 - **Runtime gaps** (`docs/plans/runtime-gaps-2026-12-09.md`, agreed 2026-12-09): RG1 lost-majority recovery (design
   first), RG2 a footprint and load measurement, RG3 one application under a fault matrix.
-- **Consensus votes (#874):** `consensus_votes_to_proposer` released off in v2.42.0; §197 said its default becomes on one
-  MINOR later — still off in v2.43.0, so the flip is due.
+- **Consensus votes (#874):** `consensus_votes_to_proposer` released off in v2.42.0 and still off in v2.43.0; its default
+  flip moved to v2.44.0, in its own reviewed PR (§197, amended).
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been
   met; AE4's four joint AWS/GCP runs, which need the counterparty; S4, real object-store buckets, which need
   credentials.

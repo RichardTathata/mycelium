@@ -8111,7 +8111,8 @@ member's votes, although only the proposer counts them; its phase-1 promises and
 `Individual` to the proposer. A new switch, **`GossipConfig::consensus_votes_to_proposer`** (env
 `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`), sends both vote forms `Individual(proposer)` instead. **Off by default in this
 release; the default becomes `true` one MINOR later**, when this entry is amended. The switch stays until 3.0.0's
-ledger.
+ledger. **Amended at 2.43.0:** the default stays `false` in 2.43.0, and the flip moved to **v2.44.0** — a consensus
+default changes in its own reviewed pull request (design note #874's PR 4), not in a release cut.
 
 - **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
   promises, its refusals and how it counts the votes it receives are as before.

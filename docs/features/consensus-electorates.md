@@ -40,7 +40,7 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   before migrating.
 - [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer): this node sends its
   phase-2 votes `Individual` to the proposer instead of at the proposal's scope, as its promises and refusals already
-  go. Off by default (the default becomes on one MINOR later, [deprecations §197](../guide/deprecations.md)); nodes
+  go. Off by default (the default becomes on in v2.44.0, in its own reviewed PR, [deprecations §197](../guide/deprecations.md)); nodes
   with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
   mesh most of a vote's sends; in a partial mesh an electorate few nodes forward to can pay more sends
   ([design note § Measured](../design/consensus-votes-individual.md)), so pin routes among its members

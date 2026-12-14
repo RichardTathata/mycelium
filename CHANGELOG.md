@@ -84,6 +84,9 @@ upgrading.
 - **§225** — a `compliance` gateway with `[tls]` and a non-zero `max_store_entries` that starts under
   `secure-single-domain` or `secure-multi-domain` is refused by name: set `max_store_entries = 0` before upgrading it.
 
+**§197 (2.42.0), amended:** `consensus_votes_to_proposer` stays off in 2.43.0; its default flip moved to v2.44.0, in
+its own reviewed pull request (#874).
+
 **The sections:**
 - **§206** — A control lane's yield is counted once.
 - **§207** — Under `sync_mode = "flush"` the connection reader queues each received record and does not wait for its
