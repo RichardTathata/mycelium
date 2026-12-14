@@ -305,8 +305,9 @@ use super::TaskCtx;
 /// **off the write path**. The in-cluster hash-chain remains the **authoritative** trail — the sink
 /// is a mirror for long-term / tamper-evident retention outside the cluster. `export` runs on the
 /// drain task: keep it non-blocking (buffer internally, or do your own `spawn_blocking`). If the
-/// bounded drain channel is full the record is dropped with a `warn!` and can be re-exported from
-/// the chain (the chain never drops it).
+/// bounded drain channel is full the record is dropped with a `warn!`, counted (`audit_sink_unmirrored`) and can
+/// be re-exported from the chain (the chain never drops it). An `export` that panics ends the drain, and a drain
+/// aborted by `shutdown_with_timeout` stops mid-queue: the copies still queued then are lost **uncounted**.
 pub trait AuditSink: Send + Sync + 'static {
     /// Called once per sealed record, in seal order, on the drain task.
     fn export(&self, record: &SignedAuditRecord);
@@ -336,7 +337,9 @@ fn slot_holds_record(ctx: &TaskCtx, seq: u64) -> bool {
 /// advanced under a short lock released **before** signing and the KV write, so no
 /// two lock-order-table locks are ever held together.
 ///
-/// Requires the `tls` identity; returns [`GossipError::InvalidField`] otherwise.
+/// Requires the `tls` identity; returns [`GossipError::InvalidField`] otherwise — and also when the store did
+/// not keep the sealed record (the live-entry cap `max_store_entries`, an oversized record, or a newer value at its
+/// key; #989): then nothing is in the chain at that slot.
 pub(crate) fn seal_and_write(
     ctx: &TaskCtx,
     action: AuditAction,
@@ -432,25 +435,57 @@ pub(crate) fn seal_and_write(
         // Loop: the head's slot is checked again under the lock (another seal may have moved it).
     };
 
+    let (seq, prev_hash) = (record.seq, record.prev_hash);
     let signed = SignedAuditRecord::sign(record, &tls.signing_key());
-    // Local + WAL write is guaranteed; a dropped gossip dispatch still
-    // anti-entropy-syncs, so a queue-full `false` here is not an error.
-    let _ = mycelium_core::kv_handle::KvHandle::from_core(std::sync::Arc::clone(&ctx.core))
-        .set(key, signed.encode());
-
-    // SOC 2 WS-C: mirror the sealed record to the external sink (SIEM/WORM), off the write
-    // path via a bounded drain channel. The KV chain stays authoritative — a full channel
-    // drops the mirror copy (re-exportable from the chain), never the chain record.
-    if let Some(tx) = ctx.audit_sink_tx.get()
-        && mycelium_core::sim_seam::chan_try_send("audit/export", tx, signed)
-            != mycelium_core::sim_seam::ChanVerdict::Sent
-    {
-        tracing::warn!(
-            "audit export sink channel full or closed; a record was not mirrored \
-             (the hash-chain remains authoritative — re-export from KV)"
-        );
+    // Local + WAL write. A dropped gossip dispatch still anti-entropy-syncs, so a queue-full `false` is not an
+    // error; a record the store did not keep is (#989), and the caller hears `Err`, so a governance change is counted
+    // unaudited rather than reported sealed.
+    // - Under the live-entry cap (`max_store_entries`), or oversized, nothing was applied. The head is put back when
+    //   it is still this record's, so the slot is reused and no gap is left — **unless another seal moved the head in
+    //   between** (two refused at once: the first cannot put it back): then the slot stays empty and verification
+    //   reports the gap. Nothing is mirrored: the slot may be reused by another record.
+    // - A newer value already at the key (`Superseded`, e.g. one a member planted with a future stamp) keeps the head
+    //   where it is: the slot is not this node's to take again, and verification reports the gap. The signed record
+    //   is still offered to the sink, the only place it can then exist.
+    let (_, applied) = mycelium_core::ops::kv_set_reporting(&ctx.core, key.into(), signed.encode());
+    let kept = applied.is_some_and(|a| a.is_current());
+    let superseded = applied == Some(mycelium_core::receipt::LocalApplication::Superseded);
+    if !kept && !superseded {
+        let mut guard = ctx.audit_chain.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.next_seq == seq + 1 && guard.last_hash == content {
+            guard.next_seq = seq;
+            guard.last_hash = prev_hash;
+        }
+    }
+    if kept || superseded {
+        mirror(ctx, signed);
+    }
+    if !kept {
+        tracing::warn!(node = %ctx.node_id, seq, ?applied, "audit: the store did not keep a sealed record; it is not in the chain");
+        return Err(crate::error::GossipError::InvalidField {
+            field: "audit",
+            reason: format!("the store did not keep the sealed record ({applied:?}: the live-entry cap `max_store_entries`, an oversized record, or a newer value at its key)"),
+        });
     }
     Ok(content)
+}
+
+/// SOC 2 WS-C: offer a sealed record to the external sink (SIEM/WORM), off the write path via a bounded drain
+/// channel. The KV chain stays authoritative: a full or closed channel drops the mirror copy (re-exportable from the
+/// chain), never the chain record, and counts it (`audit_sink_unmirrored`, #989) — as it counts a record sealed while
+/// a sink is attached but its drain is not running (attached after `start()`, or sealed before the drain is wired).
+fn mirror(ctx: &TaskCtx, signed: SignedAuditRecord) {
+    let sent = match ctx.audit_sink_tx.get() {
+        Some(tx) => mycelium_core::sim_seam::chan_try_send("audit/export", tx, signed) == mycelium_core::sim_seam::ChanVerdict::Sent,
+        None => ctx.audit_sink.get().is_none(),
+    };
+    if !sent {
+        ctx.audit_sink_unmirrored.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(
+            "audit export: a record was not mirrored — the sink's channel full or closed, or no drain running \
+             (counted in audit_sink_unmirrored; the hash-chain remains authoritative — re-export from KV)"
+        );
+    }
 }
 
 // ── Checkpointing & retention (SOC 2 WS-D) ──────────────────────────────────

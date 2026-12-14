@@ -9665,3 +9665,54 @@ which reads `Unset`.
 - ***Check:*** `cargo test --lib --features tls -- a_lenient_evidence_journal_does_not_enforce_recorded_before_dispatch`.
 - **Code:** `src/agent/guarantee.rs` (the `ae.recorded_before_dispatch` entry); `src/agent/evidence_journal.rs`
   (`EvidenceProfile`).
+
+## 225. `audit.chain` reads `not_configured` under a store cap; a seal the store refuses is an error; `audit.sink` promises a counted best-effort mirror; `ae.authorised_at_seam` names its doors (unreleased, #989)
+
+**What changes.** Three guarantees move to revision 2, and one call changes its answer.
+
+- **`audit.chain`** ("governance actions at the gateway are sealed into the tamper-evident chain") resolves `enforced`
+  only with `[tls]` **and** `max_store_entries = 0`. A node with a live-entry cap now resolves `not_configured`, naming
+  `max_store_entries`. Rev 1 read `[tls]` alone as enforced.
+- **`seal_and_write`** — so `GossipAgent::audit` and every gateway seal — answers `Err` when the store did not keep the
+  sealed record (the cap refused its new key, the record was oversized, or a newer value held the key). It answered
+  `Ok` with nothing kept and the chain head moved past the empty slot. On a refusal by the cap or size the head is put
+  back when it is still that record's, so the next seal takes the slot and the chain shows no gap — **unless another
+  seal moved the head in between** (two seals refused at once): then that slot stays empty and verification reports
+  the gap (`SequenceGap`). Such a record is not mirrored, since its slot may be reused. A record **superseded** by a
+  newer value at its key — one a member planted with a future stamp — keeps the head past the slot (verification
+  reports the gap) and is still offered to the sink, the only place it then exists — until a restart: recovery reads the
+  planted slot as free and the next seal reuses its `seq`, so the sink can then hold two validly signed records at that
+  `seq` ([#995](https://github.com/RichardTathata/mycelium/issues/995), not fixed here). A governance change whose seal
+  fails is now counted `governance_unaudited` (it was not, under a cap). An oversized record (a large `detail` on
+  `GossipAgent::audit`) is refused in every configuration.
+- **`audit.sink`** keeps its resolution (`with_audit_sink` and `[tls]`) and changes its promise to what the drain
+  keeps: sealed records are offered to the sink through a bounded drain, and a record the sink did not receive — the
+  channel full or closed, or still queued when the drain stops at shutdown — is counted on `/stats` as
+  `audit_sink_unmirrored` (new) and stays in the chain. A sink attached after `start()` has no drain; each record it
+  misses is counted too. Not counted: copies still queued when a sink panics in `export` (the drain ends) or when
+  `shutdown_with_timeout` aborts the drain. Rev 1 promised every sealed record mirrored; no setting made that true.
+- **`ae.authorised_at_seam`** keeps its resolution and check, and its promise names the doors the preflight runs at:
+  `/mcp` `tools/call`, `/a2a`, `/gateway/llm/call` and `/gateway/llm/stream`, `/gateway/federation/call`, the grant
+  decision routes and a companion route calling `gateway_preflight`; a take, claim or emit door only when an exposure
+  rule selects it. Rev 1 said "every gateway dispatch"; a raw `/gateway/rpc/call` or `/gateway/scatter` of an
+  unregistered kind, and an unselected door, were never decided.
+
+**Why.** A guarantee resolves on the mode that keeps its promise, not on attachment (§223). Under a cap the store can
+refuse an audit record and the action proceeds, so `enforced` promised what a capped node does not keep. For the sink
+and the seam no configuration keeps the rev-1 text, so the text now says what the code does, and the sink's losses
+became countable.
+
+**Who is affected.** A gateway node with `compliance`, `[tls]` and a non-zero `max_store_entries` (or
+`GOSSIP_MAX_STORE_ENTRIES`): its report reads `audit.chain` `not_configured`, and `start()` under
+`secure-single-domain` or `secure-multi-domain` (which require `audit.chain`) **refuses it by name** — remove the cap
+(`0`) to start under the profile. An embedder calling `GossipAgent::audit` on a capped node now sees the `Err`. The
+sink and seam changes alter no resolution.
+
+**Will the compiler tell me?** No: run-time resolutions and an `Err` the signature already had.
+
+- ***Check:*** `cargo test --lib --features compliance,a2a -- audit_chain_reads_not_configured_under_a_store_cap
+  every_sealed_record_reaches_the_sink_or_is_counted a_seal_the_store_refuses_is_an_error_and_leaves_no_gap
+  a_superseded_seal_still_reaches_the_sink a_sink_attached_after_start_counts_what_it_misses
+  concurrent_refused_seals_leave_a_gap_verification_reports`.
+- **Code:** `src/agent/guarantee.rs` (the three entries); `src/agent/audit.rs` (`seal_and_write`);
+  `src/agent/lifecycle.rs` (the sink drain).

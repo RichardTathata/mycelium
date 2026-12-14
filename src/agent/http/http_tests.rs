@@ -857,6 +857,209 @@ async fn test_audit_sink_mirrors_sealed_records() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **#989: every sealed record reaches the sink or is counted.** The mirror is best-effort — a bounded drain
+/// (4096), a sink that blocks, a drain that stops at shutdown — so `audit.sink` rev 2 promises only that a record
+/// the sink did not receive is counted (`audit_sink_unmirrored`) and stays in the chain. The sink here blocks
+/// until released while `CAP + 3` records are sealed (so at least two find the channel full), the node shuts down
+/// while some may still be queued, and one more is sealed after the drain has gone (the channel closed): mirrored
+/// plus counted is every record sealed, whatever the timing. Seen failing first: nothing counted the drops, so
+/// the sum fell short by every dropped record.
+#[cfg(feature = "compliance")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_sealed_record_reaches_the_sink_or_is_counted() {
+    use std::sync::Mutex as StdMutex;
+    use std::sync::atomic::Ordering::Relaxed;
+    const CAP: usize = 4096; // the drain channel's bound, `lifecycle.rs`
+
+    struct GatedSink { gate: Arc<std::sync::RwLock<()>>, got: Arc<StdMutex<usize>> }
+    impl crate::AuditSink for GatedSink {
+        fn export(&self, _record: &crate::SignedAuditRecord) {
+            let _open = self.gate.read().unwrap();
+            *self.got.lock().unwrap() += 1;
+        }
+    }
+
+    let gossip_port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("wsc-sink-count-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.tls = Some({
+        let mut tls = crate::TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    let agent = Arc::new(GossipAgent::new(id, cfg));
+    let gate = Arc::new(std::sync::RwLock::new(()));
+    let got = Arc::new(StdMutex::new(0usize));
+    agent.with_audit_sink(Arc::new(GatedSink { gate: Arc::clone(&gate), got: Arc::clone(&got) }));
+    agent.start().await.unwrap();
+
+    let closed = gate.write().unwrap();
+    let sealed = CAP + 3;
+    for i in 0..sealed {
+        agent.audit(crate::AuditAction::Write, "op", format!("t-{i}"), crate::AuditOutcome::Success, None).unwrap();
+    }
+    let unmirrored = || agent.task_ctx.audit_sink_unmirrored.load(Relaxed) as usize;
+    assert!(unmirrored() >= 2, "the drain holds at most one record in export and {CAP} queued: {} counted", unmirrored());
+    let stopping = { let a = Arc::clone(&agent); tokio::spawn(async move { a.shutdown().await }) };
+    drop(closed);
+    stopping.await.unwrap();
+    agent.audit(crate::AuditAction::Write, "op", "after-shutdown", crate::AuditOutcome::Success, None).unwrap();
+    assert_eq!(*got.lock().unwrap() + unmirrored(), sealed + 1, "mirrored + counted = sealed");
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// A started node with a `[tls]` identity under `cert_dir`, and the hook to attach a sink before `start()`.
+#[cfg(feature = "compliance")]
+async fn audit_node(tag: &str, sink: Option<Arc<dyn crate::AuditSink>>) -> (Arc<GossipAgent>, NodeId, std::path::PathBuf) {
+    let gossip_port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("{tag}-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.tls = Some({
+        let mut tls = crate::TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+    if let Some(s) = sink {
+        agent.with_audit_sink(s);
+    }
+    agent.start().await.unwrap();
+    (agent, id, cert_dir)
+}
+
+/// A sink that records the sequence numbers it receives.
+#[cfg(feature = "compliance")]
+struct SeqSink(Arc<std::sync::Mutex<Vec<u64>>>);
+#[cfg(feature = "compliance")]
+impl crate::AuditSink for SeqSink {
+    fn export(&self, record: &crate::SignedAuditRecord) {
+        self.0.lock().unwrap().push(record.record.seq);
+    }
+}
+
+/// **#989's review, M2: a sealed record whose slot holds a newer value still reaches the sink.** A member can plant
+/// a value at `sys/audit/{victim}/N` stamped ahead of the victim's clock; LWW keeps it, so the signed record the
+/// victim seals there is `Superseded` and exists in no store. The seal answers `Err` (it is not in the chain, and the
+/// head stays past the slot — not this node's to take again), but the record is still offered to the sink, the only
+/// place it can then exist. Seen failing first: the superseded record was not mirrored (the sink received seq 1 only).
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_superseded_seal_still_reaches_the_sink() {
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (agent, id, cert_dir) = audit_node("audit-superseded", Some(Arc::new(SeqSink(Arc::clone(&got))))).await;
+    let ahead = mycelium_core::hlc::pack(mycelium_core::sim_seam::wall_now_ms() + 3_600_000, 0);
+    let planted = mycelium_core::framing::make_gossip_update_stamped(
+        &id, 3, Arc::from(crate::agent::audit::audit_key(&id, 0).as_str()), bytes::Bytes::from_static(b"planted"), false, ahead);
+    crate::store::apply_and_notify(&agent.task_ctx.kv_state, &planted);
+
+    let superseded = agent.audit(crate::AuditAction::Admin, "op", "superseded", crate::AuditOutcome::Success, None);
+    assert!(superseded.is_err(), "the record is not in the chain: {superseded:?}");
+    agent.audit(crate::AuditAction::Admin, "op", "next", crate::AuditOutcome::Success, None).unwrap();
+    // The drain is FIFO: once seq 1 has arrived, anything sealed before it has too.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !got.lock().unwrap().contains(&1) {
+        assert!(std::time::Instant::now() < deadline, "the sink never received seq 1");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(*got.lock().unwrap(), vec![0, 1], "the superseded record was mirrored, then the next");
+    assert!(agent.audit_verify(&id).is_err(), "the chain reports the planted slot");
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#989's review, L1: a sink attached after `start()` has no drain, and every record it misses is counted.**
+/// `with_audit_sink` after the boundary sets the sink but nothing wires its channel; a seal then mirrored nothing
+/// and counted nothing. Seen failing first: `audit_sink_unmirrored` stayed 0.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_sink_attached_after_start_counts_what_it_misses() {
+    let (agent, _id, cert_dir) = audit_node("audit-late-sink", None).await;
+    let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+    agent.with_audit_sink(Arc::new(SeqSink(Arc::clone(&got))));
+    agent.audit(crate::AuditAction::Admin, "op", "late", crate::AuditOutcome::Success, None).unwrap();
+    assert_eq!(agent.task_ctx.audit_sink_unmirrored.load(std::sync::atomic::Ordering::Relaxed), 1, "counted");
+    assert!(got.lock().unwrap().is_empty(), "no drain runs for a late sink");
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#989's review, M1: two seals refused at once can leave a gap, and verification reports it.** Seal A takes slot
+/// N and seal B slot N+1; both are refused by the cap. A checks first and cannot put the head back (B moved it); B
+/// then puts it back to N+1 with A's hash. Slot N is never written, and the next record at N+1 links to a record
+/// that exists nowhere. The rollback is deliberately single-seal (no tracker); what this pins is that the gap is
+/// **not silent**. The interleaving is reproduced by setting the head to exactly the state it leaves — record 0
+/// sealed, head at 2 with a hash no record has — then sealing the next record.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn concurrent_refused_seals_leave_a_gap_verification_reports() {
+    let (agent, id, cert_dir) = audit_node("audit-gap", None).await;
+    agent.audit(crate::AuditAction::Admin, "op", "zero", crate::AuditOutcome::Success, None).unwrap();
+    {
+        let mut head = agent.task_ctx.audit_chain.lock().unwrap();
+        head.next_seq = 2;
+        head.last_hash = [7u8; 32]; // seal A's hash: its record at seq 1 was refused, and B's rollback restored it
+    }
+    agent.audit(crate::AuditAction::Admin, "op", "after", crate::AuditOutcome::Success, None).unwrap();
+    assert_eq!(agent.audit_stream(&id).iter().map(|r| r.record.seq).collect::<Vec<_>>(), vec![0, 2]);
+    let verified = agent.audit_verify(&id);
+    assert!(matches!(verified, Err(crate::agent::audit::AuditVerifyError::SequenceGap { expected: 1, found: 2 })),
+            "the missing slot is reported, not silent: {verified:?}");
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
+/// **#989: a sealed record the store refuses is not reported sealed.** Under a live-entry cap
+/// (`max_store_entries`) the store refuses a new key, the audit record's among them. `seal_and_write` answered `Ok`
+/// with nothing kept and the chain head moved past the empty slot, so a governance change was neither audited
+/// nor counted `governance_unaudited`. Now the seal answers `Err`, the head is put back, and the next seal once
+/// the store has room takes the same slot: the chain still verifies — when no other seal moved the head in between
+/// (that case leaves a gap verification reports: `concurrent_refused_seals_leave_a_gap_verification_reports`). (And
+/// `audit.chain` reads `not_configured` under a cap — `guarantee.rs`.) Seen failing first: the refused seal answered
+/// `Ok`.
+#[cfg(feature = "compliance")]
+#[tokio::test]
+async fn a_seal_the_store_refuses_is_an_error_and_leaves_no_gap() {
+    let gossip_port = alloc_port();
+    let cert_dir = std::env::temp_dir().join(format!("audit-cap-{gossip_port}"));
+    let _ = std::fs::remove_dir_all(&cert_dir);
+    let id = NodeId::new("127.0.0.1", gossip_port).unwrap();
+    let mut cfg = GossipConfig::default();
+    cfg.bind_port = gossip_port;
+    cfg.tls = Some({
+        let mut tls = crate::TlsConfig::default();
+        tls.auto_cert_dir = cert_dir.clone();
+        tls
+    });
+    cfg.max_store_entries = 1;
+    let agent = Arc::new(GossipAgent::new(id.clone(), cfg));
+    agent.start().await.unwrap();
+    // Fill the store to its cap with a key of our own, so there is one to free.
+    let _ = agent.kv().set("filler", "x");
+    let live: Vec<String> = agent.task_ctx.kv_state.store.pin().iter()
+        .filter(|(_, v)| v.data.is_some()).map(|(k, _)| k.to_string()).collect();
+    assert!(!live.is_empty(), "the store holds a live entry at its cap");
+
+    let refused = agent.audit(crate::AuditAction::Admin, "op", "refused", crate::AuditOutcome::Success, None);
+    assert!(refused.is_err(), "a record the store did not keep is not sealed: {refused:?}");
+    assert!(agent.audit_stream(&id).is_empty(), "nothing was kept");
+
+    for k in &live {
+        let _ = agent.kv().delete(k.as_str());
+    }
+    agent.audit(crate::AuditAction::Admin, "op", "kept", crate::AuditOutcome::Success, None).unwrap();
+    let stream = agent.audit_stream(&id);
+    assert_eq!(stream.iter().map(|r| r.record.seq).collect::<Vec<_>>(), vec![0], "the refused seal's slot is reused");
+    assert_eq!(agent.audit_verify(&id), Ok(()), "no gap where the refused record would have been (no other seal moved the head)");
+    agent.shutdown().await;
+    let _ = std::fs::remove_dir_all(&cert_dir);
+}
+
 /// SOC 2 WS-B: rotation alone is hygiene (the old key stays accepted); the
 /// compromise flow rotates AND revokes the old key, so it stops verifying
 /// cluster-wide. A revocation must be recorded after `rotate_identity_on_compromise`

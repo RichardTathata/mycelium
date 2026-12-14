@@ -394,6 +394,8 @@ fn spawn_handler_on(
         #[cfg(feature = "compliance")]
         audit_sink_tx: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
+        audit_sink_unmirrored: std::sync::atomic::AtomicU64::new(0),
+        #[cfg(feature = "compliance")]
         decision_trace_file: std::sync::OnceLock::new(),
         #[cfg(feature = "compliance")]
         record_index: Arc::new(crate::agent::record_index::RecordIndex::default()),
@@ -6030,6 +6032,8 @@ async fn test_subscribe_notified_via_gossip() {
             audit_sink: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]
             audit_sink_tx: std::sync::OnceLock::new(),
+            #[cfg(feature = "compliance")]
+            audit_sink_unmirrored: std::sync::atomic::AtomicU64::new(0),
             #[cfg(feature = "compliance")]
             decision_trace_file: std::sync::OnceLock::new(),
             #[cfg(feature = "compliance")]

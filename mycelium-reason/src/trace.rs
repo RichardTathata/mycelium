@@ -188,7 +188,9 @@ impl TraceRecorder {
     /// Seal the replayed trace's chained SHA-256 into this node's WS2 audit chain.
     ///
     /// Anchoring requires a TLS identity (audit records are Ed25519-signed) — a node
-    /// without `GossipConfig::tls` gets `GossipError::InvalidField`. Verification is:
+    /// without `GossipConfig::tls` gets `GossipError::InvalidField`, as does one whose
+    /// store did not keep the sealed record (its live-entry cap `max_store_entries`, or
+    /// a newer value at the key; `GossipAgent::audit`). Verification is:
     /// replay the run, rehash (chained SHA-256 over each event's canonical bytes, in
     /// HLC order), and compare against the hash sealed in the audit chain.
     #[cfg(feature = "compliance")]
