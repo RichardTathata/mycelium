@@ -911,14 +911,6 @@ async fn every_sealed_record_reaches_the_sink_or_is_counted() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
-/// **#989: a sealed record the store refuses is not reported sealed.** Under a live-entry cap
-/// (`max_store_entries`) the store refuses a new key, the audit record's among them. `seal_and_write` answered `Ok`
-/// with nothing kept and the chain head moved past the empty slot, so a governance change was neither audited
-/// nor counted `governance_unaudited`. Now the seal answers `Err`, the head is put back, and the next seal once
-/// the store has room takes the same slot: the chain still verifies — when no other seal moved the head in between
-/// (that case leaves a gap verification reports: `concurrent_refused_seals_leave_a_gap_verification_reports`). (And
-/// `audit.chain` reads `not_configured` under a cap — `guarantee.rs`.) Seen failing first: the refused seal answered
-/// `Ok`.
 /// A started node with a `[tls]` identity under `cert_dir`, and the hook to attach a sink before `start()`.
 #[cfg(feature = "compliance")]
 async fn audit_node(tag: &str, sink: Option<Arc<dyn crate::AuditSink>>) -> (Arc<GossipAgent>, NodeId, std::path::PathBuf) {
@@ -1022,6 +1014,14 @@ async fn concurrent_refused_seals_leave_a_gap_verification_reports() {
     let _ = std::fs::remove_dir_all(&cert_dir);
 }
 
+/// **#989: a sealed record the store refuses is not reported sealed.** Under a live-entry cap
+/// (`max_store_entries`) the store refuses a new key, the audit record's among them. `seal_and_write` answered `Ok`
+/// with nothing kept and the chain head moved past the empty slot, so a governance change was neither audited
+/// nor counted `governance_unaudited`. Now the seal answers `Err`, the head is put back, and the next seal once
+/// the store has room takes the same slot: the chain still verifies — when no other seal moved the head in between
+/// (that case leaves a gap verification reports: `concurrent_refused_seals_leave_a_gap_verification_reports`). (And
+/// `audit.chain` reads `not_configured` under a cap — `guarantee.rs`.) Seen failing first: the refused seal answered
+/// `Ok`.
 #[cfg(feature = "compliance")]
 #[tokio::test]
 async fn a_seal_the_store_refuses_is_an_error_and_leaves_no_gap() {

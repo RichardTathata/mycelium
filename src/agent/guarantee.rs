@@ -1141,7 +1141,7 @@ pub(crate) fn core_guarantees() -> Vec<GuaranteeDescriptor> {
         // drain that stops at shutdown — and no setting makes it more, so rev 2 promises that a record the sink did not
         // receive is counted and stays in the chain; rev 1 promised every record mirrored. The resolution is unchanged.
         g("audit.sink", 2, "audit", Node,
-          "sealed records are offered to an external sink (SIEM / WORM), original bytes kept, through a bounded drain off the write path — a record the sink did not receive (the drain full or closed, or still queued at shutdown) is counted on `/stats` as `audit_sink_unmirrored` and stays in the chain, which is authoritative and re-exportable from `sys/audit/`",
+          "sealed records are offered to an external sink (SIEM / WORM), original bytes kept, through a bounded drain off the write path — a record the sink did not receive (the drain full or closed, still queued at shutdown, or a sink attached after `start()`, which has no drain) is counted on `/stats` as `audit_sink_unmirrored` and stays in the chain, which is authoritative and re-exportable from `sys/audit/`. **Not covered:** copies still queued when `export` panics (the drain ends) or when `shutdown_with_timeout` aborts the drain are lost uncounted; a record superseded by a newer value at its key is mirrored but is not in the chain, and after a restart its `seq` can be reused, so the sink can hold two records at one `seq` (#995)",
           "`compliance`; `[tls]`; `with_audit_sink`",
           &["lifecycle (sink drain)"], "docs/operations/audit.md",
           gateway_role,

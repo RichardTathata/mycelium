@@ -9556,7 +9556,9 @@ which reads `Unset`.
   seal moved the head in between** (two seals refused at once): then that slot stays empty and verification reports
   the gap (`SequenceGap`). Such a record is not mirrored, since its slot may be reused. A record **superseded** by a
   newer value at its key — one a member planted with a future stamp — keeps the head past the slot (verification
-  reports the gap) and is still offered to the sink, the only place it then exists. A governance change whose seal
+  reports the gap) and is still offered to the sink, the only place it then exists — until a restart: recovery reads the
+  planted slot as free and the next seal reuses its `seq`, so the sink can then hold two validly signed records at that
+  `seq` ([#995](https://github.com/RichardTathata/mycelium/issues/995), not fixed here). A governance change whose seal
   fails is now counted `governance_unaudited` (it was not, under a cap). An oversized record (a large `detail` on
   `GossipAgent::audit`) is refused in every configuration.
 - **`audit.sink`** keeps its resolution (`with_audit_sink` and `[tls]`) and changes its promise to what the drain
