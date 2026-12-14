@@ -228,7 +228,7 @@ is, what adopting it would buy, what it would cost or risk, its state, and what 
   4. Run the full suites, the model job, and `make test-scale-resilience`.
   5. Lift the `retain` ban only if 0.2's `retain` is shown correct by the repro.
 
-### W9. `object_store` and its two unmaintained dependencies
+### W9. `object_store` and its unmaintained dependencies
 
 - **State:** `watch`, **mechanically** (the table, the script and the job: #915): one watched advisory left (below),
   with an exit, a check and an issue. The maintainer's rule (2026-12-06): *update the same week the exit lands.*

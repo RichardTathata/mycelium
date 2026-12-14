@@ -16,12 +16,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (apache/arrow-rs-object-store#938), so the root `Cargo.lock` no longer contains it. `mycelium-wasm-host`'s optional
   `object_store` dependency now requires `0.14.3` (was `0.14`), so a downstream build resolves the same. CI's `audit`
   job no longer ignores RUSTSEC-2026-0542, and its row is gone from `scripts/check-advisory-exits.py`; RUSTSEC-2026-0543
-  (`chrono`, through the same crate) stays accepted and watched (#908). The other lock changes come through
-  `object_store` 0.14.3 and, but for one, reach only the wasm host's `object_store` feature (in the published stem, in
-  no node binary): `nix` 0.31.3 → 0.32.0, `quick-xml` 0.41.0 → 0.42.0, and new `parking_lot` 0.13.0
-  (`parking_lot_core` 0.10.0, `lock_api` 0.5.0, `redox_syscall` 0.9.5) and `windows-sys` 0.101.0 (`windows-link`
-  0.101.0) beside the versions already locked. The one: `cfg_aliases` 0.2.1 → 0.2.2, a build-script helper `nix` 0.32
-  needs, which `quinn` and `quinn-udp` share. No Mycelium code changes.
+  (`chrono`, through the same crate) stays accepted and watched (#908). The other lock changes all come through
+  `object_store` 0.14.3 and reach only the wasm host's `object_store` feature (in the published stem, in no node
+  binary): `nix` 0.31.3 → 0.32.0, `quick-xml` 0.41.0 → 0.42.0, `cfg_aliases` 0.2.1 → 0.2.2 (a build-script helper of
+  `nix`; `cargo tree -i cfg_aliases` shows it under `nix` only), and new `parking_lot` 0.13.0 (`parking_lot_core`
+  0.10.0, `lock_api` 0.5.0, `redox_syscall` 0.9.5) and `windows-sys` 0.101.0 (`windows-link` 0.101.0) beside the
+  versions already locked. No Mycelium code changes.
 
 ### Added
 

@@ -1165,7 +1165,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-audit
       # Fails on a vulnerability and, since R9 of the external review (2026-11-06), on any warning — unmaintained,
       # unsound, yanked (`--deny warnings`) — unless the lockfile's line below names it with a date and a reason. Only
-      # the root lockfile accepts anything (two ids, dated below); every other lockfile accepts nothing. A newly published
+      # the root lockfile accepts anything (one id, dated below); every other lockfile accepts nothing. A newly published
       # advisory therefore turns this job red without a code change; accept it here, per lockfile and in the open, or fix
       # it. Every accepted id has a row in scripts/check-advisory-exits.py, which the `advisory-exits` job runs to say
       # when its way out opens (rust-ecosystem-watch, "Watched advisories").
