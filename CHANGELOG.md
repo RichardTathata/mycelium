@@ -16,6 +16,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
   sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
   whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
+- **Tests: two load flakes** (2026-12-15). Test-only. `writer::tests::a_lane_whose_write_failed_is_not_counted_as_a_yield`
+  failed 16 of 200 runs under load: its listener reset each connection at accept, and the reset could reach the lane's
+  socket before its connect was polled to completion, so the connect failed (`ECONNRESET`) instead of a write; the
+  listener now resets only once the lane reports the socket connected (0 of 200 beside it). `vote_sends_in_a_full_mesh_are_the_models`
+  failed when a vote frame was lost on a counted door under load ("the votes never settled", four frames dropped): a
+  case that never settles while a frame was lost is now reported *not measured*, its doors named, and at most one of
+  the run's six may be (`LOST_CASES_MAX`; `docs/design/consensus-votes-individual.md` §6.1). *Check:* `cargo test -p mycelium-core --lib
+  a_lane_whose_write_failed`, `cargo test --lib --features test-frame-filter consensus_vote_cost_tests::`.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.

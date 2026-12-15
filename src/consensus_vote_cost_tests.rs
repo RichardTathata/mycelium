@@ -317,7 +317,10 @@ impl Cost {
 ///
 /// `hold`: a ballot whose proposer's own listener is held (`consensus::hold_proposals`) until the proposal has
 /// ended, so it hears its own proposal only after its node decided.
-async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize, hold: Option<usize>) -> Cost {
+///
+/// `Err(Lost)`: in a full mesh, the case never settled and a frame was lost on a counted door while it ran, so its
+/// counts are not the model's to judge (see [`Lost`]).
+async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize, hold: Option<usize>) -> Result<Cost, Lost> {
     let mesh = Mesh::start(n, g, to_proposer, late).await;
     // How many nodes hold each member as a forwarding target: in a freshly formed mesh the first nodes to start are
     // over-represented (each node's active set fills from the peers it learned first, and drifts by one swap a tick).
@@ -433,12 +436,28 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     // with every consequence the conditions demand, or wholly outside it; the proposer's own answer is always in it.
     let mut settled_on = settle(&mesh, |snap| settled(snap, true)).await;
     if full_mesh {
-        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
-            refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
-            now): {:?}", lost_before, lost(), mesh.counts());
         // The model's precondition, held by construction (`Mesh::start`'s hop budget of `n`): no relay ran out of it.
         assert_eq!(lost().4, lost_before.4, "N={n} g={g} {tag}: a relay spent its hop budget in a full mesh with a \
             budget of n");
+        // A case that never settled while a frame was lost on a counted door: a lost vote frame is never admitted, so
+        // the settle cannot hold. That is the product's promise under starvation — the frame is counted, not delivered
+        // (a write to a peer that fails drops the writer's queue through its reconnect backoff; a writer that stops
+        // drops what it held), and the ballot commits on the quorum's votes — not a count the model gets wrong: the
+        // case is reported, not measured. A case that settled is measured whatever was lost: under load other traffic
+        // loses frames in about one case in 25 (measured 2026-12-15: 21 of 480, every one settled and every one the
+        // model's), and a lost vote frame or relay copy would leave the settle or the model unmet.
+        let now = lost();
+        let doors = (now.0 - lost_before.0, now.1 - lost_before.1, now.2 - lost_before.2, now.3 - lost_before.3);
+        if settled_on.is_none() && doors != (0, 0, 0, 0) {
+            let scope = if to_proposer { "individual" } else { "group" };
+            eprintln!("N={n} g={g} {tag}: not measured, frames lost on counted doors (dropped, of unknown fate, refused \
+                by a full shard, by a stopped shard): {doors:?}");
+            mesh.stop().await;
+            return Err(Lost { g, scope, doors });
+        }
+        assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
+            refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
+            now): {:?}", lost_before, lost(), mesh.counts());
     } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
         settled_on = settle(&mesh, |snap| settled(snap, false)).await;
@@ -513,7 +532,7 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     mesh.stop().await;
     let b = ballots as f64;
     let f = |x: u64| x as f64 / b;
-    Cost {
+    Ok(Cost {
         n, g, k, scope, concurrent, late, in_degree, ballots,
         votes: f(t[0]), own_votes: f(t[1]), refusals: f(refusals), own_refused: f(own_refused_at.len() as u64), own_refused_at,
         sends: f(t[2]), own_sends: f(t[3]),
@@ -523,7 +542,34 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             per_ballot.iter().cloned().fold(f64::INFINITY, f64::min),
             per_ballot.iter().cloned().fold(0.0, f64::max),
         ),
-    }
+    })
+}
+
+/// A full-mesh case not measured: it never settled, and a frame was lost on a counted door while it ran — `(dropped_frames,
+/// frames_fate_unknown, relays refused by a full shard, by a stopped shard)`, every node, over the case.
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // read through `Debug`
+struct Lost {
+    g:     usize,
+    scope: &'static str,
+    doors: (u64, u64, u64, u64),
+}
+
+/// The most cases of a run that may go unmeasured for a lost frame ([`Lost`]). A case that loses a vote frame needs a
+/// starved node: under load a write to a live peer fails now and then, and the writer drops what it had queued
+/// through its reconnect backoff. Seen once (four frames dropped, a builder's run beside the full lib suite,
+/// 2026-12-15) and not in 303 runs here beside the suite and 20–30 CPU burners (load average up to 295), so a
+/// per-case rate p well under 1 %: P(≥ 2 of a run's 6) ≈ 15p² < 0.15 %. A product change that loses a vote frame on
+/// every case fails here.
+const LOST_CASES_MAX: usize = 1;
+
+/// The measured cases of `results`, failing when more than [`LOST_CASES_MAX`] were lost.
+#[track_caller]
+fn measured(results: Vec<Result<Cost, Lost>>) -> Vec<Cost> {
+    let lost: Vec<&Lost> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    assert!(lost.len() <= LOST_CASES_MAX, "{} of {} cases lost a frame, more than {LOST_CASES_MAX}: {lost:?}",
+        lost.len(), results.len());
+    results.into_iter().filter_map(Result::ok).collect()
 }
 
 /// Per-ballot means are ratios of whole counts: equal within rounding.
@@ -554,14 +600,14 @@ fn print_table(rows: &[Cost]) {
 /// the figure is `2g`, not `2(g − 1)`. The decodes the proposer makes are not pinned: it stops reading at quorum.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn vote_sends_in_a_full_mesh_are_the_models() {
-    let mut rows = Vec::new();
+    let mut results = Vec::new();
     for g in [3usize, 5, 7] {
         for to_proposer in [false, true] {
-            let c = measure(g, g, to_proposer, false, false, g, None).await;
-            assert_the_model(&c);
-            rows.push(c);
+            results.push(measure(g, g, to_proposer, false, false, g, None).await);
         }
     }
+    let rows = measured(results);
+    for c in &rows { assert_the_model(c); }
     print_table(&rows);
     assert_own_votes_carried(&rows);
 }
@@ -597,8 +643,11 @@ fn assert_own_votes_carried(rows: &[Cost]) {
 /// no vote. The model holds with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_proposers_own_listener_that_hears_its_proposal_after_the_decision_refuses_it() {
+    let mut results = Vec::new();
     for to_proposer in [false, true] {
-        let c = measure(3, 3, to_proposer, false, false, 3, Some(1)).await;
+        results.push(measure(3, 3, to_proposer, false, false, 3, Some(1)).await);
+    }
+    for c in measured(results) {
         assert!(c.own_refused_at.contains(&1), "{}: the held listener refused ballot 1: {c:?}", c.scope);
         assert_the_model(&c);
     }
@@ -648,7 +697,10 @@ async fn measure_vote_cost_in_a_partial_mesh() {
     for concurrent in [false, true].into_iter().filter(|_| full) {
         for g in [3usize, 5, 7] {
             for to_proposer in [false, true] {
-                rows.push(measure(g, g, to_proposer, concurrent, false, 2 * g, None).await);
+                match measure(g, g, to_proposer, concurrent, false, 2 * g, None).await {
+                    Ok(c) => rows.push(c),
+                    Err(lost) => eprintln!("not measured: {lost:?}"),
+                }
             }
         }
     }
@@ -658,7 +710,8 @@ async fn measure_vote_cost_in_a_partial_mesh() {
         for concurrent in [false, true] {
             for &g in &gs {
                 for to_proposer in [false, true] {
-                    let c = measure(n, g, to_proposer, concurrent, late, ballots, None).await;
+                    let c = measure(n, g, to_proposer, concurrent, late, ballots, None).await
+                        .expect("a partial mesh is never reported lost");
                     eprintln!("{c:?}");
                     rows.push(c);
                 }
