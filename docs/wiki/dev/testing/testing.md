@@ -473,11 +473,19 @@ ones; the structural poll converts a timing race into a deterministic failure.
 
 **Poll for the peer you need, not for any peer** (2026-12-15). `!a.peers().is_empty()` holds as soon as A has *a*
 peer; with a third node in the test, that can be one the operation does not cross while the one it does is still
-unknown. `src/test_util.rs::peered(x, y)` is the named-pair form (each holds the other); a multi-node gate polls it
-over every edge the operation needs (the random-partial-mesh test polls every edge of its dial graph). In a two-node
-test the two forms coincide, so the old polls there were not wrong, only weaker than they read; the consensus pair
-helpers use `peered` so a third node added later cannot open the gap. Pinned by
-`lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer`.
+unknown. `src/test_util.rs::peered(x, y)` is the named-pair form (each holds the other in its peers table); a
+multi-node gate polls it over every edge the operation needs (the random-partial-mesh test polls every edge of its dial
+graph). In a two-node test the two forms coincide, so the old polls there were not wrong, only weaker than they read;
+the consensus pair helpers use `peered` so a third node added later cannot open the gap.
+
+`peered` reads membership's table, not the transport: peer exchange (`known_peers`) and SWIM's `BecameAlive` put a
+node there on hearsay, so in a star A→C, B→C it can hold for A and B before either has dialled the other (a review saw
+that in 6 of 16 runs). That is the right gate for a ballot, whose quorum is computed from the same table. For a
+one-shot Individual send between nodes that share a neighbour, gate on `connected_peers()` or on a delivered marker
+exchange (`consensus_votes_to_proposer_tests`' `full_mesh_ready` / `markers`).
+`lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer` pins `peered`'s definition (it is false for two
+nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
+form would stay green.
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's

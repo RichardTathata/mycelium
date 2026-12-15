@@ -143,10 +143,16 @@ pub async fn spawn_counting_listener(body: &'static str) -> (u16, std::sync::Arc
 
 // ── The peer-ready predicate (testing.md § Structural polling) ──────────────────────────────────
 
-/// `x` and `y` each hold the other in its peers table: the readiness a test needs before an operation between the
-/// two, such as a ballot one proposes and the other votes in. Poll it for every pair the operation crosses, in both
-/// directions. `!x.peers().is_empty()` is weaker: it holds as soon as `x` has *any* peer, so a third node satisfies it
-/// while the one the test needs is still unknown.
+/// `x` and `y` each hold the other in its **peers table** (membership's view, `GossipAgent::peers`). Poll it for
+/// every pair an operation crosses, in both directions. `!x.peers().is_empty()` is weaker: it holds as soon as `x`
+/// has *any* peer, so a third node satisfies it while the one the test needs is still unknown.
+///
+/// What it does **not** mean: that `x` and `y` hold a connection to each other. The table is also filled by hearsay
+/// (peer exchange's `known_peers` in `mycelium-core/src/connection.rs`, SWIM's `BecameAlive`), so in a star A→C, B→C
+/// it can hold for A and B before either has dialled the other. It is the right gate for a ballot, whose quorum is
+/// computed from this same table. For a one-shot Individual send between nodes that share a neighbour, gate on the
+/// transport instead (`GossipAgent::connected_peers`) or on a delivered marker exchange
+/// (`consensus_votes_to_proposer_tests`' `full_mesh_ready` and `markers`).
 pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
     x.peers().contains(y.node_id()) && y.peers().contains(x.node_id())
 }
