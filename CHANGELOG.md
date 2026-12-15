@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
+  other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
+  "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
 - **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
   new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
   no longer start in a cancelled run (`testing.md`).
