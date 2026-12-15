@@ -1,6 +1,14 @@
 //! Identity-and-lifecycle I4, PR 3: the cancel doors — the cancel-forward, the cancel receipt, MCP
 //! `notifications/cancelled` and A2A `tasks/cancel` — end to end over two nodes (`call_mint_tests`' gateway and
 //! provider). Each test names the plant it was seen failing against.
+//!
+//! **A test that holds the revoke write (`hold_revoke_writes`) to order a cancel's answer, and bounds that answer once
+//! the write is released, runs its gateway without `[persistence]`** unless its subject is the write's durability
+//! (the `answered once on disk` tests keep the WAL). The gate is the test's stand-in for the durable write's wait;
+//! under it a real WAL adds only the runner's disk, whose `fdatasync` has no bound of its own — on PR #1000's CI a
+//! stalled disk held the released write past the F1 test's 15 s (`docs/wiki/dev/testing/testing.md`, *A held write
+//! needs no disk under it*). Without a WAL, `finish_revoke` writes through `kv_set_with_receipt`: the same gate, the
+//! same hooks, the same KV and gossip.
 
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};
 use super::call_issuer;
@@ -709,7 +717,7 @@ async fn a_send_after_a_refused_then_a_recorded_cancel_reads_canceled() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_concurrent_cancels_answer_what_the_record_says() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -763,7 +771,7 @@ async fn two_concurrent_cancels_answer_what_the_record_says() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -801,7 +809,7 @@ async fn a_second_cancel_after_a_lost_forward_answer_reads_its_own_forward() {
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_after_a_decisive_forward_answer_sends_no_forward() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1728,7 +1736,7 @@ async fn synced_from(n: &N, peer: &NodeId, held: impl Fn() -> bool, within: Dura
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1804,7 +1812,7 @@ async fn a_dropped_cancel_call_still_forwards_and_counts_the_providers_answer() 
 #[cfg(feature = "a2a")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_whose_forward_answer_is_lost_is_answered_unknown_never_completed() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
@@ -1852,7 +1860,7 @@ fn forwards(n: &super::call_mint_tests::N) -> serde_json::Value {
 /// planted to 1): the call ran on until the write was released.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancel_forward_whose_first_sends_are_dropped_is_sent_again_and_stops_the_call_inside_bound_1() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -1898,7 +1906,7 @@ async fn a_cancel_forward_whose_first_sends_are_dropped_is_sent_again_and_stops_
 /// (`MAX_CANCEL_FORWARD_ATTEMPTS` planted to 1): the receipt was `DeliveryUnknown`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_repeated_cancel_forward_is_answered_from_what_the_provider_holds_and_changes_nothing() {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, ..Opts::default() }).await;
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);
     let answered = tokio::spawn(async move { g2.client_call("slow").await });
@@ -2675,7 +2683,7 @@ async fn a_not_running_answered_to_a_re_send_is_forgotten() {
 /// #956's scenario at `/a2a`, with the provider answering as `predating` says.
 #[cfg(feature = "a2a")]
 async fn a2a_stop_evicted_then_cancelled_again(predating: bool) {
-    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, persist: true, more_doors: true, ..Opts::default() }).await;
+    let (g, p, cert_dir) = pair_on_own_runtimes(Opts { mint: true, more_doors: true, ..Opts::default() }).await;
     assert!(until(|| crate::store::scan_kv_prefix(&g.ctx().kv_state, "cap/").iter().any(|(k, _)| k.contains("depot")), Duration::from_secs(20)).await, "the gateway sees the skill");
     let g = Arc::new(g);
     let g2 = Arc::clone(&g);

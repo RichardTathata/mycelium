@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the `call_cancel` tests that hold a revoke write no longer bound a real disk** (2026-12-15): the flake on
+  PR #1000's CI (`a_call_that_completes_while_its_cancel_is_recorded_…`, *"the cancel is answered: Elapsed"*) was a
+  stalled runner disk under the gateway's WAL sync, not a hang. Nine tests whose subject is not the write's durability
+  run their gateway without `[persistence]`; the held write stands in for it. No library change.
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's

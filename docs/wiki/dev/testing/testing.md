@@ -1091,6 +1091,34 @@ A quiet phase slowed past 2.2 s by the same stall put the quiet calls past their
 It now collects at the instant captured when the wait ends, before the quiet calls are minted. A planted 2.5 s sleep
 after the quiet revokes failed it (1010 against 1000) and passes it now.
 
+### A held write needs no disk under it (PR #1000's CI, 2026-12-15)
+
+**The flake.** `a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept`
+(`src/agent/call_cancel_tests.rs`) panicked *"the cancel is answered: Elapsed(())"* in the strict `compliance,a2a` lib
+run of run 49552826569 (job 152571390633), on a branch that changed no Rust; first sighting in the last 200 failed CI
+runs. The test holds the gateway's revoke write (`hold_revoke_writes`), releases it, and bounds the `tasks/cancel`
+answer at 15 s. After the release the answer waits on one thing that can take long: the WAL's required-sync write
+(`finish_revoke` → `kv_set_requiring_sync` → `append_sync`), whose `fdatasync` has no bound by design (`CallSink::decided`'s
+doc). The forward's answer was already noted, so `forwarded_class` returned at once.
+
+**Why it was the disk, not a hang.** The four tests in flight then (this one, `a2a_a_repeated_cancel_against_a_predating_provider_…`,
+`a_cancel_forward_from_another_node_…`, `a_cancel_forward_stops_a_running_call_without_the_kv`) reported within 150 ms
+of each other after 18 s with no result from any test; the last two take about 2 s alone. The failure was reported
+0.6 ms before the next test's `ok`, which a timeout firing on its own clock does not explain. A `#[tokio::test]` drops
+its runtime while it unwinds, and the drop waits for the runtime's blocking tasks — here the WAL's `sync_data`
+(`tokio::fs`, a blocking task). So the timeout fired mid-stall, and the failure was reported only once the disk came
+back and released every test at once. Locally the test passed 3 of 3 alone and the `agent::call_cancel` module 6 of 6
+at eight threads; no product path after the release waits on anything but that write.
+
+**The rule.** A test that holds the revoke write to order a cancel's answer, and bounds the answer once released,
+runs its gateway without `[persistence]` unless its subject is the write's durability. The gate is the stand-in for
+the write's wait; without a WAL `finish_revoke` writes through `kv_set_with_receipt`, past the same hooks
+(`before_revoke_write`, `REFUSE_REVOKE_WRITES`) to the same KV. Nine tests had the shape and dropped `persist: true`;
+a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all nine (each at its bounded wait after the
+release) and passes them now. **Still exposed, by subject:** the `answered once on disk` tests
+(`the_forward_goes_out_while_the_durable_write_is_held_at_every_door`, the two `…_while_the_revoke_write_is_held`
+modes) keep the WAL and its 10–30 s bounds, because the disk's ordering is what they assert.
+
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 
 **The flake.** `under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`
