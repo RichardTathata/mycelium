@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the full-mesh vote-cost test runs with a hop budget of `n`** (2026-12-15).
+  `vote_sends_in_a_full_mesh_are_the_models` failed in CI at `N = g = 7` (`grpse`, "the votes never settled", two
+  relays not made with the hop budget spent). The direct copy of a vote frame reached one member after a five-link relay
+  chain had already brought it there. Under the default `default_ttl` of 5, that member admitted the frame and relayed it
+  to no one, and the seen-set then dropped the direct copy. Nothing was lost (every other member admitted both frames),
+  but the model's `(g − 1)²` sends and `n` shard entries per frame assume every member relays. The test's full mesh now
+  sets `default_ttl` to `n`, which covers the longest chain of first arrivals (`n − 1` links), and asserts that no relay
+  spent its budget. Test-only. The design note's §6.1 says what defaults cost instead.
+
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.

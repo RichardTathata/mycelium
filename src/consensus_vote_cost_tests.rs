@@ -121,6 +121,15 @@ impl Mesh {
             // `Timeout` with 0 votes).
             cfg.bootstrap_peers = if i == 0 { vec![] } else { vec![ids[tree.usize(0..i)].clone()] };
             cfg.health_check_max_jitter_ms = 50;
+            // A full mesh's model has every node relay each frame once (`assert_the_model`'s `(g − 1)²`). A node relays
+            // only the first copy it receives (the seen-set drops the rest before the forward), and only if that copy
+            // has hop budget left: at hop `h` along the chain of first arrivals it holds `ttl − h + 1`, and relays if
+            // that is above 1 (`connection.rs`, the signal arm). The chain visits distinct nodes, so it is at most
+            // `n − 1` links, and a budget of `n` covers it. The default, 5, does not at `n` = 7: a member reached
+            // first by a five-link chain (the direct copy from the origin late in a busy writer queue) admits the
+            // frame and relays it to no one, counted `relays_hops_spent` — no loss (every other member had its own
+            // direct copy), but one shard entry and `g − 2` sends short of the model (the CI flake on PR #1004).
+            if n == g { cfg.default_ttl = cfg.default_ttl.max(n as u8); }
             let t = Arc::new(Tally { classify_frame, classify_decode, counts: papaya::HashMap::new() });
             TALLIES.pin().insert(ids[i].to_string(), Arc::clone(&t));
             cfg.consensus_votes_to_proposer = to_proposer;
@@ -322,7 +331,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     // (`dropped_frames`), one of unknown fate (`frames_fate_unknown`), a relay refused by a full or a stopped gossip
     // shard (`SignalDropDoor::ForwardFull`, `ForwardClosed`) — and a relay not made because the signal arrived with its
     // hop budget spent (`relays_hops_spent`; not a loss, but the model's full-mesh shard count assumes every member
-    // relays, #953). The model's counts assume none. A settle that never comes names them, so a frame lost under
+    // relays, #953 — a full mesh runs with a budget of `n`, so there it is none, asserted below). The model's counts
+    // assume none. A settle that never comes names them, so a frame lost under
     // starvation — a writer SWIM evicted (#868), a shard the load filled — is told apart from a count the model gets wrong.
     let lost = || -> (u64, u64, u64, u64, u64) {
         use mycelium_core::signal::SignalDropDoor;
@@ -426,6 +436,9 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
             refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
             now): {:?}", lost_before, lost(), mesh.counts());
+        // The model's precondition, held by construction (`Mesh::start`'s hop budget of `n`): no relay ran out of it.
+        assert_eq!(lost().4, lost_before.4, "N={n} g={g} {tag}: a relay spent its hop budget in a full mesh with a \
+            budget of n");
     } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
         settled_on = settle(&mesh, |snap| settled(snap, false)).await;

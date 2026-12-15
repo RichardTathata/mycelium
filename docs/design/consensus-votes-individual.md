@@ -377,7 +377,17 @@ measurement is `#[ignore]`d and listed in `scripts/test-coverage-exceptions.txt`
 | 5 | 16 | 1 | 160 → 8 | 40 → 8 | 21.5 → 0 |
 | 7 | 36 | 1 | 504 → 12 | 84 → 12 | 45.0 → 0 |
 
-§2.3's `(g − 1)²` holds exactly. **One correction to §2.1 and §2.3:** a ballot has `g` voters, not `g − 1`. The
+§2.3's `(g − 1)²` holds exactly **when every member relays every frame, and the CI test makes that so: its full mesh
+runs with a hop budget (`default_ttl`) of `g`** (2026-12-15). A node relays only the first copy of a frame it receives
+(the seen-set drops later copies before the forward), and only if that copy has budget left. The chain of first
+arrivals visits distinct nodes, so it is at most `g − 1` links long, and a budget of `g` covers it. The default budget,
+5, does not cover it at `g` = 7. A member that the origin's direct copy reaches late, behind a busy writer queue, can
+first hear the frame through a five-link chain. It then admits the frame and relays it to no one, and the miss is
+counted in `relays_hops_spent`. Nothing is lost, since every other member had its own direct copy. That frame costs
+`g − 2` sends fewer than the model, and it entered one shard fewer. This was the CI failure of 2026-12-15 (two vote
+frames, 6 shard entries of 7, 31 sends of 36, `relays_hops_spent` 2, all six other members admitting both). It was
+also #953's earlier symptom, which that issue attributed to a full shard. So on defaults at `g` ≥ 6, a ballot now and
+then costs slightly less than the table. **One correction to §2.1 and §2.3:** a ballot has `g` voters, not `g − 1`. The
 proposer's own listener answers its own `PROPOSE` and emits both vote forms over the wire like any member. The
 proposer counts itself without them (`voters.insert(self…)`, `src/consensus.rs`). Under `Group` those two frames cost
 `(g − 1)²` sends each, so a ballot costs `2g(g − 1)²`, not `2(g − 1)³`. Under `Individual` they are addressed to the
