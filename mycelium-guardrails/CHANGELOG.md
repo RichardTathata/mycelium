@@ -24,7 +24,7 @@ CapFilter` (engineering review ER36; `deprecations.md` §217).
 - **The `max_turns` clause says what the limit does** (ER38 PR A; R12-05, D5). Its detail read `at most {n} LLM turns
   per task`; it now reads `tool calls in LLM turns 1..{n-1}; turn {n} is the final answer`, and for `n` of 1 or 0 `no
   tool call: the first LLM turn is the final answer` — turn N uses no tool, and `max_turns = 0` behaves as 1. No
-  behaviour change; the doc comments of `Policy::max_turns` say the same, pinned by `strength_tiers_are_correct`.
+  behaviour change; the doc comments of `Policy::max_turns` say the same, pinned by `report_tags_each_clause_with_its_tier`.
 
 ## [1.1.1] — 2026-11-12
 
