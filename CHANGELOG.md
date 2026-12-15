@@ -9,6 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
+  and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
+  minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's
+  `TaskStatusUpdate.detail`, `sseStream`'s `method`/`body` and `SseOptions.onOpen`, and ER35's doc corrections; `mycelium-reason` 0.12.2 (ER38's fixes, §214); `mycelium-guardrails` 1.2.0, which names each required
+  filter whole in `strength_report()` and says what `max_turns` does, and needs v2.43.0 (§217). The SDKs installed from the `v2.43.0` archive carry the
+  same code under their old versions (0.2.17, 0.2.10). `docs/guide/building-on-mycelium.md` pins the new Rust tags.
+
 ## [2.43.0] — 2026-12-14
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an

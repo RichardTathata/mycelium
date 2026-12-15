@@ -8,6 +8,25 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
+## [0.12.2] — 2026-12-15
+
+On mycelium v2.43.0. A PATCH: no public API change. Requires `mycelium` 2.41.0 or later, as 0.12.0 did. Small fixes
+from the engineering review of 2026-11-26 (ER38, PR B; mycelium's `deprecations.md` §214), each with a test seen failing
+first.
+
+- **A `ModelQuery` range on one attribute keeps both bounds** (R9-04). A lower and an upper bound on the same attribute
+  now both constrain the match (`a_range_on_one_attribute_keeps_both_bounds`).
+- **An Ollama `/api/ps` error, or a reply with no process list, is a probe error** (R9-07), so the refresher keeps the
+  last good advertisement instead of advertising a warm model as cold
+  (`an_error_from_the_process_list_is_a_probe_error_not_a_cold_model`).
+- **`ModelProfile::set` replaces a repeated reserved key in either order** (R9-11)
+  (`a_repeated_reserved_key_replaces_the_earlier_value_in_either_order`).
+- **`await_ready` ends at its deadline**, not up to 250 ms past it (R6-07)
+  (`the_wait_ends_at_its_deadline_not_a_period_later`).
+- `TraceRecorder`'s audit doc comment names the other `InvalidField` case: a store that did not keep the sealed record
+  (mycelium #994; that case exists from mycelium v2.43.0, and the crate itself still needs only 2.41.0). The classified-pair tests open their evidence journals `Lenient` and read records behind a barrier,
+  and the guide-20 snippet test runs on one thread (#926); test-only.
+
 ## [0.12.1] — 2026-12-09
 
 On mycelium v2.42.0. A PATCH: no public API change. Requires `mycelium` 2.41.0 or later, as 0.12.0 did.
