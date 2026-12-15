@@ -2,7 +2,7 @@
 
 **Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement (#916, merged `4f1ef2c1`) is §6. PR
 2, the switch off by default (#938, merged `6b411c1d`), is §7 (2026-12-07); both released in v2.42.0. PR 3's design
-(electorate routes) is proposed in §8 (2026-12-15), not built; the maintainer decided it lands before PR 4 (the default
+(electorate routes) is §8 (2026-12-15), its open questions decided by the maintainer the same day (§8.8), not built; the maintainer decided it lands before PR 4 (the default
 flip, draft #1003), which is not merged.** Issue #874. By default votes stay at the proposal's scope; with
 `consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
 §7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
@@ -909,18 +909,15 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
 - **PR 3b, the evidence:** the harness extension with §8.6's cells, run by hand, with results in this note (§8
   *measured*). It closes the row. PR 4 (#1003) rebases on 3b.
 
-**Open questions for the maintainer.**
-1. **Routes follow the switch, or their own switch?** Following it keeps one knob and makes PR 4 flip both. A separate
-   `consensus_electorate_routes` would let promises and refusals use routes while votes still go at `Group`. It would
-   also let an operator refuse the extra connections while keeping `Individual` votes.
-2. **The bounds.** Is `g ≤ k` the right size limit, or should it be a fraction of `max_connections`? Is the route cap
-   `k`, a fixed number, or a field?
-3. **Answered:** a pin's flood floor is the dependency's own PR (§226).
-4. **E5.** Is "any connected writer is a direct route" wanted later, for every `Individual` frame?
-5. **Warm at the proposal, or at join?** §8.2 accepts one flooded promise round per idle period. E1 would remove it
-   for a group whose ballots are rare but latency-bound.
-6. **The cells.** Are §8.6's cells enough to close the row? The TLS, long-run and many-groups cells add about half an
-   hour of hand runs.
+**Decided by the maintainer, 2026-12-15** (the questions as first put are in the PR's history):
+1. **Routes follow `consensus_votes_to_proposer`.** No separate switch: one knob, and PR 4 turns both on.
+2. **The bounds are `k`.** A group gets routes only when `g ≤ k`, and a node holds at most `k` routes, `k` its resolved
+   fan-out. No new config field.
+3. **A pin's flood floor** is the dependency's own PR (§226).
+4. **E5** ("any connected writer is a direct route" for every `Individual` frame) is not part of this row; it would be
+   its own question.
+5. **Warm at the first proposal heard** (§8.2), accepting one flooded promise round per idle period; not at join (E1).
+6. **All of §8.6's cells** close the row, TLS, the long run and many groups included.
 
 ### 8.9 Against §4, §6.4 and the feature page
 
