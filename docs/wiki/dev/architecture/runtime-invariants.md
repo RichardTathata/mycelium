@@ -509,6 +509,16 @@ Three corollaries hardened 2026-07-21 (the cold-start saga —
 - **Every Ping carries the peer-exchange sample** — startup pings and ping-backs included. An
   empty-`known_peers` ping breaks cluster *introduction*: a fresh trio whose hub dies pre-tick
   ends mutually unknown and staleness-evicts to total isolation (the failover regression).
+- **Without SWIM, the ping-back answers a connection's first Ping, not only a sender new to `peers`**
+  (2026-12-15, #1010). `peers` also fills from piggybacked `known_peers`, so "new to `peers`" is not
+  "never heard from directly": a bootstrap that heard of its dialer second-hand first sent no
+  ping-back, and the dialer lacked its bootstrap until the bootstrap's next health tick (10 s by
+  default). Only the ping-back: activation and the state pull stay on a new sender, and under SWIM
+  (where `connect_peer` still sends TCP Pings) a known sender's Ping is not answered, or every pin
+  reconnect would cost two pulls. One answer per connection, so at most three Pings per connection.
+  Gates: `a_ping_from_a_sender_known_only_second_hand_is_answered` (one answer for three Pings, no
+  pull), `under_swim_a_known_senders_ping_is_not_answered`; seen on
+  `test_individual_consumers_over_random_partial_meshes` (3 in 40 locally, once in CI).
 - **Activation caps size by the union** (`known.max(current + 1)`), never the peers map alone —
   the watch is bootstrap-seeded before those peers surface in the map, and map-only sizing let
   an early activation refuse the only *live* member. Gate:

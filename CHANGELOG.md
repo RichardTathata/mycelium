@@ -9,6 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
+  Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
+  `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
+  bootstrap until the bootstrap's next health tick (10 s by default). With SWIM off, a connection's first Ping is now
+  pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
+  sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
+  whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
 - **Tests: a carry its own acceptor refuses is pinned by what it keeps, in both interleavings** (2026-12-15; CR30's
   default, design note §8.5). With the acceptance group unrecorded, a carrier holding a live record refuses its own
   carry proposal. Two tests pinned the run's result as *not decided*. That holds only when the carrier reads its own
