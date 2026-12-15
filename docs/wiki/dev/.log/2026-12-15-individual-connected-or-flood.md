@@ -17,3 +17,13 @@ and deprecations §197 (pinning costs no delivery); §226.
 on *membership* (is it a target, is it pinned) and not on *connectivity* turns a transient writer state into
 permanent loss. Any new direct-to-writer path should read `connected` and fall back, as both doors now do. A
 fallback that excludes the peer's own writer also needs a redial path: lazy writers dial only on a frame.
+
+**Review correction (#1005's review, S1).** The first cut used `connected` as the test and flooded for every writer
+not yet connected. That flooded every first contact, and every redial after an idle timeout, so a full mesh's
+consensus votes lost their one-send path (`consensus_vote_cost_tests::vote_sends_in_a_full_mesh_are_the_models` failed
+about 7 runs in 8). The state that loses frames is *backoff*, not *unconnected*, so the writer now publishes it
+(`WriterEntry::backing_off`, set where it arms the backoff and cleared at a connect), and the shard floods only for
+it. The remaining gap is the frame in hand at a failed first dial. The review also found that the shard judged the
+writer table's entry but sent into its own cached sender, which could belong to a replaced writer (M1). The shard now
+reads both from the same entry. **Lesson:** when a fast path is gated on a writer's state, gate it on the state that
+actually loses frames, and send into the same queue whose state was read.

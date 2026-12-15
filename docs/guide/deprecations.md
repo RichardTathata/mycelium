@@ -176,7 +176,7 @@ the notice.
 | 223 | an embedder that attaches `EvidenceJournal::open(.., EvidenceProfile::Lenient)` and reads the guarantee report, starts under `secure-single-domain` / `secure-multi-domain`, or reads `confinement_report().evidence_journal` | 2.43.0 (guarantee `ae.recorded_before_dispatch` rev 2) | open the journal `EvidenceProfile::Strict` (`[authority]` already does), or run under a profile that does not require the guarantee and read it as `not_configured` | **No** — a run-time resolution: the report reads `not_configured`, a profile requiring the guarantee refuses `start()` by name, and the confinement setting reads `Unset` ([§223](#223-a-lenient-evidence-journal-no-longer-reads-as-enforcing-aerecorded_before_dispatch-2430)) |
 | 224 | an operator who sets a `Hard` entry in `topology_policies` and drives that group's consensus through the gateway (`POST /gateway/overlay/elect`, or `/overlay/lock/acquire`, `/overlay/consistent/set` and `/overlay/log/group/subscribe` when the group is the fleet's exclusive electorate) | 2.43.0 (gateway topology gate) | expect **409** `topology_unsatisfied` where the voters do not span the policy's domains; restore the missing domains, or engage `POST /gateway/govern/topology-override` | **No** — a run-time refusal on routes that committed before ([§224](#224-the-gateways-group-consensus-routes-apply-the-nodes-topology-gate-2430)) |
 | 225 | a gateway node built with `compliance`, running `[tls]` with a non-zero `max_store_entries` (or `GOSSIP_MAX_STORE_ENTRIES`), that reads `audit.chain` or starts under `secure-single-domain` / `secure-multi-domain`; an embedder calling `GossipAgent::audit` on such a node; a reader of `audit.sink` or `ae.authorised_at_seam` who took rev 1's text (every sealed record mirrored; every gateway dispatch checked) as kept | 2.43.0 (#989) | set `max_store_entries = 0` to start under a profile that requires `audit.chain`; handle the `Err` from `GossipAgent::audit`; read `/stats` `audit_sink_unmirrored` for the sink's counted losses | **No** — run-time resolutions and an `Err` the signature already had ([§225](#225-auditchain-reads-not_configured-under-a-store-cap-a-seal-the-store-refuses-is-an-error-auditsink-promises-a-counted-best-effort-mirror-aeauthorised_at_seam-names-its-doors-2430-989)) |
-| 226 | an embedder or companion that pins a peer (`connect_peer`), as `mycelium-tuple-space` does between its primary and secondary, or that pins an electorate before turning on `consensus_votes_to_proposer` (§197); a dashboard or alert on `individual_flood_fallbacks` or `dropped_frames` (`/stats`) | 2.44.0 (§226) | nothing: an Individual frame to a pinned peer or forwarding target whose writer has no connected socket now floods through relays instead of being lost; re-baseline the two counters, which count those floods and the pin's redundant copy | **No** — a routing change at run time ([§226](#226-an-individual-frame-takes-a-direct-route-only-while-its-writer-is-connected-otherwise-it-floods-2440)) |
+| 226 | an embedder or companion that pins a peer (`connect_peer`), as `mycelium-tuple-space` does between its primary and secondary, or that pins an electorate before turning on `consensus_votes_to_proposer` (§197); a dashboard or alert on `individual_flood_fallbacks` or `dropped_frames` (`/stats`); code that builds a `mycelium_core::writer::WriterEntry` by struct expression or calls `run_peer_writer` | 2.44.0 (§226) | add `backing_off` to a `WriterEntry` literal and to a `run_peer_writer` call; re-baseline the two counters: an Individual frame to a pinned peer or forwarding target whose writer is backing off now floods (a bounded flood per frame to a dead peer) instead of being lost | **Yes** for the `WriterEntry` literal and the `run_peer_writer` call; **no** for the routing change ([§226](#226-an-individual-frame-skips-a-direct-route-whose-writer-is-backing-off-and-floods-2440)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8118,8 +8118,8 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
 - **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
   promises, its refusals and how it counts the votes it receives are as before.
 - **What stays the same.** No signed byte (the scope is a frame field), no wire version, no `ConsensusMsg` variant.
-  Forwarding is unchanged: a vote to a proposer the voter holds as a forwarding target (or pinned) is one send while
-  that writer is connected; without such a route, or with its writer unconnected (§226), it floods, and each relay forwards it without admitting it — the unconditional fallback every
+  Forwarding is unchanged: a vote to a proposer the voter holds as a forwarding target (or pinned) is one send unless
+  that writer is backing off; without such a route, or with its writer backing off (§226), it floods, and each relay forwards it without admitting it — the unconditional fallback every
   `Individual` signal has. A proposer counts a vote whatever its scope, so **a fleet may mix nodes with the switch on
   and off, in any order, and any release on either side**: a new acceptor's vote reaches an old proposer and is
   counted; an old acceptor's reaches every member, as before.
@@ -8157,8 +8157,8 @@ default changes in its own reviewed pull request (design note #874's PR 4), not 
   partial mesh it depends on how many nodes hold the proposer as a forwarding target: measured, an electorate that
   few nodes forward to paid 1.2–1.5× today's sends per ballot at 30 nodes and 2.9–3.2× at 64, and one that many
   forward to paid 0.25–0.5× (the design note's § Measured). Pinning routes among electorate members
-  (`connect_peer`) gives the one-send vote in any mesh while the pinned writers are connected. Pinning costs no
-  delivery: since §226 a vote to a pin whose writer cannot connect floods through relays. Before §226 it was lost,
+  (`connect_peer`) gives the one-send vote in any mesh unless a pinned writer is backing off. Pinning costs no
+  delivery: since §226 a vote to a pin whose writer is backing off floods through relays. Before §226 it was lost,
   for as long as the voter could not dial the proposer. Turn it on where the mesh is full or the routes are pinned
   until the note's PR 3 decides route pinning.
 - **Replay.** A `Group` vote whose forward has non-member targets draws from the `select` stream for its extras; a
@@ -9759,46 +9759,70 @@ sink and seam changes alter no resolution.
 - **Code:** `src/agent/guarantee.rs` (the three entries); `src/agent/audit.rs` (`seal_and_write`);
   `src/agent/lifecycle.rs` (the sink drain).
 
-## 226. An Individual frame takes a direct route only while its writer is connected; otherwise it floods (2.44.0)
+## 226. An Individual frame skips a direct route whose writer is backing off, and floods (2.44.0)
 
-**What changes.** The gossip shard sends an `Individual` frame straight to its target's data writer — and to no
-one else — when the target is one of this node's forwarding targets or is pinned (`connect_peer`). It now does so
-**only while that writer holds a connected socket** (`WriterEntry::connected`, the rule #864's `emit_request` already
-used). When the writer is dialling, in its reconnect backoff, or has ended, the frame floods to every forwarding target,
-as a frame with no direct route always has, and is counted in `individual_flood_fallbacks`. A forwarding target is in
-that flood. A pin outside the forwarding targets is handed its own copy too, so a pin whose writer idled out or was
-evicted redials on its next frame and becomes direct again once connected. **With no forwarding targets at all**
-(early startup, or a node whose only route is a pin) a pinned target is still a route: direct while its writer is
-connected, and otherwise handed the copy so the writer dials. That case is counted in `individual_flood_fallbacks`,
-because there is nothing to flood to and a writer in its backoff drops the copy. Before §226 every `Individual`
-frame was dropped there, pinned or not. A frame with no pin and no targets is still dropped and counted, as before.
+**What changes.** The gossip shard sends an `Individual` frame straight to its target's data writer, and to no one
+else, when the target is one of this node's forwarding targets or is pinned (`connect_peer`). It now does so **unless
+that writer is backing off**: its last connect or write failed and it has not connected since (the new
+`WriterEntry::backing_off`). Then the frame floods to every forwarding target, as a frame with no direct route always
+has, and is counted in `individual_flood_fallbacks`.
 
-**Why.** A writer without a socket drops what it dequeues: in its backoff (`count_never_left`) and the frame in hand
-when a connect fails. SWIM marking a peer dead, and `evict_links`, leave the pin in place. So while a pinned or
-target writer could not connect, every `Individual` frame to that peer was lost, not flooded. The loss lasted as long
-as this node could not dial the peer even though relays reached it: asymmetric reachability, or the peer's
-`max_connections` / `max_connections_per_source` refusing this node. That broke the hot invariant that forwarding an
-`Individual` frame is unconditional, with a flood fallback. #864's request path inherited the loss: a request with no
-connected writer went to the shard, which handed it straight back to the same unconnected writer of a pinned or target
-peer.
+- **Still direct, as before §226:** a connected writer; a writer still on its first dial (a first contact, or a
+  redial after the writer idled out); and no writer at all, where the frame spawns one that dials. A first contact does
+  not flood.
+- **A forwarding target is in that flood.** A pin outside the forwarding targets is handed its own copy too. A writer
+  dials only when it takes a frame, so this copy is what makes the pin's writer redial once its backoff ends; the
+  route is direct again as soon as it connects.
+- **With no forwarding targets at all** (early startup, or a node whose only route is a pin), a pinned target is still
+  a route: direct unless its writer is backing off. When it is, the writer is still handed the copy so it redials, and
+  the frame is counted in `individual_flood_fallbacks`, though there is nothing to flood to. Before §226 every
+  `Individual` frame was dropped there, pinned or not. A frame with no pin and no targets is still dropped and
+  counted, as before.
+- **With `group_aware_forwarding` off,** every frame goes to every forwarding target and a pin is not a route, as
+  before §226, except in that empty-target case, where a pin is the only route there is.
+- **The shard's cached sender is checked against the writer table** (#1005's review, M1). The state is read from the
+  writer table's entry; if the shard's cached sender for that peer is a different, older queue, the cache takes the
+  entry's queue. A writer replaced by an eviction and another door is no longer judged by the new writer's state while
+  the frame goes into the old queue.
+
+**Why.** A writer in its reconnect backoff drops what it dequeues (`count_never_left`). SWIM marking a peer dead, and
+`evict_links`, leave the pin in place. So while a pinned or target writer could not connect, every `Individual` frame
+to that peer was lost, not flooded. The loss lasted as long as this node could not dial the peer though relays reached
+it: asymmetric reachability, or the peer's `max_connections` / `max_connections_per_source` refusing this node. That
+broke the hot invariant that forwarding an `Individual` frame is unconditional, with a flood fallback. #864's request
+path inherited the loss: a request with no connected writer went to the shard, which handed it straight back to the
+same writer. A writer that is only dialling is not skipped. Flooding every first contact and every redial would cost a
+full mesh's consensus votes their one-send path (`consensus_vote_cost_tests`).
 
 **Who is affected.** Everyone who pins: `mycelium-tuple-space` (its primary and secondary pin each other), and an
-electorate pinned before `consensus_votes_to_proposer` (§197). Such a pin now costs nothing in delivery: a send to a
-pin is direct while its writer is connected and floods otherwise. Before §226 a pin could cost delivery whenever its
-writer could not connect. Each frame sent while the writer is unconnected costs one flood, and one more frame
-crosses the wire: the target receives the relayed copy and, once its writer connects, perhaps the direct one; the
-receiver's seen-set drops the second copy before delivery and relay. The pin's copy sent while its writer is in backoff
-is still dropped there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. **For a
-pinned peer those counts can overstate loss:** the relays now carry the frame, so such a drop is not a lost delivery
-(not separated yet). One frame can still be lost at the moment a socket
-fails: the connected flag is read once per frame, and the writer then counts the loss as for any frame in hand.
+electorate pinned before `consensus_votes_to_proposer` (§197). Such a pin now costs nothing in delivery once its
+writer has failed: the frames flood through relays instead of being lost.
 
-**Will the compiler tell me?** No: a routing change at run time. No signature, wire format or configuration changes.
+- **A dead pinned or target peer now costs a bounded flood per frame,** not one counted drop. The flood is bounded by
+  the seen-set and the hop TTL, and lasts until the writer connects or the pin is dropped. Example: a
+  `mycelium-tuple-space` primary whose secondary has died floods each heartbeat to it through the fleet, for as long as
+  the pin stands.
+- **What this does not close:** the frame in hand when a first dial fails, or when a writer dials again after it
+  idled out, is lost and counted, as before. Only the frames after that failure flood. The same holds for the frame a
+  writer holds when its socket fails.
+- **Copies to a backing-off pin can overstate loss.** The pin's copy sent while its writer is backing off is dropped
+  there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. For a pinned peer these
+  counts can overstate loss: the relays carry the frame, so such a drop is not a lost delivery (not separated yet). A
+  copy that does arrive after the relayed one is dropped by the receiver's seen-set before delivery and relay.
+- **`individual_flood_fallbacks` has new causes:** a pinned or target peer whose writer is backing off, and the
+  empty-target pin hand-off, which floods nothing. The tuning runbook's remedy for it, pinning the pair, does not apply
+  to either.
 
-- ***Check:*** `cargo test --lib -- an_individual_frame_to_a_pin_with_no_connected_writer_floods
-  an_individual_frame_to_a_target_with_no_connected_writer_floods a_pin_with_no_writer_is_handed_a_copy_so_it_redials
-  an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay
-  an_individual_emit_to_a_target_without_a_socket_arrives_through_a_relay
-  a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served with_no_forwarding_targets_a_pin_still_takes_the_frame`.
-- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`, the `ForwardHint::Individual` arm); `mycelium-core/src/ops.rs`
-  (`offer_request`, unchanged: its shard fallback now floods).
+**Will the compiler tell me?** For two source breaks, yes; for the routing change, no.
+
+- `mycelium_core::writer::WriterEntry` gains the field `backing_off`, so a `WriterEntry` built by struct expression no
+  longer compiles.
+- `run_peer_writer` gains a `backing_off: Arc<AtomicBool>` parameter after `connected`, so a direct call no longer
+  compiles.
+- The routing change is at run time. No wire format or configuration changes.
+
+- ***Check:*** `cargo test --lib -- shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
+- **Code:** `src/agent/tasks.rs` (`run_gossip_shard`: `direct_route_usable!`, the `ForwardHint::Individual` arm and the
+  empty-target arm); `mycelium-core/src/writer.rs` (`WriterEntry::backing_off`, set where `run_peer_writer` arms its
+  backoff, cleared at a connect); `mycelium-core/src/ops.rs` (`offer_request`, unchanged: its shard fallback now
+  floods).

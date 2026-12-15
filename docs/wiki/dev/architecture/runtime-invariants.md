@@ -225,19 +225,21 @@ switch a vote goes at the proposal's own scope (`src/consensus.rs` `run_consensu
 picks the scope at emit, and a vote to a proposer with no direct route floods and is relayed without being admitted,
 like any `Individual` frame; a proposer counts a vote whatever its scope. Do not read it as licence to route votes
 any other way. The gossip loop sends directly to
-a forwarding target or a pin (`connect_peer`) **only while that peer's data writer is connected** (latency
-optimization) and otherwise **falls back to flooding** — the seen-set dedups, hop-TTL bounds it. A pin outside the
-forwarding targets is handed its copy beside the flood, so its writer redials on its next frame (a writer dials only
-when it takes one); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a route
-(direct if connected, else handed the copy to dial, counted); only an unpinned frame is dropped there. Until §226 (2026-12-15) a target or pin took the direct
-route whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a
-peer this node could not dial was lost, though relays reached it: asymmetric reachability, or the peer's connection
-caps refusing this node. SWIM's `BecameDead` and `evict_links` leave a pin in place. The `connected` read is a
-snapshot: a socket lost after it can take one frame with it, which the writer counts. Gates:
-`an_individual_frame_to_a_pin_with_no_connected_writer_floods`,
-`an_individual_frame_to_a_target_with_no_connected_writer_floods`, `a_pin_with_no_writer_is_handed_a_copy_so_it_redials`,
-`with_no_forwarding_targets_a_pin_still_takes_the_frame` (`src/agent/tasks.rs`); `an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay` and its target
-twin (`src/request_room_tests.rs`). Pre-2026-06-12 the fallback was "optimized" to a
+a forwarding target or a pin (`connect_peer`) **unless that peer's data writer is backing off** — its last connect
+or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
+it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
+flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
+The price is the frame in hand when a first dial fails, lost and counted; the frames after it flood. A pin outside the
+forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
+only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
+route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
+The shard judges the writer-table entry and sends into that entry's queue, replacing a cached sender of a writer since
+replaced (`direct_route_usable!`, `src/agent/tasks.rs`). Until §226 (2026-12-15) a target or pin took the direct route
+whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a peer this
+node could not dial was lost, though relays reached it: asymmetric reachability, or the peer's connection caps
+refusing this node. SWIM's `BecameDead` and `evict_links` leave a pin in place, so a dead pinned peer now costs a
+bounded flood per frame. Gates: `shard_drop_tests::` (`src/agent/tasks.rs`) and the §226 tests in
+`src/request_room_tests.rs`. Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:
 `test_individual_signal_reaches_unpeered_target_via_relay`,

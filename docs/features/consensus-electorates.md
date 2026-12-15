@@ -44,9 +44,10 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
   mesh most of a vote's sends; in a partial mesh an electorate few nodes forward to can pay more sends
   ([design note § Measured](../design/consensus-votes-individual.md)), so pin routes among its members
-  (`connect_peer`) before turning it on there. A pin is one send per vote while its writer is connected; while the
-  writer cannot connect (the proposer down, or refusing this node), the vote floods through relays, so the pin costs
-  no delivery ([deprecations §226](../guide/deprecations.md); before it, such a vote was lost).
+  (`connect_peer`) before turning it on there. A pin is one send per vote unless its writer is backing off; once
+  a dial to the proposer has failed (the proposer down, or refusing this node), the votes flood through relays, so the
+  pin costs no delivery past that first failure ([deprecations §226](../guide/deprecations.md); before it, every such
+  vote was lost).
 - `a_safety_sensitive_proposal_is_decided_only_by_an_electorate_group`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a leadership outside an electorate is refused, then the group is joined, declared and decides.
 
