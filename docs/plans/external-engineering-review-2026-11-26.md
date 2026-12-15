@@ -8,7 +8,7 @@ bucket W (ER39–ER42) #858; bucket T (ER46–ER48) #862; bucket K (ER43–ER45)
 the urgent-fixes file, beside each row's design; ER10–ER33 under each row of §4 below; bucket W below its rows in §9;
 buckets K and T, already in the rows, checked and given their files. Each row's *State now* line names what is *not
 built*, and ER33 is only partly delivered (R10-06 was taken out of #854). §9's low batch delivered in #898 and #902, released in v2.42.0. ER26 (#950) and tier 3
-(ER34–ER38: #967–#971, #975, #976) released in v2.43.0. Open: ER19, D1, D4's reproduction (the blob-reuse gap, ER21). Earlier:
+(ER34–ER38: #967–#971, #975, #976) released in v2.43.0. Open: ER19, D4's reproduction (the blob-reuse gap, ER21). D1 decided 2026-12-15 (§5): not vendored. Earlier:
 **rev 0.3, 2026-11-27 — decisions taken by delegation** (rev 0.3: the maintainer delegated §5's
 decisions, to be taken as recommended where consistent with the architectural objectives and a Promise approach;
 thirteen are taken, D1 is open, and the rows are *buildable* accordingly — **the triage and the designs are still
@@ -1204,11 +1204,11 @@ does not control; nothing is promised that is not kept; and the party relying on
 what was broken — rather than the library enforcing it on another's behalf. The last column is the test's result.
 
 Two recommendations of rev 0.1 were not decisions ("decide the meaning", "discuss") and are decided here (D5, D6).
-**D1 is left open:** it needs the reviewer's agreement, which neither the maintainer nor this plan can promise.
+**D1, decided 2026-12-15 by the maintainer: not vendored.** It needs the reviewer's agreement, which neither the maintainer nor this plan can promise, and nothing here depends on the text: each ticket is named by its id, §2 sets the reviewer's view beside this triage, and every fix carries its own test in this repository. If the reviewer offers the text for publication, the public tickets and READMEs are added unchanged with credit, the reproductions and private tickets left out.
 
 | # | Question | Decision | Against the two tests |
 |---|---|---|---|
-| D1 | Is the review vendored under `external/`? | **Open.** Recommended: the public tickets and READMEs, unchanged, with the reviewer's agreement; the reproductions and the private tickets left out. | It is the reviewer's text; their agreement is theirs to give. |
+| D1 | Is the review vendored under `external/`? | **Not vendored, decided 2026-12-15.** If the reviewer offers it: the public tickets and READMEs, unchanged, with credit; the reproductions and the private tickets left out. | It is the reviewer's text; their agreement is theirs to give. |
 | D2 | Where does tier 1 sit against wave 1b? | Inside wave 1b's MINOR, ahead of the rows not yet started; tier 2 after it; tier 3 in batches alongside. Cutting the release stays the maintainer's act. | Most tier 1 rows change what an adopter sees; a MINOR with upgrade notes says so, a PATCH would not. |
 | D3 | Is ER10 tier 1? | Yes, after ER4 and ER5. | A node's advertisement is its own promise; today another handle on the same node can withdraw it. The guard is node-local, not a Layer I write guard. |
 | D4 | Is the blob-reuse gap reproduced before it is ranked? | Yes; tier 1 if it holds. | Nothing is claimed about it until it is observed. |

@@ -218,14 +218,14 @@ drift bound, and a per-record WAL checksum (an on-disk format change, against th
 
 [`external-engineering-review-2026-11-26.md`](external-engineering-review-2026-11-26.md) — **the third-party
 engineering review of 2026-11-26: verification and the plan that answers it** (**rev 0.4, 2026-11-30 — tier 1, tier 2 and
-rounds 23–28's buckets W, T and K released in v2.41.0** (#839–#863); closures in the rows, promise by promise, since 2026-12-05 (ER33 only partly delivered: R10-06 not built); §9's low batch released in v2.42.0 (#898, #902); ER26 (#950) and tier 3 — ER34 and ER37 (#975, #976), ER35 (#969, #971), ER36 (#970), ER38 (#967, #968) — released in v2.43.0; open: ER19, D1, D4's reproduction; rev 0.3,
+rounds 23–28's buckets W, T and K released in v2.41.0** (#839–#863); closures in the rows, promise by promise, since 2026-12-05 (ER33 only partly delivered: R10-06 not built); §9's low batch released in v2.42.0 (#898, #902); ER26 (#950) and tier 3 — ER34 and ER37 (#975, #976), ER35 (#969, #971), ER36 (#970), ER38 (#967, #968) — released in v2.43.0; open: ER19, D4's reproduction; rev 0.3,
 2026-11-27, decisions taken by delegation: the maintainer delegated §5, thirteen decisions taken
-where consistent with the architectural objectives and a Promise approach, D1 open; rev 0.2 took four corrections
+where consistent with the architectural objectives and a Promise approach, D1 then open (decided 2026-12-15: not vendored); rev 0.2 took four corrections
 from the design of its tier 1 and added row ER6-T; the triage and designs still to be read by the maintainer). Twenty-two rounds of testing by a third party, 127
 tickets, each reproduced through a public door on `v2.40.0` and a checkout at `542df4ae`. Every ticket was read
 against the code, the candidate-urgent ones again at `01bb75b2`, nothing built or run: none is refuted, six need
 no action, and the priorities run high — this plan's triage is 11 urgent, 41 medium, 69 low (eight tickets
-concern the private companions and are tracked there). The review is not vendored (D1); the verification notes are
+concern the private companions and are tracked there). The review is not vendored (D1, decided 2026-12-15); the verification notes are
 at [`external/2026-11-26-engineering-review/verification/`](external/2026-11-26-engineering-review/verification/).
 Rows ER1–ER38: tier 1 the mailbox key, a lengthened schedule period, a transient tuple space's effect ids, one
 running build per capability, a replaced component that keeps serving, blackboard failover, keyed tuple outputs,
