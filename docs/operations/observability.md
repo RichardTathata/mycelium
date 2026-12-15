@@ -95,6 +95,11 @@ curl -s http://node:8080/stats | jq
   `Individual-scoped frame has no direct route; flooding via relay (topology pressure …)`.
   Remedy: pin the pair with `GossipAgent::connect_peer` — see
   [tuning §RPC-heavy pairs](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn).
+  Since 2.44.0 (deprecations §226) it also counts a frame whose direct route's writer is **backing off** (logged
+  `…direct route is in its reconnect backoff; flooding via relay`: the peer is down, refusing this node, or reachable
+  only through relays, and pinning is not the remedy), and, on a node with no forwarding targets, a frame handed to a
+  backing-off pin's writer alone (logged `…no forwarding targets and its pin's writer is in its reconnect backoff…`),
+  which floods nothing ([tuning](tuning.md#rpc-heavy-pairs--the-topology-pressure-warn)).
 - `grant_use` — what this node's doors found at a grant's use-marker key (`grant/…/used/{door}`) that was
   neither a verified marker nor *never written*, by reading: `tombstone`, `unverifiable`, `legacy`,
   `release_elsewhere`, `release_forged`, `release_replayed` — **each read as used, so none re-arms a grant** —

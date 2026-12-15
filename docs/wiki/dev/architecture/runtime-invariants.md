@@ -225,8 +225,24 @@ switch a vote goes at the proposal's own scope (`src/consensus.rs` `run_consensu
 picks the scope at emit, and a vote to a proposer with no direct route floods and is relayed without being admitted,
 like any `Individual` frame; a proposer counts a vote whatever its scope. Do not read it as licence to route votes
 any other way. The gossip loop sends directly to
-a directly-peered target (latency optimization) and otherwise **falls back to flooding** —
-the seen-set dedups, hop-TTL bounds it. Pre-2026-06-12 the fallback was "optimized" to a
+a forwarding target or a pin (`connect_peer`) **unless that peer's data writer is backing off** — its last connect
+or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
+it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
+flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
+The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
+after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
+clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
+there is at most one per peer this node cannot dial. A pin outside the
+forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
+only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
+route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
+The shard judges the writer-table entry and sends into that entry's queue, replacing a cached sender of a writer since
+replaced (`direct_route_usable!`, `src/agent/tasks.rs`). Until §226 (2026-12-15) a target or pin took the direct route
+whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a peer this
+node could not dial was lost, though relays reached it: asymmetric reachability, or the peer's connection caps
+refusing this node. SWIM's `BecameDead` and `evict_links` leave a pin in place, so a dead pinned peer now costs a
+bounded flood per frame. Gates: `shard_drop_tests::` (`src/agent/tasks.rs`) and the §226 tests in
+`src/request_room_tests.rs`. Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:
 `test_individual_signal_reaches_unpeered_target_via_relay`,
@@ -313,12 +329,10 @@ and for frames a node relays, wrong for a request the node itself sends and wait
 *unknown*, about a request that never left (a gateway's group-committed mints filled its writer to a provider and lost
 client calls). `rpc::call_framed` now sends through `ops::emit_request`: to the target's live, **connected** data writer
 directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::send_counted_until`); with no such writer
-— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard as before, awaiting
-shard room. *Correction (2026-12-15, #874 design note §8.1):* the shard fallback does not escape a backing-off
-writer. When the target is pinned or in the shard's `targets`, the shard sends the request to that same writer, which
-drops it. Only a target with neither floods. For a target in `targets` or a pin, this lasts while its writer is in
-backoff, and indefinitely if the peer cannot be dialled. The fix, "connected, otherwise flood" for every
-direct-route arm, is its own PR (deprecations §226). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
+— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard, awaiting shard
+room. **The shard floods it only since §226:** before, for a pinned or forwarding-target peer, the shard handed the
+request straight back to the same unconnected writer, so it was dropped, and the caller got `Timeout`
+(`a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served`, `src/request_room_tests.rs`). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
 fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
@@ -366,13 +380,7 @@ warms** the link — writers connect lazily on first frame (`mycelium-core/src/w
 `run_peer_writer`), so it spawns the writer and sends a Ping on call, establishing the connection
 *ahead* of the first RPC rather than on its deadline. Call it a little ahead of the RPC (a
 background keeper), not inline — the tuple-space secondary runs exactly such a warm-keeper in
-`become_secondary` (`mycelium-tuple-space/src/lib.rs`). **A pin replaces the flood; it does not add to it**
-(2026-12-15): a pinned target gets one direct send, a writer in its reconnect backoff drops what it takes
-(`mycelium-core/src/writer.rs`, `run_peer_writer`), and SWIM's `BecameDead` and the monitor's `evict_links` close the
-writer but leave the pin. So a frame to a pinned peer this node cannot dial is lost, not relayed, and the pin keeps a
-route, not a connection. The `targets.contains` arm has the same exposure: while the writer is in backoff, and
-indefinitely if the peer cannot be dialled (`docs/design/consensus-votes-individual.md` §8.1). The fix, "connected,
-otherwise flood" for every direct-route arm, is its own PR (deprecations §226). Any RPC-heavy relationship toward a
+`become_secondary` (`mycelium-tuple-space/src/lib.rs`). Any RPC-heavy relationship toward a
 specific peer should pin it; general signalling should not (that is what the seed de-pinning
 protects). Reusable lesson: **an Individual-scoped RPC's latency depends on whether its target is
 a direct forwarding target — for a hot pair, pin the route and warm it, don't rely on flood-relay.**
