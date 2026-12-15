@@ -6527,6 +6527,34 @@ async fn test_anti_entropy_skips_when_synced() {
     }
 }
 
+/// **A Ping from a sender this node knows only second-hand is still answered** (the random-partial-mesh gate,
+/// 2026-12-15). `peers` also fills from other nodes' `known_peers`, and the Ping arm pinged back only a sender new to
+/// `peers`: a dialer whose bootstrap had already heard of it from a third node got no ping-back, so its bootstrap
+/// stayed out of its table until the bootstrap's next health tick (10 s by default). Now a connection's first Ping
+/// is answered either way. Seen failing first with the answer keyed on `sender_is_new` alone: no Ping came back.
+#[tokio::test]
+async fn a_ping_from_a_sender_known_only_second_hand_is_answered() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sender = NodeId::new("127.0.0.1", listener.local_addr().unwrap().port()).unwrap();
+    // Heard of from another node's `known_peers`, before its own Ping arrives.
+    let peers: Arc<papaya::HashMap<NodeId, Instant>> = Arc::new(papaya::HashMap::new());
+    peers.pin().insert(sender.clone(), Instant::now());
+    let (mut writer, reader) = loopback_pair().await;
+    let (tx, _rx) = mpsc::channel(10);
+    let (_shutdown, _handle) = spawn_handler(reader, Arc::new(papaya::HashMap::new()), peers, tx,
+                          Arc::new(ShardedSeen::new(N_GOSSIP_SHARDS)), GossipConfig::default().default_ttl);
+    let accept = tokio::spawn(async move { listener.accept().await.unwrap().0 });
+    send_wire(&mut writer, &WireMessage::Ping { sender: sender.clone(), known_peers: vec![] }).await;
+
+    let mut sock = tokio::time::timeout(Duration::from_secs(2), accept).await
+        .expect("no connection back to a sender known only second-hand: its Ping was not answered").unwrap();
+    let mut buf = BytesMut::new();
+    tokio::time::timeout(Duration::from_secs(2), read_frame(&mut sock, &mut buf)).await
+        .expect("the connection back carried no frame").expect("read_frame");
+    assert!(matches!(decode_wire(&buf).unwrap(), WireMessage::Ping { .. }),
+        "the first frame back is the ping-back, ahead of the StateRequest");
+}
+
 // ── liveness flags ────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -6764,11 +6792,26 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             .map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default()))
             .collect();
         // Every edge of the dial graph, not "every node has a peer", which a node with two edges meets on one.
-        poll_until(
-            || (0..n).all(|i| dials[i].iter().all(|&j| crate::test_util::peered(&agents[i], &agents[j]))),
-            5_000,
-        )
-        .await;
+        // Each dialer learns its bootstrap from the bootstrap's ping-back, which a sender known only second-hand also
+        // gets (2026-12-15: without it a dialer waited for the bootstrap's next health tick, 10 s). On a timeout, say
+        // which edge is missing which side, and each node's table (by index).
+        let linked = || (0..n).all(|i| dials[i].iter().all(|&j| crate::test_util::peered(&agents[i], &agents[j])));
+        let formed = tokio::time::timeout(Duration::from_millis(5_000), async {
+            while !linked() { time::sleep(Duration::from_millis(5)).await; }
+        }).await.is_ok();
+        if !formed {
+            let index = |v: Vec<NodeId>| v.iter().filter_map(|p| (0..n).find(|&k| id(k) == *p)).collect::<Vec<_>>();
+            let has = |x: usize, y: usize| agents[x].peers().contains(agents[y].node_id());
+            let missing: Vec<String> = (0..n)
+                .flat_map(|i| dials[i].iter().map(move |&j| (i, j)))
+                .filter(|&(i, j)| !(has(i, j) && has(j, i)))
+                .map(|(i, j)| format!("{i}->{j} ({i} lists {j}: {}, {j} lists {i}: {})", has(i, j), has(j, i)))
+                .collect();
+            let tables: Vec<String> = agents.iter().enumerate()
+                .map(|(i, a)| format!("{i}: peers {:?} connected {:?}", index(a.peers()), index(a.connected_peers())))
+                .collect();
+            panic!("graph_seed={graph_seed}: dial graph {dials:?} not linked in 5 s; missing {missing:?}; tables {tables:?}");
+        }
 
         // (a) Individual signal src -> non-adjacent dst. Re-emit each second
         // (distinct frames) to distinguish "racing formation" from "never". The window is 20 s, not

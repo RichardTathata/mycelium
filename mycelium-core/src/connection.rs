@@ -488,6 +488,9 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
+    // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
+    // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
+    let mut greeted = false;
     // Test-only: the node this connection's peer last named itself (a `Ping` or `StateRequest`
     // sender) — what an anti-entropy entry is attributed to for the frame filter.
     #[cfg(any(test, feature = "test-frame-filter"))]
@@ -745,7 +748,15 @@ pub async fn handle_connection(
                     is_new
                 };
                 stamp_alive(&task_ctx, sender.id_hash());
-                if sender_is_new {
+                // Answered when the sender is new to `peers` OR this is the first Ping on this connection. `peers`
+                // also fills from other nodes' `known_peers`, so a sender heard of second-hand before its own Ping
+                // arrived was not new, got no ping-back, and stayed unknown to it — its bootstrap peer missing from
+                // its table — until this node's next health tick pinged it (10 s by default). Seen on the random
+                // partial-mesh gate (2026-12-15): node 0 learned node 2 from node 4's Ping before 2's hello arrived.
+                // Still bounded: once per connection, so a pair still exchanges at most three Pings per link.
+                let answer = sender_is_new || (!greeted && sender != node_id);
+                greeted = true;
+                if answer {
                     // Event-driven fan-out activation (WS-B M4: bounded). Add the new peer
                     // to the *current* active forwarding set so it is immediately sendable
                     // (signals, RPC responses, votes) — but only while the set is below the
@@ -780,8 +791,9 @@ pub async fn handle_connection(
                     // ping-before-pull. The activation above makes `sender` sendable
                     // FROM us, but they may not know US yet — their map fills only via
                     // *their* Ping arm. One Ping back closes both directions immediately.
-                    // Loop-safe: fires only on `sender_is_new`, and after this frame we
-                    // are no longer new to them (worst case three pings per pair). Under
+                    // Loop-safe: fires only on `answer` (a new sender, or a connection's first
+                    // Ping), and a connection answers no Ping after its first unless the sender
+                    // is new (worst case three pings per pair). Under
                     // SWIM no TCP pings arrive, so this stays inert there.
                     //
                     // The ping-back MUST carry the peer-exchange sample like every tick
