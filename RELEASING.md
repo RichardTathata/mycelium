@@ -243,9 +243,10 @@ role; a re-pointed tag (`git push --force origin vNEW`, above) is an update and 
 Watch it:
 `gh run watch "$(gh run list --workflow release.yml --event push --limit 1 --json databaseId --jq '.[0].databaseId')"`
 (`--event push`: the workflow also dry-runs on pull requests, and `--limit 1` without it returns one of those). A red
-run means no artefacts and no image for this tag; fix and **re-run all jobs** on the same tag (it uploads with
-`--clobber`; a *re-run failed jobs* after one Linux arch failed leaves the other arch's untagged image in ghcr and a
-Release with no assets until the full re-run). A full re-run attests the rebuilt files again; an earlier run's
+run means no artefacts and no image for this tag; fix and **re-run failed jobs** on the same tag: that re-runs the
+failed job and every job after it (`bundle`, `publish`), keeps the builds that finished, and uploads with `--clobber`
+(v2.43.0, one Linux arch failed: run 49425915067, attempt 2, attached all eight assets). Re-run all jobs only when the
+fix changed what a finished build produces; it rebuilds binaries that are not reproducible. A full re-run attests the rebuilt files again; an earlier run's
 attestation stays in the transparency log and names a digest no longer attached, which is harmless. **A red
 verification step** (`Verify each file's attestation`, `Verify each image's attestation`) means nothing was attached
 and `latest` did not move; do not attach by hand — see § 8, *If verification fails*. **A job cancelled at its
