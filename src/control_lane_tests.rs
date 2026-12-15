@@ -4,7 +4,7 @@
 //! first with the plant its doc names. Assertions are structural — what was delivered, on which
 //! connection, and what was counted — never a duration.
 
-use crate::test_util::alloc_port;
+use crate::test_util::{alloc_port, peered};
 use crate::{GossipAgent, GossipConfig, NodeId};
 use bytes::Bytes;
 use mycelium_core::control_lane::{ControlFrame, LaneVerdict, CONTROL_LANE_DEPTH, CONTROL_LANE_REFUSED_BACKOFF_MS, TEST_CONTROL_KIND};
@@ -670,7 +670,9 @@ async fn a_relay_never_puts_a_received_frame_on_a_lane() {
     r.start().await.unwrap();
     a.start().await.unwrap();
     let mut rx = p.mesh().signal_rx(TEST_CONTROL_KIND);
-    assert!(until(Duration::from_secs(10), || !a.peers().is_empty() && !r.peers().is_empty()).await, "the line never linked");
+    // Both links of the line (A–R and R–P), not "A and R each have a peer", which A–R alone meets while R has not
+    // reached P.
+    assert!(until(Duration::from_secs(10), || peered(&a, &r) && peered(&r, &p)).await, "the line never linked");
 
     assert!(a.mesh().emit(TEST_CONTROL_KIND, crate::SignalScope::Individual(id(pp)), Bytes::from(7u64.to_le_bytes().to_vec())));
     assert_eq!(collect(&mut rx, 1, Duration::from_secs(10)).await, [7].into(), "P received the relayed frame");

@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
+  other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
+  "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
 - **Tests: the `call_cancel` tests that hold a revoke write no longer bound a real disk** (2026-12-15): the flake on
   PR #1000's CI (`a_call_that_completes_while_its_cancel_is_recorded_…`, *"the cancel is answered: Elapsed"*) was a
   stall under the gateway's WAL sync (consistent with the runner's disk), not a hang. Ten tests that hold the revoke
