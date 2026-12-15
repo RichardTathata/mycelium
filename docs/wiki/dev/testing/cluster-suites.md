@@ -38,6 +38,9 @@ claim (calibration ledger, 2026-07-10).
   nightly 06:00 UTC on a **self-hosted** runner labelled `mycelium-scale` (hosted 2-core
   runners hit the Docker-bridge iptables ceiling ~50 nodes — [scale-tests](scale-tests.md)).
 
+A pull request's newer commit cancels its older run of this workflow, and `case-coverage` does not start in a
+cancelled run ([testing.md](testing.md), *A pull request's older CI run is cancelled by its newer one*, 2026-12-15).
+
 ## Harness diagnostics (a red gate names its own cause)
 
 Added 2026-07-10 after a bare "FAIL" with empty stderr cost several diagnosis rounds:
