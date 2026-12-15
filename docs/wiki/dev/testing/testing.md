@@ -418,7 +418,8 @@ toolchain at build time. Bump all of these in their own PR, after running the fu
 `cluster_propose`/`consistent_set` compute quorum from live peers; peers without
 `start_consensus_listener` never vote and every ballot times out. A test omitting this
 passes only via accidental single-node quorum. Pattern (and the peer-ready poll) in
-`src/lib_tests.rs::consensus_pair`.
+`src/lib_tests.rs::consensus_pair`: poll `test_util::peered(&a, &b)` — each holds the other — for every pair the
+ballot crosses, not `!a.peers().is_empty()` (see the next section).
 
 ### A member can answer after the decision, with a refusal (#951, 2026-12-10)
 
@@ -466,9 +467,25 @@ it at 0 (the housekeeping PR #978; before, a `try_recv` after that drain was the
 
 ## Structural polling, not fixed sleeps
 
-Assert cluster state with a predicate poll (`poll_until(|| !a.peers().is_empty(), …)`), not
+Assert cluster state with a predicate poll (`poll_until(|| test_util::peered(&a, &b), …)`), not
 `sleep(300ms)`. A fixed sleep passes by luck on fast machines and hides the race on slow
 ones; the structural poll converts a timing race into a deterministic failure.
+
+**Poll for the peer you need, not for any peer** (2026-12-15). `!a.peers().is_empty()` holds as soon as A has *a*
+peer; with a third node in the test, that can be one the operation does not cross while the one it does is still
+unknown. `src/test_util.rs::peered(x, y)` is the named-pair form (each holds the other in its peers table); a
+multi-node gate polls it over every edge the operation needs (the random-partial-mesh test polls every edge of its dial
+graph). In a two-node test the two forms coincide, so the old polls there were not wrong, only weaker than they read;
+the consensus pair helpers use `peered` so a third node added later cannot open the gap.
+
+`peered` reads membership's table, not the transport: peer exchange (`known_peers`) and SWIM's `BecameAlive` put a
+node there on hearsay, so in a star A→C, B→C it can hold for A and B before either has dialled the other (a review saw
+that in 6 of 16 runs). That is the right gate for a ballot, whose quorum is computed from the same table. For a
+one-shot Individual send between nodes that share a neighbour, gate on `connected_peers()` or on a delivered marker
+exchange (`consensus_votes_to_proposer_tests`' `markers`).
+`lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer` pins `peered`'s definition (it is false for two
+nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
+form would stay green.
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
@@ -816,6 +833,18 @@ acceptor — slot reuse, the lease's wall-clock end, the electorate migration �
 `mycelium-model`, which calls the engine's own decision functions and explores every interleaving of a small,
 finite configuration. It has its own page: **[acceptor-model.md](acceptor-model.md)** — what is shared with the
 code, what is written again, the bound, and what to do when a pinned state count moves.
+
+## A pull request's older CI run is cancelled by its newer one (2026-12-15)
+
+`ci.yml` and `cluster-suites.yml` carry a workflow-level `concurrency` group keyed by the pull request's number,
+with `cancel-in-progress` on pull requests only: a new commit cancels that PR's run of the superseded commit. Every
+other event — a push to `main`, the schedule, a dispatch — gets a group of its own (`github.run_id`), so none is
+cancelled or held pending behind another (the `scale-nightly.yml` lesson, scale-tests page, 2026-09-16). **Why:** on
+2026-12-15, 5 of the 12 queued or running CI runs were for commits already replaced by review fixes, each holding
+about 31 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered waited hours, and macOS jobs expired
+unassigned. The coverage jobs (`test-coverage`, `case-coverage`) run `if: ${{ !cancelled() }}`, not `always()`: still after a
+failed or skipped need, but not in a cancelled run, where `always()` started them on the old commit to fail and to
+take a runner slot. So a superseded run ends cancelled, not red, and the merge gate reads only the head's checks.
 
 ## The CI flake tier (structural, Run-38 floor fix)
 

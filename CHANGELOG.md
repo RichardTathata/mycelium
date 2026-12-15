@@ -9,12 +9,27 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
+  other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
+  "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
+- **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
+  new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
+  no longer start in a cancelled run (`testing.md`).
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's
   `TaskStatusUpdate.detail`, `sseStream`'s `method`/`body` and `SseOptions.onOpen`, and ER35's doc corrections; `mycelium-reason` 0.12.2 (ER38's fixes, §214); `mycelium-guardrails` 1.2.0, which names each required
   filter whole in `strength_report()` and says what `max_turns` does, and needs v2.43.0 (§217). The SDKs installed from the `v2.43.0` archive carry the
   same code under their old versions (0.2.17, 0.2.10). `docs/guide/building-on-mycelium.md` pins the new Rust tags.
+
+- **Tests: the full-mesh vote-cost test runs with a hop budget of `n`** (2026-12-15).
+  `vote_sends_in_a_full_mesh_are_the_models` failed in CI at `N = g = 7` (`grpse`, "the votes never settled", two
+  relays not made with the hop budget spent). The direct copy of a vote frame reached one member after a five-link relay
+  chain had already brought it there. Under the default `default_ttl` of 5, which such a chain spends at any `g ≥ 6` (here, 7), that member admitted the frame and relayed it
+  to no one, and the seen-set then dropped the direct copy. Nothing was lost (every other member admitted both frames),
+  but the model's `(g − 1)²` sends and `n` shard entries per frame assume every member relays. The test's full mesh now
+  sets `default_ttl` to `n`, which covers the longest chain of first arrivals (`n − 1` links), and asserts that no relay
+  spent its budget. Test-only. The design note's §6.1 says what defaults cost instead.
 
 ## [2.43.0] — 2026-12-14
 
