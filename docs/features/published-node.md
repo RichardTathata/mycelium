@@ -37,8 +37,8 @@ This feature is turned on in code.
   a tag, which would sign as the tag and so attests nothing.
 - [`scripts/verify-release-attestation.sh`](../../scripts/verify-release-attestation.sh) — the workflow's verification,
   run after every attestation and before every upload or image tag; [`scripts/check-release-workflow.py`](../../scripts/check-release-workflow.py)
-  (in `make check`) holds the workflow's shape — triggers, permissions, pins, step conditions, and every upload and
-  image tag after its verification.
+  (in `make check`) holds the workflow's shape — triggers, permissions, pins, step conditions, every upload and
+  image tag after its verification, and a time limit on every job (at most 120 minutes).
 - **Verify a download** (the full set, offline and cosign forms: [`RELEASING.md` § 8](../../RELEASING.md#8-publish-the-github-release)):
   `gh attestation verify mycelium-NEW-linux-x86_64.tar.gz --repo RichardTathata/mycelium --cert-identity
   https://github.com/RichardTathata/mycelium/.github/workflows/release.yml@refs/tags/vNEW --deny-self-hosted-runners`, and the same with

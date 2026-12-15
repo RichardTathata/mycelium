@@ -70,6 +70,7 @@ jobs:
   version:
     name: The version, and whether this is a dry run
     runs-on: ubuntu-latest
+    timeout-minutes: 10   # a stalled runner fails here, not at GitHub's 6-hour default (check-release-workflow.py: timeout)
     permissions:
       contents: read
     outputs:
@@ -144,6 +145,7 @@ jobs:
           - { arch: amd64, target: x86_64,  runner: ubuntu-latest }
           - { arch: arm64, target: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write   # the per-arch image, pushed by digest on a tag
@@ -225,6 +227,7 @@ jobs:
     name: macOS aarch64
     needs: version
     runs-on: macos-latest
+    timeout-minutes: 90
     permissions:
       contents: read
     env:
@@ -268,6 +271,7 @@ jobs:
     name: ${{ needs.version.outputs.dry_run == 'true' && 'Bundle, attested (dry run)' || 'Bundle, attested' }}
     needs: [version, linux, macos]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       id-token: write       # the OIDC token Fulcio exchanges for a short-lived signing certificate
@@ -363,6 +367,7 @@ jobs:
     needs: [version, bundle]
     if: needs.version.outputs.dry_run == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write       # the Release and its assets
       packages: write       # the image index, its tags, and the image attestations pushed beside it

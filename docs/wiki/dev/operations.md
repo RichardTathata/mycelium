@@ -140,7 +140,8 @@ image index and both per-arch images (`actions/attest`, SLSA v1, Sigstore keyles
 (`scripts/verify-release-attestation.sh`) before it uploads or moves `latest`, which is now its own step after the
 image verifies; permissions are per job and every action is pinned by SHA, gated by `scripts/check-release-workflow.py`
 (an allow-list for triggers, permissions, actions, conditions, the `gh`/`imagetools` commands and the verification
-steps' lines; a deny-list for other shell). `latest` — the Release's label and `:latest` — moves only for the highest
+steps' lines, and every job's `timeout-minutes` — at most 120, since v2.43.0's Linux aarch64 build hung in `apt-get`
+for GitHub's 6-hour default; a deny-list for other shell). `latest` — the Release's label and `:latest` — moves only for the highest
 `vX.Y.Z` tag (`scripts/release-is-latest.py`, 2026-11-22). A dry run attests and verifies the files only — the image half first runs at a tag (`what-is-proven.md`,
 `binary-provenance`). Entry page: `docs/features/published-node.md`; logs `.log/2026-10-23-published-node.md`,
 `.log/2026-11-22-so3-signed-releases.md`, `.log/2026-11-22-release-latest-highest.md`.
