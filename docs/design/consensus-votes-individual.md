@@ -645,7 +645,8 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    Then it inserts or re-stamps the proposer.
 
    **When the set is full, a new route is refused,** and its votes flood. The one exception is a **stale** entry,
-   one whose peer has no live writer. The insert removes that entry first, by the same stamp-checked `compute` as the
+   one whose peer has no live writer, or is now in `targets` (the published active set) or pinned. Such an entry is
+   redundant: the peer already has a direct route, and removing the entry closes or opens no connection. The insert removes that entry first, by the same stamp-checked `compute` as the
    release (point 5).
 
    A route with a live writer is never evicted. If it were, the writer would keep its socket until it idled out, and
@@ -667,7 +668,8 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
      entry, so routes add at most `k` outbound connections. A writer that other traffic keeps alive would exist
      without the route.
    - **When `k` shrinks,** the tick trims nothing. New warms are refused until entries release below the new `k`, which
-     takes at most one idle window. Pins, control lanes, reply writers
+     takes at most one idle window for an entry whose writer carries nothing. An entry whose writer other traffic keeps
+     alive is stale once its peer is in `targets` or pinned. Otherwise it holds its slot while that traffic lasts. Pins, control lanes, reply writers
      and the active set's `k` are counted separately, as today.
    - **Routes per peer:** a proposer gains a route only from members of groups no larger than `k`. So its added inbound
      connections are at most `Σ (g_i − 1)`, with each `g_i ≤ k`, over the groups it proposes in.
@@ -822,8 +824,8 @@ commit in every cell. The cells:
 | **TLS** | N = 30, g ∈ {3, 7}, last placed, `[tls]` on both arms | sends ≤ `Group`'s. The handshake must finish within phase 1, or the votes flood |
 | **Sparse** | N = 30, g = 5, last placed, `writer_idle_timeout_secs = 1`, a 2 s gap between ballots, so every route has idled out before each ballot | sends ≤ `Group`'s. Every ballot re-warms, so this is the cell where a slow dial shows |
 | **Long run, shuffle active** | N = 30, g = 5, last placed, 200 ballots over at least 120 s, so the shuffle swaps one active-set member a tick and `evict_links` closes route writers | sends ≤ `Group`'s; report how often a vote flooded after an eviction |
-| **Cap** | N = 30, g = 7 with all seven rotating (six proposers per voter), cap forced to 2 by a test hook | sends ≤ the **no-route** arm's, never above it. At every sample, each node's `cached_connections` exceeds the no-route arm's maximum by at most 2. Refusals are reported. ≤ `Group` is not expected here: most votes flood by construction |
-| **Many groups** | N = 30, each node in three groups of g = 5 with rotating proposers, so a voter hears more than `k` proposers | sends ≤ `Group`'s at the default cap, with refusals active. At every sample, each node's `cached_connections` exceeds the no-route arm's maximum by at most `k` |
+| **Cap** | N = 30, g = 7 with all seven rotating (six proposers per voter), cap forced to 2 by a test hook | sends ≤ the **no-route** arm's, never above it. At every sample on every node, in the same mesh: `electorate_routes` ≤ 2, and live writers to route-set peers that are neither targets nor pinned ≤ the set's size. Refusals are reported. ≤ `Group` is not expected here: most votes flood by construction |
+| **Many groups** | N = 30, each node in three groups of g = 5 with rotating proposers, so a voter hears more than `k` proposers | sends ≤ `Group`'s at the default cap, with refusals active. At every sample on every node, in the same mesh: `electorate_routes` ≤ `k`, and live writers to route-set peers that are neither targets nor pinned ≤ the set's size |
 | **Restart** | N = 30, g = 5, last placed. One proposer is killed and restarted mid-run | every ballot after the restart commits. Sends ≤ the no-route arm's over the same ballots. Report how long its voters flooded, expected ≤ `writer_idle_timeout_secs` plus the backoff |
 | **Undialable** | N = 30, g = 5, last placed. A test hook makes every voter's dial to one proposer fail, while relays reach it | that proposer's ballots commit. Its sends ≤ the no-route arm's. Dials per voter to it ≤ ⌈run time / (idle timeout + reconnect backoff)⌉ + 1, which is no storm |
 | **Larger than `k`** | N = 30 (k = 10), g = 15; no route by design | report `Group` against unrouted `Individual`, which closes or reopens §8.2 point 7's gap |
@@ -861,7 +863,7 @@ and where the criterion can fail.
     a source break, as in 2.42.0.
 - **Deprecation §227** (§226 is the dependency's). It applies with the switch on:
   - a node opens up to `k` more outbound connections, to proposers of its groups of at most `k` members. Past `k`, a
-    new route is refused, and those votes flood until a route's writer ends;
+    new route is refused, and those votes flood until an entry goes stale (its writer ends, or its peer enters `targets` or is pinned);
   - those connections sit outside `max_active_connections`. They are the one exception to that cap besides pins,
     control lanes and reply writers, and are bounded by the same `k`;
   - a proposer receives up to `Σ (g_i − 1)` more inbound connections, each `g_i ≤ k`, which count against
