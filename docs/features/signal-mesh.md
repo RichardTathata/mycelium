@@ -65,6 +65,11 @@ does not depend on membership).
   its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the proposal's group or
   the cluster. Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
+- **An `Individual` frame is direct only while its writer is connected** ([deprecations §226](../guide/deprecations.md)):
+  a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone while the writer
+  holds a connected socket. While the writer is dialling, in its reconnect backoff or ended, the frame floods to every
+  forwarding target, and `individual_flood_fallbacks` counts it. A pin is handed its copy too, so its writer redials.
+  Before §226 such a frame went to the unconnected writer alone and was lost, though relays reached the peer.
 - **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is

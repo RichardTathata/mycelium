@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **An `Individual` frame takes a direct route only while its writer is connected; otherwise it floods** (§226). A
+  frame to a forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer
+  was in its reconnect backoff, or could not connect, the frame was lost and not flooded. This lasted for as long as
+  this node could not dial the peer though relays reached it, and #864's request path to such a peer timed out the
+  same way. Now the frame floods to every forwarding target, counted in `individual_flood_fallbacks`; a pin is handed
+  its copy too, so its writer redials and the route becomes direct again. Exposed before: `mycelium-tuple-space`'s
+  primary/secondary pins and electorates pinned for `consensus_votes_to_proposer` (§197). No API, wire or
+  configuration change. *Check:* `cargo test --lib -- shard_drop_tests:: request_room_tests::`.
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's

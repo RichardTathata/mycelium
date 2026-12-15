@@ -244,3 +244,113 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
     assert_eq!(served.load(Ordering::SeqCst), 1);
     assert_eq!(counts, (0, 1, 0, 0), "(direct, via_shard, via_shard_unconnected, not_sent)");
 }
+
+/// **§226's line: B; R bootstrapping to B, its data writer to B connected; then A's every data writer to B held in its
+/// connect — live, without a socket, as in its reconnect backoff, where it drops whatever it takes — and A bootstrapping
+/// to R.** R's writer is connected before the hold is set, and does not idle out, so only A's is held: B is reachable
+/// through R and not from A, the asymmetric reachability §226 is about. `pin` pins B at A (`connect_peer`), which spawns
+/// A's writer at once; without it A's own gossip, flooded to its forwarding targets, does — so B is one of them.
+async fn held_through_a_relay(hooks: &mut Hooks, pin: bool) -> (Arc<GossipAgent>, Arc<GossipAgent>, Arc<GossipAgent>, NodeId) {
+    let (pa, pr, pb) = (alloc_port(), alloc_port(), alloc_port());
+    let (na, nr, nb) = (id(pa), id(pr), id(pb));
+    let mk = |port: u16, boots: Vec<NodeId>| {
+        let mut c = GossipConfig::default();
+        c.bind_port = port;
+        c.bootstrap_peers = boots;
+        c.health_check_max_jitter_ms = 50;
+        c.writer_idle_timeout_secs = 0;
+        Arc::new(GossipAgent::new(id(port), c))
+    };
+    let b = mk(pb, vec![]);
+    b.start().await.unwrap();
+    let r = mk(pr, vec![nb.clone()]);
+    r.start().await.unwrap();
+    assert!(until(Duration::from_secs(15), || data_connected(&r, &nb) && b.peers().contains(&nr)).await, "R and B never connected");
+    let connect = hooks.hold(&TEST_CONNECT_HOLD, nb.to_string());
+    let a = mk(pa, vec![nr.clone()]);
+    a.start().await.unwrap();
+    assert!(until(Duration::from_secs(15), || data_connected(&a, &nr) && r.peers().contains(&na)).await, "A and R never connected");
+    if pin {
+        a.connect_peer(nb.clone());
+    }
+    let mut i = 0u64;
+    assert!(until(Duration::from_secs(15), || {
+        i += 1;
+        let _ = a.kv().set(format!("route/spawn/{i}"), b"x".to_vec());
+        connect.reached.load(Ordering::SeqCst) >= 1
+    }).await, "A's writer to B never reached its connect");
+    assert!(a.peer_writers.pin().get(&nb).is_some_and(|e| e.is_live() && !e.connected.load(Ordering::Acquire)), "A's writer to B is live without a socket");
+    assert!(data_connected(&r, &nb), "R's writer to B is connected: the relay reaches B");
+    (a, r, b, nb)
+}
+
+/// An Individual emit from A to B (§226's line) arrives at B while A's writer to B has no socket.
+async fn emit_arrives_through_the_relay(pin: bool) {
+    let mut hooks = Hooks(Vec::new());
+    let (a, r, b, nb) = held_through_a_relay(&mut hooks, pin).await;
+    let mut rx = b.mesh().signal_rx("route.probe");
+    let fallbacks_before = a.system_stats().individual_flood_fallbacks;
+    assert!(a.mesh().emit("route.probe", crate::SignalScope::Individual(nb.clone()), Bytes::from_static(b"p")));
+    let got = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+    let fallbacks = a.system_stats().individual_flood_fallbacks - fallbacks_before;
+    // B comes back for A: the connect is released, A's writer to B connects, and the direct route is taken again —
+    // the next emit is received and not counted a fallback.
+    drop(hooks);
+    let reconnected = until(Duration::from_secs(15), || data_connected(&a, &nb)).await;
+    let mut late = None;
+    if reconnected {
+        // Every copy of the first emit already queued at A's writer arrives now, dropped by B's seen-set.
+        let before = a.system_stats().individual_flood_fallbacks;
+        assert!(a.mesh().emit("route.probe", crate::SignalScope::Individual(nb.clone()), Bytes::from_static(b"q")));
+        let got = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+        late = Some((got, a.system_stats().individual_flood_fallbacks - before));
+    }
+    a.shutdown().await;
+    r.shutdown().await;
+    b.shutdown().await;
+    let got = got.unwrap_or_else(|_| panic!("pin = {pin}: B never received the emit while A's writer to B had no socket"));
+    assert_eq!(got.map(|s| s.payload), Some(Bytes::from_static(b"p")));
+    assert!(fallbacks >= 1, "the fallback is counted");
+    assert!(reconnected, "pin = {pin}: A's writer to B never connected once the connect was released");
+    let (got, fallbacks) = late.expect("emitted once reconnected");
+    assert_eq!(got.expect("B received the emit sent once reconnected").map(|s| s.payload), Some(Bytes::from_static(b"q")),
+        "one copy of each emit: B's seen-set dropped the first emit's later copies");
+    assert_eq!(fallbacks, 0, "pin = {pin}: reconnected, the emit took the direct route");
+}
+
+/// **§226: an Individual emit to a pinned peer whose writer has no socket arrives through a relay.** Seen failing first
+/// with the pre-§226 rule (a pin always takes the direct route): B never received the emit while A's writer was held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay() {
+    emit_arrives_through_the_relay(true).await;
+}
+
+/// **§226: the same for a forwarding target, not pinned.** Seen failing first with the pre-§226 rule (a forwarding
+/// target always takes the direct route): B never received the emit while A's writer was held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_individual_emit_to_a_target_without_a_socket_arrives_through_a_relay() {
+    emit_arrives_through_the_relay(false).await;
+}
+
+/// **§226 on #864's request path: a request to a pinned peer whose writer has no socket is relayed and served.** The
+/// request is given to the shard (`via_shard_unconnected`, Q4), which floods it; R relays it, B serves it once, and A
+/// has the answer — all while A's connect to B is held. Seen failing first with the pre-§226 rule: the shard handed
+/// the request straight back to the held writer, and the call timed out (`Err(Timeout)`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served() {
+    let mut hooks = Hooks(Vec::new());
+    let (a, r, b, nb) = held_through_a_relay(&mut hooks, true).await;
+    let served = Arc::new(AtomicUsize::new(0));
+    serve(&b, &served);
+    let reply = a.service().rpc_call(nb, "room.echo", Bytes::from_static(b"pinned"), Duration::from_secs(15)).await;
+    let s = &a.task_ctx.request_sends;
+    let unconnected = s.via_shard_unconnected.load(Ordering::Relaxed);
+    let n = served.load(Ordering::SeqCst);
+    drop(hooks);
+    a.shutdown().await;
+    r.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(reply, Ok(Bytes::from_static(b"pinned")), "served {n}");
+    assert_eq!(n, 1);
+    assert_eq!(unconnected, 1, "the request went to the shard: A's writer to B had no socket");
+}
