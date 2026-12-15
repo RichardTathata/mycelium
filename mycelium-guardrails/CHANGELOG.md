@@ -10,7 +10,7 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [1.2.0] — 2026-12-15
 
-On mycelium v2.43.0. A MINOR: no API change, but the text of a strength-report clause changes (below), and code that
+On mycelium v2.43.0. A MINOR: no API change, but the text of two strength-report clauses changes (below), and code that
 parsed it reads it anew. **Requires `mycelium` v2.43.0 or later** — the release that carries `impl Display for
 CapFilter` (engineering review ER36; `deprecations.md` §217).
 
@@ -21,6 +21,10 @@ CapFilter` (engineering review ER36; `deprecations.md` §217).
   **The separator between filters changed** from `, ` to `; `, because a filter's own constraints are separated by
   `, `. Code that parsed the detail text reads it anew. Seen failing first:
   `report_names_each_required_capability_with_its_constraints` (`src/policy.rs`).
+- **The `max_turns` clause says what the limit does** (ER38 PR A; R12-05, D5). Its detail read `at most {n} LLM turns
+  per task`; it now reads `tool calls in LLM turns 1..{n-1}; turn {n} is the final answer`, and for `n` of 1 or 0 `no
+  tool call: the first LLM turn is the final answer` — turn N uses no tool, and `max_turns = 0` behaves as 1. No
+  behaviour change; the doc comments of `Policy::max_turns` say the same, pinned by `strength_tiers_are_correct`.
 
 ## [1.1.1] — 2026-11-12
 

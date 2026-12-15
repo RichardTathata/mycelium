@@ -24,7 +24,7 @@ first.
 - **`await_ready` ends at its deadline**, not up to 250 ms past it (R6-07)
   (`the_wait_ends_at_its_deadline_not_a_period_later`).
 - `TraceRecorder`'s audit doc comment names the other `InvalidField` case: a store that did not keep the sealed record
-  (mycelium #994). The classified-pair tests open their evidence journals `Lenient` and read records behind a barrier,
+  (mycelium #994; that case exists from mycelium v2.43.0, and the crate itself still needs only 2.41.0). The classified-pair tests open their evidence journals `Lenient` and read records behind a barrier,
   and the guide-20 snippet test runs on one thread (#926); test-only.
 
 ## [0.12.1] — 2026-12-09

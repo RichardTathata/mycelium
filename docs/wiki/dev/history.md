@@ -42,9 +42,9 @@ slow disk (#926, #987), shutdown races in stream sends and the in-process log-gr
 test family (#982, #986); flakes #942 (#943), #951 (#954), #958 (#961), #962 (#964), #973. **Examples and docs:** the
 co-op card feed (#972), the fleet examples' node logs (#990, #991), locality's feature page (#983), review nits (#977),
 the runtime-gaps rows (#946), a platform-distribution sketch (#947), the scale nightly's post-run hook (#957).
-Companions are not cut with this release: since their tags, `mycelium-py` (0.2.17) and `mycelium-ts` (0.2.10) carry the
-tool stream and `TaskCanceledError`, `mycelium-reason` (0.12.1) ER38's fixes, `mycelium-guardrails` (1.1.1)
-`strength_report()`'s whole filters; `langgraph-checkpoint-mycelium` 0.3.6 and `strands-session-mycelium` 0.1.2
+Companions were tagged after it, on 2026-12-15 (#998): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 (the tool stream,
+`TaskCanceledError`), `mycelium-reason` 0.12.2 (ER38's fixes), `mycelium-guardrails` 1.2.0 (`strength_report()`'s whole
+filters and `max_turns` text; needs v2.43.0); `langgraph-checkpoint-mycelium` 0.3.6 and `strands-session-mycelium` 0.1.2
 unchanged. Wire **v12** unchanged; source breaks named by the compiler (§206, §207, §216/§220's `SystemStats`, §217,
 §221's `Doctor`; §208 in `mycelium-ts` under `strictNullChecks`); upgrade notes `deprecations.md` §206–§225. Log:
 `.log/2026-12-14-release-v2.43.0.md`.
