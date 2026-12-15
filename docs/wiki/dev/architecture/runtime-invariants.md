@@ -228,14 +228,15 @@ any other way. The gossip loop sends directly to
 a forwarding target or a pin (`connect_peer`) **only while that peer's data writer is connected** (latency
 optimization) and otherwise **falls back to flooding** — the seen-set dedups, hop-TTL bounds it. A pin outside the
 forwarding targets is handed its copy beside the flood, so its writer redials on its next frame (a writer dials only
-when it takes one); a forwarding target is in the flood anyway. Until §226 (2026-12-15) a target or pin took the direct
+when it takes one); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a route
+(direct if connected, else handed the copy to dial, counted); only an unpinned frame is dropped there. Until §226 (2026-12-15) a target or pin took the direct
 route whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a
 peer this node could not dial was lost, though relays reached it: asymmetric reachability, or the peer's connection
 caps refusing this node. SWIM's `BecameDead` and `evict_links` leave a pin in place. The `connected` read is a
 snapshot: a socket lost after it can take one frame with it, which the writer counts. Gates:
 `an_individual_frame_to_a_pin_with_no_connected_writer_floods`,
-`an_individual_frame_to_a_target_with_no_connected_writer_floods`, `a_pin_with_no_writer_is_handed_a_copy_so_it_redials`
-(`src/agent/tasks.rs`); `an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay` and its target
+`an_individual_frame_to_a_target_with_no_connected_writer_floods`, `a_pin_with_no_writer_is_handed_a_copy_so_it_redials`,
+`with_no_forwarding_targets_a_pin_still_takes_the_frame` (`src/agent/tasks.rs`); `an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay` and its target
 twin (`src/request_room_tests.rs`). Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:

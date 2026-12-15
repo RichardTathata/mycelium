@@ -68,7 +68,8 @@ does not depend on membership).
 - **An `Individual` frame is direct only while its writer is connected** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone while the writer
   holds a connected socket. While the writer is dialling, in its reconnect backoff or ended, the frame floods to every
-  forwarding target, and `individual_flood_fallbacks` counts it. A pin is handed its copy too, so its writer redials.
+  forwarding target, and `individual_flood_fallbacks` counts it. A pin is handed its copy too, so its writer redials,
+  and a pin is still a route when this node has no forwarding targets at all.
   Before §226 such a frame went to the unconnected writer alone and was lost, though relays reached the peer.
 - **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at

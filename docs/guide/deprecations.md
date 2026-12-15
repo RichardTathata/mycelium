@@ -9767,7 +9767,11 @@ one else — when the target is one of this node's forwarding targets or is pinn
 used). When the writer is dialling, in its reconnect backoff, or has ended, the frame floods to every forwarding target,
 as a frame with no direct route always has, and is counted in `individual_flood_fallbacks`. A forwarding target is in
 that flood. A pin outside the forwarding targets is handed its own copy too, so a pin whose writer idled out or was
-evicted redials on its next frame and becomes direct again once connected.
+evicted redials on its next frame and becomes direct again once connected. **With no forwarding targets at all**
+(early startup, or a node whose only route is a pin) a pinned target is still a route: direct while its writer is
+connected, and otherwise handed the copy so the writer dials. That case is counted in `individual_flood_fallbacks`,
+because there is nothing to flood to and a writer in its backoff drops the copy. Before §226 every `Individual`
+frame was dropped there, pinned or not. A frame with no pin and no targets is still dropped and counted, as before.
 
 **Why.** A writer without a socket drops what it dequeues: in its backoff (`count_never_left`) and the frame in hand
 when a connect fails. SWIM marking a peer dead, and `evict_links`, leave the pin in place. So while a pinned or
@@ -9784,8 +9788,9 @@ pin is direct while its writer is connected and floods otherwise. Before §226 a
 writer could not connect. Each frame sent while the writer is unconnected costs one flood, and one more frame
 crosses the wire: the target receives the relayed copy and, once its writer connects, perhaps the direct one; the
 receiver's seen-set drops the second copy before delivery and relay. The pin's copy sent while its writer is in backoff
-is still dropped there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. Now the
-relays carry the frame, so that count is not a lost delivery. One frame can still be lost at the moment a socket
+is still dropped there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. **For a
+pinned peer those counts can overstate loss:** the relays now carry the frame, so such a drop is not a lost delivery
+(not separated yet). One frame can still be lost at the moment a socket
 fails: the connected flag is read once per frame, and the writer then counts the loss as for any frame in hand.
 
 **Will the compiler tell me?** No: a routing change at run time. No signature, wire format or configuration changes.
@@ -9794,6 +9799,6 @@ fails: the connected flag is read once per frame, and the writer then counts the
   an_individual_frame_to_a_target_with_no_connected_writer_floods a_pin_with_no_writer_is_handed_a_copy_so_it_redials
   an_individual_emit_to_a_pinned_peer_without_a_socket_arrives_through_a_relay
   an_individual_emit_to_a_target_without_a_socket_arrives_through_a_relay
-  a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served`.
+  a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served with_no_forwarding_targets_a_pin_still_takes_the_frame`.
 - **Code:** `src/agent/tasks.rs` (`run_gossip_shard`, the `ForwardHint::Individual` arm); `mycelium-core/src/ops.rs`
   (`offer_request`, unchanged: its shard fallback now floods).

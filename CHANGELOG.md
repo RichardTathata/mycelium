@@ -14,7 +14,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   was in its reconnect backoff, or could not connect, the frame was lost and not flooded. This lasted for as long as
   this node could not dial the peer though relays reached it, and #864's request path to such a peer timed out the
   same way. Now the frame floods to every forwarding target, counted in `individual_flood_fallbacks`; a pin is handed
-  its copy too, so its writer redials and the route becomes direct again. Exposed before: `mycelium-tuple-space`'s
+  its copy too, so its writer redials and the route becomes direct again. With no forwarding targets at all (early
+  startup), a pinned target is no longer dropped: its writer takes the frame. Exposed before: `mycelium-tuple-space`'s
   primary/secondary pins and electorates pinned for `consensus_votes_to_proposer` (§197). No API, wire or
   configuration change. *Check:* `cargo test --lib -- shard_drop_tests:: request_room_tests::`.
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)

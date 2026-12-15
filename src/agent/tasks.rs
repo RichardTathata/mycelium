@@ -449,11 +449,30 @@ pub(super) async fn run_gossip_shard(
                     // is a delivery failure the caller only sees as a timeout
                     // — make it legible.
                     if let ForwardHint::Individual(target) = &hint {
-                        let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
-                        if c == 0 || c.is_multiple_of(256) {
-                            warn!(target_node = %target,
-                                "Individual-scoped frame dropped: no peers at all \
-                                 (RPC/vote cannot be delivered; will surface as timeout)");
+                        // A pin is a route even with no forwarding targets (early startup, or a node whose only route
+                        // is its pin): direct while its writer is connected; otherwise its writer is still handed the
+                        // copy, so it dials (§226). There is nothing to flood to, so an unconnected pin's copy is
+                        // counted a fallback — it is the only hand-off, and a writer in its backoff drops it — as is
+                        // a frame with no pin, which no hand-off takes.
+                        let pinned = target.id_hash() != sender_hash && pinned_peers.pin().contains_key(target);
+                        let connected = pinned && peer_writers.pin().get(target)
+                            .is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire));
+                        if !connected {
+                            let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
+                            if c == 0 || c.is_multiple_of(256) {
+                                if pinned {
+                                    warn!(target_node = %target,
+                                        "Individual-scoped frame has no forwarding targets and its pin has no \
+                                         connected writer; handed to the pin's writer only (it may drop it in its backoff)");
+                                } else {
+                                    warn!(target_node = %target,
+                                        "Individual-scoped frame dropped: no peers at all \
+                                         (RPC/vote cannot be delivered; will surface as timeout)");
+                                }
+                            }
+                        }
+                        if pinned {
+                            send_to_peer!(target, data);
                         }
                     }
                     continue;
@@ -2048,6 +2067,25 @@ mod shard_drop_tests {
         assert_eq!(s.settle_and_stop().await, 0);
         assert_eq!(fallbacks.load(Ordering::Relaxed), 1);
         assert_eq!((copies(&mut at_relay), copies(&mut at_pin)), (1, 1), "(relay, pin) copies");
+    }
+
+    /// **§226: with no forwarding targets at all, a pin is still a route** (early startup, or a node whose only route is
+    /// its pin). Connected, the pin takes the frame directly, not counted; unconnected or with no writer, it is still
+    /// handed the copy so its writer dials, counted a fallback (there is nothing to flood to). Seen failing first with the
+    /// pre-fix empty-set arm (every Individual frame dropped): the pin took 0 copies, not 1.
+    #[tokio::test]
+    async fn with_no_forwarding_targets_a_pin_still_takes_the_frame() {
+        let pin = NodeId::new("127.0.0.1", 15_767).unwrap();
+        for state in [Some(true), Some(false), None] {
+            let (_hp, mut at_pin) = tap(&pin);
+            let s = shard_with(vec![], std::slice::from_ref(&pin), 0, false);
+            if let Some(connected) = state { entry(&s.writers, &pin, connected); }
+            s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::Individual(pin.clone())));
+            let fallbacks = Arc::clone(&s.fallbacks);
+            assert_eq!(s.settle_and_stop().await, 0);
+            assert_eq!(copies(&mut at_pin), 1, "writer {state:?}: the pin's copies");
+            assert_eq!(fallbacks.load(Ordering::Relaxed), u64::from(state != Some(true)), "writer {state:?}: counted a fallback");
+        }
     }
 
     /// **§226: the same for a target among the forwarding targets** — its writer in its backoff (no connected socket):
