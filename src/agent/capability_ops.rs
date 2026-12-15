@@ -386,10 +386,13 @@ pub(super) fn resolve_filter_in(read: &AuthzRead<'_>, filter: &CapFilter, now_ms
 }
 
 /// Who is asking, for the capability-authorization gate's accounting (ER35 PR B, round 2 of #971's review, B2). A
-/// **caller-facing** read — `resolve`, `resolve_wiring`, a wired dispatch, the gateway's lookups, `/a2a`, sharding,
-/// `demand` and `GET /gateway/demand` — counts what it refused and warns (rate-limited); a **background**
-/// re-evaluation (the watches, opacity, the group `requires` loop, the governor, the coverage-gap detector, the state
-/// machine) applies the same rule silently, so a forged advertiser cannot amplify the log or the counter.
+/// **caller-facing** read — `resolve`, `resolve_wiring`, a wired dispatch, the gateway's lookups, `/a2a`'s task
+/// routing, sharding, `demand`, `GET /gateway/demand`, `suggest_leader_with_requirements` and the state machine's
+/// Planning gate (`Idle → Planning`'s `required_capabilities`, one read per transition;
+/// `the_planning_gate_is_a_caller_facing_door`) — counts what it refused and
+/// warns (rate-limited); a **background** re-evaluation (the watches, opacity, the group `requires` loop, the
+/// governor, the coverage-gap detector, the agent card's skill list) applies the same rule silently, so a forged
+/// advertiser cannot amplify the log or the counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Door {
     Caller,

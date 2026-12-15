@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
+  other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
+  "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
+
 - **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
   forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
   reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer

@@ -276,10 +276,14 @@ mod tests {
         let b = make_agent(p2, &[p1]).await;
         let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
         let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
+        // Each holds the other (`test_util::peered`), the pair the ballots cross; and the pair must form, or a test
+        // below fails later on a timeout that names nothing.
+        let mut linked = false;
         for _ in 0..40 {
-            if !a.peers().is_empty() && !b.peers().is_empty() { break; }
+            if crate::test_util::peered(&a, &b) { linked = true; break; }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        assert!(linked, "the consensus pair never peered: {:?} / {:?}", a.peers(), b.peers());
         ConsensusPair { a, b, _la, _lb }
     }
 
