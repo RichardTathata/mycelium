@@ -17,7 +17,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `individual_flood_fallbacks`. A pin is handed its copy too, so its writer redials and the route becomes direct
   again. A connected or still-dialling writer takes the frame direct, as before, so a first contact does not flood.
   With no forwarding targets at all (early startup), a pinned target is no longer dropped. The shard also sends into
-  the queue of the writer whose state it read. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
+  the queue of the writer whose state it read. A data writer backing off no longer closes on idle, so sparse traffic
+  to an unreachable peer keeps flooding; `disconnect_peer` now ends a pinned writer that is backing off. A failing dial
+  still loses the frames it took while dialling, counted. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
   electorates pinned for `consensus_votes_to_proposer` (§197). **Source break:** a `WriterEntry` struct literal and a
   direct `run_peer_writer` call gain `backing_off`. No wire or configuration change. *Check:* `cargo test --lib --
   shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.

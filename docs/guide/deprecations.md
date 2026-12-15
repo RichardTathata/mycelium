@@ -9773,6 +9773,14 @@ has, and is counted in `individual_flood_fallbacks`.
 - **A forwarding target is in that flood.** A pin outside the forwarding targets is handed its own copy too. A writer
   dials only when it takes a frame, so this copy is what makes the pin's writer redial once its backoff ends; the
   route is direct again as soon as it connects.
+- **A data writer backing off does not close on idle** (#1005's review, R2-S1). It stays until it connects, is
+  evicted, its queue closes, or the node stops. Eviction means SWIM marking the peer dead, the health monitor trimming
+  it from the active set, its removal (C5), or `disconnect_peer`, which now ends a pinned writer that is backing off.
+  Before, the writer closed at `writer_idle_timeout_secs` and took its `backing_off` flag with it. The next frame then
+  spawned a writer with a clear flag, went direct, and was lost at the failed dial, so a peer reached less often than
+  the idle timeout lost every frame. That is the case of an electorate whose ballots are more than 30 s apart. The
+  bound is at most one writer per peer this node cannot dial. Its idle deadline is disarmed while it stays, so an
+  empty queue does not wake it, and each frame it takes in its backoff is dropped, counted.
 - **With no forwarding targets at all** (early startup, or a node whose only route is a pin), a pinned target is still
   a route: direct unless its writer is backing off. When it is, the writer is still handed the copy so it redials, and
   the frame is counted in `individual_flood_fallbacks`, though there is nothing to flood to. Before §226 every
@@ -9802,9 +9810,12 @@ writer has failed: the frames flood through relays instead of being lost.
   the seen-set and the hop TTL, and lasts until the writer connects or the pin is dropped. Example: a
   `mycelium-tuple-space` primary whose secondary has died floods each heartbeat to it through the fleet, for as long as
   the pin stands.
-- **What this does not close:** the frame in hand when a first dial fails, or when a writer dials again after it
-  idled out, is lost and counted, as before. Only the frames after that failure flood. The same holds for the frame a
-  writer holds when its socket fails.
+- **What this does not close:** a dial that fails loses every frame the writer takes while it dials, counted, as
+  before: the frame in hand and every frame queued behind it, for up to `handshake_timeout_ms` (10 s by default) of
+  `Individual` frames to that peer. This applies to a first contact and to a writer that idled out while connected.
+  Only the frames after that failure flood. A write that fails loses the batch in flight (fate unknown) and the queue
+  behind it, which the writer drops during its backoff, counted; this is the writer's own warning. Its `backing_off`
+  is set before its `connected` is cleared, so the shard floods from the failure on.
 - **Copies to a backing-off pin can overstate loss.** The pin's copy sent while its writer is backing off is dropped
   there and counted in `dropped_frames` and the peer's `peer_drop_counts`, as before §226. For a pinned peer these
   counts can overstate loss: the relays carry the frame, so such a drop is not a lost delivery (not separated yet). A
@@ -9824,5 +9835,5 @@ writer has failed: the frames flood through relays instead of being lost.
 - ***Check:*** `cargo test --lib -- shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
 - **Code:** `src/agent/tasks.rs` (`run_gossip_shard`: `direct_route_usable!`, the `ForwardHint::Individual` arm and the
   empty-target arm); `mycelium-core/src/writer.rs` (`WriterEntry::backing_off`, set where `run_peer_writer` arms its
-  backoff, cleared at a connect); `mycelium-core/src/ops.rs` (`offer_request`, unchanged: its shard fallback now
+  backoff, cleared at a connect; the idle arm's hold); `src/agent/topology.rs` (`disconnect_peer`); `mycelium-core/src/ops.rs` (`offer_request`, unchanged: its shard fallback now
   floods).

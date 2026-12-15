@@ -229,7 +229,10 @@ a forwarding target or a pin (`connect_peer`) **unless that peer's data writer i
 or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
 it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
 flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
-The price is the frame in hand when a first dial fails, lost and counted; the frames after it flood. A pin outside the
+The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
+after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
+clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
+there is at most one per peer this node cannot dial. A pin outside the
 forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
 only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.

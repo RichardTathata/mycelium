@@ -27,3 +27,12 @@ it. The remaining gap is the frame in hand at a failed first dial. The review al
 writer table's entry but sent into its own cached sender, which could belong to a replaced writer (M1). The shard now
 reads both from the same entry. **Lesson:** when a fast path is gated on a writer's state, gate it on the state that
 actually loses frames, and send into the same queue whose state was read.
+
+**Review round 2 (R2-S1).** The flag lived and died with the writer: a writer backing off still closed on idle, and the
+next frame spawned a fresh writer with a clear flag, which went direct and lost the frame at its failed dial. So an
+unreachable pin with traffic sparser than `writer_idle_timeout_secs` (votes from ballots 30 s apart, for example) lost
+every frame. The test fixture hid this by setting the idle timeout to zero. A data writer that is backing off now
+disarms its idle deadline and stays until it connects, is evicted, is removed, its pin is dropped (`disconnect_peer`
+now ends it), or the node stops. That is at most one writer per peer this node cannot dial. **Lesson:** state that
+decides routing must outlive the object that would otherwise recreate it in its default state, and a fixture that
+disables a timer can hide a bug that the timer causes.

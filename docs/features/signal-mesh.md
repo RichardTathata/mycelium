@@ -70,8 +70,10 @@ does not depend on membership).
   the writer is connected or still dialling (a first contact does not flood). Once a dial or write has failed and the
   writer is backing off, the frame floods to every forwarding target, and `individual_flood_fallbacks` counts it; a pin
   is handed its copy too, so its writer redials. A pin is still a route when this node has no forwarding targets at all.
-  Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. The frame
-  in hand when a dial fails is still lost, counted.
+  Before §226 such a frame went to the backing-off writer alone and was lost, though relays reached the peer. A
+  backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
+  frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
+  queue behind it.
 - **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is

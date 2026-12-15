@@ -253,6 +253,11 @@ async fn a_request_with_no_direct_writer_is_relayed_through_the_shard_counted() 
 /// failed redial. `pin` pins B at A (`connect_peer`), whose warm-up Ping opens A's writer at once; without it A's own
 /// gossip, flooded to its forwarding targets, does — so B is one of them. The pause is removed when `Pause` drops.
 async fn backing_off_through_a_relay(pin: bool) -> (Arc<GossipAgent>, Arc<GossipAgent>, Arc<GossipAgent>, NodeId, Pause) {
+    backing_off_through_a_relay_idle(pin, 0).await
+}
+
+/// [`backing_off_through_a_relay`] with A's `writer_idle_timeout_secs` set to `a_idle_secs`.
+async fn backing_off_through_a_relay_idle(pin: bool, a_idle_secs: u64) -> (Arc<GossipAgent>, Arc<GossipAgent>, Arc<GossipAgent>, NodeId, Pause) {
     let (pa, pr, pb) = (alloc_port(), alloc_port(), alloc_port());
     let (na, nr, nb) = (id(pa), id(pr), id(pb));
     let mk = |port: u16, boots: Vec<NodeId>| {
@@ -275,7 +280,7 @@ async fn backing_off_through_a_relay(pin: bool) -> (Arc<GossipAgent>, Arc<Gossip
         c.bind_port = pa;
         c.bootstrap_peers = vec![nr.clone()];
         c.health_check_max_jitter_ms = 50;
-        c.writer_idle_timeout_secs = 0;
+        c.writer_idle_timeout_secs = a_idle_secs;
         c.reconnect_backoff_secs = 1;
         c.handshake_timeout_ms = 1_000;
         Arc::new(GossipAgent::new(na.clone(), c))
@@ -429,4 +434,52 @@ async fn a_frame_to_a_dialling_writer_goes_direct_and_arrives_once_it_connects()
     assert!(handed, "the emit reached A's writer queue");
     assert_eq!(fallbacks, 0, "a dialling writer takes the direct route");
     assert_eq!(got.expect("B received the emit").map(|s| s.payload), Some(Bytes::from_static(b"d")));
+}
+
+/// **§226's review, R2-S1: traffic sparser than the idle timeout still floods.** A pins B, which it cannot dial, with a
+/// 1 s `writer_idle_timeout_secs`. A first emit arrives through R. Then A's writer to B lets its idle deadline pass
+/// (seen through `TEST_IDLE_DECISIONS`, so more than the idle timeout has passed with no frame), and a second emit
+/// must arrive through R too. Seen failing first with the writer closing on idle as before: the writer closed, the
+/// second emit spawned a writer with a clear `backing_off`, took the direct route and was lost at its failed dial (B
+/// never received it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn emits_to_an_unreachable_pin_sparser_than_the_idle_timeout_all_arrive_through_a_relay() {
+    let (a, r, b, nb, pause) = backing_off_through_a_relay_idle(true, 1).await;
+    let decisions = Arc::new(mycelium_core::writer::IdleDecisions::default());
+    mycelium_core::writer::TEST_IDLE_DECISIONS.pin().insert(nb.to_string(), Arc::clone(&decisions));
+    let mut rx = b.mesh().signal_rx("route.probe");
+    assert!(a.mesh().emit("route.probe", crate::SignalScope::Individual(nb.clone()), Bytes::from_static(b"1")));
+    let first = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+    let idled = until(Duration::from_secs(20), || {
+        decisions.held_backing_off.load(Ordering::SeqCst) + decisions.closes.load(Ordering::SeqCst) >= 1
+    }).await;
+    let closes = decisions.closes.load(Ordering::SeqCst);
+    assert!(a.mesh().emit("route.probe", crate::SignalScope::Individual(nb.clone()), Bytes::from_static(b"2")));
+    let second = tokio::time::timeout(Duration::from_secs(15), rx.recv()).await;
+    mycelium_core::writer::TEST_IDLE_DECISIONS.pin().remove(&nb.to_string());
+    drop(pause);
+    a.shutdown().await;
+    r.shutdown().await;
+    b.shutdown().await;
+    assert_eq!(first.expect("B received the first emit").map(|s| s.payload), Some(Bytes::from_static(b"1")));
+    assert!(idled, "A's writer to B never reached its idle deadline");
+    let second = second.unwrap_or_else(|_| panic!("B never received the emit sent after the idle timeout (idle closes {closes})"));
+    assert_eq!(second.map(|s| s.payload), Some(Bytes::from_static(b"2")));
+    assert_eq!(closes, 0, "A's writer to B, backing off, did not close on idle");
+}
+
+/// **§226's review, R2-S1: `disconnect_peer` ends the pin's writer when it is backing off** — the idle arm no longer
+/// does, so without this it would stay until an eviction or shutdown. Seen failing first without the eviction in
+/// `disconnect_peer`: the writer was not told to stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disconnect_peer_ends_a_pinned_writer_that_is_backing_off() {
+    let (a, r, b, nb, pause) = backing_off_through_a_relay(true).await;
+    let stop = a.peer_writers.pin().get(&nb).map(|e| Arc::clone(&e.peer_shutdown)).expect("A has a writer to B");
+    a.disconnect_peer(&nb);
+    let stopped = *stop.borrow();
+    drop(pause);
+    a.shutdown().await;
+    r.shutdown().await;
+    b.shutdown().await;
+    assert!(stopped, "disconnect_peer told the backing-off writer to stop");
 }
