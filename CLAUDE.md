@@ -199,7 +199,8 @@ is the state of play).
   clients), the negotiated-group counter (D8) and a required-hybrid mode; PQ2 (crypto agility, wire v13) is design, PQ3
   (hybrid signatures) blocked upstream.
 - **Runtime gaps** (`docs/plans/runtime-gaps-2026-12-09.md`, agreed 2026-12-09): RG1 lost-majority recovery (design
-  first), RG2 a footprint and load measurement, RG3 one application under a fault matrix.
+  first), RG2 a footprint and load measurement, RG3 one application under a fault matrix, RG4 LLM usage an operator can
+  account for (FinOps; buildable, added 2026-12-15).
 - **Consensus votes (#874):** `consensus_votes_to_proposer` released off in v2.42.0 and still off in v2.43.0; its default
   flip moved to v2.44.0, in its own reviewed PR (§197, amended).
 - **Contracts axis, not code gates** (each needs a machine, a counterparty or a credential, not a commit): V1, the nightly scale runner whose self-hosted box is offline, so its criterion has never been

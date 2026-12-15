@@ -174,7 +174,9 @@ resident memory, startup to ready and idle CPU, and the same under sustained loa
 persistence and evidence recording on, with a bench job against a stored baseline; no footprint claim until its numbers
 exist (the hosted half — footprint, startup, idle, the bench job — *buildable*; the sustained-load half needs a machine, as V1 does). **RG3**, one application — order,
 reservation, a steward's grant, an external fulfilment call, a projection, the evidence — across independent nodes under
-a fault matrix, with no new mechanism (*buildable*). Platform programmes were considered and left out; durable workflows
+a fault matrix, with no new mechanism (*buildable*). **RG4** (rev 0.2, 2026-12-15), LLM usage an operator can account
+for: the provider's reported usage labelled as reported, counters on the serving node by skill, configured model and an
+operator-stated billing class, per-caller attribution in the serving node's evidence record, no prices (*buildable*). Platform programmes were considered and left out; durable workflows
 and an entity's ownership lifecycle are an open question for the maintainer, not a row.
 
 [`post-quantum.md`](post-quantum.md) — **post-quantum cryptography: hybrid key exchange now, crypto agility designed,

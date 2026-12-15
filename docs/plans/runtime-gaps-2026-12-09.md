@@ -6,7 +6,7 @@ row — *not yet buildable* until its design note is reviewed and adopted; **RG2
 *buildable* for its hosted half (footprint, startup, idle, a bench job) and *not yet buildable* for its machine half
 (sustained load), which needs a machine; **RG3**,
 one complete application under failure, is *buildable*. The scope was read on `main` at `867130c0` (v2.42.0 plus #945);
-nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. Rows close on
+nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
 evidence (verification policy rule 2).
 
 ## 0 · Where this plan comes from
@@ -295,8 +295,112 @@ infrastructure, not library mechanism.
 
 **Size:** M–L.
 
+<a id="rg4"></a>
+
+### RG4 · LLM usage an operator can account for (FinOps)
+
+**State (2026-12-15):** *buildable* — added at the maintainer's request on 2026-12-15, not from the comparative reading
+in §0; the decisions below were proposed to the maintainer and agreed the same day, and revised by #999's review.
+
+**What exists today.** The node that serves `llm.invoke` relays the provider's own figure and nothing more:
+`OpenAiBackend::complete` reads `usage.total_tokens` into `LlmResult::tokens_used`, `0` when the provider sent no
+`usage` (`src/agent/llm.rs:199`), and the door's reply carries it (`LlmInvokeResponse`, `src/agent/llm.rs:500-506`).
+`mycelium-reason` passes the provider node's figure on: its routed reply's `tokens_used` (`route.rs:881`), its
+OpenAI-shaped reply's `usage.total_tokens` with the prompt/completion split omitted and
+`mycelium.usage.split_known: false` (`http.rs:29-33`, `:416-427`, the one-chunk SSE tail included), and a trace
+recorder's `llm_call` (`trace.rs:151`). **Nothing totals or labels it:** no metric counts tokens, or calls at the LLM
+door (`mycelium-reason` counts its route attempts, `mycelium_reason_route_attempts_total`, `route.rs:858`, and stops are
+counted by door, `provider_door_stops_total`; neither counts tokens); a call whose provider sent no usage is
+indistinguishable from one that used none; nothing says whether a backend is billed; and `mycelium-guardrails` limits
+turns, not tokens. **Evidence today:** on the serving node, `llm.invoke` writes the permit's decided record and an
+`Execution` record only when a call is stopped (always `Execution::None`, `src/agent/provider_enforcement.rs:586`,
+`:608`, `:642`, `:673`); a completed call gets none there. The calling side writes the `Execution` records: the
+gateway's `/gateway/llm/call` and its stream (`src/agent/http/llm_bridge.rs:242`, `:420`) and `mycelium-reason`'s
+router (`gateway_record_execution`, `route.rs:852`). **`skillrunner`** calls the provider directly, not through the
+door: its tool-call loop (`src/bin/skillrunner/llm.rs:206-245`, up to five requests) overwrites `tokens_used` each round,
+but `LlmResponse` is `#[allow(dead_code)]` and nothing reads the field — a wrong figure that nothing reports.
+
+**The promise.** The serving node — the only node in the door's path that sees the provider's reply — promises to
+*report what the provider reported*, labelled as such, and to say when the provider reported nothing. It does not
+promise the provider's arithmetic, and it never estimates. A calling node relays that report as the serving node's
+claim, labelled with the node that made it, and counts nothing of its own. The bill belongs to the provider's invoice
+and the prices to whoever holds the price list; these numbers are what that invoice is reconciled against. The library
+stays a library: no prices, no billing service.
+
+**Enumerated** (rule 1: every place a token figure is produced, relayed or consumed, found by
+`grep -rn "tokens_used\|total_tokens\|split_known" --include='*.rs' --include='*.py' --include='*.ts' --include='*.md' .`
+outside `target/`): the backends and door in `src/agent/llm.rs`; `[[serve]]`'s backend construction
+(`mycelium-wasm-host/src/serve.rs:35`); the gateway's relay and execution writer (`src/agent/http/llm_bridge.rs`);
+`mycelium-reason`'s `route.rs` and `http.rs`; `skillrunner`; and the readers outside the crates —
+`mycelium-py/src/mycelium/reason.py:105`, `examples/langgraph/04_routed.py:52`, `mycelium-wiki/examples/wiki_chat.rs:103`
+and `mycelium-reason/tests/common/mod.rs:20` (both build `LlmResult` by literal), and guides 5 and 15
+(`docs/guide/05-skills.md`, `docs/guide/15-reasoning-and-langgraph.md`). The core PR re-runs the grep and states its
+hits.
+
+**What it builds:**
+
+1. **The figure says whether it was reported.** `LlmResult` carries the provider's usage as reported — total, and the
+   prompt and completion counts when the provider gave them — and whether any usage was reported at all, so an absent
+   figure is never a `0`. `LlmResult` becomes `#[non_exhaustive]` with a constructor in the same change: a struct
+   literal (as in `mycelium-wiki`'s example and `mycelium-reason`'s test helper) is a **source break**, named by the
+   compiler, with its own `deprecations.md` section. The door's JSON reply gains the split and the reported flag
+   additively; `tokens_used` keeps its meaning.
+2. **`skillrunner` is out of the counters**, since it calls the provider directly and records no call; its unused,
+   wrong `tokens_used` is removed in the core PR so no wrong figure survives to be read later.
+3. **Counters on the serving node**: calls by outcome (completed, failed, and `cancelled` — a call stopped while the
+   backend ran, `llm.rs:485`, which the provider may still bill but which returns no usage, so it counts as a call with
+   usage not reported), tokens (total, prompt, completion — the last two only where reported) and calls whose provider
+   reported no usage. Each is labelled by skill, by the model the operator configured and by billing class. **The
+   configured model** comes from the backend: `LlmBackend` gains a method naming it, with a default of none
+   (`unlabelled`), which `OpenAiBackend` answers with the model it was built with — never the provider's echoed `model`,
+   an unbounded value. Names and labels follow [`metrics-and-tracing.md`](../features/metrics-and-tracing.md); behind
+   the `metrics` feature. The serving node is the one place that counts, so fleet totals do not double-count.
+4. **The operator states the billing class.** `[[serve]]` (`ServeDecl`, `src/capability_config.rs:302`) gains an
+   optional `billing = "metered" | "local"`, threaded through `mycelium-wasm-host/src/serve.rs:35` to the backend, and a
+   backend registered through the API takes the same by a builder method; unset, it reads `unlabelled`. It is never
+   inferred from the endpoint: a local model behind a proxy and a hosted API look alike from a URL, and the operator who
+   configured it knows. **It is node-local configuration only** — the unit file or the builder, reaching that node's
+   own counters and journal — and never a field of the prompt template in the gossip KV (`prompts/{ns}/{name}`, read
+   at `llm.rs:416-433`), which any member can rewrite; carried there it would fall under the owner-signed-records rule.
+5. **Attribution per caller in the serving node's record, not in metric labels.** The serving node writes an
+   `Execution` record when a governed call completes or fails (`Execution::Completed` / `Failed`), which it does not do
+   today — new behaviour, not an added field — carrying the usage as reported and the billing class beside the
+   permit's subject, skill and configured model; the itemised list comes from that node's journal and its exporter. A
+   principal as a metric label would make series without bound. The answer is sent first; a failed append is counted and
+   never withdraws an answer already given. The calling side's writers (`llm_bridge.rs:242`, `:420`;
+   `route.rs:852`) are unchanged: their records state the caller's outcome, and do not copy a figure they did not
+   observe. `AeEvidence` is `#[non_exhaustive]`, so the field is additive; the PR states whether `AE_EVIDENCE_SCHEMA`
+   (`mycelium.ae/evidence/1`) moves. An ungoverned call is counted but not itemised.
+6. **`mycelium-reason`** relays the split where the provider gave it: its OpenAI-shaped `usage` gains
+   `prompt_tokens`/`completion_tokens` and `mycelium.usage.split_known: true` only then, `false` as today otherwise, on
+   the JSON reply and the SSE tail alike, and gains `mycelium.usage.reported`, `false` when the provider reported
+   nothing (then `total_tokens` stays `0`, as OpenAI-compatible clients expect the key, and `reported: false` says
+   it is not a measurement). The routed reply gains the same. It adds no counter of its own.
+   The Python SDK's `reason.py`, the LangGraph example and guides 5 and 15 are read against the new fields.
+
+**Pages.** [`llm-prompt-skills.md`](../features/llm-prompt-skills.md),
+[`metrics-and-tracing.md`](../features/metrics-and-tracing.md) and [`evidence-journal.md`](../features/evidence-journal.md),
+with their `registry.toml` entries; the unit-file reference for `billing`; `mycelium-reason`'s page and CHANGELOG.
+
+**Exit:** tests, each seen failing first where it changes behaviour: a provider reply with usage, with the split, and
+with none, read through the door's reply, the counters and the serving node's `Execution` record; a call stopped while
+the backend ran counted `cancelled` with usage not reported; the configured-model label from `OpenAiBackend` and
+`unlabelled` from a custom backend that names none; `billing` from `[[serve]]` and from the builder on an API-registered
+backend, and `unlabelled` when unset; a completed and a failed governed call each leaving one `Execution` record on the
+serving node, and a refused append after the answer counted without withdrawing it; `mycelium-reason`'s JSON reply and SSE tail with the split (`split_known: true`), without it, and with no
+usage (`reported: false`); `skillrunner`'s field gone. The feature pages updated and item 1's deprecations section
+written.
+
+**Does not:** price anything or hold a price table; enforce a token budget (a `mycelium-guardrails` budget would be its
+own row, once these figures exist to enforce against); estimate tokens with a tokenizer when the provider sends none;
+count on a calling node; count `skillrunner`'s direct calls.
+
+**Depends on:** nothing. Ships in a MINOR, for item 1's source break and item 5's new record.
+
+**Size:** M — one core PR (items 1–5), one `mycelium-reason` PR (item 6).
+
 ## 3 · Order
 
 RG3 first, with RG2's hosted half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
 should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's machine half
-waits on a machine.
+waits on a machine. RG4 is independent of the other three and buildable, and may go first.
