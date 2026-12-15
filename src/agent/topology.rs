@@ -94,6 +94,13 @@ impl GossipAgent {
         self.pinned_peers.pin().remove(peer);
         // B1, M3: a control lane to the peer closes too (it reopens on the next control frame).
         self.task_ctx.control_lane.evict(peer);
+        // §226's review, R2-S1: a data writer backing off no longer closes on idle, so the pin's writer to a peer this
+        // node cannot dial would stay until an eviction or shutdown. Dropping the pin ends it; a connected or dialling
+        // writer is left to idle out as before. A writer that connects between the read and the eviction is ended too,
+        // and the peer's next frame spawns another.
+        if self.peer_writers.pin().get(peer).is_some_and(|e| e.backing_off.load(std::sync::atomic::Ordering::Acquire)) {
+            mycelium_core::writer::evict_peer_writer(&self.peer_writers, peer);
+        }
     }
 
     /// Returns the groups this node has currently joined.
