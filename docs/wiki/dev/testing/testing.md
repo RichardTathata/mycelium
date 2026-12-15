@@ -824,9 +824,10 @@ with `cancel-in-progress` on pull requests only: a new commit cancels that PR's 
 other event — a push to `main`, the schedule, a dispatch — gets a group of its own (`github.run_id`), so none is
 cancelled or held pending behind another (the `scale-nightly.yml` lesson, scale-tests page, 2026-09-16). **Why:** on
 2026-12-15, 5 of the 12 queued or running CI runs were for commits already replaced by review fixes, each holding
-about 40 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered waited hours, and macOS jobs expired
-unassigned. A cancelled superseded run is not a failure of anything: its commit is not the PR's head, and the merge
-gate reads only the head's checks.
+about 31 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered waited hours, and macOS jobs expired
+unassigned. The coverage jobs (`test-coverage`, `case-coverage`) run `if: ${{ !cancelled() }}`, not `always()`: still after a
+failed or skipped need, but not in a cancelled run, where `always()` started them on the old commit to fail and to
+take a runner slot. So a superseded run ends cancelled, not red, and the merge gate reads only the head's checks.
 
 ## The CI flake tier (structural, Run-38 floor fix)
 

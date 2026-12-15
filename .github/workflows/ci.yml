@@ -11,7 +11,7 @@ on:
     - cron: '0 6 * * 1'
 
 # A new commit on a pull request cancels that PR's older run of this workflow: a superseded run tests code
-# nobody will merge, and each holds ~40 jobs of the account's concurrent-job allowance. Only a pull request
+# nobody will merge, and each holds ~31 jobs of the account's concurrent-job allowance. Only a pull request
 # shares a group; every push to main, schedule or dispatch gets its own (the run id), so none is ever
 # cancelled or queued behind another — a shared group would hold a run *pending*, the scale-nightly lesson
 # (docs/wiki/dev/testing/scale-tests.md, 2026-09-16).
@@ -1653,7 +1653,7 @@ jobs:
     # pre-push approximation of this.
     name: Test coverage (observed)
     runs-on: ubuntu-latest
-    if: always()
+    if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
     needs: [test, embedded, wasm-host, wasm-host-macos, agentfacts, blackboard, effects, commitment, wiki, reason, scaffold,
             guardrails, python-sdk, sdk-ts, loom, model, demo-smoke, afn-smoke, coop-smoke, conway-gpu, documentation, clippy,
             audit, test-universe, a2a-sdk, strands-fleet, eve-fleet, ops-console, oidc-exchange-live]

@@ -73,7 +73,7 @@ on:
   workflow_dispatch: {}   # run on demand before a risky merge
 
 # A new commit on a pull request cancels that PR's older run of this workflow: a superseded run tests code
-# nobody will merge, and each holds ~40 jobs of the account's concurrent-job allowance. Only a pull request
+# nobody will merge, and each holds runners from the account's concurrent-job allowance. Only a pull request
 # shares a group; every push to main, schedule or dispatch gets its own (the run id), so none is ever
 # cancelled or queued behind another — a shared group would hold a run *pending*, the scale-nightly lesson
 # (docs/wiki/dev/testing/scale-tests.md, 2026-09-16).
@@ -181,7 +181,7 @@ jobs:
     # dropped from its runner's list, a leg the runner never reached, SKIP_NODES left on.
     name: Test coverage (observed, Docker suites)
     runs-on: ubuntu-latest
-    if: always()
+    if: ${{ !cancelled() }}   # runs after a failed or skipped need, as always() did; not in a cancelled (superseded) run
     needs: [integration, overlay, confined-fleet, federation, stem-examples]
     permissions:
       actions: read
