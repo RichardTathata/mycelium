@@ -9,12 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-- **Fixed: a dialer could miss its bootstrap peer for a health interval with SWIM off** (2026-12-15). The TCP Ping arm
-  pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked `known_peers`; a
-  bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the bootstrap until
-  the bootstrap's next health tick (10 s by default). A connection's first Ping is now answered either way, still at
-  most three Pings per link. Found by `test_individual_consumers_over_random_partial_meshes`, whose dial-graph poll
-  #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
+- **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
+  Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
+  `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
+  bootstrap until the bootstrap's next health tick (10 s by default). With SWIM off, a connection's first Ping is now
+  pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
+  sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
+  whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
