@@ -1,17 +1,27 @@
-## [2026-12-15] ingest | #874 PR 3, electorate routes: the design (proposed, not built)
+## [2026-12-15] ingest | #874 PR 3, electorate routes: the design (proposed, not built; revised after review)
 
-- `docs/design/consensus-votes-individual.md` §8. A voter warms a direct route to a proposer whose `Group` proposal it
-  admits, only while `consensus_votes_to_proposer` is on. The proposer must be a member, in the electorate or the
-  `grp/` roster, and in `peers`. Routes live in a papaya set beside `pinned_peers`, are bounded by the resolved `k`, and
-  are used only while the writer is **connected**; otherwise the frame floods as before. They are released with the
-  writer, and cleared on `leave_group`. `Cluster` and `Groups` proposals get no route. Proposed deprecation §226,
-  wire unchanged, no lock row. Split 3a (mechanism) and 3b (measurement at N = 30 and 64, criterion: sends per ballot at
-  or below `Group`'s in every cell).
-- Found (*code*): **a `connect_peer` pin replaces the flood, not adds to it.** A pinned target gets one direct send
-  (`src/agent/tasks.rs:481`). A writer in its reconnect backoff drops what it takes (`mycelium-core/src/writer.rs:465`).
-  SWIM death and `evict_links` close the writer but leave the pin. So a pin trades the flood floor for a direct route.
-  Recorded in `runtime-invariants.md` beside `connect_peer`.
-- Found (*code*): a route is not a forwarding target. The shard reads `pinned_peers` only for an `Individual` frame's
-  own target. That is why a bounded route does not undo the seed de-pin, which protects against `O(N)` *forwarding*
-  fan-in. Inbound connections are read-only (`handle_connection` writes nothing), so a proposer-side dial cannot give
-  a voter a route.
+- `docs/design/consensus-votes-individual.md` §8 describes the routes.
+  - **Trigger.** A voter warms a direct route to a proposer whose `Group` proposal it admits. That happens only while
+    `consensus_votes_to_proposer` is on, only for a group of **at most `k`** members, only to a member in this node's
+    own view, and only when the proposer is not already in `targets`. A fleet-wide `consensus_electorate` gets no
+    routes, since routes there would be `O(N)` fan-in on its leader.
+  - **Set and cap.** The routes sit in a papaya map of warm stamps, a sequence rather than a clock, capped at `k`, and
+    the least recently warmed is evicted.
+  - **Use.** A route is used only while its writer is connected; otherwise the frame floods.
+  - **Warm-up.** It spawns a writer only when no live writer exists, so no `Ping` is sent into a backoff and there is
+    no reconnect storm.
+  - **Release.** A route goes idle with its writer. The removal is a stamp-checked `compute`, so a concurrent warm
+    survives it. Leaving a group has four doors, so no leave hook: idle release covers all of them.
+  - **Deprecations.** §227 for the routes; §226 is the dependency.
+  - **PR split.** 3a is the mechanism. 3b is the measurement with adversarial cells: TLS, sparse ballots with a short
+    idle timeout, a long run with the shuffle, a forced cap, many groups, an undialable proposer, g > k, and
+    `Cluster`. Warm-up `Ping`s count as sends.
+- **Found (*code*): a direct route replaces the flood.** For a pinned peer, and transiently for one in `targets`, a
+  writer in its reconnect backoff drops the frame and nothing floods it (`src/agent/tasks.rs:481`,
+  `mycelium-core/src/writer.rs:465`). #864's request fallback goes through the shard to the same writer. The fix is its
+  own PR (§226), and PR 3a builds on it. Corrected in `runtime-invariants.md` (the #864 paragraph and the `connect_peer`
+  paragraph).
+- **Found (*code*): a route is not a forwarding target.** The shard reads `pinned_peers` only for an `Individual`
+  frame's own target. Inbound connections are read-only, so a proposer-side dial cannot give a voter a route.
+  `group_aware_forwarding = false` floods everything and reads no direct route.
+- **Lesson.** A bound stated in a group's size is no bound when the group can be the fleet. Bound by `k`.

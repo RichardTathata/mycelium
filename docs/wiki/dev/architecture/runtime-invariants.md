@@ -314,7 +314,11 @@ and for frames a node relays, wrong for a request the node itself sends and wait
 client calls). `rpc::call_framed` now sends through `ops::emit_request`: to the target's live, **connected** data writer
 directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::send_counted_until`); with no such writer
 — relays, a first contact, a writer in its backoff, which drops what it takes — through the shard as before, awaiting
-shard room. No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
+shard room. *Correction (2026-12-15, #874 design note §8.1):* the shard fallback does not escape a backing-off
+writer. When the target is pinned or in the shard's `targets`, the shard sends the request to that same writer, which
+drops it. Only a target with neither floods. For a target in `targets`, this lasts until the health monitor's next
+publish evicts it. For a pin, it lasts until `disconnect_peer`. The fix, "connected, otherwise flood" for every
+direct-route arm, is its own PR (deprecations §226). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
 fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
@@ -366,8 +370,9 @@ background keeper), not inline — the tuple-space secondary runs exactly such a
 (2026-12-15): a pinned target gets one direct send, a writer in its reconnect backoff drops what it takes
 (`mycelium-core/src/writer.rs`, `run_peer_writer`), and SWIM's `BecameDead` and the monitor's `evict_links` close the
 writer but leave the pin. So a frame to a pinned peer this node cannot dial is lost, not relayed, and the pin keeps a
-route, not a connection (`docs/design/consensus-votes-individual.md` §8.1; whether a pin should flood while its writer
-is unconnected is §8.8's Q3). Any RPC-heavy relationship toward a
+route, not a connection. The `targets.contains` arm has the same exposure, transiently: until the monitor's next
+publish evicts a dead forwarding target (`docs/design/consensus-votes-individual.md` §8.1). The fix, "connected,
+otherwise flood" for every direct-route arm, is its own PR (deprecations §226). Any RPC-heavy relationship toward a
 specific peer should pin it; general signalling should not (that is what the seed de-pinning
 protects). Reusable lesson: **an Individual-scoped RPC's latency depends on whether its target is
 a direct forwarding target — for a hot pair, pin the route and warm it, don't rely on flood-relay.**
