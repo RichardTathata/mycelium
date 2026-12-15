@@ -21,7 +21,7 @@ triage (§1, §4) is this plan's, not the reviewer's, and §2 shows both side by
 The review is a set of twenty-two rounds of testing by a third party, run on 26 and 27 November 2026, delivered as
 one folder per round: a `README.md`, one ticket per finding, the reproduction (Rust tests, Python and TypeScript
 drivers, Quint models and their traces) and the captured logs. It holds **127 ticket documents**. **The review is
-not vendored** — whether its text is copied into `external/` is decision D1 — so this plan names each ticket by
+not vendored** (decision D1, decided 2026-12-15) — so this plan names each ticket by
 round and number (`R7-01`) or, for rounds 19 to 22 whose tickets are named, by round and short name.
 
 **The reviewer's method.** Every finding is reproduced through a public API or a shipped binary, with a passing
