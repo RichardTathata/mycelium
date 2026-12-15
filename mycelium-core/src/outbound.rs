@@ -369,6 +369,12 @@ impl WriterTx {
         self.tx.max_capacity()
     }
 
+    /// Whether `other` sends into the same queue — the same writer (§226's review, M1: a cached sender checked
+    /// against the writer table's entry before the entry's state is trusted for it).
+    pub fn same_channel(&self, other: &WriterTx) -> bool {
+        self.tx.same_channel(&other.tx)
+    }
+
     /// Whether the writer has stopped.
     pub fn is_closed(&self) -> bool {
         self.tx.is_closed()

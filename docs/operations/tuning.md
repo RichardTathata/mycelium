@@ -485,6 +485,35 @@ request-response pairs* (the tuple-space does this automatically for secondary�
 the pattern to copy is its warm-keeper, `mycelium-tuple-space/src/lib.rs`). Background:
 [runtime-invariants](../wiki/dev/architecture/runtime-invariants.md).
 
+**Two other causes of the counter, where pinning is not the remedy** (2.44.0, [deprecations
+§226](../guide/deprecations.md)). The counter also rises when a frame has a direct route (a forwarding target or
+a pin) but that peer's writer is **backing off**, because its last dial or write failed. The frame then floods
+through relays instead of being lost, and the node logs:
+
+```
+WARN Individual-scoped frame's direct route is in its reconnect backoff; flooding via relay target_node=… count=…
+```
+
+The pair is already pinned or peered, so pinning again changes nothing. Ask why this node cannot reach the peer
+directly. The peer may be down: a dead pinned peer costs a bounded flood per frame until the pin is dropped
+(`disconnect_peer`), as a tuple-space primary's heartbeat to a dead secondary does. The peer may refuse this node
+(`max_connections`, `max_connections_per_source`, a certificate refusal on its side). Or the path may be
+asymmetric: relays reach the peer and this node does not. The writer redials after each backoff, and the counter
+stops when a dial succeeds. A copy handed to the backing-off writer is also counted in `dropped_frames` and
+`peer_drop_counts`, though the relays delivered the frame, so for a pinned peer those counts overstate loss.
+
+A node with **no forwarding targets at all** (early startup, or one whose only route is a pin) counts every
+Individual frame too. If the target is pinned and its writer is backing off, the frame is handed to that writer
+alone; there is nothing to flood to, and the writer may drop it:
+
+```
+WARN Individual-scoped frame has no forwarding targets and its pin's writer is in its reconnect backoff;
+     handed to the pin's writer only (it may drop it) target_node=…
+```
+
+Otherwise the frame is dropped (`Individual-scoped frame dropped: no peers at all …`). The remedy there is
+membership, not pinning: check that the node has discovered its peers (`GossipAgent::peers()`, the bootstrap list).
+
 ## Reconnect storm mitigation
 
 After a network partition heals, all partitioned nodes simultaneously try to

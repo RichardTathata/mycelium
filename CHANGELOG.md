@@ -27,6 +27,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
   new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
   no longer start in a cancelled run (`testing.md`).
+- **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
+  forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
+  reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer
+  though relays reached it, and #864's request path to such a peer timed out the same way. Now, once a dial or write
+  has failed (the new `WriterEntry::backing_off`), the frame floods to every forwarding target, counted in
+  `individual_flood_fallbacks`. A pin is handed its copy too, so its writer redials and the route becomes direct
+  again. A connected or still-dialling writer takes the frame direct, as before, so a first contact does not flood.
+  With no forwarding targets at all (early startup), a pinned target is no longer dropped. The shard also sends into
+  the queue of the writer whose state it read. A data writer backing off no longer closes on idle, so sparse traffic
+  to an unreachable peer keeps flooding; `disconnect_peer` now ends a pinned writer that is backing off. A failing dial
+  still loses the frames it took while dialling, counted. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
+  electorates pinned for `consensus_votes_to_proposer` (§197). **Source break:** a `WriterEntry` struct literal and a
+  direct `run_peer_writer` call gain `backing_off`. No wire or configuration change. *Check:* `cargo test --lib --
+  shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's

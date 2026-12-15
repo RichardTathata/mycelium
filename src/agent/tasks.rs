@@ -392,6 +392,33 @@ pub(super) async fn run_gossip_shard(
         }};
     }
 
+    // Whether an `Individual` frame may take the direct route to `peer` (a forwarding target or a pin), §226: yes
+    // unless its live writer is **backing off** (its last connect or write failed, `WriterEntry::backing_off`) — a
+    // connected writer, one still on its first dial, and no writer at all (the next frame spawns one, which dials)
+    // take it, as before §226. The entry is read once, and the shard's cached sender for `peer` is checked against it
+    // (§226's review, M1): a cached queue of a writer since replaced is swapped for the entry's, so the state judged is
+    // the state of the queue the frame goes into; with no live entry the cached sender is dropped and the next lookup
+    // spawns. A snapshot all the same: a writer whose dial fails after the read takes the frame in hand with it
+    // (counted), and the frames after it flood.
+    macro_rules! direct_route_usable {
+        ($peer:expr) => {{
+            let peer: &NodeId = $peer;
+            let guard = peer_writers.pin();
+            match guard.get(peer).filter(|e| e.is_live()) {
+                Some(e) => {
+                    if sender_cache.get(peer).is_some_and(|(tx, _)| !tx.same_channel(&e.tx)) {
+                        sender_cache.insert(peer.clone(), (e.tx.clone(), writer_stream("forward", peer)));
+                    }
+                    !e.backing_off.load(Ordering::Acquire)
+                }
+                None => {
+                    sender_cache.remove(peer);
+                    true
+                }
+            }
+        }};
+    }
+
     loop {
         tokio::select! { biased;
             result = gossip_rx.recv() => {
@@ -449,11 +476,31 @@ pub(super) async fn run_gossip_shard(
                     // is a delivery failure the caller only sees as a timeout
                     // — make it legible.
                     if let ForwardHint::Individual(target) = &hint {
-                        let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
-                        if c == 0 || c.is_multiple_of(256) {
-                            warn!(target_node = %target,
-                                "Individual-scoped frame dropped: no peers at all \
-                                 (RPC/vote cannot be delivered; will surface as timeout)");
+                        // A pin is a route even with no forwarding targets (early startup, or a node whose only route
+                        // is its pin), whatever `group_aware_forwarding` says — with it off, a pin is otherwise never
+                        // a route (every frame goes to the forwarding targets), so this is the one place it is (§226).
+                        // Direct unless its writer is backing off; then its writer is still handed the copy, so it
+                        // redials. There is nothing to flood to, so that copy is counted a fallback — it is the only
+                        // hand-off, and a writer in its backoff drops it — as is a frame with no pin, which no
+                        // hand-off takes.
+                        let pinned = target.id_hash() != sender_hash && pinned_peers.pin().contains_key(target);
+                        let direct = pinned && direct_route_usable!(target);
+                        if !direct {
+                            let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
+                            if c == 0 || c.is_multiple_of(256) {
+                                if pinned {
+                                    warn!(target_node = %target,
+                                        "Individual-scoped frame has no forwarding targets and its pin's writer is in \
+                                         its reconnect backoff; handed to the pin's writer only (it may drop it)");
+                                } else {
+                                    warn!(target_node = %target,
+                                        "Individual-scoped frame dropped: no peers at all \
+                                         (RPC/vote cannot be delivered; will surface as timeout)");
+                                }
+                            }
+                        }
+                        if pinned {
+                            send_to_peer!(target, data);
                         }
                     }
                     continue;
@@ -473,14 +520,42 @@ pub(super) async fn run_gossip_shard(
                         ForwardHint::Individual(target) => {
                             // (self-targeted frames already terminated via the early continue above)
                             if target.id_hash() != sender_hash {
-                                // A direct route exists if the target is an active forwarding target
-                                // OR was explicitly pinned via `connect_peer` (RPC-heavy pairs, e.g.
-                                // a tuple-space secondary → primary — #150). The pin survives the
+                                // A direct route is a candidate if the target is an active forwarding
+                                // target OR was explicitly pinned via `connect_peer` (RPC-heavy pairs,
+                                // e.g. a tuple-space secondary → primary — #150). The pin survives the
                                 // seed-de-pinning target rebuild, so those RPCs keep a direct route
                                 // instead of degrading to flood-relay latency.
-                                if targets.contains(target) || pinned_peers.pin().contains_key(target) {
+                                let is_target = targets.contains(target);
+                                let pinned = pinned_peers.pin().contains_key(target);
+                                // …and is taken unless that peer's writer is backing off (§226,
+                                // `direct_route_usable!`). A writer in its backoff drops what it dequeues,
+                                // so a frame sent to it alone was lost, never flooded — for as long as this
+                                // node could not dial the target, even with relays that reach it.
+                                let direct = (is_target || pinned) && direct_route_usable!(target);
+                                if direct {
                                     // Direct route: the targeted-send optimization.
                                     send_to_peer!(target, data);
+                                } else if is_target || pinned {
+                                    // A direct route whose writer is backing off: flood, as below, counted
+                                    // as a fallback. A forwarding target is in the flood; a pin outside it
+                                    // is handed its copy too, last (the macro's `continue` on a missing
+                                    // writer must not cut the flood short), so the pin's writer redials once
+                                    // its backoff ends — a writer dials only when it takes a frame. In the
+                                    // backoff it drops that copy, counted, and the relays carry the frame;
+                                    // a copy that arrives after the relayed one is dropped by the target's
+                                    // seen-set.
+                                    let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
+                                    if c == 0 || c.is_multiple_of(256) {
+                                        warn!(target_node = %target, count = c + 1,
+                                            "Individual-scoped frame's direct route is in its reconnect backoff; \
+                                             flooding via relay");
+                                    }
+                                    for peer in targets.iter().filter(|p| p.id_hash() != sender_hash) {
+                                        send_to_peer!(peer, data);
+                                    }
+                                    if pinned && !is_target {
+                                        send_to_peer!(target, data);
+                                    }
                                 } else {
                                     // No direct route: fall back to unconditional
                                     // flooding so the signal still reaches the
@@ -1821,6 +1896,7 @@ mod shard_drop_tests {
         dropped:  Arc<AtomicU64>,
         shutdown: Arc<watch::Sender<bool>>,
         writers:  Arc<papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>>,
+        fallbacks: Arc<AtomicU64>,
         task:     tokio::task::JoinHandle<()>,
         _peers:   watch::Sender<Arc<[NodeId]>>,
     }
@@ -1828,6 +1904,11 @@ mod shard_drop_tests {
     /// Starts a shard worker whose only forwarding target is `target`, with `frames` already queued and the stop
     /// already signalled when `stopped`.
     fn shard(target: &NodeId, frames: usize, stopped: bool) -> Shard {
+        shard_with(vec![target.clone()], &[], frames, stopped)
+    }
+
+    /// As [`shard`], with `bootstrap` as its forwarding targets and `pinned` pinned (`connect_peer`).
+    fn shard_with(bootstrap: Vec<NodeId>, pinned: &[NodeId], frames: usize, stopped: bool) -> Shard {
         let unsent = Unsent::default();
         let (tx, rx) = mpsc::channel(8);
         let txs = GossipTxs::new(vec![tx], unsent.clone());
@@ -1838,11 +1919,12 @@ mod shard_drop_tests {
         let shutdown = Arc::new(watch::channel(stopped).0);
         let dropped = Arc::new(AtomicU64::new(0));
         let writers = Arc::new(papaya::HashMap::new());
+        let fallbacks = Arc::new(AtomicU64::new(0));
         let ctx = GossipShardContext {
             self_id:         NodeId::new("127.0.0.1", 8).unwrap(),
-            bootstrap_peers: Arc::from(vec![target.clone()]),
+            bootstrap_peers: Arc::from(bootstrap),
             peer_writers:    Arc::clone(&writers),
-            pinned_peers:    Arc::new(papaya::HashMap::new()),
+            pinned_peers:    Arc::new(pinned.iter().map(|p| (p.clone(), ())).collect()),
             prefix_index:    Arc::new(papaya::HashMap::new()),
             grp_generation:  Arc::new(AtomicU64::new(0)),
             self_locality:   None,
@@ -1854,7 +1936,7 @@ mod shard_drop_tests {
             epidemic_extra_peers:   0,
             dropped_frames:             Arc::clone(&dropped),
             unsent:                     unsent.clone(),
-            individual_flood_fallbacks: Arc::new(AtomicU64::new(0)),
+            individual_flood_fallbacks: Arc::clone(&fallbacks),
             shutdown_tx:    Arc::clone(&shutdown),
             hot:            Arc::new(mycelium_core::context::HotConfig::from_config(&crate::config::GossipConfig::default())),
             tls:            None,
@@ -1862,7 +1944,7 @@ mod shard_drop_tests {
         let (peers, peer_list_rx) = watch::channel(Arc::<[NodeId]>::from(Vec::new()));
         let rx = CountedRx::new(rx, unsent.clone());
         let task = tokio::spawn(run_gossip_shard(0, rx, peer_list_rx, Arc::new(AtomicBool::new(false)), ctx));
-        Shard { txs, unsent, dropped, shutdown, writers, task, _peers: peers }
+        Shard { txs, unsent, dropped, shutdown, writers, fallbacks, task, _peers: peers }
     }
 
     impl Shard {
@@ -1941,5 +2023,129 @@ mod shard_drop_tests {
         let writers = Arc::clone(&s.writers);
         assert_eq!(s.settle_and_stop().await, 0);
         assert!(writers.pin().is_empty(), "no writer was spawned during shutdown");
+    }
+
+    /// A writer queue the test reads, counted apart from the shard's own outbound count (so the shard settles while
+    /// the copies wait here), handed out by the worker's lookup for `peer` until the hook drops. The same queue serves
+    /// as the writer table's entry for `peer` ([`entry`]), so every copy to `peer` lands in the one receiver.
+    fn tap(peer: &NodeId) -> (Hook, mpsc::Receiver<Bytes>, WriterTx) {
+        let (tx, rx) = mpsc::channel(8);
+        let tx = WriterTx::new(tx, Unsent::default());
+        let h = { let tx = tx.clone(); hook(peer, move || Some(tx.clone())) };
+        (h, rx, tx)
+    }
+
+    /// A writer's state, as the shard reads it from the writer table.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum W { Connected, Dialling, BackingOff }
+
+    /// `peer`'s entry in the writer table: a live one (the pending sentinel) sending into `tx`, in state `w`.
+    fn entry(writers: &papaya::HashMap<NodeId, mycelium_core::writer::WriterEntry>, peer: &NodeId, w: W, tx: &WriterTx) {
+        writers.pin().insert(peer.clone(), mycelium_core::writer::WriterEntry {
+            tx: tx.clone(),
+            peer_shutdown: Arc::new(watch::channel(false).0),
+            abort_handle: None,
+            dropped: Arc::default(),
+            fate_unknown: Arc::default(),
+            connected: Arc::new(AtomicBool::new(w == W::Connected)),
+            backing_off: Arc::new(AtomicBool::new(w == W::BackingOff)),
+            yielded: Arc::default(),
+        });
+    }
+
+    fn copies(rx: &mut mpsc::Receiver<Bytes>) -> usize {
+        let mut n = 0;
+        while rx.try_recv().is_ok() { n += 1; }
+        n
+    }
+
+    fn individual(s: &Shard, to: &NodeId) {
+        s.txs.try_send_counted(0, "t", (Bytes::from_static(b"frame"), 0, ForwardHint::Individual(to.clone())));
+    }
+
+    /// **§226: an Individual frame to a pinned peer whose writer is backing off floods** — here to the shard's one
+    /// forwarding target, a relay — and the pin is handed its copy too, so its writer redials once its backoff ends.
+    /// A connected writer, one still on its first dial, and no writer at all take the direct route alone, as before
+    /// §226 (no flood, no fallback counted). Seen failing first with the pre-§226 rule (a pin always takes the direct
+    /// route): backing off, the relay took 0 copies, not 1. Seen failing first with #1005's first rule (direct only
+    /// while connected): dialling, the relay took 1 copy, not 0 (#1005's review, S1).
+    #[tokio::test]
+    async fn an_individual_frame_to_a_pin_whose_writer_backs_off_floods() {
+        let (relay, pin) = (NodeId::new("127.0.0.1", 15_761).unwrap(), NodeId::new("127.0.0.1", 15_762).unwrap());
+        for w in [Some(W::BackingOff), Some(W::Dialling), Some(W::Connected), None] {
+            let (_hr, mut at_relay, _) = tap(&relay);
+            let (_hp, mut at_pin, pin_tx) = tap(&pin);
+            let s = shard_with(vec![relay.clone()], std::slice::from_ref(&pin), 0, false);
+            if let Some(w) = w { entry(&s.writers, &pin, w, &pin_tx); }
+            individual(&s, &pin);
+            let fallbacks = Arc::clone(&s.fallbacks);
+            assert_eq!(s.settle_and_stop().await, 0);
+            let floods = w == Some(W::BackingOff);
+            assert_eq!(fallbacks.load(Ordering::Relaxed), u64::from(floods), "writer {w:?}: counted a fallback");
+            assert_eq!((copies(&mut at_relay), copies(&mut at_pin)), (usize::from(floods), 1), "writer {w:?}: (relay, pin) copies");
+        }
+    }
+
+    /// **§226: the same for a target among the forwarding targets**: backing off, the frame floods to every forwarding
+    /// target, the target included; otherwise it takes the direct route alone. Seen failing first with the pre-§226
+    /// rule: backing off, the relay took 0 copies, not 1; and with #1005's first rule: dialling, 1, not 0.
+    #[tokio::test]
+    async fn an_individual_frame_to_a_target_whose_writer_backs_off_floods() {
+        let (relay, target) = (NodeId::new("127.0.0.1", 15_763).unwrap(), NodeId::new("127.0.0.1", 15_764).unwrap());
+        for w in [Some(W::BackingOff), Some(W::Dialling), Some(W::Connected), None] {
+            let (_hr, mut at_relay, _) = tap(&relay);
+            let (_ht, mut at_target, target_tx) = tap(&target);
+            let s = shard_with(vec![relay.clone(), target.clone()], &[], 0, false);
+            if let Some(w) = w { entry(&s.writers, &target, w, &target_tx); }
+            individual(&s, &target);
+            let fallbacks = Arc::clone(&s.fallbacks);
+            assert_eq!(s.settle_and_stop().await, 0);
+            let floods = w == Some(W::BackingOff);
+            assert_eq!(fallbacks.load(Ordering::Relaxed), u64::from(floods), "writer {w:?}: counted a fallback");
+            assert_eq!((copies(&mut at_relay), copies(&mut at_target)), (usize::from(floods), 1), "writer {w:?}: (relay, target) copies");
+        }
+    }
+
+    /// **§226: with no forwarding targets at all, a pin is still a route** (early startup, or a node whose only route is
+    /// its pin). Not backing off, the pin takes the frame directly, not counted; backing off, it is still handed the copy
+    /// so its writer redials, counted a fallback (there is nothing to flood to). Seen failing first with the pre-fix
+    /// empty-set arm (every Individual frame dropped): the pin took 0 copies, not 1.
+    #[tokio::test]
+    async fn with_no_forwarding_targets_a_pin_still_takes_the_frame() {
+        let pin = NodeId::new("127.0.0.1", 15_767).unwrap();
+        for w in [Some(W::Connected), Some(W::Dialling), Some(W::BackingOff), None] {
+            let (_hp, mut at_pin, pin_tx) = tap(&pin);
+            let s = shard_with(vec![], std::slice::from_ref(&pin), 0, false);
+            if let Some(w) = w { entry(&s.writers, &pin, w, &pin_tx); }
+            individual(&s, &pin);
+            let fallbacks = Arc::clone(&s.fallbacks);
+            assert_eq!(s.settle_and_stop().await, 0);
+            assert_eq!(copies(&mut at_pin), 1, "writer {w:?}: the pin's copies");
+            assert_eq!(fallbacks.load(Ordering::Relaxed), u64::from(w == Some(W::BackingOff)), "writer {w:?}: counted a fallback");
+        }
+    }
+
+    /// **#1005's review, M1: the state judged is the state of the queue the frame goes into.** The shard caches each
+    /// peer's sender. A first frame caches the target's writer; that writer is then replaced in the writer table (an
+    /// eviction, and another door installing a new one) while the old queue stays open. The next frame goes into the
+    /// new writer's queue — the one whose state was read — not the old cached one. Seen failing first with the cache
+    /// trusted as before: the old queue took the second copy (left (2, 0), right (1, 1)).
+    #[tokio::test]
+    async fn a_replaced_writer_is_not_sent_to_through_the_shards_cached_sender() {
+        let target = NodeId::new("127.0.0.1", 15_768).unwrap();
+        let (_h, mut at_old, old_tx) = tap(&target);
+        let s = shard_with(vec![target.clone()], &[], 0, false);
+        entry(&s.writers, &target, W::Connected, &old_tx);
+        individual(&s, &target);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while s.unsent.get() != 0 {
+            assert!(tokio::time::Instant::now() < deadline, "the shard never finished the first frame");
+            tokio::task::yield_now().await;
+        }
+        let (new_tx, mut at_new) = mpsc::channel(8);
+        entry(&s.writers, &target, W::Connected, &WriterTx::new(new_tx, Unsent::default()));
+        individual(&s, &target);
+        assert_eq!(s.settle_and_stop().await, 0);
+        assert_eq!((copies(&mut at_old), copies(&mut at_new)), (1, 1), "(old queue, new queue) copies");
     }
 }
