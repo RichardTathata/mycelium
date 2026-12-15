@@ -115,7 +115,9 @@ does not depend on membership).
   built:** a check of a seed's inbound path in the Docker scale suite; when all three keepers fail at once, the seed
   is unreachable until SWIM declares them dead and the next three take over.
 - **Not built:** delivery guarantees — a signal can be shed, dropped by a full receiver or missed by a node that was
-  down; a boundary is self-imposed, so it does not stop a node acting on what it relays (a
+  down; a node whose first copy of a Group or Cluster frame arrives with its hop budget spent relays nothing, even if
+  a later copy with budget left arrives (the seen-set drops it), and a signal has no anti-entropy, so that miss is final
+  — nodes few others forward to are the most exposed, such as a seed with few keepers (#917); a boundary is self-imposed, so it does not stop a node acting on what it relays (a
   [guardrail](guardrails.md)'s Tier A); a signal's `sender` field is not signed, so a handler should not authorise on
   it.
 - **At the gateway, a client's kinds are not the substrate's.** The doors that take a kind from an HTTP caller — the
