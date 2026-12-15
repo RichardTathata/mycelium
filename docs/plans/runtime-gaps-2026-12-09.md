@@ -6,7 +6,7 @@ row — *not yet buildable* until its design note is reviewed and adopted; **RG2
 *buildable* for its hosted half (footprint, startup, idle, a bench job) and *not yet buildable* for its machine half
 (sustained load), which needs a machine; **RG3**,
 one complete application under failure, is *buildable*. The scope was read on `main` at `867130c0` (v2.42.0 plus #945);
-nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. Rows close on
+nothing was built or run for this plan. The ids RG1–RG3 were unused in `docs/` when it was written. **Rev 0.2 (2026-12-15)** adds **RG4**, LLM usage an operator can account for (FinOps), *buildable*, at the maintainer's request. Rows close on
 evidence (verification policy rule 2).
 
 ## 0 · Where this plan comes from
@@ -295,8 +295,77 @@ infrastructure, not library mechanism.
 
 **Size:** M–L.
 
+<a id="rg4"></a>
+
+### RG4 · LLM usage an operator can account for (FinOps)
+
+**State (2026-12-15):** *buildable* — added at the maintainer's request on 2026-12-15, not from the comparative reading
+in §0; the decisions below were proposed to the maintainer and agreed the same day.
+
+**What exists today.** The node that serves `llm.invoke` relays the provider's own figure and nothing more:
+`OpenAiBackend::complete` reads `usage.total_tokens` into `LlmResult::tokens_used`, `0` when the provider sent no
+`usage` (`src/agent/llm.rs:199`), and the door's reply carries it (`LlmInvokeResponse`, `src/agent/llm.rs:500-506`).
+`mycelium-reason` passes the provider node's figure on: its routed reply's `tokens_used` (`route.rs:881`), its
+OpenAI-shaped reply's `usage.total_tokens` with no invented prompt/completion split (`http.rs:29-31`), and a trace
+recorder's `llm_call` (`trace.rs:151`). **Nothing totals it:** no metric counts tokens or calls at the LLM door, a call
+whose provider sent no usage is indistinguishable from one that used none, nothing says whether a backend is billed, and
+`mycelium-guardrails` limits turns, not tokens. **A defect found while writing this row:** `skillrunner`'s tool-call loop
+(`src/bin/skillrunner/llm.rs:206-245`, up to five requests per turn) overwrites `tokens_used` with each response's
+figure, so a turn that called tools reports only its last request.
+
+**The promise.** The serving node promises to *report what the provider reported*, labelled as such, and to say when the
+provider reported nothing. It does not promise the provider's arithmetic, and it never estimates. The bill belongs to
+the provider's invoice and the prices to whoever holds the price list; these numbers are what that invoice is reconciled
+against. The library stays a library: no prices, no billing service.
+
+**What it builds** — enumerated first (rule 1: every place a token figure is produced or relayed, found by
+`grep -rn "tokens_used\|total_tokens" src mycelium-*/src` — today `llm.rs`'s backends and door, `skillrunner`, and
+`mycelium-reason`'s `route.rs` and `http.rs`):
+
+1. **The figure says whether it was reported.** `LlmResult` carries the provider's usage as reported — total, and the
+   prompt and completion counts when the provider gave them — and whether any usage was reported at all, so an absent
+   figure is never a `0`. `LlmResult` becomes `#[non_exhaustive]` with a constructor in the same change: a struct
+   literal in a custom backend is a **source break**, named by the compiler, with its own `deprecations.md` section.
+   The door's JSON reply gains the split and the reported flag additively; `tokens_used` keeps its meaning.
+2. **`skillrunner` sums its rounds**: a turn's figure is the sum of every request's reported usage — the defect above,
+   with a test seen failing first.
+3. **Counters on the serving node**, the only node that sees the provider's reply, so the fleet's totals add up without
+   double counting: calls (by outcome), tokens (total, prompt, completion — the last two only where reported) and calls
+   whose provider reported no usage, each labelled by skill, by the model the operator configured (never the provider's
+   echoed `model`, an unbounded value), and by billing class. Names and labels follow
+   [`metrics-and-tracing.md`](../features/metrics-and-tracing.md); behind the `metrics` feature.
+4. **The operator states the billing class.** `[[serve]]` (`ServeDecl`, `src/capability_config.rs:302`) gains an
+   optional `billing = "metered" | "local"`, and a backend registered through the API takes the same by a builder
+   method; unset, it reads `unlabelled`. It is never inferred from the endpoint: a local model behind a proxy and a
+   hosted API look alike from a URL, and the operator who configured it knows.
+5. **Attribution per caller in the record, not in metric labels.** A governed call's `Execution` evidence record
+   (`AeEvidence`, `src/agent/action_evaluator.rs`; `#[non_exhaustive]`) gains the usage as reported and the billing
+   class, so the itemised list — which principal, which skill, which model, how many tokens — comes from the journal and
+   its exporter. A principal as a metric label would make series without bound. The field is additive; the PR states
+   whether `AE_EVIDENCE_SCHEMA` (`mycelium.ae/evidence/1`) moves. An ungoverned call is counted but not itemised.
+6. **`mycelium-reason`** relays the split where the provider gave it (its OpenAI-shaped `usage` gains
+   `prompt_tokens`/`completion_tokens` only then) and the reported flag; it adds no counter of its own, since the serving
+   node already counts the call.
+
+**Pages.** [`llm-prompt-skills.md`](../features/llm-prompt-skills.md),
+[`metrics-and-tracing.md`](../features/metrics-and-tracing.md) and [`evidence-journal.md`](../features/evidence-journal.md),
+with their `registry.toml` entries, and the unit-file reference for `billing`.
+
+**Exit:** a test per numbered item, each seen failing first where it changes behaviour: a provider reply with usage,
+with the split, and with none, read through the door, the counters and the record; a multi-round `skillrunner` turn
+summed; an unset `billing` reading `unlabelled`; the feature pages updated and the deprecations section for item 1's
+source break written.
+
+**Does not:** price anything or hold a price table; enforce a token budget (a `mycelium-guardrails` budget would be its
+own row, once these figures exist to enforce against); estimate tokens with a tokenizer when the provider sends none;
+count on the calling node.
+
+**Depends on:** nothing. Ships in a MINOR, for item 1's source break.
+
+**Size:** S–M — one core PR (items 1–5), one `mycelium-reason` PR (item 6).
+
 ## 3 · Order
 
 RG3 first, with RG2's hosted half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
 should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's machine half
-waits on a machine.
+waits on a machine. RG4 is independent of the other three and may go first: it is small and buildable.
