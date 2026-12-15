@@ -26,7 +26,7 @@ THE RULES (each failure names its rule)
   jobs         no job-level `uses:` (reusable workflows); no `continue-on-error` anywhere.
   timeout      every job states `timeout-minutes`, a whole number from 1 to TIMEOUT_CEILING (120), so a stalled
                runner (a hung `apt-get` held v2.43.0's Linux aarch64 build for GitHub's 6-hour default) fails within
-               the hour or two and can be re-run, not after six. The slowest build seen took 30 minutes.
+               the hour or two and can be re-run, not after six. The slowest builds seen: macOS 39 minutes, Linux 20.
   conditions   a job- or step-level `if:` is one of the few this workflow uses, where it uses it (`publish` runs only
                on `dry_run == 'false'`; its steps have no condition at all).
   pinned       every step `uses:` is a known action at a full 40-hex SHA; every checkout sets
