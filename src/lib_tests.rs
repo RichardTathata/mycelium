@@ -6759,7 +6759,7 @@ async fn test_individual_signal_reaches_unpeered_target_via_relay() {
 /// RANDOM connected partial meshes, all three Individual-scope consumers —
 /// targeted signal delivery, RPC round-trip, and consensus ballots (phase-1
 /// promises and refusals go Individual to the proposer; the phase-2 vote goes
-/// at the proposal's scope, here Cluster, with `consensus_votes_to_proposer` off as here — its twin with the switch
+/// at the proposal's scope, here Cluster, with `consensus_votes_to_proposer` pinned off here — its twin with the switch
 /// on is `consensus_votes_to_proposer_tests::ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer`,
 /// #874) — must work between deliberately NON-adjacent
 /// node pairs via the flood fallback. Topology was the dimension no prior
@@ -6815,6 +6815,9 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             // pin the legacy TCP-forwarding/relay path it is written for. (RPC/delivery over
             // SWIM partial meshes at scale is covered by the G3 resilience test.)
             cfg.swim_failure_detector = false;
+            // Votes at the proposal's scope: the path this gate covers. Pinned since the default became `true`
+            // (2.44.0, #874 PR 4); its twin with votes to the proposer is named in the doc comment above.
+            cfg.consensus_votes_to_proposer = false;
             let agent = Arc::new(GossipAgent::new(id(i), cfg));
             agent.start().await.unwrap();
             agents.push(agent);

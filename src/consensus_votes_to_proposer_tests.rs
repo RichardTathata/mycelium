@@ -8,6 +8,8 @@
 //!   ways, on a group proposal in a full mesh;
 //! - [`a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope`]: one node on and one off, each
 //!   proposing to the other;
+//! - [`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`]: the default (`true` since 2.44.0, #874 PR 4)
+//!   beside a node that opts out, each proposing to the other — seen failing first with the default still `false`;
 //! - [`a_cross_group_proposal_commits_with_votes_to_the_proposer`]: the `cross_group_propose` path, from a member of
 //!   one group and from a node in neither (which hears no vote at the groups' scope);
 //! - [`a_vote_reaches_an_unpeered_proposer_through_a_relay_that_does_not_admit_it`] and
@@ -307,6 +309,28 @@ async fn a_mixed_pair_commits_both_ways_and_each_vote_carries_its_voters_scope()
         let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
         assert!(committed(&res), "node {proposer} proposing, node {voter} voting: {res:?}");
         // Both members are the quorum: the voter voted before the commit.
+        assert_eq!(nodes.proposer_heard(proposer, &[voter], &slot, &res).await, vec![voter]);
+        let seen = nodes.tap.seen(proposer, voter, &slot);
+        assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");
+    }
+    nodes.stop().await;
+}
+
+/// **The default is votes to the proposer, and a node can still opt out** (#874 PR 4, `deprecations.md` §197 as
+/// amended at 2.44.0). Node 0 keeps the default configuration (the switch untouched); node 1 opts out with
+/// `consensus_votes_to_proposer = false`, as a node of a release before 2.44.0 runs. Both are the group, so each
+/// proposal needs the other's vote, and both commit: node 0's votes reach node 1 `Individual`, node 1's reach node 0
+/// at the group's scope. It is the mixed fleet §197 promises with the new default on one side, either one proposing.
+/// Seen failing first with the default still `false`: node 0's votes reached node 1 at `group`.
+#[tokio::test]
+async fn a_default_node_votes_to_the_proposer_beside_one_that_opts_out() {
+    let group = [0, 1];
+    let nodes = Nodes::start(2, &group, |i, c, ids| { star(i, c, ids); if i == 1 { c.consensus_votes_to_proposer = false; } }).await;
+    nodes.full_mesh_ready(&group).await;
+    for (proposer, voter, want) in [(1, 0, "individual"), (0, 1, "group")] {
+        let slot = format!("votes2p/default/{proposer}");
+        let res = nodes.agents[proposer].consensus().group_propose(GROUP, &slot, Bytes::from_static(b"v"), ConsensusConfig::default()).await;
+        assert!(committed(&res), "node {proposer} proposing, node {voter} voting: {res:?}");
         assert_eq!(nodes.proposer_heard(proposer, &[voter], &slot, &res).await, vec![voter]);
         let seen = nodes.tap.seen(proposer, voter, &slot);
         assert!(seen.iter().all(|(_, s)| *s == want), "node {voter}'s votes at node {proposer}: {seen:?}, want {want}");

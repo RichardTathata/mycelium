@@ -60,8 +60,8 @@ does not depend on membership).
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) — forwarded, or `ttl_exhausted`,
   `terminates_here`, `seen`; [`signal.suppression`](../reference/rule-catalogue.md#signalsuppression) — `suppressed` (dropped) or
   `delivered`, rev 2 (rev 1 described a hold the code does not have), never changing forwarding.
-- **A consensus vote is `Individual` behind a switch** (2.42.0, [deprecations §197](../guide/deprecations.md)):
-  with [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) a node addresses
+- **A consensus vote is `Individual`, by default since 2.44.0** (a switch since 2.42.0, [deprecations §197 and §229](../guide/deprecations.md)):
+  with [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) (on unless set `false`) a node addresses
   its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the proposal's group or
   the cluster. Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
@@ -75,8 +75,8 @@ does not depend on membership).
   frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
   queue behind it.
 - **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
-  with `consensus_votes_to_proposer` on, a node's consensus listener opens a route to a proposer whose `Group`
-  proposal it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
+  with `consensus_votes_to_proposer` on (the default since 2.44.0), a node's consensus listener opens a route to a proposer whose `Group`
+  proposal of a verified electorate it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
   frame to a peer that is only routed goes to that peer's writer alone only while the writer is connected; dialling or
   backing off, it floods (counted in `electorate_route_floods` too) and the writer is handed its copy, as a pin's is.
   Forwarding targets and pins keep §226's rule. A

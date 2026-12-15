@@ -40,8 +40,8 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   before migrating.
 - [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer): this node sends its
   phase-2 votes `Individual` to the proposer instead of at the proposal's scope, as its promises and refusals already
-  go. Off by default (the default becomes on in v2.44.0, in its own reviewed PR, [deprecations §197](../guide/deprecations.md)); nodes
-  with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
+  go. **On by default since 2.44.0** (off in 2.42.0 and 2.43.0; [deprecations §197 and §229](../guide/deprecations.md));
+  set it `false` to opt out, and nodes with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
   mesh most of a vote's sends. In a partial mesh, a vote with no direct route floods, and an electorate few nodes
   forward to paid more sends than at the group's scope ([design note § Measured](../design/consensus-votes-individual.md#810-measured-pr-3b-2026-12-16)).
   So, with the switch on, a voter opens an **electorate route** to a proposer it heard (2.44.0,
@@ -59,7 +59,10 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   longer needed for this; a pin still works, and a pinned proposer needs no route. `/stats` shows `electorate_routes`
   and `electorate_route_floods`. A failed dial still loses the votes it took while dialling: up to
   `handshake_timeout_ms` of them, unless the vote is to a proposer that is only routed: those flood until the writer
-  is connected.
+  is connected. **The degraded case:** a proposer its voters cannot dial pays the flood for every vote, which cost
+  about 1.7× the group's scope in the design note's §8.10 (about 21 700 sends against 12 527; the scope arm on a mesh
+  of its own, unpaired). Where that matters, opt out on the electorate's members (`consensus_votes_to_proposer =
+  false`).
 - `a_safety_sensitive_proposal_is_decided_only_by_an_electorate_group`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a leadership outside an electorate is refused, then the group is joined, declared and decides.
 
@@ -105,8 +108,8 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   and `consensus_messages_refused` (`unverified`, `abstained`) ([signal mesh](signal-mesh.md),
   [metrics](../operations/metrics.md)).
 - **Who receives a vote.** Only the proposer counts a phase-2 vote, and nothing else reads one: a learner learns
-  from the commit and the decision record. By default a vote goes at the proposal's scope, so every member admits
-  every other member's votes; with `consensus_votes_to_proposer` it goes to the proposer alone. Either way a vote is
+  from the commit and the decision record. By default (`consensus_votes_to_proposer`, on since 2.44.0) a vote goes
+  to the proposer alone; a node that opts out sends it at the proposal's scope, so every member admits it. Either way a vote is
   bound to its value's digest, so a vote that reaches another proposer is never counted for a different value
   (`src/consensus_votes_to_proposer_tests.rs`; [design note](../design/consensus-votes-individual.md)).
 - **Not built:** leadership is not an exclusive grant that stays true — exclusivity is enforced at the resource, by

@@ -4258,8 +4258,8 @@ impl ConsensusEngine {
                     // counting a vote cast for a *different* value at the same ballot — which two
                     // concurrent proposers reach by construction, because ballots are drawn from a
                     // shared KV key and a vote can reach a proposer it was not cast for. Sent at the
-                    // proposal's scope (the default), it reaches every member with a proposal in
-                    // flight. Sent to the proposer (`consensus_votes_to_proposer`, #874) it still
+                    // proposal's scope (`consensus_votes_to_proposer` off), it reaches every member with a
+                    // proposal in flight. Sent to the proposer (the default since 2.44.0, #874) it still
                     // reaches every other proposal in flight on that node — they share the kind's
                     // stream — and a voter with the switch off, or a relay rewriting the scope (a
                     // frame field, not signed), still broadcasts one. Addressing narrows who receives
