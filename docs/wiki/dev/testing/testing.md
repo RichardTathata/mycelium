@@ -817,6 +817,17 @@ acceptor — slot reuse, the lease's wall-clock end, the electorate migration �
 finite configuration. It has its own page: **[acceptor-model.md](acceptor-model.md)** — what is shared with the
 code, what is written again, the bound, and what to do when a pinned state count moves.
 
+## A pull request's older CI run is cancelled by its newer one (2026-12-15)
+
+`ci.yml` and `cluster-suites.yml` carry a workflow-level `concurrency` group keyed by the pull request's number,
+with `cancel-in-progress` on pull requests only: a new commit cancels that PR's run of the superseded commit. Every
+other event — a push to `main`, the schedule, a dispatch — gets a group of its own (`github.run_id`), so none is
+cancelled or held pending behind another (the `scale-nightly.yml` lesson, scale-tests page, 2026-09-16). **Why:** on
+2026-12-15, 5 of the 12 queued or running CI runs were for commits already replaced by review fixes, each holding
+about 40 jobs, while only about 5 jobs ran at once; the PRs whose heads mattered waited hours, and macOS jobs expired
+unassigned. A cancelled superseded run is not a failure of anything: its commit is not the PR's head, and the merge
+gate reads only the head's checks.
+
 ## The CI flake tier (structural, Run-38 floor fix)
 
 Socket-binding / multi-node suites run in CI through `scripts/ci-retest.sh`, not bare

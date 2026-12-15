@@ -10,6 +10,15 @@ on:
     # have caught). Monday 06:00 UTC.
     - cron: '0 6 * * 1'
 
+# A new commit on a pull request cancels that PR's older run of this workflow: a superseded run tests code
+# nobody will merge, and each holds ~40 jobs of the account's concurrent-job allowance. Only a pull request
+# shares a group; every push to main, schedule or dispatch gets its own (the run id), so none is ever
+# cancelled or queued behind another — a shared group would hold a run *pending*, the scale-nightly lesson
+# (docs/wiki/dev/testing/scale-tests.md, 2026-09-16).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # One pipe for stdout and stderr in every bash step, so a log keeps cargo's "Running <target>" header next
 # to the results it introduces — the test-coverage job reads them in order (scripts/ci-merge-stderr.sh).
 env:

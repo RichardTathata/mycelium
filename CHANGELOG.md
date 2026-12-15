@@ -9,6 +9,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
+  new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued (`testing.md`).
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's
