@@ -141,6 +141,16 @@ pub async fn spawn_counting_listener(body: &'static str) -> (u16, std::sync::Arc
     (port, accepted)
 }
 
+// ── The peer-ready predicate (testing.md § Structural polling) ──────────────────────────────────
+
+/// `x` and `y` each hold the other in its peers table: the readiness a test needs before an operation between the
+/// two, such as a ballot one proposes and the other votes in. Poll it for every pair the operation crosses, in both
+/// directions. `!x.peers().is_empty()` is weaker: it holds as soon as `x` has *any* peer, so a third node satisfies it
+/// while the one the test needs is still unknown.
+pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
+    x.peers().contains(y.node_id()) && y.peers().contains(x.node_id())
+}
+
 // ── A restart that keeps only the WAL (external review 2026-10-31, R2) ──────────────────────────
 
 /// Where a node's `kv/wal.bin` lives under a persistence base: `<base>/<node>/kv/`. Walked rather than spelt out so

@@ -418,7 +418,8 @@ toolchain at build time. Bump all of these in their own PR, after running the fu
 `cluster_propose`/`consistent_set` compute quorum from live peers; peers without
 `start_consensus_listener` never vote and every ballot times out. A test omitting this
 passes only via accidental single-node quorum. Pattern (and the peer-ready poll) in
-`src/lib_tests.rs::consensus_pair`.
+`src/lib_tests.rs::consensus_pair`: poll `test_util::peered(&a, &b)` — each holds the other — for every pair the
+ballot crosses, not `!a.peers().is_empty()` (see the next section).
 
 ### A member can answer after the decision, with a refusal (#951, 2026-12-10)
 
@@ -466,9 +467,17 @@ it at 0 (the housekeeping PR #978; before, a `try_recv` after that drain was the
 
 ## Structural polling, not fixed sleeps
 
-Assert cluster state with a predicate poll (`poll_until(|| !a.peers().is_empty(), …)`), not
+Assert cluster state with a predicate poll (`poll_until(|| test_util::peered(&a, &b), …)`), not
 `sleep(300ms)`. A fixed sleep passes by luck on fast machines and hides the race on slow
 ones; the structural poll converts a timing race into a deterministic failure.
+
+**Poll for the peer you need, not for any peer** (2026-12-15). `!a.peers().is_empty()` holds as soon as A has *a*
+peer; with a third node in the test, that can be one the operation does not cross while the one it does is still
+unknown. `src/test_util.rs::peered(x, y)` is the named-pair form (each holds the other); a multi-node gate polls it
+over every edge the operation needs (the random-partial-mesh test polls every edge of its dial graph). In a two-node
+test the two forms coincide, so the old polls there were not wrong, only weaker than they read; the consensus pair
+helpers use `peered` so a third node added later cannot open the gap. Pinned by
+`lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer`.
 
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
