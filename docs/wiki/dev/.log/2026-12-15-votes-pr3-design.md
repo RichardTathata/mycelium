@@ -5,8 +5,9 @@
     `consensus_votes_to_proposer` is on, only for a group of **at most `k`** members, only to a member in this node's
     own view, and only when the proposer is not already in `targets`. A fleet-wide `consensus_electorate` gets no
     routes, since routes there would be `O(N)` fan-in on its leader.
-  - **Set and cap.** The routes sit in a papaya map of warm stamps, a sequence rather than a clock, capped at `k`, and
-    the least recently warmed is evicted.
+  - **Set and cap.** The routes sit in a papaya map of warm stamps, a sequence rather than a clock, capped at `k`. When the
+    set is full, a new route is refused unless an entry is stale (no live writer). Evicting a live route would leave its
+    socket open, so route connections would no longer be bounded by `k` (review round 2).
   - **Use.** A route is used only while its writer is connected; otherwise the frame floods.
   - **Warm-up.** It spawns a writer only when no live writer exists, so no `Ping` is sent into a backoff and there is
     no reconnect storm.

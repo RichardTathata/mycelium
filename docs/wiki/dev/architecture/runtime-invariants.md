@@ -316,8 +316,8 @@ directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::se
 — relays, a first contact, a writer in its backoff, which drops what it takes — through the shard as before, awaiting
 shard room. *Correction (2026-12-15, #874 design note §8.1):* the shard fallback does not escape a backing-off
 writer. When the target is pinned or in the shard's `targets`, the shard sends the request to that same writer, which
-drops it. Only a target with neither floods. For a target in `targets`, this lasts until the health monitor's next
-publish evicts it. For a pin, it lasts until `disconnect_peer`. The fix, "connected, otherwise flood" for every
+drops it. Only a target with neither floods. For a target in `targets` or a pin, this lasts while its writer is in
+backoff, and indefinitely if the peer cannot be dialled. The fix, "connected, otherwise flood" for every
 direct-route arm, is its own PR (deprecations §226). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
@@ -370,8 +370,8 @@ background keeper), not inline — the tuple-space secondary runs exactly such a
 (2026-12-15): a pinned target gets one direct send, a writer in its reconnect backoff drops what it takes
 (`mycelium-core/src/writer.rs`, `run_peer_writer`), and SWIM's `BecameDead` and the monitor's `evict_links` close the
 writer but leave the pin. So a frame to a pinned peer this node cannot dial is lost, not relayed, and the pin keeps a
-route, not a connection. The `targets.contains` arm has the same exposure, transiently: until the monitor's next
-publish evicts a dead forwarding target (`docs/design/consensus-votes-individual.md` §8.1). The fix, "connected,
+route, not a connection. The `targets.contains` arm has the same exposure: while the writer is in backoff, and
+indefinitely if the peer cannot be dialled (`docs/design/consensus-votes-individual.md` §8.1). The fix, "connected,
 otherwise flood" for every direct-route arm, is its own PR (deprecations §226). Any RPC-heavy relationship toward a
 specific peer should pin it; general signalling should not (that is what the seed de-pinning
 protects). Reusable lesson: **an Individual-scoped RPC's latency depends on whether its target is

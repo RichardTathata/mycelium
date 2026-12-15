@@ -567,7 +567,9 @@ flips the default (PR 4 is held as draft #1003). Nothing here is built.
 **Dependency.** §8.1's finding (a direct route replaces the flood even while its writer cannot send) is fixed in its own
 PR, by a separate builder, under deprecations **§226**. That PR makes every direct-route arm follow one rule: send
 directly while the writer is connected, and flood otherwise. **PR 3a builds on it.** An electorate route is then one
-more arm under the same rule, and the routes take **§227**.
+more arm under the same rule, and the routes take **§227**. PR 3a also assumes that §226 gives a pin a **redial path**.
+Under "connected, otherwise flood" an unconnected pin would otherwise never be fed a frame, so it would idle out and
+nothing would respawn it. An electorate route needs no such path, because the next proposal re-warms it.
 
 ### 8.1 What a route is today (*code*)
 
@@ -587,9 +589,8 @@ more arm under the same rule, and the routes take **§227**.
   `send_to_peer!`. A writer in its reconnect backoff drops what it takes (`mycelium-core/src/writer.rs:465`–`:469`), and
   nothing floods the frame instead. SWIM's `BecameDead` evicts the writer (`mycelium-core/src/swim.rs:353`–`:359`) but
   leaves the pin. So does the health monitor's `evict_links`, at the de-pin, the shuffle, the reconcile trim and the
-  staleness check (`src/agent/tasks.rs:1056`, `:1078`, `:1207`, `:1289`). For a peer in `targets`, the drop lasts until
-  the monitor's next publish removes it. For a pin, it lasts until `disconnect_peer`. The next frame respawns the
-  writer, which dials again. #864's request path does not escape this. With no connected writer it hands the request to
+  staleness check (`src/agent/tasks.rs:1056`, `:1078`, `:1207`, `:1289`). For a peer in `targets` or a pin, the drop lasts while its
+  writer is in backoff, and indefinitely if the peer cannot be dialled. The next frame after a backoff redials. #864's request path does not escape this. With no connected writer it hands the request to
   the shard, and the shard sends it to the same writer when the target is pinned or in `targets`. This is the
   dependency above.
 - **What a node knows about an electorate.**
@@ -634,7 +635,7 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    - **The proposer is in this node's own view of the membership (`peers`).** Under `[tls]`, the proposer is also the
      signer. Without `[tls]`, both the roster and `peers` are hearsay (§8.1). A forged `PREPARE` can then make this node
      warm a route to any node another member has named. The worst case is `k` routes, each a connection to a node in
-     `peers`, until the cap's eviction and the idle close end them (§8.4).
+     `peers`. Further forged proposers are refused until those routes idle out (point 4, §8.4).
    - **The proposer is not already in `targets`.** A forwarding target already has a direct route. A route to it would
      only hold a slot.
 
@@ -643,8 +644,16 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    left alone. A `Ping` sent into a backoff would be dropped and counted, and its traffic would keep a dead route alive.
    Then it inserts or re-stamps the proposer.
 
-   When the set is full, the insert first removes the entry with the lowest stamp, the least recently warmed. That
-   removes the route only, never the writer. When the writer is connected, the warm is two papaya lookups and a stamp.
+   **When the set is full, a new route is refused,** and its votes flood. The one exception is a **stale** entry,
+   one whose peer has no live writer. The insert removes that entry first, by the same stamp-checked `compute` as the
+   release (point 5).
+
+   A route with a live writer is never evicted. If it were, the writer would keep its socket until it idled out, and
+   each new warm would dial again. Route connections would then be bounded by the proposers warmed within one idle
+   window, not by `k`.
+
+   Staleness reads no clock. A connected route that carries nothing idles out within one window and then becomes
+   stale. When the writer is connected, the warm is two papaya lookups and a stamp.
    The phase-1 promise sent at that moment still floods. The writer dials during the proposer's phase 1, so votes a
    round trip later should find it connected (*inferred*; §8.6 measures it, under TLS too).
 3. **When a route is used: only while its writer is connected.** The shard's test gains a third arm under the
@@ -653,8 +662,12 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    route, and the frame floods exactly as today. This is the rule `rpc::call_framed` meant to apply (#864,
    `ops::emit_request`), which the dependency makes true for all three arms.
 4. **The bound.**
-   - **Routes per node:** at most `k` (the resolved fan-out, which already honours `max_active_connections`), with
-     least-recently-warmed eviction. So routes add at most `k` outbound connections. Pins, control lanes, reply writers
+   - **Routes per node:** at most `k` (the resolved fan-out, which already honours `max_active_connections`). A new
+     route is refused when the set is full, unless an entry is stale (point 2). Every route connection belongs to an
+     entry, so routes add at most `k` outbound connections. A writer that other traffic keeps alive would exist
+     without the route.
+   - **When `k` shrinks,** the tick trims nothing. New warms are refused until entries release below the new `k`, which
+     takes at most one idle window. Pins, control lanes, reply writers
      and the active set's `k` are counted separately, as today.
    - **Routes per peer:** a proposer gains a route only from members of groups no larger than `k`. So its added inbound
      connections are at most `Σ (g_i − 1)`, with each `g_i ≤ k`, over the groups it proposes in.
@@ -679,8 +692,11 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
    - **The shuffle.** When a route's peer also rotates out of the active set, `evict_links` closes the shared writer.
      The route floods until the next proposal re-warms it (*inferred*). PR 3 does not change `evict_links`: its four
      sites are gated (`control_lane_tests.rs:474`–`:476`). The long-run cell in §8.6 measures what this costs.
-6. **No reconnect storm.** A proposal re-warms only when no live writer exists (point 2). A proposer that refuses the
-   connection (its `max_connections`, a handshake, a firewall) leaves the voter's writer in its backoff, alive. The next
+6. **No reconnect storm.** A proposal re-warms only when no live writer exists (point 2). **Any broken connection
+   leaves the voter's writer alive and unconnected:** a refusal (the proposer's `max_connections`, a handshake, a
+   firewall), a write failure (`mycelium-core/src/writer.rs:700`–`:719`) or a proposer restart. Nothing feeds that
+   writer, because an unconnected route is not used. So the route floods for up to `writer_idle_timeout_secs` plus the
+   backoff, even after the proposer is back. The floor holds. The next
    proposal finds that writer and does not dial again. A new dial waits for the writer to end at its idle timeout. Each
    voter therefore dials a given proposer at most about once per idle timeout plus backoff, whatever the proposal rate
    (*inferred*; §8.6's undialable cell measures it).
@@ -735,7 +751,8 @@ between them, or P's death can each refuse it. V cannot promise that the connect
 
 **What V's decision rests on.** V decides inside its own view of the group and the membership. Under `[tls]`, that view
 includes a proposer bound to its signer. Without `[tls]`, the view is hearsay (§8.1). A forged `PREPARE` can cost V a
-connection to a node in its `peers`, up to `k` of them, evicted least-recently-warmed and closed at the idle timeout. It
+connection to a node in its `peers`, up to `k` of them. While those connections are live, every further route is
+refused, so forged proposers cycled at any rate hold no more than `k` sockets. Each is closed at the idle timeout. It
 cannot make V's votes go anywhere but the flood or the proposer they name. No counter attributes a route to a forged
 proposal, and none can: without `[tls]`, V cannot tell. The `electorate_routes` gauge shows the set's size.
 
@@ -781,7 +798,7 @@ E3 (a route only while the switch is on) is adopted, in §8.2, point 2.
   `consensus_votes_to_proposer` is on, only for a group of at most `k` members, and only to a proposer that is not
   already a forwarding target.
 - **Use.** Only while the writer is connected (the dependency's rule).
-- **Bound and release.** At most `k` routes, least recently warmed evicted. A route is released with its writer.
+- **Bound and release.** At most `k` routes. A new route is refused when the set is full, unless an entry is stale. A route is released with its writer.
 - **No routes** for `Cluster`, `Groups` or larger groups.
 
 ### 8.6 The measurement that proves it
@@ -805,8 +822,9 @@ commit in every cell. The cells:
 | **TLS** | N = 30, g ∈ {3, 7}, last placed, `[tls]` on both arms | sends ≤ `Group`'s. The handshake must finish within phase 1, or the votes flood |
 | **Sparse** | N = 30, g = 5, last placed, `writer_idle_timeout_secs = 1`, a 2 s gap between ballots, so every route has idled out before each ballot | sends ≤ `Group`'s. Every ballot re-warms, so this is the cell where a slow dial shows |
 | **Long run, shuffle active** | N = 30, g = 5, last placed, 200 ballots over at least 120 s, so the shuffle swaps one active-set member a tick and `evict_links` closes route writers | sends ≤ `Group`'s; report how often a vote flooded after an eviction |
-| **Cap** | N = 30, g = 7 with all seven rotating (six proposers per voter), cap forced to 2 by a test hook | sends ≤ the **no-route** arm's, never above it, and evictions are reported. ≤ `Group` is not expected here: most votes flood by construction |
-| **Many groups** | N = 30, each node in three groups of g = 5 with rotating proposers, so a voter hears more than `k` proposers | sends ≤ `Group`'s at the default cap, with the routes' least-recently-warmed eviction active |
+| **Cap** | N = 30, g = 7 with all seven rotating (six proposers per voter), cap forced to 2 by a test hook | sends ≤ the **no-route** arm's, never above it. At every sample, each node's `cached_connections` exceeds the no-route arm's maximum by at most 2. Refusals are reported. ≤ `Group` is not expected here: most votes flood by construction |
+| **Many groups** | N = 30, each node in three groups of g = 5 with rotating proposers, so a voter hears more than `k` proposers | sends ≤ `Group`'s at the default cap, with refusals active. At every sample, each node's `cached_connections` exceeds the no-route arm's maximum by at most `k` |
+| **Restart** | N = 30, g = 5, last placed. One proposer is killed and restarted mid-run | every ballot after the restart commits. Sends ≤ the no-route arm's over the same ballots. Report how long its voters flooded, expected ≤ `writer_idle_timeout_secs` plus the backoff |
 | **Undialable** | N = 30, g = 5, last placed. A test hook makes every voter's dial to one proposer fail, while relays reach it | that proposer's ballots commit. Its sends ≤ the no-route arm's. Dials per voter to it ≤ ⌈run time / (idle timeout + reconnect backoff)⌉ + 1, which is no storm |
 | **Larger than `k`** | N = 30 (k = 10), g = 15; no route by design | report `Group` against unrouted `Individual`, which closes or reopens §8.2 point 7's gap |
 | **Cluster** | N = 30, `cluster_propose`; no route by design | `Individual` sends ≤ `Cluster`'s, which turns §2.3's "never worse for a cluster proposal" from *inferred* to *measured* |
@@ -826,7 +844,7 @@ and where the criterion can fail.
 - **`routes_open_only_to_admitted_members_of_groups_no_larger_than_k`.** No route opens for any of these: a proposer
   outside the roster; one outside `peers`; one already in `targets`; a group of `k + 1`; a `Cluster` or `Groups`
   proposal; the switch off.
-- **`routes_beyond_the_cap_evict_the_least_recently_warmed`.**
+- **`a_full_route_set_refuses_a_new_route_unless_an_entry_is_stale`.**
 - **`a_route_is_released_when_its_writer_ends_and_a_concurrent_warm_survives`.** Idle release, and the stamp-checked
   removal against a warm that lands between the check and the remove.
 
@@ -842,7 +860,8 @@ and where the criterion can fail.
     metrics `gossip_electorate_routes` (gauge) and `gossip_electorate_route_floods_total`. A `SystemStats` literal is
     a source break, as in 2.42.0.
 - **Deprecation §227** (§226 is the dependency's). It applies with the switch on:
-  - a node opens up to `k` more outbound connections, to proposers of its groups of at most `k` members;
+  - a node opens up to `k` more outbound connections, to proposers of its groups of at most `k` members. Past `k`, a
+    new route is refused, and those votes flood until a route's writer ends;
   - those connections sit outside `max_active_connections`. They are the one exception to that cap besides pins,
     control lanes and reply writers, and are bounded by the same `k`;
   - a proposer receives up to `Σ (g_i − 1)` more inbound connections, each `g_i ≤ k`, which count against
@@ -868,7 +887,7 @@ and where the criterion can fail.
   warm-up's writer event. D14 detects that, as with PR 2 (§2.8).
 - **Owner-signed records.** A route decides no authority. It only picks a path for frames that also arrive by the
   flood. A forged `grp/` roster entry, or a forged `PREPARE` without `[tls]`, can cost at most `k` connections to nodes
-  in `peers`, evicted and idle-closed (§8.4). That is availability soft state, outside the rule. §8.2 bounds it, and it
+  in `peers`. Further routes are refused while those connections are live, and each is idle-closed (§8.4). That is availability soft state, outside the rule. §8.2 bounds it, and it
   is not attributed to forgery by any counter.
 - **Pages, under rule 5.**
   - `docs/features/consensus-electorates.md` and `signal-mesh.md`: the "pin routes (`connect_peer`) before turning it
