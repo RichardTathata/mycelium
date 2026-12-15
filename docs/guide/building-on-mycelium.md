@@ -31,8 +31,8 @@ mycelium-core = { git = "https://github.com/RichardTathata/mycelium", tag = "v2.
 
 # Companion crates — independent version lines, same repo (a git dep on a
 # companion resolves the workspace-internal `mycelium` automatically):
-mycelium-guardrails = { git = "https://github.com/RichardTathata/mycelium", tag = "mycelium-guardrails-v1.1.1" }
-mycelium-reason     = { git = "https://github.com/RichardTathata/mycelium", tag = "mycelium-reason-v0.12.1", features = ["llm", "gateway"] }
+mycelium-guardrails = { git = "https://github.com/RichardTathata/mycelium", tag = "mycelium-guardrails-v1.2.0" }
+mycelium-reason     = { git = "https://github.com/RichardTathata/mycelium", tag = "mycelium-reason-v0.12.2", features = ["llm", "gateway"] }
 ```
 
 > **Why git, not `cargo add mycelium`.** The `mycelium`/`mycelium-core` names on

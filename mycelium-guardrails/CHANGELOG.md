@@ -8,8 +8,11 @@ All notable changes to this crate. It versions **independently** of the Mycelium
 
 ## [Unreleased]
 
-**Requires `mycelium` newer than v2.42.0** — the release that carries `impl Display for CapFilter` (engineering review
-ER36; `deprecations.md` §217); none is cut yet. No API change.
+## [1.2.0] — 2026-12-15
+
+On mycelium v2.43.0. A MINOR: no API change, but the text of a strength-report clause changes (below), and code that
+parsed it reads it anew. **Requires `mycelium` v2.43.0 or later** — the release that carries `impl Display for
+CapFilter` (engineering review ER36; `deprecations.md` §217).
 
 - **`strength_report()` names each `require_capabilities` filter whole** (ER36, R12-09). The clause's detail named only
   `ns/name`, so two requirements on one capability read alike and the constraint that held planning was not shown. It
