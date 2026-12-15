@@ -10,8 +10,10 @@
 //! `Lenient` journal up to 5 s a door decision. On PR #1000's CI a stall consistent with the disk held the released
 //! write past the F1 test's 15 s (`docs/wiki/dev/testing/testing.md`, *A held write needs no disk under it*). Without
 //! a WAL, `finish_revoke` writes through `kv_set_with_receipt`: the same gate, the same hooks, the same KV and gossip.
-//! The WAL's own ordering (nothing applied before the sync) stays pinned by the crash test, `a_gateway_crash_between_…`,
-//! which keeps its WAL and reads what a restart replays. The two `…_while_the_revoke_write_is_held` modes keep the WAL: `mode` is its sync mode,
+//! A required-sync write's ordering (nothing applied before the sync) is pinned in core, by
+//! `a_refused_required_sync_write_leaves_nothing_visible` and the `hold_after_sync_under` test in `src/lib_tests.rs`;
+//! **no test pins it for the revoke write itself.** The crash test, `a_gateway_crash_between_…`, aborts the cancel at
+//! the gate, before `write_durable`, so it pins only that a crash before the write leaves no record. The two `…_while_the_revoke_write_is_held` modes keep the WAL: `mode` is its sync mode,
 //! and their 30 s bound after the release outlasts a 16 s stall.
 
 use super::call_cancel::{self, CallSink, DoorCancel, CANCEL_RPC_KIND, MAX_MCP_CANCEL_ENTRIES};

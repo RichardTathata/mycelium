@@ -14,7 +14,10 @@ durable write has no bound by design (`CallSink::decided`'s doc).
 - **Fail-first:** a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten; with the fix they pass
   under it.
 - **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes (their `mode` is the WAL's; 30 s bound, passed
-  under the plant), and the crash test, which pins the WAL's ordering through a restart.
+  under the plant), and the crash test — which aborts the cancel at the gate, before the write, so it pins only that a
+  crash before the write leaves no record. Persist-before-apply for a required-sync write is pinned in core
+  (`a_refused_required_sync_write_leaves_nothing_visible`, the `hold_after_sync_under` test in `src/lib_tests.rs`);
+  **no test pins it for the revoke write itself.**
 - **Harness:** `call_mint_tests`' node and CA directories are named by process id as well as port (`test_dir`): another
   test process drawing the same port could remove a live directory.
 

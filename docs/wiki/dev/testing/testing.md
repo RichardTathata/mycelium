@@ -1121,8 +1121,12 @@ writes through `kv_set_with_receipt`, past the same hooks (`before_revoke_write`
 KV. Ten tests had the shape, `the_forward_goes_out_while_the_durable_write_is_held_at_every_door` among them (#1006's
 review), and dropped `persist: true`; a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
 (each at its bounded wait after the release; the every-door test at *"answered once on disk: Elapsed"*) and passes
-them now. The WAL's own ordering stays pinned by `a_gateway_crash_between_the_forward_and_the_sync_…`, which keeps its
-WAL and reads what a restart replays. **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes, whose
+them now. A required-sync write's ordering (nothing applied before the sync) is pinned in core, by
+`a_refused_required_sync_write_leaves_nothing_visible` and
+`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (`hold_after_sync_under`) in
+`src/lib_tests.rs`; **no test pins it for the revoke write itself.** `a_gateway_crash_between_the_forward_and_the_sync_…`
+aborts the cancel at the gate, before `write_durable` reaches the WAL, so it pins only that a crash before the write
+leaves no record (it would pass with apply-then-persist too, #1006's second review). **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes, whose
 `mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
 about 30 s would still fail them.
 

@@ -2535,7 +2535,10 @@ that hold the revoke write and bound the released answer, the every-door test am
 gateway without `[persistence]` and without an evidence journal; the gate stands in for the write, and their "on disk"
 assertions read the gate. Fail-first: a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
 with the WAL, and they pass with it planted. The two `…_while_the_revoke_write_is_held` modes keep the WAL (`mode` is
-its sync mode; 30 s bound, passed under the plant). The harness's directories are named by process id as well as port.
+its sync mode; 30 s bound, passed under the plant). Persist-before-apply for a required-sync write is pinned in core
+(`a_refused_required_sync_write_leaves_nothing_visible`, the `hold_after_sync_under` test in `src/lib_tests.rs`); no
+test pins it for the revoke write itself — the crash test aborts the cancel before its write, so it pins only that a
+crash before the write leaves no record. The harness's directories are named by process id as well as port.
 Rule: [testing](../wiki/dev/testing/testing.md), *A held write needs no disk under it*.
 
 **Known flake, closed (#962, 2026-12-11): two sleeps ordered the calls, not a product defect.**
