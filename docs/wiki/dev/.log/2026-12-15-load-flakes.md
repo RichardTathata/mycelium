@@ -15,9 +15,16 @@
   writer's queue dropped through its reconnect backoff, and a writer stopping with frames queued. Never a full writer
   queue or a full shard. A vote frame among them is never admitted at its proposer, so the case cannot settle — the
   product's counted loss, with the ballot already committed on a quorum. **Rule:** a full-mesh case that never settles
-  while a counted door moved is reported *not measured*, doors named, at most one of a run's six (`LOST_CASES_MAX`); a
-  case that settles is measured whatever was lost. Fail-first: one vote frame dropped on purpose (counted on the
-  full-queue door) failed the old test at the settle and is reported *not measured* by the new one.
-- **Not built:** why a write to a live peer fails under starvation (the peer closing an inbound connection it judged
-  idle or slow is the likely door; not traced).
+  while a counted door moved is reported *not measured* only when the loss explains it — on a final consistent
+  snapshot every unmet condition is a shortfall (a loss makes counts short, never in excess) and the frames short are
+  no more than the frames lost; it names its doors plus `frames_dropped_on_evict` and `outbound_stalls`, and prints a
+  `::warning::` and a `GITHUB_STEP_SUMMARY` line (libtest captures a passing test's output). Bounds per test: one of the
+  full-mesh test's six, none of the own-listener test's two. A case that settles is measured whatever was lost.
+  Fail-first: one vote frame dropped on purpose failed the old test at the settle and is reported *not measured* by
+  the new one; the same drop beside an extra send planted in another slot fails the new test (the excess is not a
+  loss).
+- **Not built:** why a write to a live peer fails under starvation. The likely door (#1012's review) is
+  `peer_write_stall_timeout_ms` (`mycelium-core/src/stall.rs`) expiring a write to a live but starved peer — a tuning
+  question for `PEER_WRITE_STALL_DEFAULT_MS` against scheduling latency, for the maintainer. The report now names
+  `outbound_stalls`, so the next occurrence says whether it was.
 - Pages touched: none in the wiki. Outside it: `docs/design/consensus-votes-individual.md` §6.1, `CHANGELOG.md`.

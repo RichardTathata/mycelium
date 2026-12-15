@@ -20,9 +20,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   failed 16 of 200 runs under load: its listener reset each connection at accept, and the reset could reach the lane's
   socket before its connect was polled to completion, so the connect failed (`ECONNRESET`) instead of a write; the
   listener now resets only once the lane reports the socket connected (0 of 200 beside it). `vote_sends_in_a_full_mesh_are_the_models`
-  failed when a vote frame was lost on a counted door under load ("the votes never settled", four frames dropped): a
-  case that never settles while a frame was lost is now reported *not measured*, its doors named, and at most one of
-  the run's six may be (`LOST_CASES_MAX`; `docs/design/consensus-votes-individual.md` §6.1). *Check:* `cargo test -p mycelium-core --lib
+  failed when frames were lost on a counted door (four dropped) and the votes never settled: a case that never settles
+  is now reported *not measured* only when the loss explains it — every unmet condition a shortfall, never an excess,
+  and no more frames short than were lost — with its doors named, a `::warning::` line and a step-summary line in CI;
+  at most one of that test's six cases may be, and none of the own-listener test's two
+  (`docs/design/consensus-votes-individual.md` §6.1). *Check:* `cargo test -p mycelium-core --lib
   a_lane_whose_write_failed`, `cargo test --lib --features test-frame-filter consensus_vote_cost_tests::`.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of

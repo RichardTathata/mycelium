@@ -346,6 +346,16 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         })
     };
     let lost_before = lost();
+    // Named beside the doors when a case is not measured, not counted toward them (#1012's review, M4): a writer's
+    // frames dropped as it was evicted (a subset of `dropped_frames`), and writes that made no progress within
+    // `peer_write_stall_timeout_ms` (events, whose frames are counted on the doors).
+    let causes = || -> (u64, u64) {
+        mesh.agents.iter().fold((0, 0), |(e, st), a| {
+            let s = a.system_stats();
+            (e + s.frames_dropped_on_evict, st + s.outbound_stalls)
+        })
+    };
+    let causes_before = causes();
     let tag = format!("{}{}{}", if to_proposer { "ind" } else { "grp" }, if concurrent { "c" } else { "s" }, if late { "l" } else { "e" });
     // Each ballot's slot, proposer and decided ballot.
     let mut slots: Vec<(String, String, u64)> = Vec::new();
@@ -401,29 +411,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     let full_mesh = n == g;
     let settled = |per_node: &Snapshot, require_group: bool| {
         slots.iter().all(|(slot, p, decided)| {
-            let answered = answers(per_node, slot, *decided);
-            let whole = answered.values().all(|a| answer(*a).is_some()) && answered.contains_key(p);
-            if !whole { return false; }
-            let (mut emitted, mut emitted_remote, mut at_p, mut admitted, mut entered, mut done) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
-            for (node, snap) in per_node {
-                for (key, cnt) in snap {
-                    match key.split('|').collect::<Vec<_>>().as_slice() {
-                        ["frame", "send", sl, _, _, origin] if sl == slot => {
-                            entered += cnt;
-                            if origin == node {
-                                emitted += cnt;
-                                if origin != p { emitted_remote += cnt; }
-                            }
-                        }
-                        ["done", "send", sl, ..] if sl == slot => done += cnt,
-                        ["deliver", sl, _, receiver, _] if sl == slot => {
-                            admitted += cnt;
-                            if receiver == p { at_p += cnt; }
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            if !answered_whole(per_node, slot, p, *decided) { return false; }
+            let SlotCounts { emitted, emitted_remote, at_p, admitted, entered, done } = slot_counts(per_node, slot, p);
             let group_ok = !require_group || to_proposer || admitted == emitted * (g as u64 - 1);
             let shards_ok = !full_mesh
                 || entered == if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
@@ -439,21 +428,39 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         // The model's precondition, held by construction (`Mesh::start`'s hop budget of `n`): no relay ran out of it.
         assert_eq!(lost().4, lost_before.4, "N={n} g={g} {tag}: a relay spent its hop budget in a full mesh with a \
             budget of n");
-        // A case that never settled while a frame was lost on a counted door: a lost vote frame is never admitted, so
+        // A case that never settled while frames were lost on a counted door: a lost vote frame is never admitted, so
         // the settle cannot hold. That is the product's promise under starvation — the frame is counted, not delivered
         // (a write to a peer that fails drops the writer's queue through its reconnect backoff; a writer that stops
         // drops what it held), and the ballot commits on the quorum's votes — not a count the model gets wrong: the
-        // case is reported, not measured. A case that settled is measured whatever was lost: under load other traffic
-        // loses frames in about one case in 25 (measured 2026-12-15: 21 of 480, every one settled and every one the
-        // model's), and a lost vote frame or relay copy would leave the settle or the model unmet.
+        // case is reported, not measured. But only when the loss explains the failure (#1012's review, S1): read on a
+        // final consistent snapshot, every unmet condition must be a shortfall — a loss makes counts short, never in
+        // excess — and the frames short must be no more than the frames lost. An excess (a relay copy or a send the
+        // model does not have), an incomplete answer, or a frame stuck in a shard fails as before, whatever was lost.
+        // A case that settled is measured whatever was lost: under load other traffic loses frames in about one case
+        // in 25 (measured 2026-12-15: 21 of 480, every one settled and every one the model's).
         let now = lost();
         let doors = (now.0 - lost_before.0, now.1 - lost_before.1, now.2 - lost_before.2, now.3 - lost_before.3);
-        if settled_on.is_none() && doors != (0, 0, 0, 0) {
-            let scope = if to_proposer { "individual" } else { "group" };
-            eprintln!("N={n} g={g} {tag}: not measured, frames lost on counted doors (dropped, of unknown fate, refused \
-                by a full shard, by a stopped shard): {doors:?}");
-            mesh.stop().await;
-            return Err(Lost { g, scope, doors });
+        let lost_frames = doors.0 + doors.1 + doors.2 + doors.3;
+        if settled_on.is_none() && lost_frames > 0 {
+            let last = final_snapshot(&mesh).await;
+            let explained = last.as_ref().ok_or_else(|| "no consistent snapshot".to_string())
+                .and_then(|snap| shortfall(snap, &slots, to_proposer, n, g));
+            if let Ok(short) = explained
+                && short <= lost_frames
+            {
+                let scope = if to_proposer { "individual" } else { "group" };
+                let c = causes();
+                let lost = Lost {
+                    g, scope, short,
+                    dropped: doors.0, fate_unknown: doors.1, shard_full: doors.2, shard_stopped: doors.3,
+                    dropped_on_evict: c.0 - causes_before.0, outbound_stalls: c.1 - causes_before.1,
+                };
+                report_not_measured(&format!("N={n} g={g} {tag}"), &lost);
+                mesh.stop().await;
+                return Err(lost);
+            }
+            panic!("N={n} g={g} {tag}: the votes never settled, and the {lost_frames} frame(s) lost on counted doors \
+                ({doors:?}) do not explain it: {explained:?} (frames short, or why not a shortfall): {:?}", mesh.counts());
         }
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
             refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
@@ -545,29 +552,130 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     })
 }
 
-/// A full-mesh case not measured: it never settled, and a frame was lost on a counted door while it ran — `(dropped_frames,
-/// frames_fate_unknown, relays refused by a full shard, by a stopped shard)`, every node, over the case.
+/// A full-mesh case not measured: it never settled, frames were lost on a counted door while it ran, and the loss
+/// explains every unmet condition ([`shortfall`]). Every count is over the case, every node.
 #[derive(Debug, Clone)]
 #[allow(dead_code)] // read through `Debug`
 struct Lost {
     g:     usize,
     scope: &'static str,
-    doors: (u64, u64, u64, u64),
+    /// Frames the final snapshot is short of the model (≤ the frames lost on the four doors below).
+    short: u64,
+    /// The doors: `dropped_frames`, `frames_fate_unknown`, relays refused by a full shard, by a stopped shard.
+    dropped:       u64,
+    fate_unknown:  u64,
+    shard_full:    u64,
+    shard_stopped: u64,
+    /// Named beside them as likely causes (M4): frames dropped as a writer was evicted (within `dropped`), and writes
+    /// that made no progress within `peer_write_stall_timeout_ms`.
+    dropped_on_evict: u64,
+    outbound_stalls:  u64,
 }
 
-/// The most cases of a run that may go unmeasured for a lost frame ([`Lost`]). A case that loses a vote frame needs a
-/// starved node: under load a write to a live peer fails now and then, and the writer drops what it had queued
-/// through its reconnect backoff. Seen once (four frames dropped, a builder's run beside the full lib suite,
-/// 2026-12-15) and not in 303 runs here beside the suite and 20–30 CPU burners (load average up to 295), so a
-/// per-case rate p well under 1 %: P(≥ 2 of a run's 6) ≈ 15p² < 0.15 %. A product change that loses a vote frame on
-/// every case fails here.
-const LOST_CASES_MAX: usize = 1;
+/// Per-slot tallies the settle and [`shortfall`] read.
+struct SlotCounts {
+    /// Vote frames entering their origin's own shard (emissions), and of those, by a node other than the proposer.
+    emitted:        u64,
+    emitted_remote: u64,
+    /// Admissions of another node's vote: at the proposer, and at any node.
+    at_p:           u64,
+    admitted:       u64,
+    /// Frames entering any node's shard, and frames whose handling there ended.
+    entered:        u64,
+    done:           u64,
+}
 
-/// The measured cases of `results`, failing when more than [`LOST_CASES_MAX`] were lost.
+fn slot_counts(per_node: &Snapshot, slot: &str, p: &str) -> SlotCounts {
+    let mut c = SlotCounts { emitted: 0, emitted_remote: 0, at_p: 0, admitted: 0, entered: 0, done: 0 };
+    for (node, snap) in per_node {
+        for (key, cnt) in snap {
+            match key.split('|').collect::<Vec<_>>().as_slice() {
+                ["frame", "send", sl, _, _, origin] if *sl == slot => {
+                    c.entered += cnt;
+                    if origin == node {
+                        c.emitted += cnt;
+                        if *origin != p { c.emitted_remote += cnt; }
+                    }
+                }
+                ["done", "send", sl, ..] if *sl == slot => c.done += cnt,
+                ["deliver", sl, _, receiver, _] if *sl == slot => {
+                    c.admitted += cnt;
+                    if *receiver == p { c.at_p += cnt; }
+                }
+                _ => {}
+            }
+        }
+    }
+    c
+}
+
+/// Every node that answered `slot`'s proposal answered whole, the proposer's own listener among them. Answers are
+/// counted where they are emitted, so no frame lost in transit can leave one incomplete.
+fn answered_whole(per_node: &Snapshot, slot: &str, p: &str, decided: u64) -> bool {
+    let answered = answers(per_node, slot, decided);
+    answered.values().all(|a| answer(*a).is_some()) && answered.contains_key(p)
+}
+
+/// A full mesh's unmet settle, read as a loss: `Ok(frames short)` when every unmet condition of every slot is a
+/// shortfall (#1012's review, S1), `Err(why not)` when one is an excess or cannot come from a lost frame. A lost frame
+/// is one link copy that never reached its receiver, which leaves that receiver one shard entry, one admission and (if
+/// it is the proposer) one admission at the proposer short; so a slot is short by the largest of those three
+/// shortfalls, and the case by their sum over slots.
+fn shortfall(per_node: &Snapshot, slots: &[(String, String, u64)], to_proposer: bool, n: usize, g: usize) -> Result<u64, String> {
+    let mut short = 0u64;
+    for (slot, p, decided) in slots {
+        if !answered_whole(per_node, slot, p, *decided) { return Err(format!("{slot}: an answer is incomplete")); }
+        let SlotCounts { emitted, emitted_remote, at_p, admitted, entered, done } = slot_counts(per_node, slot, p);
+        if emitted_remote == 0 { return Err(format!("{slot}: no remote vote emitted")); }
+        if entered != done { return Err(format!("{slot}: {entered} frames entered a shard, {done} left it")); }
+        let want_entered = if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
+        let want_admitted = if to_proposer { admitted } else { emitted * (g as u64 - 1) };
+        if entered > want_entered { return Err(format!("{slot}: {entered} shard entries, more than the model's {want_entered}")); }
+        if admitted > want_admitted { return Err(format!("{slot}: {admitted} admissions, more than the model's {want_admitted}")); }
+        // `at_p ≥ emitted_remote` is the settle's own bound (the proposer may admit its own frames' relays too).
+        let at_p_short = emitted_remote.saturating_sub(at_p);
+        short += (want_entered - entered).max(want_admitted - admitted).max(at_p_short);
+    }
+    if short == 0 { return Err("no condition is short: the settle failed on something no loss explains".into()); }
+    Ok(short)
+}
+
+/// The tally's state at one instant once the settle has given up, read until two reads agree (a bounded wait: the
+/// counters only grow, and with nothing left in flight they stop).
+async fn final_snapshot(mesh: &Mesh) -> Option<Snapshot> {
+    let mut found = None;
+    until(Duration::from_secs(5), || { found = consistent_snapshot(mesh); found.is_some() }).await;
+    found
+}
+
+/// A case not measured, made visible where a passing test's output is not (#1012's review, S3; libtest captures it):
+/// written to the process's own stdout, uncaptured, as a GitHub `::warning::` line, and — when the step has a summary
+/// (`GITHUB_STEP_SUMMARY`) — appended there, in the form `scripts/ci-retest.sh` gives a flake.
+fn report_not_measured(case: &str, lost: &Lost) {
+    use std::io::Write;
+    let msg = format!("{case}: not measured, {lost:?}. Frames lost on a counted door explain why the votes never \
+        settled; the case's counts are not the model's to judge (docs/design/consensus-votes-individual.md §6.1).");
+    let _ = writeln!(std::io::stdout(), "::warning title=VOTE-COST CASE NOT MEASURED::{msg}");
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY")
+        && let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path)
+    {
+        let _ = writeln!(f, "⚠️ **NOT MEASURED**: `consensus_vote_cost_tests` {case} — {lost:?}");
+    }
+}
+
+/// `vote_sends_in_a_full_mesh_are_the_models`' bound: the most of its six cases that may go unmeasured for a lost
+/// frame ([`Lost`]). A case that loses a vote frame needs a starved node: under load a write to a live peer fails now
+/// and then, and the writer drops what it had queued through its reconnect backoff. Seen once (four frames dropped, a
+/// builder's run beside the full lib suite, 2026-12-15) and not in 303 runs here beside the suite and 20–30 CPU
+/// burners (load average up to 295), so a per-case rate p well under 1 %: P(≥ 2 of 6) ≈ 15p² < 0.15 %. A product
+/// change that loses a vote frame on every case fails here. Each test states its own bound (S2).
+const FULL_MESH_LOST_CASES_MAX: usize = 1;
+
+/// The measured cases of `results`, failing when more than `max_lost` were not measured.
 #[track_caller]
-fn measured(results: Vec<Result<Cost, Lost>>) -> Vec<Cost> {
+fn measured(results: Vec<Result<Cost, Lost>>, max_lost: usize) -> Vec<Cost> {
     let lost: Vec<&Lost> = results.iter().filter_map(|r| r.as_ref().err()).collect();
-    assert!(lost.len() <= LOST_CASES_MAX, "{} of {} cases lost a frame, more than {LOST_CASES_MAX}: {lost:?}",
+    assert!(lost.len() <= max_lost, "{} of {} cases lost a frame, more than {max_lost}: {lost:?}",
         lost.len(), results.len());
     results.into_iter().filter_map(Result::ok).collect()
 }
@@ -606,7 +714,7 @@ async fn vote_sends_in_a_full_mesh_are_the_models() {
             results.push(measure(g, g, to_proposer, false, false, g, None).await);
         }
     }
-    let rows = measured(results);
+    let rows = measured(results, FULL_MESH_LOST_CASES_MAX);
     for c in &rows { assert_the_model(c); }
     print_table(&rows);
     assert_own_votes_carried(&rows);
@@ -647,7 +755,8 @@ async fn a_proposers_own_listener_that_hears_its_proposal_after_the_decision_ref
     for to_proposer in [false, true] {
         results.push(measure(3, 3, to_proposer, false, false, 3, Some(1)).await);
     }
-    for c in measured(results) {
+    // Two cases, and never seen to lose a frame: any loss fails it (#1012's review, S2).
+    for c in measured(results, 0) {
         assert!(c.own_refused_at.contains(&1), "{}: the held listener refused ballot 1: {c:?}", c.scope);
         assert_the_model(&c);
     }
@@ -694,9 +803,11 @@ async fn measure_vote_cost_in_a_partial_mesh() {
     let ballots: usize = std::env::var("MYCELIUM_VOTE_COST_BALLOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(14);
     let mut rows = Vec::new();
     let full = std::env::var("MYCELIUM_VOTE_COST_SKIP_FULL").is_err();
+    let (mut full_cases, mut partial_cases) = (0usize, 0usize);
     for concurrent in [false, true].into_iter().filter(|_| full) {
         for g in [3usize, 5, 7] {
             for to_proposer in [false, true] {
+                full_cases += 1;
                 match measure(g, g, to_proposer, concurrent, false, 2 * g, None).await {
                     Ok(c) => rows.push(c),
                     Err(lost) => eprintln!("not measured: {lost:?}"),
@@ -714,9 +825,14 @@ async fn measure_vote_cost_in_a_partial_mesh() {
                         .expect("a partial mesh is never reported lost");
                     eprintln!("{c:?}");
                     rows.push(c);
+                    partial_cases += 1;
                 }
             }
         }
     }
     print_table(&rows);
+    // What the table rests on (#1012's review, N7): a full-mesh case that lost a frame is left out of it, named above.
+    let full_measured = rows.len() - partial_cases;
+    eprintln!("cases measured: full mesh {full_measured} of {full_cases} ({} not measured: a frame lost), partial mesh \
+        {partial_cases} of {partial_cases}", full_cases - full_measured);
 }

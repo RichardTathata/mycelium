@@ -2048,8 +2048,9 @@ mod tests {
     ///
     /// The listener resets the connection only once the lane holds it connected. Reset at accept, the reset could
     /// reach the lane's socket before its connect was polled to completion, and the connect itself then failed
-    /// (`ECONNRESET`, counted in `connect_failed`), which is not the case under test: under load, 9 runs in 150
-    /// (2026-12-15). Seen failing first by releasing the reset at accept, as before: `connect_failed` = 1.
+    /// (`ECONNRESET`, counted in `connect_failed`), which is not the case under test: 16 runs in 200 under load
+    /// (2026-12-15), against 0 in 200 with the reset held, the two interleaved. No deterministic fail-first: the writer
+    /// has no hold between the kernel's handshake and the connect's poll to plant the late poll in.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lane_whose_write_failed_is_not_counted_as_a_yield() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

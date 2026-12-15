@@ -403,9 +403,11 @@ in a run's 30), so the `2g` figure is the run's, not `2(g − 1)`. **The counts 
 starvation one can be: a frame dropped on a counted door (`dropped_frames`, `frames_fate_unknown`, a relay refused by a
 full or stopped shard) while a case runs. Under `Individual` that is a vote the proposer never admits, so the case can
 never settle; under `Group` a relay copy, a send short of the model. That is the product's promise (counted, not
-delivered; the ballot commits on the quorum's votes), not a count the model gets wrong, so a case that never settles
-with a frame lost is reported *not measured*, its doors named, and at most one of a run's six may be (2026-12-15,
-`LOST_CASES_MAX`). A case that settles is measured whatever was lost: under load other traffic loses a frame in about
+delivered; the ballot commits on the quorum's votes), not a count the model gets wrong. So a case that never settles
+with frames lost is reported *not measured*, its doors named (in CI, as a `::warning::` and in the step summary),
+when the loss explains it: on a final snapshot every unmet condition is a shortfall, never an excess, and the frames
+short are no more than the frames lost. At most one of the CI test's six cases may be (2026-12-15,
+`FULL_MESH_LOST_CASES_MAX`); the own-listener test allows none. A case that settles is measured whatever was lost: under load other traffic loses a frame in about
 one case in 25, and those cases matched the model. Votes from one ballot can arrive while the next ballot's proposal is
 in flight, even with one ballot at a time. Under `Group` that proposal then decodes them: up to 1.7 decodes a ballot.
 Under `Individual` it is 0.
