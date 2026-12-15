@@ -381,7 +381,7 @@ measurement is `#[ignore]`d and listed in `scripts/test-coverage-exceptions.txt`
 runs with a hop budget (`default_ttl`) of `g`** (2026-12-15). A node relays only the first copy of a frame it receives
 (the seen-set drops later copies before the forward), and only if that copy has budget left. The chain of first
 arrivals visits distinct nodes, so it is at most `g − 1` links long, and a budget of `g` covers it. The default budget,
-5, does not cover it at `g` = 7. A member that the origin's direct copy reaches late, behind a busy writer queue, can
+5, does not cover it at `g` ≥ 6 (here, 7). A member that the origin's direct copy reaches late, behind a busy writer queue, can
 first hear the frame through a five-link chain. It then admits the frame and relays it to no one, and the miss is
 counted in `relays_hops_spent`. Nothing is lost, since every other member had its own direct copy. That frame costs
 `g − 2` sends fewer than the model, and it entered one shard fewer. This was the CI failure of 2026-12-15 (two vote

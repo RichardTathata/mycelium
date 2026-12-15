@@ -125,7 +125,7 @@ impl Mesh {
             // only the first copy it receives (the seen-set drops the rest before the forward), and only if that copy
             // has hop budget left: at hop `h` along the chain of first arrivals it holds `ttl − h + 1`, and relays if
             // that is above 1 (`connection.rs`, the signal arm). The chain visits distinct nodes, so it is at most
-            // `n − 1` links, and a budget of `n` covers it. The default, 5, does not at `n` = 7: a member reached
+            // `n − 1` links, and a budget of `n` covers it. The default, 5, does not at `n` ≥ 6 (here, 7): a member reached
             // first by a five-link chain (the direct copy from the origin late in a busy writer queue) admits the
             // frame and relays it to no one, counted `relays_hops_spent` — no loss (every other member had its own
             // direct copy), but one shard entry and `g − 2` sends short of the model (the CI flake on PR #1004).
