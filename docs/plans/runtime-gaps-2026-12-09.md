@@ -374,7 +374,8 @@ hits.
 6. **`mycelium-reason`** relays the split where the provider gave it: its OpenAI-shaped `usage` gains
    `prompt_tokens`/`completion_tokens` and `mycelium.usage.split_known: true` only then, `false` as today otherwise, on
    the JSON reply and the SSE tail alike, and gains `mycelium.usage.reported`, `false` when the provider reported
-   nothing (then `total_tokens` is omitted, not `0`). The routed reply gains the same. It adds no counter of its own.
+   nothing (then `total_tokens` stays `0`, as OpenAI-compatible clients expect the key, and `reported: false` says
+   it is not a measurement). The routed reply gains the same. It adds no counter of its own.
    The Python SDK's `reason.py`, the LangGraph example and guides 5 and 15 are read against the new fields.
 
 **Pages.** [`llm-prompt-skills.md`](../features/llm-prompt-skills.md),
@@ -386,7 +387,7 @@ with none, read through the door's reply, the counters and the serving node's `E
 the backend ran counted `cancelled` with usage not reported; the configured-model label from `OpenAiBackend` and
 `unlabelled` from a custom backend that names none; `billing` from `[[serve]]` and from the builder on an API-registered
 backend, and `unlabelled` when unset; a completed and a failed governed call each leaving one `Execution` record on the
-serving node; `mycelium-reason`'s JSON reply and SSE tail with the split (`split_known: true`), without it, and with no
+serving node, and a refused append after the answer counted without withdrawing it; `mycelium-reason`'s JSON reply and SSE tail with the split (`split_known: true`), without it, and with no
 usage (`reported: false`); `skillrunner`'s field gone. The feature pages updated and item 1's deprecations section
 written.
 
@@ -402,4 +403,4 @@ count on a calling node; count `skillrunner`'s direct calls.
 
 RG3 first, with RG2's hosted half beside it: both are buildable, and RG3's gaps may become rows that RG1's design
 should know about. RG1's design note in parallel; its build rides in a MINOR (a new record kind). RG2's machine half
-waits on a machine. RG4 is independent of the other three and may go first: it is small and buildable.
+waits on a machine. RG4 is independent of the other three and buildable, and may go first.
