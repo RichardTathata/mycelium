@@ -487,9 +487,39 @@ async fn consensus_pair() -> ConsensusPair {
     b.start().await.unwrap();
     let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
     let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-    // Structural poll — fails deterministically if cluster doesn't form.
-    poll_until(|| !a.peers().is_empty() && !b.peers().is_empty(), 2_000).await;
+    // Structural poll on the pair the ballots cross, each holding the other (`test_util::peered`), not "each has a
+    // peer" — fails deterministically if the pair does not form.
+    poll_until(|| crate::test_util::peered(&a, &b), 2_000).await;
     ConsensusPair { a, b, _la, _lb }
+}
+
+/// **The peer-ready poll waits for the named peer, not for any peer.** A and B each have a peer of their own (C and D)
+/// and have never heard of each other, so "each has a peer" — the poll `consensus_pair` and its siblings used — holds
+/// while the pair a ballot between A and B needs does not exist. `test_util::peered` is false then, and true once A
+/// dials B. Seen failing first with `peered` reverted to the any-peer form: the assertion that A and B are not peered failed.
+#[tokio::test]
+async fn test_peer_ready_poll_waits_for_the_named_peer_not_any_peer() {
+    let mk = |port: u16, boot: Vec<NodeId>| {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = port;
+        cfg.bootstrap_peers = boot;
+        cfg.health_check_max_jitter_ms = 50;
+        GossipAgent::new(NodeId::new("127.0.0.1", port).unwrap(), cfg)
+    };
+    let (pa, pb, pc, pd) = (alloc_port(), alloc_port(), alloc_port(), alloc_port());
+    let a = mk(pa, vec![]);
+    let b = mk(pb, vec![]);
+    let c = mk(pc, vec![a.node_id().clone()]);
+    let d = mk(pd, vec![b.node_id().clone()]);
+    for n in [&a, &b, &c, &d] { n.start().await.unwrap(); }
+    // The old gate's predicate holds: each of A and B has a peer.
+    poll_until(|| !a.peers().is_empty() && !b.peers().is_empty(), 5_000).await;
+    // Two meshes with no node in common: neither A nor B can learn the other, so this is not a race.
+    assert!(!crate::test_util::peered(&a, &b), "A and B have never met, yet the poll reads them as peered: {:?} / {:?}", a.peers(), b.peers());
+    // Once A dials B, the poll on the named pair is satisfied.
+    a.connect_peer(b.node_id().clone());
+    poll_until(|| crate::test_util::peered(&a, &b), 10_000).await;
+    for n in [a, b, c, d] { n.shutdown().await; }
 }
 
 
@@ -6633,13 +6663,9 @@ async fn test_individual_signal_reaches_unpeered_target_via_relay() {
 
     let mut rx = c.mesh().signal_rx("test.relay");
 
-    // Structural poll: line links up.
-    for _ in 0..100 {
-        if !a.peers().is_empty() && !b.peers().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // Structural poll: both links of the line are up (A–B and B–C), not "A and B each have a peer", which A–B alone
+    // satisfies while B has not yet reached C.
+    poll_until(|| crate::test_util::peered(&a, &b) && crate::test_util::peered(&b, &c), 5_000).await;
 
     assert!(a.mesh().emit(
         "test.relay",
@@ -6737,12 +6763,12 @@ async fn test_individual_consumers_over_random_partial_meshes() {
             .iter()
             .map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default()))
             .collect();
-        for _ in 0..100 {
-            if agents.iter().all(|a| !a.peers().is_empty()) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        // Every edge of the dial graph, not "every node has a peer", which a node with two edges meets on one.
+        poll_until(
+            || (0..n).all(|i| dials[i].iter().all(|&j| crate::test_util::peered(&agents[i], &agents[j]))),
+            5_000,
+        )
+        .await;
 
         // (a) Individual signal src -> non-adjacent dst. Re-emit each second
         // (distinct frames) to distinguish "racing formation" from "never". The window is 20 s, not
@@ -11398,7 +11424,7 @@ async fn test_wsd_capability_authz_policy_via_consensus() {
     let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
     let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
 
-    poll_until(|| !a.peers().is_empty() && !b.peers().is_empty(), 5_000).await;
+    poll_until(|| crate::test_util::peered(&a, &b), 5_000).await;
 
     let _r1 = a.capabilities().advertise_capability(Capability::new("rush", "worker"), Duration::from_secs(30));
     let _r2 = b.capabilities().advertise_capability(Capability::new("rush", "worker"), Duration::from_secs(30));
@@ -16188,7 +16214,7 @@ async fn a_non_member_cannot_propose_to_a_group_on_either_surface() {
     b.start().await.unwrap();
     let _la = a.consensus().start_consensus_listener(ConsensusConfig::default());
     let _lb = b.consensus().start_consensus_listener(ConsensusConfig::default());
-    poll_until(|| !a.peers().is_empty() && !b.peers().is_empty(), 2_000).await;
+    poll_until(|| crate::test_util::peered(&a, &b), 2_000).await;
 
     // A is the whole roster; B is a stranger to the group, and can see that it is.
     a.mesh().join_group("members-only");

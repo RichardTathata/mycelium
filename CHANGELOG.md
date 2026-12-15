@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
+  other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
+  "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
 - **Every job in the release workflow has a time limit** (`timeout-minutes`: 10 for the version, 60 for each Linux
   build, 90 for macOS, 20 for the bundle, 30 for publishing), so a job whose runner stalls fails within its limit (at most
   90 minutes; 150 for the whole chain), not at GitHub's 6-hour default (v2.43.0's Linux aarch64 build hung in `apt-get` that long).
