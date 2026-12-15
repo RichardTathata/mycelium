@@ -1193,7 +1193,7 @@ KV.
   try-lock and a delay.
 - **R11-11** — the public doc says the figure counts workers parked on `take`.
 
-## 5 · Decisions — taken 2026-11-27 by delegation, one left open
+## 5 · Decisions — taken 2026-11-27 by delegation; D1 by the maintainer 2026-12-15
 
 The maintainer delegated these on 2026-11-27: *decide as recommended, provided the recommendation is consistent
 with the architectural objectives and with a Promise approach.* Each was therefore put to two tests before it was
