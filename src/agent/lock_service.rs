@@ -174,10 +174,13 @@ mod tests {
         let p2 = alloc_port();
         let a = node(p1, &[p2]).await;
         let b = node(p2, &[p1]).await;
+        // Each holds the other (`test_util::peered`), the pair the lock's ballots cross, and the pair must form.
+        let mut linked = false;
         for _ in 0..40 {
-            if !a.peers().is_empty() && !b.peers().is_empty() { break; }
+            if crate::test_util::peered(&a, &b) { linked = true; break; }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+        assert!(linked, "the pair never peered: {:?} / {:?}", a.peers(), b.peers());
 
         // A holds "res".
         let held = a.consensus().locks().try_lock("res", Duration::from_secs(60)).await
