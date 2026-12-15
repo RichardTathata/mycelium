@@ -362,7 +362,12 @@ warms** the link — writers connect lazily on first frame (`mycelium-core/src/w
 `run_peer_writer`), so it spawns the writer and sends a Ping on call, establishing the connection
 *ahead* of the first RPC rather than on its deadline. Call it a little ahead of the RPC (a
 background keeper), not inline — the tuple-space secondary runs exactly such a warm-keeper in
-`become_secondary` (`mycelium-tuple-space/src/lib.rs`). Any RPC-heavy relationship toward a
+`become_secondary` (`mycelium-tuple-space/src/lib.rs`). **A pin replaces the flood; it does not add to it**
+(2026-12-15): a pinned target gets one direct send, a writer in its reconnect backoff drops what it takes
+(`mycelium-core/src/writer.rs`, `run_peer_writer`), and SWIM's `BecameDead` and the monitor's `evict_links` close the
+writer but leave the pin. So a frame to a pinned peer this node cannot dial is lost, not relayed, and the pin keeps a
+route, not a connection (`docs/design/consensus-votes-individual.md` §8.1; whether a pin should flood while its writer
+is unconnected is §8.8's Q3). Any RPC-heavy relationship toward a
 specific peer should pin it; general signalling should not (that is what the seed de-pinning
 protects). Reusable lesson: **an Individual-scoped RPC's latency depends on whether its target is
 a direct forwarding target — for a hot pair, pin the route and warm it, don't rely on flood-relay.**

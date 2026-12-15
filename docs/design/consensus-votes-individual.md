@@ -1,10 +1,11 @@
 # Phase-2 votes addressed to the proposer: design note
 
 **Status:** **proposed 2026-12-06; the maintainer chose option C on 2026-12-06. PR 1's measurement (#916, merged `4f1ef2c1`) is §6. PR
-2, the switch off by default (#938, merged `6b411c1d`), is §7 (2026-12-07); both released in v2.42.0. PRs 3 (route
-pinning) and 4 (the default flip) not built.** Issue #874. By default votes stay at the proposal's scope; with
+2, the switch off by default (#938, merged `6b411c1d`), is §7 (2026-12-07); both released in v2.42.0. PR 3's design
+(electorate routes) is proposed in §8 (2026-12-15), not built; the maintainer decided it lands before PR 4 (the default
+flip, draft #1003), which is not merged.** Issue #874. By default votes stay at the proposal's scope; with
 `consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
-§7 gives PR 2's own. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
+§7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
 
 **The question.** An acceptor's phase-1 promise and every refusal already go `Individual` to the proposer. Its phase-2
 vote goes at the scope of the proposal it answers: `Group(g)` for a group proposal, `Cluster` for a cluster proposal.
@@ -302,7 +303,7 @@ KV replication machinery." This change passes it: only the scope Layer III choos
 |---|---|---|---|
 | **1. Measure** (test-only) | An in-process cluster test that counts frames written per ballot at the voter scope (the shard's `send_to_peer!` verdicts, or the writer's sent count) in two topologies: `N = g = 5` full mesh, and `N = 30`, `g = 5` with `gossip_fanout = 4`. Emit with today's scope and with `Individual(proposer)` through a test-only hook, not the switch. Read sends and `individual_flood_fallbacks`. It confirms or corrects §2.3 | first | none |
 | **2. The switch, off** | The voter emits both vote forms `Individual(proposer)` when `consensus_votes_to_proposer` is on, in the listener (`:5758`–`:5777` at `92bc6898`; `run_consensus_listener`, the `vote_scope` choice, in PR 2's tree — §7). The proposer is unchanged. Tests, each failing first: a third member's tap sees no phase-2 vote with the switch on and sees it with the switch off; a mixed pair (one node on, one off) commits both ways; the cross-group path commits; a partial mesh commits through relays (beside `test_individual_consumers_over_random_partial_meshes`). The `:4177` comment (`collect_one_ballot`, the "only a vote bound to this value counts" comment) is restated. `mycelium-model` gains a `votes_to_proposer` flag on `SlotModel` (`Msg::Vote { to }`). The three message-grain configurations are run with it by hand, and their reachability is checked; CI keeps the over-approximation and the ledger row says why. The acceptor-model page, `consensus-electorates.md`, `signal-mesh.md`, `runtime-invariants.md` (§ Individual-scope routing) and the registry entry for the field are updated | after 1 | **§197** (written §196 here before §196 was taken by PEN 67762): the switch; with it on, non-proposers stop receiving phase-2 votes, `individual_flood_fallbacks` counts votes, and the delivered metric for `consensus.vote` falls on non-proposers; the default flips in the next MINOR |
-| **3. Routes (E)** | Only if PR 1 shows partial-mesh cost above `Group`: electorate route pinning, its own design paragraph and decision | after 1, beside or after 2 | its own number if it changes behaviour |
+| **3. Routes (E)** | Only if PR 1 shows partial-mesh cost above `Group`: electorate route pinning, its own design paragraph and decision. *2026-12-15: PR 1 showed it (§6.4); the design is §8, proposed: a voter routes to the proposers it hears, while the switch is on, used only while connected, bounded by `k`; split 3a (mechanism) and 3b (measurement)* | after 1, beside or after 2; before 4 (maintainer, 2026-12-15) | its own number if it changes behaviour: **§226** proposed |
 | **4. Default on** | v2.44.0 (moved from 2.43.0 at that release's cut: a consensus default changes in its own reviewed PR, not in a release cut): the default flips. §197 is amended to say so (or a new number, at the release's choice). The switch stays until 3.0.0's ledger | one MINOR after 2 | §197 updated |
 
 §193–§195 were reserved and §196 the next free number when this was written; §196 went to PEN 67762, so the switch
@@ -555,3 +556,260 @@ local delivery (`mycelium-core/src/ops.rs`, `deliver_locally`), as its promises 
 
 **Not built here:** route pinning among electorate members (PR 3, option E); the default flip (PR 4); dropping the
 legacy vote (option D).
+
+---
+
+## 8. PR 3: electorate routes (design, proposed 2026-12-15)
+
+Line numbers in this section are from `origin/main` at `d93b1d08`. The maintainer decided that PR 3 lands before PR 4
+flips the default (PR 4 is held as draft #1003). Nothing here is built.
+
+### 8.1 What a route is today (*code*)
+
+- **A direct route is a set lookup in the shard, not a connection.** For an `Individual(t)` frame the shard sends to
+  `t` alone when `targets.contains(t) || pinned_peers.contains(t)` (`src/agent/tasks.rs:481`), and otherwise floods to
+  every forwarding target (`:496`–`:505`). `targets` is the health monitor's bounded active set (`:421`–`:431`).
+  `pinned_peers` is the papaya set behind `connect_peer` / `disconnect_peer` (`src/agent/topology.rs:62`–`:97`).
+- **A pinned peer is never a forwarding target.** The shard reads `pinned_peers` only in the `Individual` arm, for the
+  frame's own target. A pin carries only `Individual` frames addressed to that peer. It never carries `Cluster`,
+  `Group` or `Groups` traffic, and relays never fan out to it.
+- **Writers are outbound only, and lazy.** A writer dials on its first frame (`connect_peer` warms one with a `Ping`)
+  and idle-closes after `writer_idle_timeout_secs` (30 s by default). The receive side, `handle_connection`
+  (`mycelium-core/src/connection.rs:403`), only reads: no frame goes back over an inbound connection.
+- **A pin replaces the flood; it does not add to it.** A pinned target gets one `send_to_peer!`. A writer in its
+  reconnect backoff drops what it takes (`mycelium-core/src/writer.rs:465`–`:469`), and nothing floods the frame
+  instead. SWIM's `BecameDead` evicts the writer (`mycelium-core/src/swim.rs:353`–`:359`) but leaves the pin. So does the
+  health monitor's `evict_links`, at the de-pin, the shuffle, the reconcile trim and the staleness check
+  (`src/agent/tasks.rs:1056`, `:1078`, `:1207`, `:1289`). The next frame respawns the writer, which dials again.
+- **What a node knows about an electorate.** For an electorate group, `ElectorateDecl::members`, frozen at genesis and
+  adopted only with a verified certificate (`src/agent/electorate.rs:110`; `electorate_view`, `src/consensus.rs:2329`).
+  For a plain group, the roster under `grp/{g}/`, which any admitted member can write (`group_members_ctx`,
+  `mycelium-core/src/ops.rs:949`; the shard's own cache, `src/agent/tasks.rs:514`–`:534`). For a `Cluster` proposal,
+  every known peer. A `Groups(gs)` proposal forwards as `ForwardHint::All` (`mycelium-core/src/ops.rs:486`), so its
+  proposer may sit outside every group.
+- **The connection bounds.** `max_connections` (1 024) caps inbound connections. `max_active_connections` caps the
+  active set `k` (`resolved_fanout`, `mycelium-core/src/config.rs:1233`). Pins and the control lane sit outside `k`.
+
+### 8.2 The mechanism (proposed)
+
+**Only the voter needs a route, and only to a proposer it has heard.** A phase-2 vote travels from voter to proposer.
+The cost in §6.2 is the flood of that one hop. §4's option E said "each member `connect_peer`s the others". That holds
+`g − 1` routes per member per group, most of them to members that never propose. PR 3 narrows it: a voter opens a
+route to a proposer when it admits that proposer's proposal. In a group with one steady leader, that is one route per
+member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
+
+1. **The route set.** A new papaya set on the node, `electorate_routes: papaya::HashMap<NodeId, ()>`, beside
+   `pinned_peers`. It is separate so that it never adds or removes an embedder's `connect_peer` pin.
+2. **When a route opens: lazily, at the first proposal heard.** In `run_consensus_listener` (`src/consensus.rs:5659`),
+   once a `PREPARE*` or `PROPOSE*` is admitted (after `electorate_admits` and, under `[tls]`, `signer_authorized`),
+   the listener calls `warm_route(proposer)` when all of the following hold:
+   - `consensus_votes_to_proposer` is on, on this node. Routes follow the switch (§8.5, Q1).
+   - the proposal's scope is `Group(g)`. `Cluster` and `Groups` open no route (§8.2, point 6).
+   - the proposer is a member: in `ElectorateDecl::members` when `g` has an electorate, otherwise in the `grp/{g}/`
+     roster;
+   - the proposer is in `peers`, the node's live membership. So a forged `proposer` field, possible without `[tls]`,
+     cannot make members dial an address outside the membership;
+   - the set holds fewer than the cap (point 4), or already holds the proposer.
+
+   `warm_route` inserts the proposer and, when its data writer is not connected, does what `connect_peer` does: it
+   calls `get_or_spawn_writer` and sends a `Ping`. When the writer is connected it does nothing, so the per-proposal
+   cost is two papaya lookups. The phase-1 promise sent at that moment still floods. The writer dials during the
+   proposer's phase 1, so votes a round trip later find it connected (*inferred*; §8.5 measures it).
+3. **When a route is used: only while its writer is connected.** The shard's test becomes
+   `targets.contains(t) || pinned_peers.contains(t) || (electorate_routes.contains(t) && connected(t))`, where
+   `connected(t)` reads `WriterEntry::connected` in `peer_writers` (`mycelium-core/src/writer.rs:834`). An electorate
+   route that is dialling, backing off or gone is not a route: the frame floods exactly as today. This is the rule
+   `rpc::call_framed` already uses (#864, `ops::emit_request`): a connected writer, otherwise the shared path. The
+   `connect_peer` pin keeps its own semantics (§8.7, Q3).
+4. **The bound.** At most `cap` entries, where `cap` is the node's resolved fan-out `k`. That already honours
+   `max_active_connections`, so a node's outbound connections stay at or below `2k`: `k` forwarding targets plus at most
+   `k` routes. A proposal that would exceed the cap opens no route, and its votes flood. A proposer's added inbound
+   connections are at most the number of members that admitted its proposals, so at most `Σ (g_i − 1)` over the groups
+   it proposes in. That does not grow with `N`.
+5. **When a route is released.**
+   - **Idle.** At each health tick the monitor removes every entry with no live writer, beside
+     `reap_finished_writers` (`mycelium-core/src/writer.rs:1045`). The writer's own idle timeout (30 s with no frame) is
+     the route's lifetime. Steady consensus keeps it open, and an idle group closes it.
+   - **Leaving a group.** `leave_group` clears the whole set. Routes for groups still held reopen at their next
+     proposal. That is simpler than per-group bookkeeping, and the cost is one flooded ballot.
+   - **Death and removal.** SWIM's `BecameDead`, the staleness check and a C5 removal evict the writer, so the route
+     stops being used at once (point 3), and the next tick removes it.
+   - **The shuffle.** When a route's peer also rotates out of the active set, `evict_links` closes the shared writer.
+     The route floods until the next proposal re-warms it (*inferred*). PR 3 does not change `evict_links`: its four
+     sites are gated (`control_lane_tests.rs:474`–`:476`), and the cost is one flooded ballot. If the measurement shows
+     it matters, skipping writer eviction for a routed peer is the follow-up.
+6. **The cluster electorate (`N` members) gets no routes.** Pinning `N − 1` peers on every node is the `O(N)` fan-in
+   that the de-pin exists to prevent (§8.3). It is not needed: §2.3's `(N − k)·k` for an `Individual` flood is never
+   above a `Cluster` flood's `N·k` (*inferred*; §6 measured only `group_propose`, so PR 3's harness adds a
+   `cluster_propose` arm, §8.5). The fleet's exclusive default electorate (`consensus_electorate`) is a group, so it
+   gets routes. A `Groups(gs)` proposal forwards as `All`, so its baseline is the cluster flood too. No route.
+7. **SWIM, peer exchange and the random-target refresh are untouched.** Routes never enter `targets`. The active set,
+   the de-pin, the keepers (#917), the shuffle and the group-aware forward of `Group` frames are unchanged. The
+   `select` RNG stream draws nothing new. The warm-up `Ping` carries `known_peers: []`, as `connect_peer`'s does, so it
+   adds nothing to peer exchange. SWIM is UDP and never reads writers.
+
+### 8.3 The seed-de-pinning tension
+
+**The reason, quoted.** `src/agent/tasks.rs:423`–`:427`: "Bootstrap peers are NOT re-pinned here — the health monitor
+keeps them in the active set only while still discovering, then de-pins them, so a well-known seed stops being a
+forwarding target for every node (which would pin O(N) inbound connections on it)." `runtime-invariants.md` adds, after
+#917: "**Do not cite the de-pin, or any future load-shedding rule, as licence to empty a node's in-degree:** shed load
+by bounding it, never to zero." `connect_peer`'s doc: "general signalling should not [pin] (that is what the seed
+de-pinning protects)".
+
+**How the mechanism respects it.**
+- **A route is not a forwarding target** (§8.1, *code*). The de-pin protects a seed from carrying every node's gossip
+  over `O(N)` inbound connections. A route carries only `Individual` frames addressed to the routed peer: votes,
+  promises, refusals and RPC to it. Nothing relays through it.
+- **The fan-in is bounded by electorate size, not by `N`.** A peer gains a route only from members of a group it
+  proposes in, so at most `Σ (g_i − 1)`. A shared seed that is also an electorate member gains at most `g − 1`. No route
+  exists for a `Cluster` proposal, which is the one case where the fan-in would be `N − 1` (§8.2, point 6).
+- **It is general signalling's opposite case.** `connect_peer`'s doc names the exception: "Any RPC-heavy relationship
+  toward a specific peer should pin it". A ballot is one, from each voter to its proposer. Votes, promises and refusals
+  all go `Individual` to it.
+- **It does not lower anyone's in-degree.** Routes only add direct edges. The #917 keepers and the active set are
+  unchanged.
+
+### 8.4 Promise Theory
+
+**What the voter V promises (to the proposer P, about itself).** "Once I admit your proposal, I will try to hold a
+direct connection to you. I will send you my votes, promises and refusals over it while I hold it, and by the flood
+while I do not." Each part is V's own act: its dial, its choice of path, its send. V cannot promise that P accepts the
+connection. P's `max_connections`, a TLS handshake, a firewall between them, or P's death can each refuse it. V cannot
+promise the connection stays up either.
+
+**What the proposer P promises.** Nothing new. P already promises to count a vote however it arrives (§1.2). It keeps
+its general promise to serve inbound connections up to its own caps. That promise is not made to V and does not change.
+P does not promise to dial anyone. A proposer-side dial would not help: inbound connections are read-only (§8.1), so
+V's votes cannot use a connection P opened.
+
+**What relays promise.** Only their own forwarding rule, unchanged. A relay that holds a connected route to the
+target sends to it directly, as it would for a forwarding target.
+
+**When the route cannot be held.** Then it is not used. A route is a route only while its writer is connected (§8.2,
+point 3). Otherwise the frame takes the flood fallback: **the unconditional floor stays where it is**, every forwarding
+target, every relay applying the same rule. A route that breaks between the shard's check and the writer's send loses
+that copy. Any direct send today has the same exposure: a forwarding target's writer in backoff drops too. The ballot's
+retry after its phase timeout recovers it. That is the liveness trade already recorded in §2.4: one copy over a direct
+route against `g − 1` copies at `Group` scope. Safety is untouched: no route decides what a vote says or who counts it.
+
+**Nobody promises "the electorate is meshed".** It is a collective outcome that no agent can promise for another.
+Each node can only assess its own part, so PR 3 gives it two readings: `electorate_routes` (a gauge, the set's size)
+and `electorate_route_floods` (a counter: `Individual` frames to a peer in the set that were flooded because its writer
+was not connected). A sustained rise in the second, beside `individual_flood_fallbacks`, says the routes are not
+holding.
+
+### 8.5 Alternatives considered
+
+| | What | Why not, or why |
+|---|---|---|
+| **E1, eager at join** | Each member pins every other member when it joins the group or adopts the electorate, and keeps them warm | `g − 1` connections per member per group, held whether or not anyone proposes, and a keepalive to stop the 30 s idle close. Promises would go direct too, but the cost lasts as long as the membership, not as long as the consensus traffic. That is the "general signalling" pin `connect_peer`'s doc warns against |
+| **E2, the proposer dials the electorate for the ballot** | P opens writers to the voters at phase 1 and drops them at commit | Does not help: a voter's vote needs *the voter's* outbound writer. Inbound connections carry nothing back (`handle_connection` only reads, *code*). Using them would be a transport change |
+| **E3, a route only while the switch is on** | Routes follow `consensus_votes_to_proposer` | **Adopted** as the trigger condition (§8.2, point 2). It keeps PR 3 inert where votes still go at the proposal's scope, and PR 4's flip turns both on together. The cost is that promises and refusals, already `Individual`, gain routes only where votes do (Q1) |
+| **E4, lazy at the first `individual_flood_fallbacks` hit** | The shard opens a route when a frame floods for lack of one | Puts a Layer III fact (this target is my electorate's proposer) into the Layer II shard, or opens routes for any `Individual` target, which is unbounded. It also floods the first vote of every idle period, where §8.2 floods only the first promise. Rejected |
+| **E5, any connected writer is a direct route** | The shard's test becomes "the target has a connected data writer", for every `Individual` frame | Simple and bounded: no set, no cap, and it gives every `Individual` frame the route #864 gives an RPC request. But it changes the route of every RPC reply, mailbox frame and promise in the fleet, not only consensus, and a design for votes should not make that change. Worth its own question (Q4) |
+| **E6, bias the active set toward group members** | `reconcile` prefers members of this node's groups | Changes the forwarding set of every frame, skews in-degree toward members (the §6.2 problem, made deliberate), and breaks the uniform sample the shuffle maintains. Rejected |
+
+**Recommendation: §8.2.** A voter warms a route to a proposer whose `Group` proposal it admits, while
+`consensus_votes_to_proposer` is on. The route is used only while its writer is connected, bounded by `k`, and released
+with the writer. `Cluster` and `Groups` proposals get no route.
+
+### 8.6 The measurement that proves it
+
+**Extend §6's harness** (`src/consensus_vote_cost_tests.rs`, `measure`, `:311`). The `Individual` arm then runs with
+routes, which it does whenever the switch is on. Add a third arm, `Individual` with routes disabled through a test-only
+hook, so the table keeps §6.2's baseline beside the new figure.
+
+- **`vote_sends_with_electorate_routes_are_at_or_below_group_scope`** (`#[ignore]`d, listed in
+  `scripts/test-coverage-exceptions.txt` beside `measure_vote_cost_in_a_partial_mesh`; run by hand at
+  `MYCELIUM_VOTE_COST_N` = 30 and 64). **Pass criterion:** in every cell (N ∈ {30, 64}; g ∈ {3, 5, 7}; electorate first
+  or last placed; one ballot and `g` ballots in flight), the phase-2 vote sends per ballot under `Individual` with
+  routes are **at or below** the `Group` arm's in that cell, counted over the whole run, first ballots and warm-ups
+  included. Also: admissions stay `2(g − 1)`, and every ballot commits. Reported, not asserted: `electorate_route_floods`,
+  `individual_flood_fallbacks`, the warm-up `Ping`s, and the connections opened (`cached_connections` before and
+  after). The expectation is about `2(g − 1)` sends per ballot plus the first ballot to each proposer, against
+  540–4 606 under `Group` (*inferred*). The margin is large enough that §6.2's unpaired-mesh limit does not decide the
+  verdict.
+- **The `Cluster` arm**, same test, N = 30: `cluster_propose` sends per ballot under `Individual` (no routes) at or below
+  `Cluster` scope. That turns §2.3's "never worse for a cluster proposal" from *inferred* to *measured*.
+- **In CI** (not ignored), each seen failing first:
+  - `a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh`: N = 14, `k` = 8, a low-in-degree electorate of 3.
+    After the first ballot, every remote vote frame costs exactly one send. Planted: the shard's route test removed,
+    so the frame floods.
+  - `a_vote_floods_when_its_route_is_not_connected`: a test hook holds the voter's writer to the proposer unconnected.
+    The vote floods, `electorate_route_floods` counts it, and the ballot commits. Planted: the `connected` check
+    removed, so the vote is lost in the writer and the ballot times out.
+  - `routes_are_bounded_by_k_and_open_only_to_admitted_members`: a proposer outside the roster, outside `peers`, or
+    beyond the cap opens no route. A `Cluster` or `Groups` proposal opens none.
+  - `routes_are_released_with_their_writer_and_on_leave_group`.
+  - `the_votes_to_proposer_switch_off_opens_no_route`.
+
+### 8.7 Effects
+
+- **Surface.** No new switch: routes follow `consensus_votes_to_proposer` (off by default today, on when PR 4 flips
+  it). No new configuration field; the cap is the resolved `k`. New readings: `SystemStats::electorate_routes`
+  and `electorate_route_floods`, the same in `GET /stats`, and the metrics `gossip_electorate_routes` (gauge) and
+  `gossip_electorate_route_floods_total`. A `SystemStats` literal is a source break, as in 2.42.0.
+- **Deprecation §226.** With the switch on, a node opens up to `k` outbound connections to proposers of its groups,
+  outside `max_active_connections`. A proposer receives up to `Σ (g_i − 1)` more inbound connections, which counts
+  against `max_connections` and `max_connections_per_source`. `individual_flood_fallbacks` falls for consensus traffic.
+  `tuning.md`'s reading of that counter and §197's "what you may notice" are amended. With the switch off, nothing
+  changes. PR 4's §197 amendment then states that routes come with the default.
+- **Wire.** Unchanged. The warm-up is the existing `Ping`. No frame, no `ConsensusMsg` variant, no `WIRE_VERSION`. Mixed
+  fleets: a route is a sender-side choice, so an old relay or proposer sees only a direct frame, as from any forwarding
+  target.
+- **The acceptor model.** Unchanged, and no pin moves. Routing sits below the model's network, which may deliver, delay
+  or lose any message (§2.7). The acceptor-model page's reviewer question ("does `mycelium-model` still describe
+  this?") has the answer yes: the model has no notion of route.
+- **Locks.** None added: `electorate_routes` is papaya, as `pinned_peers` is, so the lock-order table gains no row.
+  Papaya rules: insert and remove only, no `compute`. A stale read in the shard picks direct or flood, and both deliver
+  (§8.4).
+- **Simulation seams and replay.** No new clock, RNG or filesystem call. `scripts/sim-seams-baseline.txt` is
+  unchanged. A recording made before PR 3 with the switch on diverges at the first warm-up's writer event. D14 detects
+  that, as with PR 2 (§2.8).
+- **Owner-signed records.** A route decides no authority: it only picks a path for frames that also arrive by the
+  flood. A forged `grp/` roster entry can cost at most a bounded, counted connection to a node already in `peers`. That
+  is availability soft state, outside the rule, and §8.2 bounds it.
+- **Pages, under rule 5.** `docs/features/consensus-electorates.md` and `signal-mesh.md` (the "pin routes
+  (`connect_peer`) before turning it on" advice is replaced), the configuration row for the switch,
+  `runtime-invariants.md` § *Individual-scope routing* (a third kind of direct route, not a carve-out), `tuning.md`,
+  `metrics.md`, and this note's §8 restated as built.
+
+### 8.8 Size, PR split, and open questions
+
+**Size** (*inferred*): about 250 lines of engine code (the set and its context plumbing, `warm_route` in the listener,
+the shard's test, the tick's release, two counters), about 500 lines of tests, and the docs above. That is more than 15
+files, so two PRs:
+- **PR 3a, the mechanism:** the set, the trigger, the shard rule, release, the counters, the five CI tests, §226 and
+  the pages.
+- **PR 3b, the evidence:** the harness extension and the `Cluster` arm, run at N = 30 and 64, with results in this note
+  (§8 *measured*). It closes the row. PR 4 (#1003) rebases on 3b.
+
+**Open questions for the maintainer.**
+1. **Routes follow the switch, or their own switch?** Following it keeps one knob and makes PR 4 flip both. A separate
+   `consensus_electorate_routes` would let promises and refusals use routes with votes still at `Group`, and let an
+   operator refuse the extra connections while keeping `Individual` votes.
+2. **The cap.** The resolved `k` (at most doubling outbound connections), or a fixed number, or a field?
+3. **`connect_peer`'s pin drops a frame when its writer is down (§8.1).** Should the same "connected, otherwise flood"
+   rule apply to an embedder's pin? It would restore the floor, for example for a tuple-space secondary whose primary is
+   unreachable directly but reachable by relays. It also changes a public verb's behaviour, so it needs its own PR and
+   its own § number.
+4. **E5.** Is "any connected writer is a direct route" wanted later, for every `Individual` frame?
+5. **Warm at the proposal, or at join?** §8.2 accepts one flooded promise round per idle period. E1 would remove it
+   for a group whose ballots are rare but latency-bound.
+6. **The `Cluster` arm.** Measure it in PR 3b as proposed, or leave §2.3's inference standing?
+
+### 8.9 Against §4, §6.4 and the feature page
+
+- **§6.4 and `consensus-electorates.md` say a mesh whose electorates are pinned through `connect_peer` can turn the
+  switch on "with no bandwidth cost".** That is true of sends. But a pin replaces the flood (§8.1, *code*): while the
+  pinned writer backs off, or when the voter cannot dial the proposer although relays can reach it, the vote is dropped
+  in the writer and the ballot retries. Nothing floods it. §197 and the page should say so until Q3 is answered.
+- **§4's option E says "each member `connect_peer`s the others … (bounded by `g`)".** Only voter-to-proposer routes
+  carry votes, so §8 narrows E to the proposers a voter hears. E also says "electorate", but a group without an
+  electorate (a `grp/` roster) pays the same partial-mesh cost. §8 covers both.
+- **§2.3's "never worse for a cluster proposal" is not measured.** §6 ran only `group_propose`. §8.6 adds the arm.
+- **A pin keeps a route, not a connection.** The de-pin, the shuffle, the reconcile trim and the staleness check close a
+  pinned peer's writer when it leaves the active set (§8.1). The pin stands and the next frame redials.
+  `runtime-invariants.md`'s "keeps a direct route" is right. Its "actively warms" holds only until the peer next
+  leaves the active set.
