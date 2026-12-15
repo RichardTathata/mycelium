@@ -713,7 +713,12 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   **because the node is stopping** is deliberately not counted (`GossipTxs::mark_stopping`, set before the shutdown
   signal, read by the reader doors and `dispatch_encoded_try_send`; the shard worker reads the node's stop signal itself; #953's review): a clean shutdown raises none of #953's doors, though a peer writer still counts the frames it holds when it stops (#867). A signal arriving at TTL ≤ 1 is not relayed:
   `SignalHandlers::relays_hops_spent` (#953) — not a loss for a Cluster or Group signal other routes cover, possibly
-  the only copy of an Individual frame addressed elsewhere. The doors were enumerated with
+  the only copy of an Individual frame addressed elsewhere. **The budget bounds the chain of first arrivals, not the
+  graph's distance** (2026-12-15): a node relays only its first copy (the seen-set drops the rest before the forward),
+  so even in a full mesh a member whose direct copy is late, behind a busy writer queue, can first hear a frame through
+  a chain of `default_ttl` links, admit it, relay it to no one, and drop the direct copy that had budget left. That
+  chain visits distinct nodes (at most `n − 1` links), so a budget of `n` rules it out. The full-mesh vote-cost test
+  sets that budget (`src/consensus_vote_cost_tests.rs`, `Mesh::start`). The doors were enumerated with
   `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an
