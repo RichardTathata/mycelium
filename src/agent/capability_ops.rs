@@ -186,6 +186,19 @@ pub(super) fn expiry_sleep_ms(at: u64, now_ms: u64) -> u64 {
     at.saturating_sub(now_ms).clamp(EXPIRY_WAKE_FLOOR_MS, EXPIRY_WAKE_CEILING_MS)
 }
 
+/// **Test-only:** a lag, in ms, a node's expiry-waking loops take after judging their view and before computing their
+/// next wake, keyed by node id — a busy runtime's gap between the two, made certain (the flake of 2026-12-15).
+#[cfg(test)]
+pub(crate) static TEST_JUDGE_LAG_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Waits out [`TEST_JUDGE_LAG_MS`] for `node`; nothing outside a test build.
+#[cfg(test)]
+pub(super) async fn test_judge_lag(node: &NodeId) {
+    let lag = TEST_JUDGE_LAG_MS.pin().get(&node.to_string()).copied();
+    if let Some(ms) = lag { mycelium_core::sim_seam::sleep_ms("test/judge-lag", ms).await; }
+}
+
 /// The shortest sleep a watch takes before re-reading for an expiry.
 pub(super) const EXPIRY_WAKE_FLOOR_MS: u64 = 10;
 /// The longest; the watch recomputes on waking.
@@ -751,7 +764,9 @@ pub(super) async fn run_consolidated_opacity_watcher(
         }
     }
 
-    // Initial pass: pick up any entries registered before the task started.
+    // Initial pass: pick up any entries registered before the task started. The wake is computed from the instant read
+    // before the pass judges satisfaction, never a later one (`watch_capabilities`' `judged_at`).
+    let initial_judged = now_ms();
     adopt_newest(&ctx, &registry, &mut local);
 
     // Satisfaction is judged at read (`kv.expiry`), so the loop also wakes when the next `cap/` advertisement of a
@@ -759,14 +774,13 @@ pub(super) async fn run_consolidated_opacity_watcher(
     // passes, with nothing written (ER15's sibling).
     // Each tracked filter's own `max_age` counts (review round 1), so one scan per tracked name — the cost the
     // satisfaction pass already pays.
-    let next_change = |local: &[LocalEntry]| {
-        let now = now_ms();
+    let next_change = |local: &[LocalEntry], now: u64| {
         local.iter().filter_map(|l| {
             let needle = format!("/{}/{}", l.filter.namespace, l.filter.name);
             next_freshness_change_ms(&ctx.kv_state, "cap/", |k| k.ends_with(needle.as_str()), l.filter.max_age, now)
         }).min()
     };
-    let mut wake_at = next_change(&local);
+    let mut wake_at = next_change(&local, initial_judged);
     loop {
         let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
         tokio::select! { biased;
@@ -777,7 +791,8 @@ pub(super) async fn run_consolidated_opacity_watcher(
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
-        // Merge entries added since last wake.
+        // Merge entries added since last wake. The pass is judged from here (`initial_judged`).
+        let judged_at = now_ms();
         adopt_newest(&ctx, &registry, &mut local);
 
         // Scan all live entries; remove cancelled ones after clearing their key.
@@ -819,7 +834,8 @@ pub(super) async fn run_consolidated_opacity_watcher(
             local[i].opaque_written = want;
             i += 1;
         }
-        wake_at = next_change(&local);
+        #[cfg(test)] test_judge_lag(&ctx.node_id).await;
+        wake_at = next_change(&local, judged_at);
     }
 
     // Shutdown: clear all remaining opacity keys so KV is left clean.

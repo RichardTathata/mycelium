@@ -456,3 +456,95 @@ async fn a_full_capability_watch_ends_at_shutdown_and_sends_nothing_more() {
     assert_eq!(received, 64, "events sent after shutdown");
     agent.shutdown().await;
 }
+
+// ── The wake is computed from the instant the view was judged at (the flake of 2026-12-15) ─────────────────────────
+
+/// Two providers of `compute/queue` with a 200 ms interval (a 600 ms window): `a` stamped now, `b` 150 ms ahead. A
+/// watch wakes at `a`'s boundary and judges `b` still fresh; `b`'s own boundary, 150 ms later, must wake it again. The
+/// node's loops are made to lag 300 ms between judging and computing the next wake (`TEST_JUDGE_LAG_MS`), the gap a
+/// busy runtime leaves now and then. Computed from a clock read after the lag, `b` read as stale already, "never
+/// changes", and the watch kept it until some other write: `a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires`
+/// failed so under 30 CPU burners (a requirement stamped 1 ms after the advertisement, the read 1 ms late).
+async fn lagged_node_with_two_providers() -> (GossipAgent, NodeId, NodeId) {
+    let agent = node().await;
+    super::capability_ops::TEST_JUDGE_LAG_MS.pin().insert(agent.node_id().to_string(), 300);
+    let (a, b) = (peer(7401), peer(7402));
+    let now = wall_now();
+    seed_at(&agent, &a, 200, now);
+    seed_at(&agent, &b, 200, now + 150);
+    (agent, a, b)
+}
+
+async fn unlag(agent: GossipAgent) {
+    super::capability_ops::TEST_JUDGE_LAG_MS.pin().remove(&agent.node_id().to_string());
+    agent.shutdown().await;
+}
+
+/// `watch_capabilities`, `watch_requirement`, `watch_wiring` and `watch_demand` each hear the second expiry. Seen
+/// failing first with the wake read after the lag: `b` was never `Removed`, and every other watch kept it.
+#[tokio::test]
+async fn a_watch_that_judged_a_provider_fresh_wakes_at_its_boundary_however_late_it_computes_the_wake() {
+    let (agent, a, b) = lagged_node_with_two_providers().await;
+    let filter = CapFilter::new("compute", "queue");
+    let caps = agent.capabilities();
+    let mut events = caps.watch_capabilities(filter.clone());
+    let requirement = caps.watch_requirement(filter.clone());
+    let wiring = caps.watch_wiring(filter.clone());
+    let demand = caps.watch_demand(filter.clone());
+    let mut removed = Vec::new();
+    let heard = tokio::time::timeout(Duration::from_secs(3), async {
+        while removed.len() < 2 {
+            match events.recv().await {
+                Some(CapabilityEvent::Removed { node_id, .. }) => removed.push(node_id),
+                Some(_) => {}
+                None => panic!("the watch ended"),
+            }
+        }
+    }).await;
+    // Each watch is read before any is asserted, so a failure names every watch that missed the expiry.
+    let missed: Vec<&str> = [
+        ("watch_capabilities", heard.is_ok()),
+        ("watch_requirement", until(|| matches!(&*requirement.borrow(), RequirementStatus::Unsatisfied { .. }), Duration::from_secs(1)).await),
+        ("watch_wiring", until(|| matches!(&*wiring.borrow(), WiringStatus::Unwired { .. }), Duration::from_secs(1)).await),
+        ("watch_demand", until(|| demand.borrow().providers.is_empty(), Duration::from_secs(1)).await),
+    ].into_iter().filter(|(_, heard)| !heard).map(|(w, _)| w).collect();
+    assert!(missed.is_empty(), "missed {b}'s expiry: {missed:?} (watch_capabilities heard {removed:?} of [{a}, {b}])");
+    unlag(agent).await;
+}
+
+/// A requirement's opacity (`declare_requirement`'s consolidated watcher) goes opaque at the second provider's
+/// expiry. Seen failing first with the wake read after the lag: never opaque.
+#[tokio::test]
+async fn a_requirements_opacity_follows_its_last_providers_expiry_however_late_it_computes_the_wake() {
+    let (agent, _, _) = lagged_node_with_two_providers().await;
+    let _req = agent.capabilities().declare_requirement(CapFilter::new("compute", "queue"), Duration::from_secs(30));
+    let key = format!("sys/load/{}/req/compute/queue", agent.node_id());
+    assert!(until(|| agent.kv().get(&key).is_some(), Duration::from_secs(3)).await,
+        "the last provider expired and the requirement went opaque");
+    unlag(agent).await;
+}
+
+/// An emergent group member's `requires` opacity, the same. Its providers have a 400 ms interval (1.2 s windows), so
+/// they outlast the member's join. Seen failing first with the wake read after the lag: never opaque.
+#[tokio::test]
+async fn a_groups_requirement_opacity_follows_its_last_providers_expiry_however_late_it_computes_the_wake() {
+    use crate::capability::CapabilityGroupDef;
+    let agent = node().await;
+    super::capability_ops::TEST_JUDGE_LAG_MS.pin().insert(agent.node_id().to_string(), 300);
+    let life = Duration::from_secs(30);
+    let _worker = agent.capabilities().advertise_capability(Capability::new("svc", "worker"), life);
+    let now = wall_now();
+    seed_at(&agent, &peer(7403), 400, now);
+    seed_at(&agent, &peer(7404), 400, now + 150);
+    let def = CapabilityGroupDef {
+        filter: CapFilter::new("svc", "worker"), topology_policy: None,
+        provides: vec![], requires: vec![CapFilter::new("compute", "queue")],
+    };
+    let _g = agent.capabilities().define_capability_group("pool", def, life);
+    let member = crate::signal::grp_member_key("pool", agent.node_id());
+    assert!(until(|| agent.kv().get(&member).is_some(), Duration::from_secs(10)).await, "joined");
+    let key = format!("sys/load/{}/group-req/pool/0", agent.node_id());
+    assert!(until(|| agent.kv().get(&key).is_some(), Duration::from_secs(4)).await,
+        "the last provider expired and the member went opaque");
+    unlag(agent).await;
+}

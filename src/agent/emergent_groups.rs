@@ -469,7 +469,9 @@ async fn run_group_membership_task(
         !matches!(wiring_snapshot(&ctx, filter, super::capability_ops::Door::Background), WiringStatus::Unwired { .. })
     };
 
-    // Initial writes: project all provides and evaluate every requirement.
+    // Initial writes: project all provides and evaluate every requirement. The first wake is computed from the instant
+    // read before the evaluation, never a later one (`watch_capabilities`' `judged_at`).
+    let initial_judged = now_ms();
     for (key, cap) in gcap_keys.iter().zip(&provides) {
         write_provide(key, cap);
     }
@@ -498,9 +500,8 @@ async fn run_group_membership_task(
     // `wiring_snapshot`, which applies a filter's `max_age`; a filter read from `cap-group/` never carries one (it is
     // not gossiped, D12), but the wake takes the least of any so the two agree (ER35, R10-04) — an early wake re-reads.
     let max_age = requires.iter().filter_map(|f| f.max_age).min();
-    let next_change = || {
+    let next_change = |now: u64| {
         if requires.is_empty() { return None; }
-        let now = super::capability_ops::now_ms();
         let ends: Vec<String> = requires.iter().map(|f| format!("/{}/{}", f.namespace, f.name)).collect();
         let contains: Vec<String> = requires.iter().map(|f| format!("/{}/{}/", f.namespace, f.name)).collect();
         [
@@ -508,7 +509,7 @@ async fn run_group_membership_task(
             super::capability_ops::next_freshness_change_ms(&ctx.kv_state, "gcap/", |k| contains.iter().any(|n| k.contains(n.as_str())), max_age, now),
         ].into_iter().flatten().min()
     };
-    let mut wake_at = next_change();
+    let mut wake_at = next_change(initial_judged);
 
     'main: loop {
         let sleep = wake_at.map(|at| super::capability_ops::expiry_sleep_ms(at, super::capability_ops::now_ms()));
@@ -540,6 +541,7 @@ async fn run_group_membership_task(
                 r = gcap_rx.changed() => { if r.is_err() { break 'main; } }
             }
         }
+        let judged_at = now_ms(); // before the evaluation it judges (`initial_judged`)
         for (i, filter) in requires.iter().enumerate() {
             let satisfied = is_satisfied(filter);
             match (opaque_written[i], satisfied) {
@@ -548,7 +550,8 @@ async fn run_group_membership_task(
                 _ => {}
             }
         }
-        wake_at = next_change();
+        #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+        wake_at = next_change(judged_at);
     }
 
     // Withdraw every registration (an ordered send for what that leaves, so the final tombstones leave the agent
