@@ -4149,11 +4149,12 @@ the migration, 2.33.0 on.
   holding the outvoted value. The same on a re-carry, where a shared member's predecessor acceptance sits above
   what the successor's first carry decided. With the switch on at the carrier and every report named, none of the
   three happens. *Corrected 2026-12-15:* this said the completion run then returns *not decided* however often it
-  is run. That holds only when the carrier reads its own refusal before the shared member's vote. When the vote is
-  read first, the commit is refused at the live record and the run completes: with no conflict when the record is
-  the value the carry set out to carry, and with the slot counted as a conflict on a re-carry. No second value is
-  decided in either case. CI met the second case under load
-  (`with_the_group_unrecorded_a_recarry_whose_own_refusal_is_late_completes_with_the_conflict_counted`).
+  is run. That holds only when the carrier reads its own refusal before the shared member's vote; then no commit is
+  attempted. When the vote is read first, the commit is refused at the live record and the run completes, with the
+  slot counted as a conflict. Since §228 that is true in both cases, including where the record is the value the
+  carry set out to carry. No second value is decided in either order. CI met the vote-first order under load in
+  `with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted` (then
+  named `…_cannot_complete_…`); each order is forced by its own test.
 - **An ordinary proposal after the completion is not filtered.** What protects it is a promiser's live decision
   record (the proposal ends `Superseded`) and that every successor ballot is above every predecessor ballot the
   manifests reported — the carry starts above them. A shared member holding a predecessor acceptance above that
@@ -4186,7 +4187,7 @@ the migration, 2.33.0 on.
   `mycelium-core/src/config.rs`. Tests: `src/lib_tests.rs` — the ten from
   `a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_member_holds` to
   `with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted` (renamed
-  2026-12-15, with two forced-interleaving tests beside it),
+  2026-12-15, with four forced-order tests beside the two),
   `a_carry_that_asks_starts_each_ballot_from_the_envelope_it_carries`, and the reviewer's seven (`rev787…`); `src/consensus.rs` (`an_acceptor_record_carries_the_group_its_acceptance_was_made_in`,
   `a_restarted_acceptor_keeps_the_group_and_reports_it`,
   `a_carry_hears_the_successors_acceptances_only_when_every_report_names_its_group`,
@@ -9761,3 +9762,35 @@ sink and seam changes alter no resolution.
   concurrent_refused_seals_leave_a_gap_verification_reports`.
 - **Code:** `src/agent/guarantee.rs` (the three entries); `src/agent/audit.rs` (`seal_and_write`);
   `src/agent/lifecycle.rs` (the sink drain).
+
+## 228. A carry superseded at the live record counts a conflict when the carrier's own acceptor holds another value above it (unreleased, #1009)
+
+**What changes.** When a carry ballot ends `Superseded` and the slot's top decision record is the very envelope the
+carry set out to carry, `carry_slot` used to count the slot as carried. It now also reads this node's own acceptor
+memory for the slot. If that memory holds an acceptance **above the record's ballot** of another value, the slot is
+counted as a conflict. Values are compared by envelope identity, or by digest for an acceptance known only by digest
+or a legacy value. The conflict is counted as any other: `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`,
+the carry-conflict warning, and the slot named in the completion's `conflicts`. The completion still completes.
+
+**Why.** With `consensus_record_acceptance_group` off at the carrier (the 2.41.0 default), a carrier that holds the
+predecessor's decision record can adopt a shared member's outvoted acceptance and claim it. If it reads the shared
+member's vote before its own listener's refusal, the two are a quorum. The commit is then refused at the live record,
+so nothing is decided, but a majority of the successor now holds the outvoted value above the decision. §8.5 says this
+gap is "detected, not prevented" and that the completion reports the slot. In this order the completion reported
+`conflicts: 0`. The carrier can tell from its own memory, so it now reports the slot.
+
+**Who is affected.** An operator who reads `commit_conflicts`, the carry-conflict metric or a completion's
+`conflicts` while migrating between overlapping electorates with the switch off. The count can rise where it did not.
+Nothing that is decided or read changes.
+
+**What does not change.** What the successor decides and reads; the completion itself; a carry whose ballot committed;
+a re-carry of the carrier's own earlier decision (its acceptance is at the record's ballot, not above it).
+
+**Will the compiler tell me?** No: a counter and a report.
+
+**What you do.** Nothing, unless you alert on carry conflicts: read a new one as the stranded acceptance §107 describes.
+Turning `consensus_record_acceptance_group` on at the carrier prevents it.
+
+- ***Check:*** `cargo test --lib --features test-frame-filter -- with_the_group_unrecorded_a_carrier_holding_the_record
+  with_the_group_unrecorded_a_recarry`.
+- **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).

@@ -444,7 +444,9 @@ record of another value, say), that refusal and a remote member's vote reach `co
 test that pins "the refusal ends the ballot" pins one interleaving. Assert what both keep. CI met the other order once
 in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
 `Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
-node forces the vote-first order (`…_whose_own_refusal_is_late_…`).
+node forces the vote-first order (`…_whose_own_refusal_is_late_…`). Dropping the remote member's vote frames at the
+proposer (a frame filter on `VoteForValue`, `VoteWithLocality` and `Vote`, letting its promises through) forces the
+refusal-first order (`…_whose_own_refusal_is_first_…`). Forcing only one order leaves the other unpinned.
 
 ## A local emit is not a delivery (2026-10-08, #568)
 

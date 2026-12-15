@@ -308,6 +308,21 @@ fn carry_set_digest(set: &BTreeMap<Arc<str>, Highest>) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Whether this node's own acceptor holds, for `slot`, an acceptance **above** the top decision record `top` of
+/// another value — one this node claimed after the decision, and so one a quorum of its electorate may hold beside
+/// it. An envelope is compared by identity (a renewal or an adoption of the decision is the decision); an acceptance
+/// known only by digest (after a restart) or a legacy value, by the digest of the record's envelope.
+fn own_acceptance_above_differs(ctx: &TaskCtx, slot: &str, top: &crate::consensus_life::Top) -> bool {
+    let Some(own) = ctx.consensus_accepted.pin().get(slot).cloned() else { return false };
+    let Some((ballot, accepted)) = own.accepted else { return false };
+    if ballot <= top.ballot { return false; }
+    match &accepted {
+        crate::consensus::Accepted::Envelope(e) => crate::consensus_life::Envelope::decode(e)
+            .is_none_or(|e| e.identity() != top.env.identity()),
+        other => other.digest() != crate::consensus::value_digest(&top.env.encode()),
+    }
+}
+
 /// What one slot's carry did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carried {
@@ -364,12 +379,17 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
         // A carry ballot never stops at a live decision, so `AlreadyDecided` does not arise here; read like `Superseded`.
         ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {
             // The successor decided something else: its own earlier carry of the same decision (a restart re-carry, the
-            // same identity) is carried; another identity is a conflict.
+            // same identity) is carried; another identity is a conflict. So is the carried identity on top while this
+            // node's own acceptor holds **another** value above the record: this ballot adopted a predecessor
+            // acceptance, claimed it, and the commit was refused at the live record (`try_commit_if_ready`) — a
+            // quorum of the successor may hold that value, which the completion must report (§228).
             let top = match crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()) {
-                crate::consensus_life::SlotView::Top(t) => Some(t.env.identity()),
+                crate::consensus_life::SlotView::Top(t) => Some(*t),
                 _ => None,
             };
-            if top.is_some() && top == carried_identity {
+            let top_identity = top.as_ref().map(|t| t.env.identity());
+            let stranded = top.as_ref().is_some_and(|t| own_acceptance_above_differs(ctx, slot, t));
+            if top_identity.is_some() && top_identity == carried_identity && !stranded {
                 note(&SLOTS_CARRIED, "mycelium_electorate_slots_carried_total");
                 return Ok(Carried::Carried);
             }

@@ -626,10 +626,12 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     did, whatever the members record. Where the carrier holds the predecessor's record the carry decides nothing
     new — the carrier's own acceptor refuses its proposal of the adopted value — and leaves that value accepted by
     a majority of the successor. How the run ends depends on which answer the carrier reads first (corrected
-    2026-12-15). If it reads its own refusal first, every ballot ends and the run returns *not decided*. If it reads
-    the shared member's vote first, the commit is refused at the live record (`try_commit_if_ready`) and the run
-    completes. The slot then counts as carried when the record is the envelope the carry set out to carry, and as a
-    conflict otherwise (a re-carry). The read is the record's value in both cases.
+    2026-12-15). If it reads its own refusal first, every ballot ends before any commit is attempted and the run
+    returns *not decided*. If it reads the shared member's vote first, the commit is refused at the live record
+    (`try_commit_if_ready`) and the run completes with the slot counted as a conflict. Where the record is the
+    envelope the carry set out to carry, the carrier counts it because its own acceptor holds the adopted value above
+    the record (`deprecations.md` §228). So the gap is detected in both orders. The read is the record's value in
+    both.
   - **Prevented for a carry ballot whose carrier has the switch on and whose promise quorum reports only
     acceptances that name their group** (§8.3 (iii)). The switch is off by default in 2.41.0 and on by default one
     MINOR later, because a release before 2.41.0 reads the record it writes (`0x05`) as no record and ignores the
