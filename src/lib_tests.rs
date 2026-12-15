@@ -22048,6 +22048,49 @@ struct OutvotedCarry {
     states: Result<Vec<crate::MigrationState>, crate::ElectorateError>,
     /// N0..N3's acceptor memory for the slot.
     held: Vec<Held>,
+    /// With the carrier's own listener held ([`OwnListener::Late`]): how many proposals for the slot reached the hold.
+    own_listener_held: Option<u64>,
+}
+
+/// When the carrier's own listener answers the carry's proposal, in a test that runs a carry the carrier's own
+/// acceptor refuses (it holds a live record of another value): `Free`, whenever the scheduler runs it — normally
+/// before a remote vote, which crosses the mesh; `Late`, held until the run returns (`consensus::hold_proposals`),
+/// so the remote vote is counted first, as under load.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnListener { Free, Late }
+
+/// **The safety a carry that its own acceptor refuses keeps, in both interleavings** (CR30's default, §8.5). The
+/// carry proposes `other`, a value that is not the one `new` holds; N1 accepts it, and the carrier's own acceptor
+/// refuses it at the proposal's own ballot. Which the proposer reads first decides how the run ends:
+/// - **the refusal** — the ballot ends, every ballot ends the same way, and the run returns *not decided*
+///   (`Timeout`);
+/// - **N1's vote** — the carrier's own claim and N1's vote are a quorum, and the commit is refused at the live record
+///   of `kept`: `Superseded`, which the carry reads as carried when the record is the very envelope it set out to carry,
+///   and as a conflict otherwise (`carried_if_completed`).
+///
+/// Neither writes a record: the read stays `kept`. Both leave N1 and N3, a majority of `new`, holding `other` —
+/// the gap the default leaves, stated.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[allow(clippy::too_many_arguments)]
+fn assert_a_refused_carry_decides_nothing_new(
+    states: &Result<Vec<crate::MigrationState>, crate::ElectorateError>, read_in_new: &Option<Bytes>, held: &[Held],
+    kept: &Bytes, other: &Bytes, own_listener: OwnListener, own_listener_held: Option<u64>, carried_if_completed: u64,
+) {
+    assert_eq!(read_in_new.as_ref(), Some(kept), "no second value is decided: {states:?}; held {held:?}");
+    match (own_listener, states) {
+        (OwnListener::Free, Err(crate::ElectorateError::NotDecided(why))) =>
+            assert!(why.contains("did not decide") && why.contains("Timeout"), "{why}"),
+        (_, Ok(s)) if *s == carried_from_old(carried_if_completed) => {}
+        (_, other) => panic!("the refused carry ends not decided, or superseded at the live record: {other:?}; held {held:?}"),
+    }
+    if own_listener == OwnListener::Late {
+        assert!(own_listener_held.is_some_and(|n| n > 0), "the carrier's own listener was held on the carry's proposal");
+    }
+    for i in [1, 3] {
+        assert_eq!(held[i].as_ref().and_then(|h| h.1.as_ref().and_then(|a| a.1.clone())), Some(other.clone()),
+            "N{i} is left holding the other value: {:?}", held[i]);
+    }
 }
 
 /// **The counterexample the migration model found (CR10), run against real nodes** (critique plan CR30). `old` =
@@ -22065,7 +22108,9 @@ struct OutvotedCarry {
 /// Node `i` has `consensus_record_acceptance_group` on when `records(i)`: it writes the group to its record, and its
 /// own carry asks for the group and decides by it.
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
-async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carrier_holds_record: bool) -> OutvotedCarry {
+async fn carry_over_an_outvoted_acceptance(
+    records: impl Fn(usize) -> bool, carrier_holds_record: bool, own_listener: OwnListener,
+) -> OutvotedCarry {
     use crate::consensus::{consensus_kind, consensus_ns, decode_consensus_msg, ConsensusMsg};
     use crate::store::FrameView;
     let (agents, _l, _serial) = recording_mesh(records).await;
@@ -22166,11 +22211,14 @@ async fn carry_over_an_outvoted_acceptance(records: impl Fn(usize) -> bool, carr
     // N2 answers no prepare for the slot from here on: the carry's promise quorum is {N3, N1}.
     crate::consensus::TEST_SWALLOW_PREPARES.pin().insert(n2.node_id().to_string(),
         (slot.to_string(), Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX))));
+    let hold = (own_listener == OwnListener::Late).then(|| crate::consensus::hold_proposals(n3.node_id(), &slot));
     let states = n3.complete_migration("new").await;
+    let own_listener_held = hold.as_ref().map(|h| h.reached());
+    drop(hold);
     crate::consensus::TEST_SWALLOW_PREPARES.pin().remove(&n2.node_id().to_string());
     let out = OutvotedCarry {
         v0, v1, read_in_new: n3.consensus().consensus_get(&slot), states,
-        held: agents.iter().map(held_for_contended_slot).collect(),
+        held: agents.iter().map(held_for_contended_slot).collect(), own_listener_held,
     };
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
     out
@@ -22192,7 +22240,7 @@ fn carried_from_old(conflicts: u64) -> Vec<crate::MigrationState> {
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_member_holds() {
-    let out = carry_over_an_outvoted_acceptance(|_| true, false).await;
+    let out = carry_over_an_outvoted_acceptance(|_| true, false, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v0.clone()), "old decided v0; new reads {:?}; run {:?}; held {:?}", out.read_in_new, out.states, out.held);
     assert_eq!(out.states, Ok(carried_from_old(0)));
     let in_new = crate::consensus::MadeIn::Group(Arc::from("new"));
@@ -22211,7 +22259,7 @@ async fn a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_me
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_the_acceptance_group_unrecorded_a_carry_still_adopts_an_outvoted_acceptance() {
-    let out = carry_over_an_outvoted_acceptance(|_| false, false).await;
+    let out = carry_over_an_outvoted_acceptance(|_| false, false, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v1.clone()), "run {:?}; held {:?}", out.states, out.held);
     assert_eq!(out.states, Ok(carried_from_old(1)), "detected: the completion reports the conflict");
 }
@@ -22223,7 +22271,7 @@ async fn with_the_acceptance_group_unrecorded_a_carry_still_adopts_an_outvoted_a
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carrier_that_asks_is_answered_by_members_that_do_not_write_the_group() {
-    let out = carry_over_an_outvoted_acceptance(|i| i == 3, false).await;
+    let out = carry_over_an_outvoted_acceptance(|i| i == 3, false, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v0.clone()), "run {:?}; held {:?}", out.states, out.held);
     assert_eq!(out.states, Ok(carried_from_old(0)));
 }
@@ -22235,7 +22283,7 @@ async fn a_carrier_that_asks_is_answered_by_members_that_do_not_write_the_group(
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_record() {
-    let out = carry_over_an_outvoted_acceptance(|i| i != 3, false).await;
+    let out = carry_over_an_outvoted_acceptance(|i| i != 3, false, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v1.clone()), "run {:?}; held {:?}", out.states, out.held);
     assert_eq!(out.states, Ok(carried_from_old(1)));
 }
@@ -22248,7 +22296,7 @@ async fn a_carrier_with_the_switch_off_carries_as_before_whatever_the_members_re
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_carrier_holding_the_predecessors_record_leaves_no_other_value_accepted_in_the_successor() {
-    let out = carry_over_an_outvoted_acceptance(|_| true, true).await;
+    let out = carry_over_an_outvoted_acceptance(|_| true, true, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v0.clone()), "run {:?}; held {:?}", out.states, out.held);
     assert_eq!(out.states, Ok(carried_from_old(0)));
     for i in [1, 3] {
@@ -22257,28 +22305,38 @@ async fn a_carrier_holding_the_predecessors_record_leaves_no_other_value_accepte
     }
 }
 
-/// **The default in 2.41.0, pinned: a carrier that holds the record cannot complete, and leaves the outvoted value
+/// **The default in 2.41.0, pinned: a carrier that holds the record decides nothing new, and leaves the outvoted value
 /// accepted by a majority of the successor** (stated 2026-11-14; §8.5). The same run with the group unrecorded. The
 /// carry adopts N1's (1, v1) and proposes it; N1 accepts it; **the carrier's own acceptor refuses the carrier's
 /// proposal**, because N3 holds the live record of v0 — and that refusal names the ballot N3 itself promised, which
-/// is the proposal's own, so the proposer takes it as "another proposer is at this ballot", ends the ballot before
-/// N1's vote is counted, and tries the next. Every ballot ends the same way; the run returns *not decided* (a
-/// timeout). So no second value is **decided** — the read stays v0 — but N1 and N3, a majority of `new`, hold v1 at
-/// the last ballot tried, and the migration does not complete however often it is run. With the group recorded
-/// (the test above) neither happens.
+/// is the proposal's own. How the run ends depends on which the proposer reads first
+/// ([`assert_a_refused_carry_decides_nothing_new`]): the refusal ends each ballot and the run returns *not decided*
+/// (a timeout); N1's vote, counted first, makes a quorum with the carrier's own claim, whose commit is refused at the
+/// live record of v0 — the very envelope the carry set out to carry, so the slot reads as carried and the migration
+/// completes with no conflict. Either way no second value is **decided** — the read stays v0 — and N1 and N3, a
+/// majority of `new`, hold v1. With the group recorded (the test above) neither happens. The second interleaving is
+/// forced by the next test.
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_the_group_unrecorded_a_carrier_holding_the_record_cannot_complete_and_leaves_the_outvoted_value_accepted() {
-    let out = carry_over_an_outvoted_acceptance(|_| false, true).await;
-    assert_eq!(out.read_in_new, Some(out.v0.clone()), "no second value is decided: {:?}", out.states);
-    match &out.states {
-        Err(crate::ElectorateError::NotDecided(why)) => assert!(why.contains("did not decide") && why.contains("Timeout"), "{why}"),
-        other => panic!("the carry does not decide: {other:?}"),
-    }
-    for i in [1, 3] {
-        assert_eq!(out.held[i].as_ref().and_then(|h| h.1.as_ref().and_then(|a| a.1.clone())), Some(out.v1.clone()),
-            "N{i} is left holding v1: {:?}", out.held[i]);
-    }
+async fn with_the_group_unrecorded_a_carrier_holding_the_record_decides_nothing_new_and_leaves_the_outvoted_value_accepted() {
+    let out = carry_over_an_outvoted_acceptance(|_| false, true, OwnListener::Free).await;
+    assert_a_refused_carry_decides_nothing_new(&out.states, &out.read_in_new, &out.held, &out.v0, &out.v1,
+        OwnListener::Free, out.own_listener_held, 0);
+}
+
+/// **The same, with the carrier's own listener late** — N1's vote is counted before the carrier's own refusal, as
+/// under load. The carrier's claim and N1's vote are a quorum for v1; the commit is refused at the live record of v0,
+/// which is the envelope the carry set out to carry: the migration completes with no conflict, the read stays v0, and
+/// N1 and N3 hold v1.
+///
+/// Seen failing first under the earlier pin (*not decided*, nothing else): `Ok([.. Complete { slots: 1, conflicts: 0 }])`.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_group_unrecorded_a_carrier_holding_the_record_whose_own_refusal_is_late_completes_on_the_record() {
+    let out = carry_over_an_outvoted_acceptance(|_| false, true, OwnListener::Late).await;
+    assert_eq!(out.states, Ok(carried_from_old(0)), "held {:?}", out.held);
+    assert_a_refused_carry_decides_nothing_new(&out.states, &out.read_in_new, &out.held, &out.v0, &out.v1,
+        OwnListener::Late, out.own_listener_held, 0);
 }
 
 /// **The same, with no record anywhere** — the window needs no gossip lag. v0 is **chosen** in `old` (accepted by
@@ -22433,6 +22491,7 @@ struct Recarry {
     read_in_new: Option<Bytes>,
     second_run: Result<Vec<crate::MigrationState>, crate::ElectorateError>,
     held: Vec<Held>,
+    own_listener_held: Option<u64>,
 }
 
 /// **The mirror case: a predecessor acceptance above the successor's own, on a re-carry** (CR30). Nothing was
@@ -22442,7 +22501,7 @@ struct Recarry {
 /// reaches N1, and N2 answers no prepare: N1's promise holds (7, v7) — made in `old` — beside N3's own (3, v0), made
 /// in `new`.
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
-async fn recarry_under_a_higher_predecessor_acceptance(records: bool) -> Recarry {
+async fn recarry_under_a_higher_predecessor_acceptance(records: bool, own_listener: OwnListener) -> Recarry {
     use crate::consensus::{consensus_kind, consensus_ns};
     use crate::store::FrameView;
     let (agents, _l, _serial) = recording_mesh(|_| records).await;
@@ -22484,11 +22543,14 @@ async fn recarry_under_a_higher_predecessor_acceptance(records: bool) -> Recarry
     n1.task_ctx.kv_state.frame_filter.pin().remove(&1);
     crate::consensus::TEST_SWALLOW_PREPARES.pin().insert(n2.node_id().to_string(),
         (slot.to_string(), Arc::new(std::sync::atomic::AtomicU32::new(u32::MAX))));
+    let hold = (own_listener == OwnListener::Late).then(|| crate::consensus::hold_proposals(n3.node_id(), &slot));
     let second_run = n3.complete_migration("new").await;
+    let own_listener_held = hold.as_ref().map(|h| h.reached());
+    drop(hold);
     crate::consensus::TEST_SWALLOW_PREPARES.pin().remove(&n2.node_id().to_string());
     let out = Recarry {
         v0, v7, read_in_new: n3.consensus().consensus_get(&slot), second_run,
-        held: agents.iter().map(held_for_contended_slot).collect(),
+        held: agents.iter().map(held_for_contended_slot).collect(), own_listener_held,
     };
     for n in &agents { n.shutdown_with_timeout(Duration::from_secs(5)).await; }
     out
@@ -22505,7 +22567,7 @@ async fn recarry_under_a_higher_predecessor_acceptance(records: bool) -> Recarry
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recarry_does_not_put_a_predecessors_higher_acceptance_in_the_successor() {
-    let out = recarry_under_a_higher_predecessor_acceptance(true).await;
+    let out = recarry_under_a_higher_predecessor_acceptance(true, OwnListener::Free).await;
     assert_eq!(out.read_in_new, Some(out.v0.clone()), "run {:?}; held {:?}", out.second_run, out.held);
     assert!(out.second_run == Ok(carried_from_old(0)) || out.second_run == Ok(carried_from_old(1)), "{:?}; held {:?}", out.second_run, out.held);
     for i in [1, 3] {
@@ -22514,25 +22576,35 @@ async fn a_recarry_does_not_put_a_predecessors_higher_acceptance_in_the_successo
     }
 }
 
-/// **The default in 2.41.0, pinned: a re-carry cannot complete, and leaves the predecessor's acceptance accepted by
-/// a majority of the successor** (stated 2026-11-14; §8.5). The same run with the group unrecorded: the second run
+/// **The default in 2.41.0, pinned: a re-carry decides nothing new, and leaves the predecessor's acceptance accepted
+/// by a majority of the successor** (stated 2026-11-14; §8.5). The same run with the group unrecorded: the second run
 /// hears N1's (7, v7) above N3's own (3, v0) and adopts it; N1 accepts it; N3's own acceptor, holding the live record
-/// of the v0 it decided, refuses N3's proposal at the proposal's own ballot, which ends each ballot before N1's vote
-/// is counted (as in the carrier test above). The read stays v0 and the run returns *not decided*; N1 and N3 are left
-/// holding v7.
+/// of the v0 it decided, refuses N3's proposal at the proposal's own ballot. If that refusal is read first it ends
+/// each ballot and the run returns *not decided*; if N1's vote is read first (the next test forces it, CI met it
+/// under load on 2026-12-15), N3's claim and N1's vote are a quorum for v7, its commit is refused at the live record
+/// of v0, and the carry — which set out to carry v7 — counts the slot as a conflict and completes. Either way the read
+/// stays v0 and N1 and N3 are left holding v7 ([`assert_a_refused_carry_decides_nothing_new`]).
 #[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn with_the_group_unrecorded_a_recarry_cannot_complete_and_leaves_the_predecessors_acceptance_accepted() {
-    let out = recarry_under_a_higher_predecessor_acceptance(false).await;
-    assert_eq!(out.read_in_new, Some(out.v0.clone()), "no second value is decided: {:?}", out.second_run);
-    match &out.second_run {
-        Err(crate::ElectorateError::NotDecided(why)) => assert!(why.contains("did not decide") && why.contains("Timeout"), "{why}"),
-        other => panic!("the carry does not decide: {other:?}"),
-    }
-    for i in [1, 3] {
-        assert_eq!(out.held[i].as_ref().and_then(|h| h.1.as_ref().and_then(|a| a.1.clone())), Some(out.v7.clone()),
-            "N{i} is left holding v7: {:?}", out.held[i]);
-    }
+async fn with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted() {
+    let out = recarry_under_a_higher_predecessor_acceptance(false, OwnListener::Free).await;
+    assert_a_refused_carry_decides_nothing_new(&out.second_run, &out.read_in_new, &out.held, &out.v0, &out.v7,
+        OwnListener::Free, out.own_listener_held, 1);
+}
+
+/// **The same, with N3's own listener late** — the interleaving CI met on 2026-12-15 (PR #1006's run): N1's vote is
+/// counted before N3's own refusal, the commit is refused at the live record of v0, and the re-carry completes with
+/// the slot counted as a conflict. The read stays v0; N1 and N3 hold v7.
+///
+/// Seen failing first under the earlier pin (*not decided*, nothing else), with CI's message: `the carry does not
+/// decide: Ok([.. Complete { slots: 1, conflicts: 1 }])`.
+#[cfg(all(feature = "consensus", feature = "test-frame-filter"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn with_the_group_unrecorded_a_recarry_whose_own_refusal_is_late_completes_with_the_conflict_counted() {
+    let out = recarry_under_a_higher_predecessor_acceptance(false, OwnListener::Late).await;
+    assert_eq!(out.second_run, Ok(carried_from_old(1)), "held {:?}", out.held);
+    assert_a_refused_carry_decides_nothing_new(&out.second_run, &out.read_in_new, &out.held, &out.v0, &out.v7,
+        OwnListener::Late, out.own_listener_held, 1);
 }
 
 /// **After the completion, with every predecessor node shut down and the successor restarted, the successor decides

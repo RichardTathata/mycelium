@@ -437,6 +437,15 @@ waits for the proposer's own answer, which is counted on the proposer's node (`c
 a remote frame lost under load then never settles (#953). Wait for what is counted locally, not for what has to cross
 the wire. `Nodes::proposer_heard` in `consensus_votes_to_proposer_tests.rs` had the same wait.
 
+**The proposer's own refusal is not ordered before a remote vote** (2026-12-15). The proposer's claim goes through the
+shared acceptor memory, and its listener answers the same `PROPOSE` from its queue. When the listener refuses (a live
+record of another value, say), that refusal and a remote member's vote reach `collect_one_ballot` in either order. Its
+`select!` is `biased` and polls votes first. A remote vote read first makes a quorum with the proposer's own claim. A
+test that pins "the refusal ends the ballot" pins one interleaving. Assert what both keep. CI met the other order once
+in `with_the_group_unrecorded_a_recarry_…`. Its refusal path ended *not decided*, and the vote path ended
+`Superseded` at the live record, so the migration completed with a conflict. `hold_proposals` on the proposer's own
+node forces the vote-first order (`…_whose_own_refusal_is_late_…`).
+
 ## A local emit is not a delivery (2026-10-08, #568)
 
 `mesh().emit(…, SignalScope::Cluster | Group, …)` delivers to this node's own handlers through the same probabilistic

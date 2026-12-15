@@ -4145,10 +4145,15 @@ the migration, 2.33.0 on.
   acceptance count as the successor's.
 - **Three more things the default leaves, each pinned by a test.** A carrier with the switch off carries as before
   whatever the members record. Where the carrier already holds the predecessor's decision record, the carry does
-  not decide the outvoted value: its own acceptor refuses its proposal at every ballot, the completion run returns
-  *not decided* however often it is run, and a majority of the successor is left holding the outvoted value. The
-  same on a re-carry, where a shared member's predecessor acceptance sits above what the successor's first carry
-  decided. With the switch on at the carrier and every report named, none of the three happens.
+  not decide the outvoted value: its own acceptor refuses its proposal, and a majority of the successor is left
+  holding the outvoted value. The same on a re-carry, where a shared member's predecessor acceptance sits above
+  what the successor's first carry decided. With the switch on at the carrier and every report named, none of the
+  three happens. *Corrected 2026-12-15:* this said the completion run then returns *not decided* however often it
+  is run. That holds only when the carrier reads its own refusal before the shared member's vote. When the vote is
+  read first, the commit is refused at the live record and the run completes: with no conflict when the record is
+  the value the carry set out to carry, and with the slot counted as a conflict on a re-carry. No second value is
+  decided in either case. CI met the second case under load
+  (`with_the_group_unrecorded_a_recarry_whose_own_refusal_is_late_completes_with_the_conflict_counted`).
 - **An ordinary proposal after the completion is not filtered.** What protects it is a promiser's live decision
   record (the proposal ends `Superseded`) and that every successor ballot is above every predecessor ballot the
   manifests reported — the carry starts above them. A shared member holding a predecessor acceptance above that
@@ -4180,7 +4185,8 @@ the migration, 2.33.0 on.
   `PrepareAckTagged`, `ConsensusEngine::lineage`), `src/agent/migration.rs`, `src/agent/acceptor_guard.rs` (`group_rewritten`),
   `mycelium-core/src/config.rs`. Tests: `src/lib_tests.rs` — the ten from
   `a_carry_decides_what_the_predecessor_decided_whatever_an_overlapping_member_holds` to
-  `with_the_group_unrecorded_a_recarry_cannot_complete_and_leaves_the_predecessors_acceptance_accepted`,
+  `with_the_group_unrecorded_a_recarry_decides_nothing_new_and_leaves_the_predecessors_acceptance_accepted` (renamed
+  2026-12-15, with two forced-interleaving tests beside it),
   `a_carry_that_asks_starts_each_ballot_from_the_envelope_it_carries`, and the reviewer's seven (`rev787…`); `src/consensus.rs` (`an_acceptor_record_carries_the_group_its_acceptance_was_made_in`,
   `a_restarted_acceptor_keeps_the_group_and_reports_it`,
   `a_carry_hears_the_successors_acceptances_only_when_every_report_names_its_group`,

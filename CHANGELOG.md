@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Tests: a carry its own acceptor refuses is pinned by what it keeps, in both interleavings** (2026-12-15; CR30's
+  default, design note §8.5). With the acceptance group unrecorded, a carrier holding a live record refuses its own
+  carry proposal. Two tests pinned the run's result as *not decided*. That holds only when the carrier reads its own
+  refusal before the shared member's vote. Read the other way, the commit is refused at the live record and the run
+  completes, with the slot counted as a conflict on a re-carry. CI met this once under load. No second value is
+  decided either way. The two tests now assert that and the two allowed results, and two new tests force the late
+  refusal with `consensus::hold_proposals`. The guide (§107's "three more things"), the design note and
+  `what-is-proven.md` are corrected. Test and docs only.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
