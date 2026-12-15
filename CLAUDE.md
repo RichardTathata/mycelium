@@ -194,7 +194,7 @@ is the state of play).
   plan's §8.
 - **Post-360 hardening:** the *not built* items and the known flakes, `docs/plans/post-360-hardening.md` §3.6.
 - **The third-party critique of 2026-11-12:** agreed 2026-11-12, all sixteen decisions answered (`docs/plans/external-critique-2026-11-12.md` §5): CR1 (#774), CR2's first PR (#786), CR13's counter (#782), CR12 (#793), CR10 (the acceptor's model, `mycelium-model`, CI job `model`, #784) and CR30's carry behind a switch (#787; off by default, so the carry gap CR10 found stands by default — `what-is-proven.md`) released in v2.41.0; CR3–CR11 and the rest after wave 1b.
-- **The engineering review of 2026-11-26** (`docs/plans/external-engineering-review-2026-11-26.md`): tiers 1 and 2 and buckets K, T and W released in v2.41.0; §9's low batch (#898, #902) and the declared MCP bridge (#905) in v2.42.0; ER26 and tier 3 (ER34–ER38) in v2.43.0; open: ER19 and D1.
+- **The engineering review of 2026-11-26** (`docs/plans/external-engineering-review-2026-11-26.md`): tiers 1 and 2 and buckets K, T and W released in v2.41.0; §9's low batch (#898, #902) and the declared MCP bridge (#905) in v2.42.0; ER26 and tier 3 (ER34–ER38) in v2.43.0; open: ER19 (D1 decided 2026-12-15: the review is not vendored).
 - **Post-quantum** (`docs/plans/post-quantum.md`, agreed 2026-12-08): PQ1 released in v2.42.0; open: PQ1b (Mycelium's reqwest
   clients), the negotiated-group counter (D8) and a required-hybrid mode; PQ2 (crypto agility, wire v13) is design, PQ3
   (hybrid signatures) blocked upstream.
