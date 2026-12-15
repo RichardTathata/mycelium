@@ -34,6 +34,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   filter whole in `strength_report()` and says what `max_turns` does, and needs v2.43.0 (§217). The SDKs installed from the `v2.43.0` archive carry the
   same code under their old versions (0.2.17, 0.2.10). `docs/guide/building-on-mycelium.md` pins the new Rust tags.
 
+- **Tests: the full-mesh vote-cost test runs with a hop budget of `n`** (2026-12-15).
+  `vote_sends_in_a_full_mesh_are_the_models` failed in CI at `N = g = 7` (`grpse`, "the votes never settled", two
+  relays not made with the hop budget spent). The direct copy of a vote frame reached one member after a five-link relay
+  chain had already brought it there. Under the default `default_ttl` of 5, which such a chain spends at any `g ≥ 6` (here, 7), that member admitted the frame and relayed it
+  to no one, and the seen-set then dropped the direct copy. Nothing was lost (every other member admitted both frames),
+  but the model's `(g − 1)²` sends and `n` shard entries per frame assume every member relays. The test's full mesh now
+  sets `default_ttl` to `n`, which covers the longest chain of first arrivals (`n − 1` links), and asserts that no relay
+  spent its budget. Test-only. The design note's §6.1 says what defaults cost instead.
+
 ## [2.43.0] — 2026-12-14
 
 Wire **v12** unchanged (`PREV = 11`; the rolling-upgrade gate, 3 + 2, passes). A MINOR, with **source breaks** for an
