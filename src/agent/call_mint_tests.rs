@@ -104,7 +104,7 @@ pub(super) async fn node(opts: Opts) -> N {
     let port = opts.gossip_port.unwrap_or_else(crate::test_util::alloc_port);
     let http_port = opts.http_port.unwrap_or_else(crate::test_util::alloc_port);
     let id = NodeId::new("127.0.0.1", port).unwrap();
-    let dir = std::env::temp_dir().join(format!("i4-mint-{port}"));
+    let dir = test_dir(&port.to_string());
     if opts.gossip_port.is_none() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -289,6 +289,13 @@ impl N {
     }
 }
 
+/// A node's or a CA's directory under the temp dir, named by this test process as well as by `name` (a port): ports
+/// are unique within a process, not across the test binaries a machine runs at once, and `node` and `pair_with` remove
+/// the directory before they use it — another process drawing the same port deleted a live one (#1006's review).
+pub(super) fn test_dir(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("i4-mint-{}-{name}", std::process::id()))
+}
+
 pub(super) async fn until(cond: impl Fn() -> bool, within: Duration) -> bool {
     let deadline = std::time::Instant::now() + within;
     while std::time::Instant::now() < deadline {
@@ -318,7 +325,7 @@ pub(super) async fn pair_on_own_runtimes(gopts: Opts) -> (N, N, std::path::PathB
 async fn pair_with(gopts: Opts, provider_runtime: bool) -> (N, N, std::path::PathBuf) {
     let (plain, more_doors, no_enforce, no_journal) = (gopts.plain, gopts.more_doors, gopts.no_enforce, gopts.no_journal);
     let (persist, no_lane, handshake_ms) = (gopts.provider_persist, gopts.provider_no_lane, gopts.provider_handshake_ms);
-    let cert_dir = std::env::temp_dir().join(format!("i4-mint-ca-{}", crate::test_util::alloc_port()));
+    let cert_dir = test_dir(&format!("ca-{}", crate::test_util::alloc_port()));
     let _ = std::fs::remove_dir_all(&cert_dir);
     let g = node(Opts { cert_dir: Some(cert_dir.clone()), ..gopts }).await;
     let popts = Opts { cert_dir: Some(cert_dir.clone()), bootstrap: vec![g.a.node_id().clone()], tools: true, plain, more_doors, no_enforce, no_journal, persist, no_lane, handshake_ms, ..Opts::default() };
@@ -474,7 +481,7 @@ async fn a_cancelled_call_presented_again_after_a_wal_only_restart_is_refused_an
     use crate::test_util::{kv_dir_under, restore_start_snapshot, sabotage_exit_snapshot};
     let (gossip_port, http_port) = (crate::test_util::alloc_port(), crate::test_util::alloc_port());
     let opts = Opts { mint: true, persist: true, tools: true, gossip_port: Some(gossip_port), http_port: Some(http_port), ..Opts::default() };
-    let dir = std::env::temp_dir().join(format!("i4-mint-{gossip_port}"));
+    let dir = test_dir(&gossip_port.to_string());
     let _ = std::fs::remove_dir_all(&dir);
     let n = node(opts.clone()).await;
     let me = n.a.node_id().clone();

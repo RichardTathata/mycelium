@@ -1101,23 +1101,35 @@ answer at 15 s. After the release the answer waits on one thing that can take lo
 (`finish_revoke` → `kv_set_requiring_sync` → `append_sync`), whose `fdatasync` has no bound by design (`CallSink::decided`'s
 doc). The forward's answer was already noted, so `forwarded_class` returned at once.
 
-**Why it was the disk, not a hang.** The four tests in flight then (this one, `a2a_a_repeated_cancel_against_a_predating_provider_…`,
+**Consistent with a disk stall, not a hang.** The four tests in flight then (this one, `a2a_a_repeated_cancel_against_a_predating_provider_…`,
 `a_cancel_forward_from_another_node_…`, `a_cancel_forward_stops_a_running_call_without_the_kv`) reported within 150 ms
-of each other after 18 s with no result from any test; the last two take about 2 s alone. The failure was reported
-0.6 ms before the next test's `ok`, which a timeout firing on its own clock does not explain. A `#[tokio::test]` drops
-its runtime while it unwinds, and the drop waits for the runtime's blocking tasks — here the WAL's `sync_data`
-(`tokio::fs`, a blocking task). So the timeout fired mid-stall, and the failure was reported only once the disk came
-back and released every test at once. Locally the test passed 3 of 3 alone and the `agent::call_cancel` module 6 of 6
-at eight threads; no product path after the release waits on anything but that write.
+of each other after 18 s with no result from any test; the last two take 1–2 s alone, have no WAL, and could have
+waited only on their `Lenient` evidence journals (up to 5 s an append) or on setup's file writes. The failure was
+reported 0.6 ms before the next test's `ok`, which a timeout firing on its own clock does not explain. A
+`#[tokio::test]` drops its runtime while it unwinds, and the drop waits for the runtime's blocking tasks — here the
+WAL's `sync_data` (`tokio::fs`, a blocking task) — so under a disk stall the timeout fires mid-stall and the failure is
+reported only once the disk comes back and releases every test at once. **A VM freeze would look the same** (the
+overdue timer fires on resume, beside everything else); the fix is harmless there too. Locally the test passed 3 of 3
+alone and the `agent::call_cancel` module 6 of 6 at eight threads; no product path after the release waits on
+anything but that write.
 
 **The rule.** A test that holds the revoke write to order a cancel's answer, and bounds the answer once released,
-runs its gateway without `[persistence]` unless its subject is the write's durability. The gate is the stand-in for
-the write's wait; without a WAL `finish_revoke` writes through `kv_set_with_receipt`, past the same hooks
-(`before_revoke_write`, `REFUSE_REVOKE_WRITES`) to the same KV. Nine tests had the shape and dropped `persist: true`;
-a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all nine (each at its bounded wait after the
-release) and passes them now. **Still exposed, by subject:** the `answered once on disk` tests
-(`the_forward_goes_out_while_the_durable_write_is_held_at_every_door`, the two `…_while_the_revoke_write_is_held`
-modes) keep the WAL and its 10–30 s bounds, because the disk's ordering is what they assert.
+runs its gateway without `[persistence]` and without an evidence journal (`no_journal`; none of these reads it). The
+gate is the stand-in for the write's wait, and the "answered once on disk" and "nothing in the KV before the sync"
+assertions read the gate (`before_revoke_write` in `finish_revoke`), not the disk; without a WAL `finish_revoke`
+writes through `kv_set_with_receipt`, past the same hooks (`before_revoke_write`, `REFUSE_REVOKE_WRITES`) to the same
+KV. Ten tests had the shape, `the_forward_goes_out_while_the_durable_write_is_held_at_every_door` among them (#1006's
+review), and dropped `persist: true`; a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
+(each at its bounded wait after the release; the every-door test at *"answered once on disk: Elapsed"*) and passes
+them now. The WAL's own ordering stays pinned by `a_gateway_crash_between_the_forward_and_the_sync_…`, which keeps its
+WAL and reads what a restart replays. **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes, whose
+`mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
+about 30 s would still fail them.
+
+**The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
+(`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
+the test binaries one machine runs at once, so another process could delete a live node's directory. They are named
+by process id too now (`call_mint_tests::test_dir`).
 
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 

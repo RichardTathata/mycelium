@@ -2523,18 +2523,20 @@ and exit 13 in `call_mint_tests.rs`) time one call's window and fill nothing. Th
 (`gateway_authority.rs`'s window and hold caps, `evidence_journal.rs`'s actors, `grant_spent.rs`'s prune, `collect`'s
 4 000 terms) pass their times explicitly or hold hour-long windows.
 
-**Known flake, closed (PR #1000's CI, 2026-12-15): a stalled disk under a held write, not a product defect.**
+**Known flake, closed (PR #1000's CI, 2026-12-15): a stall under a held write, not a product defect.**
 `agent::call_cancel_tests::a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept`
 panicked *"the cancel is answered: Elapsed(())"* (run 49552826569, job 152571390633, the strict `compliance,a2a` lib
 run) on a branch that changed no Rust; not seen in the 200 failed CI runs before it. Once its held revoke write is
 released, the cancel's answer waits only on the gateway's WAL `fdatasync`. The four tests then in flight reported
-together after an 18 s silence, two of them 1–2 s tests, and the failure 0.6 ms before the next `ok`: the runtime's
-drop waited for the blocking sync, so the timeout fired mid-stall and was reported when the disk returned. **Fixed in
-the tests:** the nine tests that hold the revoke write and bound the released answer, and whose subject is not the
-write's durability, run their gateway without `[persistence]`; the gate stands in for the write. Fail-first: a 16 s
-sleep planted in `finish_revoke` when a WAL is attached failed all nine with the WAL, and they pass with it planted.
-Rule and the tests still exposed by subject: [testing](../wiki/dev/testing/testing.md), *A held write needs no disk
-under it*.
+together after an 18 s silence, two of them 1–2 s tests, and the failure 0.6 ms before the next `ok` — consistent with
+a disk stall (the runtime's drop waits for the blocking sync, so the timeout fired mid-stall and was reported when the
+disk returned); a VM freeze would look the same, and the fix is harmless there. **Fixed in the tests:** the ten tests
+that hold the revoke write and bound the released answer, the every-door test among them (#1006's review), run their
+gateway without `[persistence]` and without an evidence journal; the gate stands in for the write, and their "on disk"
+assertions read the gate. Fail-first: a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
+with the WAL, and they pass with it planted. The two `…_while_the_revoke_write_is_held` modes keep the WAL (`mode` is
+its sync mode; 30 s bound, passed under the plant). The harness's directories are named by process id as well as port.
+Rule: [testing](../wiki/dev/testing/testing.md), *A held write needs no disk under it*.
 
 **Known flake, closed (#962, 2026-12-11): two sleeps ordered the calls, not a product defect.**
 `agent::fleet_history::tests::a_full_set_of_deferred_checks_stops_draining_the_channel` failed intermittently in local
