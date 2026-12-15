@@ -482,7 +482,7 @@ the consensus pair helpers use `peered` so a third node added later cannot open 
 node there on hearsay, so in a star A→C, B→C it can hold for A and B before either has dialled the other (a review saw
 that in 6 of 16 runs). That is the right gate for a ballot, whose quorum is computed from the same table. For a
 one-shot Individual send between nodes that share a neighbour, gate on `connected_peers()` or on a delivered marker
-exchange (`consensus_votes_to_proposer_tests`' `full_mesh_ready` / `markers`).
+exchange (`consensus_votes_to_proposer_tests`' `markers`).
 `lib_tests::test_peer_ready_poll_waits_for_the_named_peer_not_any_peer` pins `peered`'s definition (it is false for two
 nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
 form would stay green.

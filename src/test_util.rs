@@ -152,7 +152,7 @@ pub async fn spawn_counting_listener(body: &'static str) -> (u16, std::sync::Arc
 /// it can hold for A and B before either has dialled the other. It is the right gate for a ballot, whose quorum is
 /// computed from this same table. For a one-shot Individual send between nodes that share a neighbour, gate on the
 /// transport instead (`GossipAgent::connected_peers`) or on a delivered marker exchange
-/// (`consensus_votes_to_proposer_tests`' `full_mesh_ready` and `markers`).
+/// (`consensus_votes_to_proposer_tests`' `markers`).
 pub fn peered(x: &crate::GossipAgent, y: &crate::GossipAgent) -> bool {
     x.peers().contains(y.node_id()) && y.peers().contains(x.node_id())
 }
