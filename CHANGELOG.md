@@ -9,9 +9,33 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
+  Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
+  `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
+  bootstrap until the bootstrap's next health tick (10 s by default). With SWIM off, a connection's first Ping is now
+  pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
+  sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
+  whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
+- **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
+  new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
+  no longer start in a cancelled run (`testing.md`).
+- **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
+  forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
+  reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer
+  though relays reached it, and #864's request path to such a peer timed out the same way. Now, once a dial or write
+  has failed (the new `WriterEntry::backing_off`), the frame floods to every forwarding target, counted in
+  `individual_flood_fallbacks`. A pin is handed its copy too, so its writer redials and the route becomes direct
+  again. A connected or still-dialling writer takes the frame direct, as before, so a first contact does not flood.
+  With no forwarding targets at all (early startup), a pinned target is no longer dropped. The shard also sends into
+  the queue of the writer whose state it read. A data writer backing off no longer closes on idle, so sparse traffic
+  to an unreachable peer keeps flooding; `disconnect_peer` now ends a pinned writer that is backing off. A failing dial
+  still loses the frames it took while dialling, counted. Exposed before: `mycelium-tuple-space`'s primary/secondary pins and
+  electorates pinned for `consensus_votes_to_proposer` (§197). **Source break:** a `WriterEntry` struct literal and a
+  direct `run_peer_writer` call gain `backing_off`. No wire or configuration change. *Check:* `cargo test --lib --
+  shard_drop_tests:: request_room_tests:: consensus_vote_cost_tests::`.
 - **Tests: the `call_cancel` tests that hold a revoke write no longer bound a real disk** (2026-12-15): the flake on
   PR #1000's CI (`a_call_that_completes_while_its_cancel_is_recorded_…`, *"the cancel is answered: Elapsed"*) was a
   stall under the gateway's WAL sync (consistent with the runner's disk), not a hang. Ten tests that hold the revoke
@@ -23,6 +47,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `TaskStatusUpdate.detail`, `sseStream`'s `method`/`body` and `SseOptions.onOpen`, and ER35's doc corrections; `mycelium-reason` 0.12.2 (ER38's fixes, §214); `mycelium-guardrails` 1.2.0, which names each required
   filter whole in `strength_report()` and says what `max_turns` does, and needs v2.43.0 (§217). The SDKs installed from the `v2.43.0` archive carry the
   same code under their old versions (0.2.17, 0.2.10). `docs/guide/building-on-mycelium.md` pins the new Rust tags.
+
+- **Tests: the full-mesh vote-cost test runs with a hop budget of `n`** (2026-12-15).
+  `vote_sends_in_a_full_mesh_are_the_models` failed in CI at `N = g = 7` (`grpse`, "the votes never settled", two
+  relays not made with the hop budget spent). The direct copy of a vote frame reached one member after a five-link relay
+  chain had already brought it there. Under the default `default_ttl` of 5, which such a chain spends at any `g ≥ 6` (here, 7), that member admitted the frame and relayed it
+  to no one, and the seen-set then dropped the direct copy. Nothing was lost (every other member admitted both frames),
+  but the model's `(g − 1)²` sends and `n` shard entries per frame assume every member relays. The test's full mesh now
+  sets `default_ttl` to `n`, which covers the longest chain of first arrivals (`n − 1` links), and asserts that no relay
+  spent its budget. Test-only. The design note's §6.1 says what defaults cost instead.
 
 ## [2.43.0] — 2026-12-14
 

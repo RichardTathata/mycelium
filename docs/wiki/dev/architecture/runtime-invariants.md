@@ -225,8 +225,24 @@ switch a vote goes at the proposal's own scope (`src/consensus.rs` `run_consensu
 picks the scope at emit, and a vote to a proposer with no direct route floods and is relayed without being admitted,
 like any `Individual` frame; a proposer counts a vote whatever its scope. Do not read it as licence to route votes
 any other way. The gossip loop sends directly to
-a directly-peered target (latency optimization) and otherwise **falls back to flooding** —
-the seen-set dedups, hop-TTL bounds it. Pre-2026-06-12 the fallback was "optimized" to a
+a forwarding target or a pin (`connect_peer`) **unless that peer's data writer is backing off** — its last connect
+or write failed (`WriterEntry::backing_off`) — and then **falls back to flooding**; the seen-set dedups, hop-TTL bounds
+it. A connected writer, one still dialling and no writer at all take the direct route, so a first contact does not
+flood: flooding every dial cost a full mesh's votes their one-send path (`consensus_vote_cost_tests`, #1005's review).
+The price is the frames a failing dial takes (up to `handshake_timeout_ms` of them), lost and counted; the frames
+after it flood. A writer backing off does not close on idle (#1005's review, R2-S1), or sparse traffic would respawn a
+clear-flagged writer and lose each frame at its dial. It ends at eviction, removal, `disconnect_peer` or shutdown, so
+there is at most one per peer this node cannot dial. A pin outside the
+forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
+only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
+route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
+The shard judges the writer-table entry and sends into that entry's queue, replacing a cached sender of a writer since
+replaced (`direct_route_usable!`, `src/agent/tasks.rs`). Until §226 (2026-12-15) a target or pin took the direct route
+whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a peer this
+node could not dial was lost, though relays reached it: asymmetric reachability, or the peer's connection caps
+refusing this node. SWIM's `BecameDead` and `evict_links` leave a pin in place, so a dead pinned peer now costs a
+bounded flood per frame. Gates: `shard_drop_tests::` (`src/agent/tasks.rs`) and the §226 tests in
+`src/request_room_tests.rs`. Pre-2026-06-12 the fallback was "optimized" to a
 silent drop, which broke RPC and ballot voting in partial meshes. Only *admission* is scoped
 (`Boundary::admits`); forwarding never is. Regression gates:
 `test_individual_signal_reaches_unpeered_target_via_relay`,
@@ -313,8 +329,10 @@ and for frames a node relays, wrong for a request the node itself sends and wait
 *unknown*, about a request that never left (a gateway's group-committed mints filled its writer to a provider and lost
 client calls). `rpc::call_framed` now sends through `ops::emit_request`: to the target's live, **connected** data writer
 directly, awaiting room up to the call's own timeout (cancel-safe, `WriterTx::send_counted_until`); with no such writer
-— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard as before, awaiting
-shard room. No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
+— relays, a first contact, a writer in its backoff, which drops what it takes — through the shard, awaiting shard
+room. **The shard floods it only since §226:** before, for a pinned or forwarding-target peer, the shard handed the
+request straight back to the same unconnected writer, so it was dropped, and the caller got `Timeout`
+(`a_request_to_a_pinned_peer_without_a_socket_is_relayed_and_served`, `src/request_room_tests.rs`). No queue by the timeout is `RpcError::NotSent` (`not_sent`, `-32028`): the one negative, because the fact is
 the sender's own. Only the requester's task waits; the shard worker keeps its never-block property, and forwarding
 stays unconditional (a request with no direct writer floods by relays exactly as before). Not covered: the shard
 fallback's own hand-off (a request with no connected writer can still be dropped there, silently), `bulk_call`'s ticket
@@ -491,6 +509,16 @@ Three corollaries hardened 2026-07-21 (the cold-start saga —
 - **Every Ping carries the peer-exchange sample** — startup pings and ping-backs included. An
   empty-`known_peers` ping breaks cluster *introduction*: a fresh trio whose hub dies pre-tick
   ends mutually unknown and staleness-evicts to total isolation (the failover regression).
+- **Without SWIM, the ping-back answers a connection's first Ping, not only a sender new to `peers`**
+  (2026-12-15, #1010). `peers` also fills from piggybacked `known_peers`, so "new to `peers`" is not
+  "never heard from directly": a bootstrap that heard of its dialer second-hand first sent no
+  ping-back, and the dialer lacked its bootstrap until the bootstrap's next health tick (10 s by
+  default). Only the ping-back: activation and the state pull stay on a new sender, and under SWIM
+  (where `connect_peer` still sends TCP Pings) a known sender's Ping is not answered, or every pin
+  reconnect would cost two pulls. One answer per connection, so at most three Pings per connection.
+  Gates: `a_ping_from_a_sender_known_only_second_hand_is_answered` (one answer for three Pings, no
+  pull), `under_swim_a_known_senders_ping_is_not_answered`; seen on
+  `test_individual_consumers_over_random_partial_meshes` (3 in 40 locally, once in CI).
 - **Activation caps size by the union** (`known.max(current + 1)`), never the peers map alone —
   the watch is bootstrap-seeded before those peers surface in the map, and map-only sizing let
   an early activation refuse the only *live* member. Gate:
@@ -713,7 +741,12 @@ setting or constant with a counter (`SystemStats`, `docs/operations/metrics.md`)
   **because the node is stopping** is deliberately not counted (`GossipTxs::mark_stopping`, set before the shutdown
   signal, read by the reader doors and `dispatch_encoded_try_send`; the shard worker reads the node's stop signal itself; #953's review): a clean shutdown raises none of #953's doors, though a peer writer still counts the frames it holds when it stops (#867). A signal arriving at TTL ≤ 1 is not relayed:
   `SignalHandlers::relays_hops_spent` (#953) — not a loss for a Cluster or Group signal other routes cover, possibly
-  the only copy of an Individual frame addressed elsewhere. The doors were enumerated with
+  the only copy of an Individual frame addressed elsewhere. **The budget bounds the chain of first arrivals, not the
+  graph's distance** (2026-12-15): a node relays only its first copy (the seen-set drops the rest before the forward),
+  so even in a full mesh a member whose direct copy is late, behind a busy writer queue, can first hear a frame through
+  a chain of `default_ttl` links, admit it, relay it to no one, and drop the direct copy that had budget left. That
+  chain visits distinct nodes (at most `n − 1` links), so a budget of `n` rules it out. The full-mesh vote-cost test
+  sets that budget (`src/consensus_vote_cost_tests.rs`, `Mesh::start`). The doors were enumerated with
   `grep -n "ChanVerdict::\|continue;\|let _ = .*send" mycelium-core/src/connection.rs src/agent/tasks.rs`.
 - **Sender log** — at most `SIGNAL_LOG_MAX_KINDS` (4096) sender-chosen kinds, each keeping one entry per
   sender up to `SIGNAL_LOG_MAX_SENDERS_PER_KIND` (1024). At either bound the least recently seen go, an
