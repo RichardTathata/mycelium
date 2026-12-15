@@ -630,8 +630,10 @@ attempt it holds; the argument above then needs every other adopter of `k` to re
     returns *not decided*. If it reads the shared member's vote first, the commit is refused at the live record
     (`try_commit_if_ready`) and the run completes with the slot counted as a conflict. Where the record is the
     envelope the carry set out to carry, the carrier counts it because its own acceptor holds the adopted value above
-    the record (`deprecations.md` §228). So the gap is detected in both orders. The read is the record's value in
-    both.
+    the record (`deprecations.md` §228). So the gap is detected in both orders. In refusal-first order the detection
+    is the completion run's *not decided* error, and the migration does not complete. In vote-first order it is the
+    carry conflict: `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the warning, and the slot in the
+    completion's `conflicts`. The read is the record's value in both.
   - **Prevented for a carry ballot whose carrier has the switch on and whose promise quorum reports only
     acceptances that name their group** (§8.3 (iii)). The switch is off by default in 2.41.0 and on by default one
     MINOR later, because a release before 2.41.0 reads the record it writes (`0x05`) as no record and ignores the
