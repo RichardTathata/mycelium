@@ -101,6 +101,11 @@ jobs:
       # runner drives tests/integration/scenarios/*, exit code is the runner's.
       - name: Integration suite (make test)
         run: make test
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   overlay:
     name: Overlay scenarios (S11/S12/S13, 3-node Docker cluster)
@@ -122,6 +127,11 @@ jobs:
       #         direct route; verified `make test-overlay` 5/5 clean before this gate landed.
       - name: Overlay suite (make test-overlay)
         run: make test-overlay
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   confined-fleet:
     name: Confined-fleet deployment (Boundary H7 + closure plan C7/C12, kind + Calico)
@@ -143,6 +153,11 @@ jobs:
       # pod that revoked work runs through no door (C7) and that running work stops within its bound (C12).
       - name: Confined-fleet deployment test (make test-confined-fleet)
         run: make test-confined-fleet
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   federation:
     name: Federation two-mesh suite (item 2's release gate, Docker)
@@ -164,6 +179,11 @@ jobs:
       # and severs by stopping a gateway, and the design record says so.
       - name: Federation suite (make test-federation)
         run: make test-federation
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   stem-examples:
     name: Stem examples (X2 — a demo run as stem nodes fed its declaration directory, Docker)
@@ -184,6 +204,11 @@ jobs:
       # driver prints the same markers the code run prints — the both-ways contract.
       - name: Stem examples suite (make test-stem-examples)
         run: make test-stem-examples
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   case-coverage:
     # Verification policy rule 3 for these suites: ci.yml's test-coverage job reads only its own run, so this

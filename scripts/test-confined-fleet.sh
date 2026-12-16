@@ -65,7 +65,10 @@ echo "== cluster: kind + Calico ${CALICO_VERSION}"
 # Hub as the fallback (`server`); containerd reads hosts.toml at each pull, so no restart. Nothing is pulled before
 # this: the CNI is not installed yet.
 if [ -n "${DOCKER_IO_MIRROR:-}" ]; then
-  for node in $("$KIND" get nodes --name "$CLUSTER"); do
+  # Its own line, so `set -e` sees a failure; no nodes would leave the pods' pulls on Docker Hub silently.
+  kind_nodes="$("$KIND" get nodes --name "$CLUSTER")"
+  [ -n "$kind_nodes" ] || { echo "FAIL  DOCKER_IO_MIRROR is set but kind lists no nodes for $CLUSTER"; exit 1; }
+  for node in $kind_nodes; do
     docker exec "$node" mkdir -p /etc/containerd/certs.d/docker.io
     printf 'server = "https://registry-1.docker.io"\n\n[host."%s"]\n  capabilities = ["pull", "resolve"]\n' "${DOCKER_IO_MIRROR%/}" \
       | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/docker.io/hosts.toml
@@ -75,6 +78,17 @@ fi
 kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" >/dev/null
 kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
+# The evidence that the node's pulls (Calico's, so far) used the mirror: containerd's resolver logs each registry host it
+# asks at debug level (kind.yaml turns it on). The line to look for is the count; zero is reported, not failed, since
+# the mirror's own cache misses fall back to Docker Hub by design.
+if [ -n "${DOCKER_IO_MIRROR:-}" ]; then
+  mhost="${DOCKER_IO_MIRROR#https://}"; mhost="${mhost%/}"
+  for node in $kind_nodes; do
+    mlines="$(docker exec "$node" journalctl -u containerd --no-pager -o cat | grep -F "$mhost" || true)"
+    echo "== $node: docker.io pulls via the mirror: $(grep -c . <<<"$mlines" || true) containerd log line(s) name $mhost"
+    head -n 5 <<<"$mlines"
+  done
+fi
 
 echo "== apply deploy/confined-fleet (stand-in images)"
 mkdir -p "$WORK/m"
