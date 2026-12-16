@@ -9910,13 +9910,19 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
   left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
   in `peers` can also inflate `k` itself, logarithmically. A route that fails to connect is replaceable, and a route
   decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery.
-- **Per proposer, under `[tls]`, the bound holds:** only verified electorates route; an electorate's membership is
-  committed at genesis with its members' signed votes, and a proposal names its digest, so the warm's own check — the
-  group read from the verified electorate, both this node and the proposer among its members — limits the routes to
-  one proposer to that electorate's other members (at most `k − 1`). The binding that remains is that check, not a
-  slot family. **Without `[tls]` it does not hold:** proposals, `grp/` keys and an electorate's certificate are all
-  unsigned there, so forged proposals (under forged electorates) can still aim about N routes at a proposer, bounded
-  by its `max_connections`, as for any unsigned traffic.
+- **Per proposer, under `[tls]`, the bound holds, per electorate:** only verified electorates route, and an
+  electorate's membership is committed at genesis with its members' signed votes. Two checks bind a route to it:
+  `electorate_admits` admits a tagged proposal only when its digest matches this node's adopted electorate and this
+  node is a member (its `(Some, Some)` arm, `d.contains(me)`); and the warm's own check requires the proposer to be a
+  member and the electorate to have at most `k` members. So the routes to one proposer from one electorate are at most
+  its other members (`g − 1 ≤ k − 1`); a proposer active in several electorates has the union of their members, minus
+  itself, as fan-in. One caveat, which predates this section: once adopted an electorate's membership is fixed, but
+  electorate genesis trusts the unsigned roster — `genesis_acceptable` (`src/consensus.rs`) accepts a genesis whose
+  members equal the `grp/{g}` roster a node sees, and that roster is forgeable — so a member can steer *which* nodes
+  form an electorate. The bound `g − 1 ≤ k − 1` still holds. **Without `[tls]` it does not hold:** proposals, `grp/`
+  keys and an electorate's certificate are all unsigned there, so forged proposals (under forged electorates) can
+  still aim routes at a proposer from about every node with `[persistence]` (only such a node adopts a genesis, `persistence_required`),
+  bounded by the proposer's `max_connections`, as for any unsigned traffic.
 
 **New readings.** `SystemStats::electorate_routes` (the set's size) and `SystemStats::electorate_route_floods` (frames
 to a routed peer that flooded because its writer was not connected), the same keys in `GET /stats`, and the metrics

@@ -1005,9 +1005,13 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
    member could re-scope a proposer's genuine `PREPARE` under a forged two-member group and aim about every node's
    route at one proposer; and a `PREPARE` carries no freshness, so even a slot-bound `leader/{g}` one replays for ever
    to rotating forged members (an exception for leader slots, first built, was dropped the same day). Under `[tls]` the
-   per-proposer bound then holds: an electorate's membership is committed and its digest binds the group, and the
-   warm's own check admits only its members. Without `[tls]` it does not: forged proposals under forged electorates can
-   still aim about N routes at a proposer. Built in the follow-up to #1013 (`warm_electorate_route`); tests
+   per-proposer bound then holds per electorate (`g − 1 ≤ k − 1`; the union of the members, minus itself, for a
+   proposer in several): the membership is committed, `electorate_admits` checks the digest and that this node is a
+   member, and the warm's own check that the proposer is one and `g ≤ k`. Caveat, predating this note: once adopted an
+   electorate's membership is fixed, but `genesis_acceptable` accepts a genesis whose members equal the forgeable
+   `grp/{g}` roster a node sees, so a member can steer which nodes form an electorate; the bound still holds. Without
+   `[tls]` it does not: forged proposals under forged electorates can aim routes at a proposer from about every node
+   with `[persistence]` (only such a node adopts a genesis), bounded by its `max_connections`. Built in the follow-up to #1013 (`warm_electorate_route`); tests
    `a_plain_group_proposal_on_an_ordinary_slot_opens_no_route`, `a_prepare_re_scoped_under_a_forged_group_opens_no_route`,
    `a_plain_groups_leader_slot_opens_no_route`, `a_genesis_prepare_under_a_plain_group_opens_no_route`.
 3. **A pin's flood floor** is the dependency's own PR (§226).
