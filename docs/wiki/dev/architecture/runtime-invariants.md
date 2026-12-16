@@ -236,6 +236,14 @@ there is at most one per peer this node cannot dial. A pin outside the
 forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
 only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
+**A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): with the switch on, a node's
+consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a group of at most
+`k` members, at most `k` routes (`src/agent/electorate_routes.rs`). A peer that is only routed takes its route **only
+while its writer is connected** (`route_connected!`), never while dialling: the route is warmed just ahead of the
+promise, and a failed dial would otherwise lose what flooded before. Dialling, backing off or gone, the frame floods and
+the route's writer is handed its copy, as a pin's is. A route is not a forwarding target: relays never fan out to it,
+and nothing about the unconditional fallback changes. Gates: `consensus_votes_to_proposer_tests::` (the four route
+tests) and `electorate_routes::`.
 The shard judges the writer-table entry and sends into that entry's queue, replacing a cached sender of a writer since
 replaced (`direct_route_usable!`, `src/agent/tasks.rs`). Until §226 (2026-12-15) a target or pin took the direct route
 whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a peer this
@@ -793,6 +801,31 @@ provider has answered), `test_rpc_timeout` and `a_cancelled_call_leaves_nothing_
 on cancellation), `a_registration_removes_only_its_own_entry` (a forced collision),
 `a_reply_emitted_by_the_awaiting_emitter_reaches_a_caller_on_this_node`, and
 `a_probe_dropped_mid_flight_leaves_nothing_pending`.
+
+## A standing watch subscribes before its snapshot, and wakes from the clock read it judged at (2026-12-15)
+
+Two orderings for every loop that publishes a view of the KV and re-reads it on a change or at a freshness boundary
+(`watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand` in `src/agent/capability_handle.rs`;
+`run_consolidated_opacity_watcher` in `src/agent/capability_ops.rs`; an emergent group's `requires` loop in
+`src/agent/emergent_groups.rs`; `watch_mesh_states` in `src/agent/state_machine.rs`):
+
+- **Subscribe, then take the snapshot.** A prefix subscription is a fresh `watch` channel
+  (`mycelium_core::ops::kv_subscribe_prefix_with_predicate`, `store::subscribe_prefix_watch`), so a write between a
+  snapshot and a later subscription fires nothing, and the view misses it until the entry's next write. Subscribed
+  first, such a write is in the snapshot or fires `changed()`, or both — an extra re-read, never a miss. The same rule
+  as registering for a reply before emitting the request, above.
+- **Compute the next wake from a clock read at or before the judgement**, never a later one. Freshness is judged at
+  read (`kv.expiry`), so a loop sleeps until `next_freshness_change_ms`. A boundary computed from a later instant can
+  read an entry the view judged fresh as stale already — "never changes" — and arm no wake; one computed from an
+  earlier instant is at worst in the past, which costs one wake at the 10 ms floor. This applies to the initial
+  judgement too, which is taken before the loop's task is spawned. A loop with nothing to judge reads no clock (the
+  group loop with no `requires`, #734's replay hazard).
+
+Gates: `src/agent/watch_expiry_tests.rs` — `…however_late_it_computes_the_wake`,
+`the_first_wake_comes_from_the_initial_judgement_however_late_it_computes_it` (the test-only `TEST_JUDGE_LAG_MS` lag
+between judging and computing the wake), and `a_watch_hears_a_provider_advertised_just_after_its_initial_snapshot`,
+`a_group_member_hears_a_provider_advertised_just_after_it_first_judged_its_requirement`,
+`watch_mesh_states_hears_a_state_written_just_after_its_initial_scan` (`TEST_AFTER_SNAPSHOT` writes in the gap).
 
 ## A handle withdraws only its own registration of a name (2026-11-28, ER10)
 

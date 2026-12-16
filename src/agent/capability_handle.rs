@@ -222,7 +222,11 @@ impl CapabilitiesHandle {
         let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
 
+        // The instant the initial view is judged at, read before it: the first wake is computed from it (see
+        // `judged_at` in the loop).
+        let initial_judged = now_ms();
         let initial = self.resolve(&filter);
+        #[cfg(test)] super::capability_ops::test_after_snapshot(&self.ctx.node_id);
         let mut known: AHashMap<(NodeId, Arc<str>, Arc<str>), Capability> = AHashMap::new();
         for (node_id, cap) in &initial {
             known.insert((node_id.clone(), Arc::clone(&cap.namespace), Arc::clone(&cap.name)), cap.clone());
@@ -240,10 +244,11 @@ impl CapabilitiesHandle {
             }
             // The filter's `max_age` is applied below as `resolve` applies it, so its boundary wakes the loop too (ER35).
             let max_age = filter.max_age;
-            let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
+            let next_change = |kv: &crate::store::KvState, now: u64| {
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now)
             };
-            let mut wake_at = next_change(&kv_state);
+            #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+            let mut wake_at = next_change(&kv_state, initial_judged);
             loop {
                 let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
                 tokio::select! { biased;
@@ -261,7 +266,11 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("capabilities/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
                 }
-                let current = capability_watch_view(&ctx, &filter, now_ms());
+                // The next wake is computed from the instant the view is judged at, read before it, never from a later
+                // read: an entry the view judged fresh whose window ended between two reads was read as stale already,
+                // so as never changing again, and its expiry was missed until some other write.
+                let judged_at = now_ms();
+                let current = capability_watch_view(&ctx, &filter, judged_at);
                 let removed: Vec<_> = known.keys().filter(|k| !current.contains_key(*k)).cloned().collect();
                 for k in &removed {
                     known.remove(k);
@@ -283,7 +292,8 @@ impl CapabilitiesHandle {
                     }
                 }
                 if tx.is_closed() { return; }
-                wake_at = next_change(&kv_state);
+                #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+                wake_at = next_change(&kv_state, judged_at);
             }
         });
         rx
@@ -349,20 +359,25 @@ impl CapabilitiesHandle {
 
     /// Push-based view of one requirement's current satisfaction status.
     pub fn watch_requirement(&self, filter: CapFilter) -> watch::Receiver<RequirementStatus> {
+        let needle = format!("/{}/{}", filter.namespace, filter.name);
+        let expiry_needle = needle.clone();
+        // Subscribed before the initial snapshot, as `watch_capabilities` does: the subscription is a fresh channel, so a
+        // write between a snapshot and a later subscription would fire nothing, and the watch would miss it until the
+        // entry's next refresh.
+        let mut prefix_rx = kv_subscribe_prefix_with_predicate(
+            &self.ctx,
+            Arc::<str>::from("cap/"),
+            move |k| k.ends_with(&needle),
+        );
+        let initial_judged = now_ms(); // read before the view it judges, as `watch_capabilities`' `judged_at`
         let initial = self.resolve(&filter);
+        #[cfg(test)] super::capability_ops::test_after_snapshot(&self.ctx.node_id);
         let initial_status = if initial.is_empty() {
             RequirementStatus::Unsatisfied { filter: filter.clone() }
         } else {
             RequirementStatus::Satisfied { providers: initial }
         };
         let (tx, rx) = watch::channel(initial_status);
-        let needle = format!("/{}/{}", filter.namespace, filter.name);
-        let expiry_needle = needle.clone();
-        let mut prefix_rx = kv_subscribe_prefix_with_predicate(
-            &self.ctx,
-            Arc::<str>::from("cap/"),
-            move |k| k.ends_with(&needle),
-        );
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
@@ -370,10 +385,11 @@ impl CapabilitiesHandle {
             // Also woken when the next advertisement it reads changes freshness (ER15, R10-07).
             // The filter's `max_age` counts as well: `resolve_filter_against_kv` drops an entry past it (review round 1).
             let max_age = filter.max_age;
-            let next_change = |kv: &crate::store::KvState| {
-                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now_ms())
+            let next_change = |kv: &crate::store::KvState, now: u64| {
+                next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&expiry_needle), max_age, now)
             };
-            let mut wake_at = next_change(&kv_state);
+            #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+            let mut wake_at = next_change(&kv_state, initial_judged);
             loop {
                 let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
                 let woke_on_change = tokio::select! { biased;
@@ -392,6 +408,7 @@ impl CapabilitiesHandle {
                     }
                     _ = mycelium_core::sim_seam::sleep_ms("requirement/watch-expiry", sleep.unwrap_or(0)), if sleep.is_some() => false,
                 };
+                let judged_at = now_ms(); // before the read it judges (`watch_capabilities`)
                 let providers = resolve_filter_against_kv(&ctx, &filter, Door::Background);
                 let status = if providers.is_empty() {
                     RequirementStatus::Unsatisfied { filter: filter.clone() }
@@ -406,7 +423,8 @@ impl CapabilitiesHandle {
                     tx.send_if_modified(|cur| { if *cur == status { return false; } *cur = status; true });
                     if tx.is_closed() { return; }
                 }
-                wake_at = next_change(&kv_state);
+                #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+                wake_at = next_change(&kv_state, judged_at);
             }
         });
         rx
@@ -531,15 +549,18 @@ impl CapabilitiesHandle {
 
     /// Push-based view of the wiring state for `filter`.
     pub fn watch_wiring(&self, filter: CapFilter) -> watch::Receiver<WiringStatus> {
-        let initial  = wiring_snapshot(&self.ctx, &filter, Door::Background);
-        let (tx, rx) = watch::channel(initial);
         let cap_needle  = format!("/{}/{}",  filter.namespace, filter.name);
         let gcap_needle = format!("/{}/{}/", filter.namespace, filter.name);
         let (cap_expiry, gcap_expiry) = (cap_needle.clone(), gcap_needle.clone());
+        // Subscribed before the initial snapshot (`watch_requirement`).
         let mut cap_rx  = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("cap/"),  move |k| k.ends_with(&cap_needle));
         let mut gcap_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
+        let initial_judged = now_ms(); // read before the snapshot it judges (`watch_capabilities`' `judged_at`)
+        let initial  = wiring_snapshot(&self.ctx, &filter, Door::Background);
+        #[cfg(test)] super::capability_ops::test_after_snapshot(&self.ctx.node_id);
+        let (tx, rx) = watch::channel(initial);
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let ctx = Arc::clone(&self.ctx);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
@@ -547,14 +568,14 @@ impl CapabilitiesHandle {
             // Also woken when the next `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or crosses the
             // filter's `max_age`, which `wiring_snapshot` applies (ER35, R10-04).
             let max_age = filter.max_age;
-            let next_change = |kv: &crate::store::KvState| {
-                let now = now_ms();
+            let next_change = |kv: &crate::store::KvState, now: u64| {
                 [
                     next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
                     next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
-            let mut wake_at = next_change(&kv_state);
+            #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+            let mut wake_at = next_change(&kv_state, initial_judged);
             loop {
                 let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
                 let woke_on_change = tokio::select! { biased;
@@ -574,13 +595,15 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
+                let judged_at = now_ms(); // before the snapshot it judges (`watch_capabilities`)
                 let next = wiring_snapshot(&ctx, &filter, Door::Background);
                 // Compare-and-publish inside one hold (lock-free-and-atomics rule: watch
                 // state is mutated only via send_if_modified) — a separate borrow()+send()
                 // is the shape the 2026-07-21 sweep flags, even when no lost update is possible.
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
-                wake_at = next_change(&kv_state);
+                #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+                wake_at = next_change(&kv_state, judged_at);
             }
         });
         rx
@@ -624,8 +647,6 @@ impl CapabilitiesHandle {
 
     /// Push-based view of demand pressure for `filter`.
     pub fn watch_demand(&self, filter: CapFilter) -> watch::Receiver<DemandStatus> {
-        let initial  = demand_snapshot(&self.ctx, &filter, Door::Background);
-        let (tx, rx) = watch::channel(initial);
         let needle_endswith = format!("/{}/{}",  filter.namespace, filter.name);
         let needle_contains = format!("/{}/{}/", filter.namespace, filter.name);
         let req_needle  = needle_endswith.clone();
@@ -638,6 +659,11 @@ impl CapabilitiesHandle {
             &self.ctx, Arc::<str>::from("cap/"),  move |k| k.ends_with(&cap_needle));
         let mut gcap_rx = kv_subscribe_prefix_with_predicate(
             &self.ctx, Arc::<str>::from("gcap/"), move |k| k.contains(&gcap_needle));
+        // Subscribed above, before the initial snapshot (`watch_requirement`).
+        let initial_judged = now_ms(); // read before the snapshot it judges (`watch_capabilities`' `judged_at`)
+        let initial  = demand_snapshot(&self.ctx, &filter, Door::Background);
+        #[cfg(test)] super::capability_ops::test_after_snapshot(&self.ctx.node_id);
+        let (tx, rx) = watch::channel(initial);
         let mut shutdown_rx = self.ctx.shutdown_tx.subscribe();
         let kv_state = Arc::clone(&self.ctx.kv_state);
         let ctx = Arc::clone(&self.ctx);
@@ -645,15 +671,15 @@ impl CapabilitiesHandle {
             // Also woken when the next `req/`, `cap/` or `gcap/` entry it reads changes freshness (ER15, R10-07), or an
             // advertisement crosses the filter's `max_age`, which `demand_snapshot` applies to providers only (ER35).
             let max_age = filter.max_age;
-            let next_change = |kv: &crate::store::KvState| {
-                let now = now_ms();
+            let next_change = |kv: &crate::store::KvState, now: u64| {
                 [
                     next_freshness_change_ms(kv, "req/", |k| k.ends_with(&req_expiry), None, now),
                     next_freshness_change_ms(kv, "cap/", |k| k.ends_with(&cap_expiry), max_age, now),
                     next_freshness_change_ms(kv, "gcap/", |k| k.contains(&gcap_expiry), max_age, now),
                 ].into_iter().flatten().min()
             };
-            let mut wake_at = next_change(&kv_state);
+            #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
+            let mut wake_at = next_change(&kv_state, initial_judged);
             loop {
                 let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
                 let woke_on_change = tokio::select! { biased;
@@ -675,10 +701,12 @@ impl CapabilitiesHandle {
                         }
                     }
                 }
+                let judged_at = now_ms(); // before the snapshot it judges (`watch_capabilities`)
                 let next = demand_snapshot(&ctx, &filter, Door::Background);
                 tx.send_if_modified(|cur| { if *cur == next { return false; } *cur = next; true });
                 if tx.is_closed() { return; }
-                wake_at = next_change(&kv_state);
+                #[cfg(test)] super::capability_ops::test_judge_lag(&ctx.node_id).await;
+                wake_at = next_change(&kv_state, judged_at);
             }
         });
         rx

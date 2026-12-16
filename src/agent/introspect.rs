@@ -208,6 +208,8 @@ impl GossipAgent {
                 self.task_ctx.transport_bounds.frames_dropped_on_evict.load(Ordering::Relaxed),
             individual_flood_fallbacks:
                 self.kv_state.individual_flood_fallbacks.load(Ordering::Relaxed),
+            electorate_routes:       self.task_ctx.electorate_routes.len() as u64,
+            electorate_route_floods: self.task_ctx.electorate_routes.floods(),
             task_count:           self.task_handles_lock().len(),
             active_bulk_handlers: self.task_ctx.bulk_transport.active_handlers.load(Ordering::Relaxed),
             bulk_fetches_refused: self.task_ctx.bulk_transport.fetches_refused.load(Ordering::Relaxed),
