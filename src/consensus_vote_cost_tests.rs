@@ -657,8 +657,10 @@ async fn partial_lost(mesh: &Mesh, slots: &[(String, String, u64)], lost_before:
     // The explanation is the counted doors only (#1017's review): relays not made with the hop budget spent are
     // named, but background traffic spends hop budget too, so they are not attributable to a vote and explain nothing.
     let drops = doors.0 + doors.1 + doors.2 + doors.3;
-    assert!(short > 0 && short <= drops, "{case}: {short} vote(s) never reached their proposer, and the {drops} frame(s) \
-        lost on counted doors ({doors:?}) do not explain it ({hops} relays not made with the hop budget spent are not an \
+    assert!(short > 0, "{case}: the votes never settled, yet every remote vote frame was admitted at its proposer (an \
+        incomplete answer, or a frame still in a shard); no loss explains that: {:?}", mesh.counts());
+    assert!(short <= drops, "{case}: {short} vote(s) never reached their proposer, and the {drops} frame(s) lost on \
+        counted doors ({doors:?}) do not explain it ({hops} relays not made with the hop budget spent are not an \
         explanation): {:?}", mesh.counts());
     let c = cause_counts(mesh);
     let lost = Lost {

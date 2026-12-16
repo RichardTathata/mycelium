@@ -778,7 +778,7 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
      `Group` ≈ 240 sends per vote frame and the unrouted `Individual` ≈ 130–200 (*inferred*). §8.6 adds that cell.
      **Measured (§8.10):** a first-placed group of 15 paid a third of its scope sends unrouted (2 618 against 8 003); a
      last-placed one paid 4 % more (5 194 against 5 001, one unpaired pair). The gap is not closed for a low-in-degree
-     electorate.
+     electorate. See §8.10's g > k rows.
    - **`Cluster` and `Groups(gs)`.** A `Cluster` proposal's baseline is the full flood. A `Groups(gs)` proposal
      forwards as `All`, so its baseline is the full flood too.
 8. **What else stays as it is.**
@@ -1074,7 +1074,9 @@ One laptop (12 cores, load average about 9 from other work), `cargo test
   when the shortfall is no more than the frames dropped on counted doors. Relays not made with the hop budget spent
   (`relays_hops_spent`, #1008) are named and explain nothing: background traffic spends hop budget too. Only a
   comparison arm (scope or no-route) may be not measured: the routes arm must be, and a cell must keep at least half
-  its arms, or the test fails. Seen failing first: a planted silent drop of one routed vote in the shard failed the base
+  its arms, or the test fails. A residual looseness: the counted drops are node-wide frames of any kind, not vote
+  frames, so the excuse a comparison arm gets is loose; the routes arm, which may not be excused, is unaffected. Seen
+  failing first: a planted silent drop of one routed vote in the shard failed the base
   cell N = 30, g = 3, last ("1 vote(s) never reached their proposer, and the 0 frame(s) lost on counted doors do not
   explain it (79 relays not made with the hop budget spent are not an explanation)"); under the first rule those 79
   relays made it *not measured*. `measure_vote_cost_in_a_partial_mesh` keeps PR 1's assertion under the same rule: its
@@ -1088,6 +1090,9 @@ MYCELIUM_VOTE_COST_CELLS=base30,tls,sparse,long,cap,many,restart,undialable,bigg
   cargo test --lib --features tls consensus_vote_cost_tests::vote_sends_with -- --include-ignored --nocapture
 MYCELIUM_VOTE_COST_CELLS=base64 cargo test --lib --features tls consensus_vote_cost_tests::vote_sends_with -- --include-ignored --nocapture
 ```
+
+The first run **ends FAILED by design**: Undialable's send criterion is a recorded miss (below), and the test reports it
+as one. Both need `--features tls`; without it the `tls` cell fails ("run with --features tls").
 
 #### Base cells (N = 30, k = 10; N = 64, k = 12; 14 ballots an arm)
 
@@ -1166,6 +1171,23 @@ half on its mesh, and its promises rarely flooded; why it was 0 in most cells is
 
 #### The other cells (N = 30)
 
+**§8.6's reported items, the other cells** (from the same runs; totals over each arm's ballots): connections
+(`cached_connections`, summed) before → after, and `individual_flood_fallbacks`, per arm. **Not built** for these cells:
+dials per proposer (Undialable only) and route evictions outside Long run's sample (its 8).
+
+| Cell | scope arm | no-route arm | routes arm (route floods) |
+|---|---|---|---|
+| TLS g = 3 | 463 → 467, 533 | 457 → 454, 1 972 | 454 → 467, 135 (7) |
+| TLS g = 7 | 476 → 481, 1 358 | 462 → 468, 5 370 | 468 → 499, 638 (65) |
+| Sparse | 359 → 321, 1 139 | 332 → 323, 3 105 | 317 → 316, 198 (13) |
+| Long run | 444 → 446, 12 639 | 458 → 471, 29 541 | 483 → 452, 19 (1) |
+| Cap | 453 → 454, 1 669 | 441 → 441, 5 490 | 441 → 449, 3 444 (1) |
+| Many groups | 466 → 506, 8 410 | 446 → 496, 24 160 | 481 → 625, 419 (3) |
+| Restart | 442 → 463, 6 402 | 464 → 465, 15 959 | 465 → 499, 1 305 (126) |
+| g > k, first | 453 → 453, 1 713 | 441 → 441, 5 320 | 441 → 441, 5 336 (0) |
+| g > k, last | 454 → 477, 3 749 | 463 → 463, 10 843 | 463 → 464, 10 811 (0) |
+| Cluster | 185 → 304, 3 410 | — (not run) | 185 → 304, 9 940 (0) |
+
 | Cell | Criterion | Measured | Verdict |
 |---|---|---|---|
 | **TLS**, g = 3, last | sends ≤ scope's | 4.4 (pings 0.43) ≤ 525.8 (no-route 946.9; 0.50 route floods a ballot); admissions 4.00 | pass |
@@ -1201,7 +1223,8 @@ the proposer's ballots in each.
 - **The precondition, asserted** (the lead's decision): the proposer is the member most non-voters hold as a forwarding
   target, and at least `UNDIALABLE_RELAYS_MIN = 5` non-voters must hold a connected writer to it when the cell starts,
   or the cell fails as a setup failure, not *not measured*. It held: **7** relays on the paired mesh, **6** on the scope
-  arm's.
+  arm's. That makes the proposer the most favourably placed member, the one most non-voters forward to; the opposite
+  case, a proposer forwarded to mostly by its own voters, is the open item below and its `what-is-proven.md` row.
 - Every ballot committed, and every vote reached its proposer, in both meshes.
 
 | Criterion | Measured | Verdict |
@@ -1261,4 +1284,8 @@ halves those redial opportunities against §8.6's setting, where every ballot is
   outlasted phase 1.
 - Where routes cannot help, Cap and Restart's window cost no more than the no-route flood; Undialable cost 0.2 % more;
   at g > k and for `Cluster` no route opens.
+- **With the switch on, an undialable proposer's votes cost about 1.7× group scope.** Its ballots cost about 21 700
+  sends with or without routes against 12 527 at scope in the run of record, and 14 824 against 12 938 in the earlier
+  run (one voter dialable). The scope arm is on a mesh of its own, unpaired. This bears on PR 4's default flip: a
+  proposer its voters cannot dial pays the flood per vote, more than at group scope.
 - **PR 4 (#1003, the default flip) can rebase on PR 3b.**
