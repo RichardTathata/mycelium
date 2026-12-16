@@ -334,6 +334,8 @@ name = "Consensus, electorates, locks and leadership"
 page = "consensus-electorates.md"
 example = "coordination_integrity"
 ids = ["cargo:mycelium/consensus", "guarantee:cons.safety_profile", "rule:cons.acceptor_memory", "concept:consensus"]
+# The electorate routes (§227) are a direct path of the forwarding rule, which the page explains and links.
+links = ["rule:signal.forwarding"]
 
 [[feature]]
 name = "Destination commit (exactly-once effects)"

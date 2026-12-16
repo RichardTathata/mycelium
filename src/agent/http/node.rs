@@ -273,6 +273,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
+    // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded (writer backing off).
+    body["electorate_routes"] = json!(ctx.agent_ctx.electorate_routes.len());
+    body["electorate_route_floods"] = json!(ctx.agent_ctx.electorate_routes.floods());
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
     body["signal_client_evictions"] = json!(ctx.agent_ctx.signal_handlers.client_evictions());
     // Signals this node lost, by door, for every kind; and what it lost of each consensus kind, by door — a consensus

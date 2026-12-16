@@ -161,6 +161,8 @@ pub(crate) mod tuning_governor;
 pub(crate) mod timing_governor;
 pub(crate) mod membership_governor;
 pub(crate) mod electorate;
+/// #874 PR 3a: electorate routes, the third kind of direct route (`docs/design/consensus-votes-individual.md` §8).
+pub(crate) mod electorate_routes;
 /// The acceptor's memory guard (detection, never prevention): persistence required for an electorate member, an empty
 /// store warned, a forgotten promise withholding the slot. Consensus-only, like the memory it guards.
 #[cfg(feature = "consensus")]
@@ -652,6 +654,12 @@ pub struct SystemStats {
     /// was dropped outright. Correct behaviour, but non-zero under steady
     /// state means RPC-heavy pairs lack direct peering and pay relay latency.
     pub individual_flood_fallbacks: u64,
+    /// Electorate routes this node holds (#874 PR 3a, `deprecations.md` §227): direct routes to proposers of its groups
+    /// of at most `k` members, opened by the consensus listener while `consensus_votes_to_proposer` is on. At most `k`.
+    pub electorate_routes: u64,
+    /// `Individual` frames to a peer with an electorate route that flooded because the route's writer was backing off
+    /// (§227). A sustained rise beside `individual_flood_fallbacks` says the routes are not holding.
+    pub electorate_route_floods: u64,
     /// Number of background tasks currently tracked in the agent's `JoinSet`.
     ///
     /// Steady-state expected count (after `start()` completes):
@@ -1113,6 +1121,9 @@ pub(crate) struct TaskCtx {
     /// The in-flight sets of the acked mailbox streams, one per `mailbox/{node}/{kind}/` prefix, held
     /// weakly (`mailbox::open_mailbox_acked`; #613's review). Lock-free.
     pub(crate) mailbox_in_flight: mailbox::MailboxInFlight,
+    /// #874 PR 3a: the electorate routes (`electorate_routes`), shared with the gossip shards (which read them) and
+    /// the health monitor (which releases them). Lock-free.
+    pub(crate) electorate_routes: Arc<electorate_routes::ElectorateRoutes>,
 
     // ── Service layer ────────────────────────────────────────────────────────────
     /// Bulk-transport adapter: staging map, HTTP port, pooled HTTP client.
@@ -1986,6 +1997,11 @@ impl GossipAgent {
         for kind in CONSENSUS_SIGNAL_KINDS {
             core_ctx.signal_handlers.watch_drops(Arc::from(kind));
         }
+        // The pins (`connect_peer`) and the electorate routes beside them (#874 PR 3a), which read the pins.
+        let pinned_peers: Arc<papaya::HashMap<NodeId, ()>> = Arc::new(papaya::HashMap::new());
+        let electorate_routes = Arc::new(electorate_routes::ElectorateRoutes::new(
+            Arc::clone(&peer_writers_arc), Arc::clone(&pinned_peers), peer_list_tx.clone(), config.max_forwarding_peers,
+        ));
         let task_ctx = Arc::new(TaskCtx {
             #[cfg(feature = "consensus")]
             consensus_accepted: Arc::new(papaya::HashMap::new()),
@@ -2180,6 +2196,7 @@ impl GossipAgent {
             #[cfg(feature = "llm")]
             llm_dispatch_spawned: std::sync::atomic::AtomicBool::new(false),
             mailbox_in_flight: Default::default(),
+            electorate_routes: Arc::clone(&electorate_routes),
         });
         // The acceptor's forgotten-promise detector watches inbound copies of this node's own acceptor records
         // (`acceptor_guard`); installed before any connection exists, once, on the core seam.
@@ -2194,7 +2211,7 @@ impl GossipAgent {
             peer_list_tx,
             gossip_rxs: std::sync::Mutex::new(Some(gossip_rxs_inner)),
             peer_writers: peer_writers_arc,
-            pinned_peers: Arc::new(papaya::HashMap::new()),
+            pinned_peers,
             live_entries: Arc::new(AtomicUsize::new(0)),
             state: AtomicU8::new(AgentState::Idle as u8),
             shutdown_tx: shutdown_tx_arc,

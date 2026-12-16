@@ -441,3 +441,241 @@ async fn ballots_commit_over_random_partial_meshes_with_votes_to_the_proposer() 
         nodes.stop().await;
     }
 }
+
+// ── #874 PR 3a: electorate routes (`docs/design/consensus-votes-individual.md` §8; deprecations §227) ────────────────
+//
+// The mesh: 14 nodes on defaults (SWIM on, `k` = 8), every node bootstrapped to node 0. Once a node knows more than
+// `k + k/3` peers it de-pins node 0 from its forwarding set (`tasks.rs`, the continuous de-pin) unless it is one of
+// node 0's three keepers (#917), so node 0 — the proposer here — is a forwarding target of three nodes only: a
+// low-in-degree proposer, the case §6.2 measured. Its voters are chosen among the nodes that do not forward to it, so
+// without a route their `Individual` votes flood.
+
+const ROUTE_N: usize = 14;
+
+/// `v|slot|origin` for a phase-2 vote frame addressed `Individual`, as a shard hands it to a writer (and, prefixed
+/// `frame|` / `done|`, as it enters and leaves a shard: `agent::tasks::send_tally`).
+fn route_classify(_me: &NodeId, buf: &[u8]) -> Option<String> {
+    let mycelium_core::framing::WireMessage::Signal { sender, scope, kind, payload, .. } = mycelium_core::codec::decode_wire(buf).ok()? else {
+        return None;
+    };
+    if &*kind != consensus_kind::VOTE || !matches!(scope, SignalScope::Individual(_)) { return None; }
+    let slot = match decode_consensus_msg(&payload)? {
+        ConsensusMsg::VoteForValue { slot, .. } | ConsensusMsg::VoteWithLocality { slot, .. } => slot,
+        _ => return None,
+    };
+    Some(format!("v|{slot}|{sender}"))
+}
+
+fn no_decode(_me: &NodeId, _sig: &crate::Signal) -> Option<String> { None }
+
+/// The 14-node mesh, settled: every node knows every other and holds `k` forwarding targets, and every node but node
+/// 0's keepers has de-pinned it. A tally on every node. Returns the nodes, their tallies, and the voters chosen: the
+/// first `voters` nodes that do not forward to node 0, which join [`GROUP`] with node 0.
+async fn route_mesh(voters: usize) -> (Nodes, Vec<Arc<crate::agent::tasks::send_tally::Tally>>, Vec<usize>) {
+    use crate::agent::tasks::send_tally::{Tally, TALLIES};
+    let nodes = Nodes::start(ROUTE_N, &[], |i, c, ids| {
+        star(i, c, ids);
+        c.consensus_votes_to_proposer = true;
+        c.reconnect_backoff_secs = 1;
+        c.handshake_timeout_ms = 1_000;
+    }).await;
+    let tallies: Vec<_> = nodes.agents.iter().map(|a| {
+        let t = Arc::new(Tally { classify_frame: route_classify, classify_decode: no_decode, counts: papaya::HashMap::new() });
+        TALLIES.pin().insert(a.node_id().to_string(), Arc::clone(&t));
+        t
+    }).collect();
+    let k = mycelium_core::config::resolved_fanout(0, 0, ROUTE_N - 1);
+    let id0 = nodes.agents[0].node_id().clone();
+    let free = |a: &GossipAgent| !a.peer_list_tx.borrow().contains(&id0);
+    let ok = until(Duration::from_secs(60), || nodes.agents.iter().all(|a| {
+        a.peers().len() == ROUTE_N - 1 && a.peer_list_tx.borrow().len() == k
+    }) && nodes.agents[1..].iter().filter(|a| free(a)).count() >= ROUTE_N - 1 - 3).await;
+    assert!(ok, "the mesh never settled: peers {:?}, forwarding sets {:?}, forwarding to node 0 {:?}",
+        nodes.agents.iter().map(|a| a.peers().len()).collect::<Vec<_>>(),
+        nodes.agents.iter().map(|a| a.peer_list_tx.borrow().len()).collect::<Vec<_>>(),
+        nodes.agents.iter().map(|a| !free(a)).collect::<Vec<_>>());
+    let chosen: Vec<usize> = (1..ROUTE_N).filter(|&i| free(&nodes.agents[i])).take(voters).collect();
+    let mut group = vec![0];
+    group.extend(&chosen);
+    for &m in &group { nodes.agents[m].mesh().join_group(GROUP); }
+    let ok = until(Duration::from_secs(20), || group.iter().all(|&m| nodes.agents[m].mesh().group_members(GROUP).len() == group.len())).await;
+    assert!(ok, "the group's rosters never settled");
+    (nodes, tallies, chosen)
+}
+
+/// Node 0 proposes `slot` to [`GROUP`]; it commits and hears every voter. Returns the voters that voted.
+async fn route_ballot(nodes: &Nodes, voters: &[usize], slot: &str, cfg: ConsensusConfig) -> Vec<usize> {
+    let res = nodes.agents[0].consensus().group_propose(GROUP, slot, Bytes::from_static(b"v"), cfg).await;
+    assert!(committed(&res), "{slot}: {res:?}");
+    nodes.proposer_heard(0, voters, slot, &res).await
+}
+
+/// Sends of `slot`'s vote frames from `origin`, summed over every node, once every node has finished handling every
+/// frame it took (each `frame|` label has its `done|`); and the frames `origin` emitted.
+async fn vote_sends(nodes: &Nodes, tallies: &[Arc<crate::agent::tasks::send_tally::Tally>], slot: &str, origin: usize) -> (u64, u64) {
+    let label = format!("v|{slot}|{}", nodes.agents[origin].node_id());
+    let read = || -> Option<(u64, u64)> {
+        let mut sends = 0;
+        for t in tallies {
+            let snap: std::collections::HashMap<String, u64> = t.snapshot().into_iter().collect();
+            let get = |k: &str| snap.get(k).copied().unwrap_or(0);
+            if get(&format!("frame|{label}")) != get(&format!("done|{label}")) { return None; }
+            sends += get(&label);
+        }
+        let snap: std::collections::HashMap<String, u64> = tallies[origin].snapshot().into_iter().collect();
+        Some((sends, snap.get(&format!("frame|{label}")).copied().unwrap_or(0)))
+    };
+    let mut got = None;
+    until(Duration::from_secs(10), || { got = read(); got.is_some() }).await;
+    got.expect("a shard never finished its vote frames")
+}
+
+impl Nodes {
+    async fn stop_routes(self) {
+        for a in &self.agents { crate::agent::tasks::send_tally::TALLIES.pin().remove(&a.node_id().to_string()); }
+        self.stop().await;
+    }
+}
+
+/// `node`'s data writer to `peer`: live, and connected or backing off.
+fn writer_state(node: &GossipAgent, peer: &NodeId) -> Option<(bool, bool)> {
+    use std::sync::atomic::Ordering;
+    node.peer_writers.pin().get(peer).filter(|e| e.is_live())
+        .map(|e| (e.connected.load(Ordering::Acquire), e.backing_off.load(Ordering::Acquire)))
+}
+
+/// **A vote over an electorate route is one send** (§8.6's first CI test). An electorate of 3 — node 0 and two nodes
+/// that do not forward to it — in the 14-node mesh. The first ballot warms each voter's route to node 0
+/// (`ElectorateRoutes::warm`, at the admitted `PREPARE`); on the next three, every vote frame a voter emits is handed
+/// to exactly one writer in the whole mesh, node 0's — no relay sends a copy. Seen failing first (2026-12-15) with the
+/// shard's route arm removed (`let routed = false && …`): node 1's two vote frames for the second ballot cost 148 sends.
+#[tokio::test]
+async fn a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh() {
+    let (nodes, tallies, voters) = route_mesh(2).await;
+    let id0 = nodes.agents[0].node_id().clone();
+    route_ballot(&nodes, &voters, "votes2p/route/0", ConsensusConfig::default()).await;
+    for &v in &voters {
+        assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
+        assert!(!nodes.agents[v].peer_list_tx.borrow().contains(&id0), "node {v} does not forward to node 0");
+    }
+    for b in 1..4 {
+        let slot = format!("votes2p/route/{b}");
+        for v in route_ballot(&nodes, &voters, &slot, ConsensusConfig::default()).await {
+            let (sends, frames) = vote_sends(&nodes, &tallies, &slot, v).await;
+            assert_eq!(frames, 2, "node {v} emitted both vote forms for {slot}");
+            assert_eq!(sends, frames, "{slot}: each of node {v}'s vote frames is one send");
+        }
+    }
+    for &v in &voters {
+        assert_eq!(nodes.agents[v].system_stats().electorate_routes, 1, "node {v}: one route");
+    }
+    nodes.stop_routes().await;
+}
+
+/// Node 0 cannot be dialled until this drops (`TEST_CONNECT_PAUSE_MS`, past every node's 1 s `handshake_timeout_ms`):
+/// a writer that dials it fails its connect and backs off. Connections already up are not touched.
+struct Undialable(String);
+
+impl Undialable {
+    fn new(peer: &NodeId) -> Self {
+        mycelium_core::writer::TEST_CONNECT_PAUSE_MS.pin().insert(peer.to_string(), 600_000);
+        Self(peer.to_string())
+    }
+}
+
+impl Drop for Undialable {
+    fn drop(&mut self) { mycelium_core::writer::TEST_CONNECT_PAUSE_MS.pin().remove(&self.0); }
+}
+
+/// The 14-node mesh with an electorate of node 0 and one voter `v`, its route warmed by a first ballot; then node 0
+/// made undialable and `v`'s route writer ended and respawned into a failing dial, until it is **backing off**. The
+/// writers already connected to node 0 — its keepers', which the flood reaches it through — are left up. Returns the
+/// mesh, its tallies, `v` and the pause.
+async fn route_backing_off() -> (Nodes, Vec<Arc<crate::agent::tasks::send_tally::Tally>>, usize, Undialable) {
+    let (nodes, tallies, voters) = route_mesh(1).await;
+    let v = voters[0];
+    let id0 = nodes.agents[0].node_id().clone();
+    route_ballot(&nodes, &voters, "votes2p/route-off/0", ConsensusConfig::default()).await;
+    assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
+    // Every writer to node 0 that the flood would use is connected before node 0 stops answering dials.
+    let all: Vec<usize> = (0..ROUTE_N).collect();
+    nodes.markers(&all, &all, SignalScope::Cluster).await;
+    let keepers: Vec<usize> = (1..ROUTE_N).filter(|&i| nodes.agents[i].peer_list_tx.borrow().contains(&id0)).collect();
+    let ok = until(Duration::from_secs(10), || keepers.iter().all(|&i| writer_state(&nodes.agents[i], &id0).is_some_and(|(c, _)| c))).await;
+    assert!(ok && !keepers.is_empty(), "node 0's keepers {keepers:?} never connected to it");
+    let pause = Undialable::new(&id0);
+    let a = &nodes.agents[v];
+    mycelium_core::writer::evict_peer_writer(&a.peer_writers, &id0);
+    // A new writer to node 0, as the route's next warm spawns it; its dial fails after 1 s.
+    let ok = until(Duration::from_secs(15), || {
+        if writer_state(a, &id0).is_none() {
+            let tx = mycelium_core::writer::get_or_spawn_writer(
+                &id0, &a.peer_writers, 16, Duration::from_secs(1),
+                &mycelium_core::writer::WriterTiming::from_config(&a.config), &a.shutdown_tx,
+                &a.kv_state.dropped_frames, None, a.task_ctx.gossip_txs.unsent(),
+            ).expect("a writer");
+            let _ = tx.try_send_counted("test/ping", mycelium_core::codec::wire_to_bytes(
+                &mycelium_core::framing::WireMessage::Ping { sender: a.node_id().clone(), known_peers: Vec::new() }));
+        }
+        writer_state(a, &id0).is_some_and(|(_, b)| b)
+    }).await;
+    assert!(ok, "node {v}'s writer to node 0 never backed off");
+    (nodes, tallies, v, pause)
+}
+
+/// **A vote floods when its route's writer is backing off** (§8.6's second CI test, planted as §226's backing-off
+/// writer: the lead's decision of 2026-12-15). Node 0 and one voter, a quorum of both; the voter's route writer to node
+/// 0 is backing off while node 0 cannot be dialled. The next ballot commits: the voter's votes flood through relays (its
+/// `electorate_route_floods` rises), its route stays (a backing-off entry is kept, so its redial path stays), and its
+/// writer is still backing off. Seen failing first (2026-12-15) with the route arm taking the direct route whatever the
+/// writer's state (`routed || direct_route_usable!`): the voter's promise and votes were lost in the writer and the
+/// ballot ended `Timeout { ballots_tried: 1, votes_last_ballot: 0, quorum_required: 2 }`.
+#[tokio::test]
+async fn a_vote_floods_when_its_routes_writer_is_backing_off() {
+    let (nodes, _tallies, v, pause) = route_backing_off().await;
+    let id0 = nodes.agents[0].node_id().clone();
+    let floods = nodes.agents[v].system_stats().electorate_route_floods;
+    let mut cfg = ConsensusConfig::default();
+    cfg.quorum_size = 2;
+    cfg.max_ballots = 1;
+    route_ballot(&nodes, &[v], "votes2p/route-off/1", cfg).await;
+    let a = &nodes.agents[v];
+    assert!(a.system_stats().electorate_route_floods >= floods + 2, "both vote forms flooded, counted: {} → {}",
+        floods, a.system_stats().electorate_route_floods);
+    assert!(a.task_ctx.electorate_routes.contains(&id0), "a backing-off route is kept");
+    assert!(writer_state(a, &id0).is_some_and(|(_, b)| b), "the writer is still backing off");
+    drop(pause);
+    nodes.stop_routes().await;
+}
+
+/// **A route whose proposer answers again is direct again after one backoff** (the lead's decision of 2026-12-15: a
+/// restarted proposer). From [`route_backing_off`], node 0 answers dials again (the pause dropped, as a restarted node
+/// does). Ballots run until the voter's route writer is connected: each vote's copy, handed to the backing-off writer
+/// beside the flood, makes it redial once its 1 s backoff has passed — nothing else feeds it, since a warm leaves a
+/// backing-off route alone. The next ballot's votes are one send each. Seen failing first (2026-12-15) with the copy
+/// not handed to a route's writer (`if pinned && !is_target`): the writer never redialled, and was still backing off
+/// (`Some((false, true))`) after 20 s of ballots.
+#[tokio::test]
+async fn a_route_whose_proposer_comes_back_is_direct_again_after_one_backoff() {
+    let (nodes, tallies, v, pause) = route_backing_off().await;
+    let id0 = nodes.agents[0].node_id().clone();
+    drop(pause);
+    // Ballots back to back, until the writer is connected: each one hands the writer its copies. No wait between them:
+    // the ballots are the traffic, and the poll is the writer's own state.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut b = 0;
+    let mut connected = false;
+    while tokio::time::Instant::now() < deadline {
+        b += 1;
+        route_ballot(&nodes, &[v], &format!("votes2p/route-back/{b}"), ConsensusConfig::default()).await;
+        if writer_state(&nodes.agents[v], &id0).is_some_and(|(c, _)| c) { connected = true; break; }
+    }
+    assert!(connected, "node {v}'s route writer to node 0 never connected again: {:?}", writer_state(&nodes.agents[v], &id0));
+    assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "the route stayed through the backoff");
+    let slot = "votes2p/route-back/direct";
+    for v in route_ballot(&nodes, &[v], slot, ConsensusConfig::default()).await {
+        let (sends, frames) = vote_sends(&nodes, &tallies, slot, v).await;
+        assert_eq!((sends, frames), (2, 2), "the route is direct again: one send per vote frame");
+    }
+    nodes.stop_routes().await;
+}

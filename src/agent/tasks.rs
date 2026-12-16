@@ -190,6 +190,8 @@ pub(super) struct GossipShardContext {
     pub(super) bootstrap_peers: Arc<[NodeId]>,
     pub(super) peer_writers:    Arc<papaya::HashMap<NodeId, WriterEntry>>,
     pub(super) pinned_peers:    Arc<papaya::HashMap<NodeId, ()>>,
+    /// #874 PR 3a: the electorate routes, a third kind of direct route for an `Individual` frame (§227).
+    pub(super) electorate_routes: Arc<super::electorate_routes::ElectorateRoutes>,
     pub(super) prefix_index:    Arc<crate::store::PrefixIndex>,
     pub(super) grp_generation:  Arc<AtomicU64>,
     pub(super) self_locality:   Option<LocalityPath>,
@@ -285,7 +287,7 @@ pub(super) async fn run_gossip_shard(
     ctx:              GossipShardContext,
 ) {
     let GossipShardContext {
-        self_id, bootstrap_peers, peer_writers, pinned_peers, prefix_index, grp_generation,
+        self_id, bootstrap_peers, peer_writers, pinned_peers, electorate_routes, prefix_index, grp_generation,
         self_locality, peer_localities, backoff, idle_timeout, max_forwarding_peers,
         group_aware_forwarding, epidemic_extra_peers, dropped_frames, unsent,
         individual_flood_fallbacks, shutdown_tx, hot, tls,
@@ -392,13 +394,13 @@ pub(super) async fn run_gossip_shard(
         }};
     }
 
-    // Whether an `Individual` frame may take the direct route to `peer` (a forwarding target or a pin), §226: yes
-    // unless its live writer is **backing off** (its last connect or write failed, `WriterEntry::backing_off`) — a
-    // connected writer, one still on its first dial, and no writer at all (the next frame spawns one, which dials)
-    // take it, as before §226. The entry is read once, and the shard's cached sender for `peer` is checked against it
-    // (§226's review, M1): a cached queue of a writer since replaced is swapped for the entry's, so the state judged is
-    // the state of the queue the frame goes into; with no live entry the cached sender is dropped and the next lookup
-    // spawns. A snapshot all the same: a writer whose dial fails after the read takes the frame in hand with it
+    // Whether an `Individual` frame may take the direct route to `peer` (a forwarding target, a pin or an electorate
+    // route, §227), §226: yes unless its live writer is **backing off** (its last connect or write failed,
+    // `WriterEntry::backing_off`) — a connected writer, one still on its first dial, and no writer at all (the next
+    // frame spawns one, which dials) take it, as before §226. The entry is read once, and the shard's cached sender
+    // for `peer` is checked against it (§226's review, M1): a cached queue of a writer since replaced is swapped for
+    // the entry's, so the state judged is the state of the queue the frame goes into; with no live entry the cached
+    // sender is dropped and the next lookup spawns. A snapshot all the same: a writer whose dial fails after the read takes the frame in hand with it
     // (counted), and the frames after it flood.
     macro_rules! direct_route_usable {
         ($peer:expr) => {{
@@ -524,27 +526,33 @@ pub(super) async fn run_gossip_shard(
                                 // target OR was explicitly pinned via `connect_peer` (RPC-heavy pairs,
                                 // e.g. a tuple-space secondary → primary — #150). The pin survives the
                                 // seed-de-pinning target rebuild, so those RPCs keep a direct route
-                                // instead of degrading to flood-relay latency.
+                                // instead of degrading to flood-relay latency. OR it holds an electorate
+                                // route (#874 PR 3a, §227): a proposer whose `Group` proposal this node's
+                                // consensus listener admitted, in a group of at most `k` members.
                                 let is_target = targets.contains(target);
                                 let pinned = pinned_peers.pin().contains_key(target);
+                                let routed = electorate_routes.contains(target);
                                 // …and is taken unless that peer's writer is backing off (§226,
                                 // `direct_route_usable!`). A writer in its backoff drops what it dequeues,
                                 // so a frame sent to it alone was lost, never flooded — for as long as this
                                 // node could not dial the target, even with relays that reach it.
-                                let direct = (is_target || pinned) && direct_route_usable!(target);
+                                let direct = (is_target || pinned || routed) && direct_route_usable!(target);
                                 if direct {
                                     // Direct route: the targeted-send optimization.
                                     send_to_peer!(target, data);
-                                } else if is_target || pinned {
+                                } else if is_target || pinned || routed {
                                     // A direct route whose writer is backing off: flood, as below, counted
-                                    // as a fallback. A forwarding target is in the flood; a pin outside it
-                                    // is handed its copy too, last (the macro's `continue` on a missing
-                                    // writer must not cut the flood short), so the pin's writer redials once
-                                    // its backoff ends — a writer dials only when it takes a frame. In the
-                                    // backoff it drops that copy, counted, and the relays carry the frame;
-                                    // a copy that arrives after the relayed one is dropped by the target's
-                                    // seen-set.
+                                    // as a fallback. A forwarding target is in the flood; a pin or an
+                                    // electorate route outside it is handed its copy too, last (the macro's
+                                    // `continue` on a missing writer must not cut the flood short), so its
+                                    // writer redials once its backoff ends — a writer dials only when it
+                                    // takes a frame, and a backing-off data writer does not idle out (§226).
+                                    // In the backoff it drops that copy, counted in `dropped_frames` (which
+                                    // then overstates loss: the relays carry the frame), and the relays carry
+                                    // the frame; a copy that arrives after the relayed one is dropped by the
+                                    // target's seen-set.
                                     let c = individual_flood_fallbacks.fetch_add(1, Ordering::Relaxed);
+                                    if routed { electorate_routes.note_flood(); }
                                     if c == 0 || c.is_multiple_of(256) {
                                         warn!(target_node = %target, count = c + 1,
                                             "Individual-scoped frame's direct route is in its reconnect backoff; \
@@ -553,7 +561,7 @@ pub(super) async fn run_gossip_shard(
                                     for peer in targets.iter().filter(|p| p.id_hash() != sender_hash) {
                                         send_to_peer!(peer, data);
                                     }
-                                    if pinned && !is_target {
+                                    if (pinned || routed) && !is_target {
                                         send_to_peer!(target, data);
                                     }
                                 } else {
@@ -887,6 +895,8 @@ pub(super) struct HealthMonitorContext {
     pub(super) health_monitor_alive: Arc<AtomicBool>,
     /// Ticks on which the bootstrap de-pin ran (#917) — see `GossipAgent::depin_rounds`.
     pub(super) depin_rounds:         Arc<AtomicU64>,
+    /// #874 PR 3a: the electorate routes, whose stale entries each tick releases (§227).
+    pub(super) electorate_routes:    Arc<super::electorate_routes::ElectorateRoutes>,
     pub(super) tls:                  Option<Arc<NodeTls>>,
 }
 
@@ -896,7 +906,7 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
         dropped_frames, unsent, signal_handlers, interval_secs, backoff, idle_timeout,
         peer_eviction_intervals, ping_peer_sample_size, max_active_connections, gossip_fanout,
         swim_enabled, health_check_max_jitter, signal_window_secs, shutdown_tx, hot,
-        health_monitor_alive, depin_rounds, tls,
+        health_monitor_alive, depin_rounds, electorate_routes, tls,
     } = ctx;
     let bootstrap_set: AHashSet<NodeId> = bootstrap_peers.iter().cloned().collect();
     let mut shutdown_rx = shutdown_tx.subscribe();
@@ -1191,6 +1201,10 @@ pub(super) async fn run_health_monitor(ctx: HealthMonitorContext) {
                     let active: Arc<[NodeId]> = cached_ping_targets.iter().cloned().collect();
                     let _ = peer_list_tx.send(active);
                 }
+                // #874 PR 3a: release the electorate routes whose writer has ended, or whose peer is now a forwarding
+                // target (just published) or pinned. A route whose writer is backing off stays: the votes' copies
+                // redial it (§227).
+                electorate_routes.release_stale();
                 // Anti-entropy. With SWIM: sync each CURRENT forwarding member at most once per
                 // `resync_cooldown`, decoupled from the add/remove churn — the forwarding set is bounded by k, so
                 // a popular peer (the seed) is anti-entropy-targeted by only ~k nodes per window, not by every
@@ -1925,6 +1939,7 @@ mod shard_drop_tests {
             bootstrap_peers: Arc::from(bootstrap),
             peer_writers:    Arc::clone(&writers),
             pinned_peers:    Arc::new(pinned.iter().map(|p| (p.clone(), ())).collect()),
+            electorate_routes: crate::agent::electorate_routes::ElectorateRoutes::detached(),
             prefix_index:    Arc::new(papaya::HashMap::new()),
             grp_generation:  Arc::new(AtomicU64::new(0)),
             self_locality:   None,
