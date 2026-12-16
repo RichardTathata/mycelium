@@ -165,10 +165,11 @@ MINOR). Each promise below is quoted next to what delivers it, or written *not b
   verifications to name the amd64, arm64 and index digests once each, `buildx build` and any push only in `linux`
   (by digest), every `||` to end in `exit 1` with no other `exit` in it, no write to `$GITHUB_ENV` or `$GITHUB_PATH`,
   no script under `scripts/` named except to run it, `latest` only in the last step and only for the highest version, and
-  publishing only from a tag push. Its `--self-test` plants 76 faults — the first version's 12, the 17 of #827's
+  publishing only from a tag push. Its `--self-test` plants 79 faults — the first version's 12, the 17 of #827's
   review (all of which the first version passed), one or more per fix F1, F4, F6, F7, F9, 13 of the re-review's 15
   fresh plants, 10 more for those rules and `latest`, and 12 from #830's review (the env allow-list, the
-  `GITHUB_ENV`/`GITHUB_PATH` writes, the exact guards, an overwritten script, the re-check before the move) — and
+  `GITHUB_ENV`/`GITHUB_PATH` writes, the exact guards, an overwritten script, the re-check before the move), and 3 for every job's time limit (2026-12-15: removed, past the
+  120-minute ceiling, an expression) — and
   catches each; each new one was seen failing against the rules before it first. **Known, not caught** (its
   docstring): HTTP from an interpreter, a command reached through indirection (`$G upload`, `eval`, `sh -c`), and a
   file written where a later command reads it (a git or docker config) — the re-reviews' plants left open; each sits behind

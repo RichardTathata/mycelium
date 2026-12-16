@@ -117,6 +117,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stall under the gateway's WAL sync (consistent with the runner's disk), not a hang. Ten tests that hold the revoke
   write run their gateway without `[persistence]` or an evidence journal; the held write stands in for it. The test
   harness's node directories are named by process id as well as port. No library change.
+- **Every job in the release workflow has a time limit** (`timeout-minutes`: 10 for the version, 60 for each Linux
+  build, 90 for macOS, 20 for the bundle, 30 for publishing), so a job whose runner stalls fails within its limit (at most
+  90 minutes; 150 for the whole chain), not at GitHub's 6-hour default (v2.43.0's Linux aarch64 build hung in `apt-get` that long).
+  `scripts/check-release-workflow.py` refuses a job without one, or with one above 120 minutes (three new self-test
+  plants, 79 in all). `RELEASING.md` § 7 says what to do when one fires.
 - **Companions tagged for v2.43.0** (2026-12-15): `mycelium-py` 0.3.0 and `mycelium-ts` 0.3.0 — the tool stream (§222)
   and `TaskCanceledError` (§208), a behaviour change in `A2aClient.send` and, in TypeScript, a source break, hence the
   minor bump; with them, a task stream ends at the event that records no cancel (`cancel_not_recorded`), TypeScript's

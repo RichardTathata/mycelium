@@ -24,6 +24,9 @@ THE RULES (each failure names its rule)
                verification script, another run's identity) and no step-level `VERSION` or `IMAGE` (another subject).
                No step writes `$GITHUB_ENV` or `$GITHUB_PATH`, which would set the same for every later step.
   jobs         no job-level `uses:` (reusable workflows); no `continue-on-error` anywhere.
+  timeout      every job states `timeout-minutes`, a whole number from 1 to TIMEOUT_CEILING (120), so a stalled
+               runner (a hung `apt-get` held v2.43.0's Linux aarch64 build for GitHub's 6-hour default) fails within
+               the hour or two and can be re-run, not after six. The slowest builds seen: macOS 39 minutes, Linux 20.
   conditions   a job- or step-level `if:` is one of the few this workflow uses, where it uses it (`publish` runs only
                on `dry_run == 'false'`; its steps have no condition at all).
   pinned       every step `uses:` is a known action at a full 40-hex SHA; every checkout sets
@@ -181,6 +184,9 @@ def writes(perms):
     return {k for k, v in perms.items() if v == "write"} if isinstance(perms, dict) else set()
 
 
+TIMEOUT_CEILING = 120
+
+
 def check(wf):
     E = []
     jobs = wf.get("jobs") or {}
@@ -197,6 +203,9 @@ def check(wf):
     if "permissions" not in wf or wf["permissions"] != {}:
         E.append(f"permissions: the top level must be `permissions: {{}}`, not {wf.get('permissions', '(absent)')!r}")
     for jn, job in jobs.items():
+        t = job.get("timeout-minutes")
+        if not (isinstance(t, int) and not isinstance(t, bool) and 1 <= t <= TIMEOUT_CEILING):
+            E.append(f"timeout: job {jn} states `timeout-minutes: {t!r}`, not a whole number from 1 to {TIMEOUT_CEILING}")
         if "uses" in job:
             E.append(f"jobs: {jn} calls a reusable workflow ({job['uses']})")
         if "continue-on-error" in job:
@@ -584,6 +593,10 @@ def plants():
     P["the tag-commit guard rewritten with &&"] = lambda w: edit(w, "publish", T, '[ "$now" = "$GITHUB_SHA" ] || {', '[ "$now" = "$GITHUB_SHA" ] && echo same || {')
     P["the re-check before the move dropped"] = lambda w: edit(w, "publish", L, 'if [ "$again" != "true" ]; then', "if false; then")
     P["release-is-latest overwritten"] = lambda w: edit(w, "publish", T, K, "printf 'print(1)' > scripts/release-is-latest.py\n" + K)
+    # A job with no time limit runs to GitHub's 6-hour default (v2.43.0's Linux aarch64 build, 2026-12-14).
+    P["a build job's timeout removed"] = lambda w: w["jobs"]["macos"].pop("timeout-minutes")
+    P["a timeout past the ceiling"] = lambda w: w["jobs"]["linux"].update({"timeout-minutes": 360})
+    P["a timeout from an expression"] = lambda w: w["jobs"]["publish"].update({"timeout-minutes": "${{ 360 }}"})
     return P
 
 

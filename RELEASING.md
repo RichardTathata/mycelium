@@ -243,12 +243,23 @@ role; a re-pointed tag (`git push --force origin vNEW`, above) is an update and 
 Watch it:
 `gh run watch "$(gh run list --workflow release.yml --event push --limit 1 --json databaseId --jq '.[0].databaseId')"`
 (`--event push`: the workflow also dry-runs on pull requests, and `--limit 1` without it returns one of those). A red
-run means no artefacts and no image for this tag; fix and **re-run all jobs** on the same tag (it uploads with
-`--clobber`; a *re-run failed jobs* after one Linux arch failed leaves the other arch's untagged image in ghcr and a
-Release with no assets until the full re-run). A full re-run attests the rebuilt files again; an earlier run's
+run means no artefacts and no image for this tag. A re-run builds the run's own commit, so a fix to the code or the
+workflow needs the tag re-pointed and a new run (above); for anything else, **re-run failed jobs**: that re-runs the
+failed job and every job after it (`bundle`, `publish`), keeps the builds that finished, and uploads with `--clobber`
+(v2.43.0, one Linux arch failed: run 49425915067, attempt 2, attached all eight assets). Re-run all jobs only when
+something outside the commit changed what a finished build produced (a runner image, an upstream package); it rebuilds
+binaries that are not reproducible. A full re-run attests the rebuilt files again; an earlier run's
 attestation stays in the transparency log and names a digest no longer attached, which is harmless. **A red
 verification step** (`Verify each file's attestation`, `Verify each image's attestation`) means nothing was attached
-and `latest` did not move; do not attach by hand — see § 8, *If verification fails*.
+and `latest` did not move; do not attach by hand — see § 8, *If verification fails*. **A job cancelled at its
+`timeout-minutes`** (each job states one, 10 to 90 minutes; the slowest builds seen took 39 on macOS, 20 on Linux) is a
+stalled runner more often than a slow build — v2.43.0's Linux aarch64 build hung in `apt-get` for GitHub's 6-hour
+default before the limits existed. Read its log for where it stopped, then **re-run failed jobs**: that re-runs the
+timed-out job and every job after it (`bundle`, `publish`) and keeps the builds that finished, which is how v2.43.0 was
+recovered (run 49425915067, attempt 2; all eight assets attached). Do not re-run all jobs when only `publish` timed out:
+it would rebuild binaries that are not reproducible, replace the public tarballs (`--clobber`) and move `:VERSION` to a
+new digest. A limit is raised in the open, with the run that needed it, never to get a run green. The limits bound a
+job once a runner has started it, not the wait for a runner (GitHub's own 24-hour queue limit still applies).
 
 **`latest` moves only for the highest version** (the maintainer's decision, 2026-11-22). `publish` asks
 `scripts/release-is-latest.py` whether `vNEW` is the highest `vX.Y.Z` tag on the remote, compared as numbers (2.10.0
@@ -358,7 +369,7 @@ assets by hand or move `latest` by hand: an unverified asset on the Releases pag
 prevent. Read the step's log — it names the file and the pin that failed. A transient Sigstore, Rekor or GitHub API
 error — at the verify step or at an `actions/attest` step (SO3's own dry run met `InternalError: error fetching tlog
 entry - (404) Not Found` once, gone on the re-run; upstream, the same message was a Rekor outage) — is fixed by
-**re-running all jobs**; a failure that persists is a release blocker: delete the `sha-<commit>` staging tag
+**re-running failed jobs** (§ 7); a failure that persists is a release blocker: delete the `sha-<commit>` staging tag
 (the package's settings on GitHub), leave the Release without assets, and open an issue. **A `sha-<commit>` tag left
 by a failed verification names an unverified image.** Delete it once the run is not going to be re-run (a re-run
 pushes it again); never pull it, and never promote it — do not tag it `:NEW` or `:latest`, by hand or by copying its
