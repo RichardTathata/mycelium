@@ -638,10 +638,11 @@ fn slot_settled(per_node: &Snapshot, slot: &str, p: &str, decided: u64, require_
 }
 
 /// A partial-mesh arm whose votes never all reached their proposers, while every ballot committed on its quorum: not
-/// measured, its doors named (the lead's decision of 2026-12-16, as #1012 does for the full mesh). In a partial mesh a
-/// frame can miss a node through the hop budget (`relays_hops_spent`, #1008: signal-mesh.md "Not built") as well as on
-/// the counted doors. A vote short with nothing lost fails as before. Short: the remote vote frames never admitted at
-/// their proposer.
+/// measured, its doors named (the lead's decision of 2026-12-16, as #1012 does for the full mesh), but only when the
+/// shortfall — the remote vote frames never admitted at their proposer — is no more than the frames lost on counted
+/// doors (#1017's review). A frame can also miss a node through the hop budget (`relays_hops_spent`, #1008:
+/// signal-mesh.md "Not built"), but background traffic spends hop budget too, so those relays are named and explain
+/// nothing. Any other shortfall fails. Which arms may be not measured is the callers' rule (`run_arms`).
 #[allow(clippy::too_many_arguments)]
 async fn partial_lost(mesh: &Mesh, slots: &[(String, String, u64)], lost_before: (u64, u64, u64, u64, u64),
     causes_before: (u64, u64), g: usize, to_proposer: bool, case: &str) -> Lost {
@@ -653,8 +654,12 @@ async fn partial_lost(mesh: &Mesh, slots: &[(String, String, u64)], lost_before:
         let c = slot_counts(snap, slot, p);
         c.emitted_remote.saturating_sub(c.at_p)
     }).sum());
-    assert!(doors.0 + doors.1 + doors.2 + doors.3 + hops > 0, "{case}: {short} vote(s) never reached their proposer and \
-        nothing was lost on a counted door or to the hop budget: {:?}", mesh.counts());
+    // The explanation is the counted doors only (#1017's review): relays not made with the hop budget spent are
+    // named, but background traffic spends hop budget too, so they are not attributable to a vote and explain nothing.
+    let drops = doors.0 + doors.1 + doors.2 + doors.3;
+    assert!(short > 0 && short <= drops, "{case}: {short} vote(s) never reached their proposer, and the {drops} frame(s) \
+        lost on counted doors ({doors:?}) do not explain it ({hops} relays not made with the hop budget spent are not an \
+        explanation): {:?}", mesh.counts());
     let c = cause_counts(mesh);
     let lost = Lost {
         g, scope: if to_proposer { "individual" } else { "group" }, short,
@@ -736,6 +741,16 @@ async fn measure_phases(cell: &Cell, arms: &[Arm]) -> Vec<Result<Cost, Lost>> {
             mycelium_core::writer::TEST_CONNECT_PAUSE_FROM_MS.pin().insert(key.clone(), 600_000);
             key
         }).collect();
+        // The pause acts only inside a new connect, so a voter whose writer to it was already connected (it holds the
+        // proposer as a forwarding target) would stay dialable (#1017's review: one of four was, its dials 0). Each
+        // voter's writer to it is evicted, and the cell starts only once no voter has a connected one: every writer
+        // a voter spawns to it from here dials into the pause.
+        let voters: Vec<usize> = mesh.groups[0].1.iter().copied().filter(|&v| v != p).collect();
+        for &v in &voters { mycelium_core::writer::evict_peer_writer(&mesh.agents[v].peer_writers, &pid); }
+        let none_connected = until(Duration::from_secs(10), || voters.iter().all(|&v| {
+            !mesh.agents[v].peer_writers.pin().get(&pid).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire))
+        })).await;
+        assert!(none_connected, "N={n} g={g}: a voter still holds a connected writer to node {p} after its eviction");
         undialable = Some((p, Undialable { keys }));
     }
     let mut out = Vec::new();
@@ -952,11 +967,9 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
         settled_on = settle(mesh, |snap| settled(snap, &slots, false)).await;
         if settled_on.is_none() {
-            // A vote that never reached its proposer, while every ballot committed on its quorum. In a partial mesh a
-            // frame can miss a node through the hop budget (`relays_hops_spent`, #1008: signal-mesh.md "Not built")
-            // as well as on the counted doors. As #1012 does for the full mesh, the case is not measured, its doors
-            // named, when something was lost; a vote short with nothing lost fails as before. Short: the remote vote
-            // frames never admitted at their proposer.
+            // A vote that never reached its proposer, while every ballot committed on its quorum. As #1012 does for the
+            // full mesh, the case is not measured, its doors named, when the frames lost on counted doors explain the
+            // shortfall (`partial_lost`); otherwise it fails.
             let lost = partial_lost(mesh, &slots, lost_before, causes_before, g, to_proposer, &format!("N={n} g={g} {tag}")).await;
             if let Some((h, stop)) = sampler { stop.store(true, Ordering::Release); let _ = h.await; }
             return Err(lost);
@@ -1059,15 +1072,18 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
         }
     }
     copies.2 = per_frame.values().copied().max().unwrap_or(0);
-    // The undialable proposer's voters: their dials to it, and the frames they addressed to it (each ballot's vote
-    // frames, and one promise for each ballot answered).
+    // The undialable proposer's voters: their dials to it, and the frames they addressed to it on routes ballots (each
+    // ballot's vote frames, and one promise for each ballot answered).
     let mut dials = Vec::new();
     if let Some((p, guard)) = undialable {
         let pid = mesh.agents[*p].node_id().to_string();
         for ((&v, key), before) in mesh.groups[0].1.iter().filter(|&&v| v != *p).zip(&guard.keys).zip(&dials_before) {
             let d = mycelium_core::writer::TEST_DIALS.pin().get(key).map_or(0, |c| c.load(Ordering::Relaxed)) - before;
             let vid = mesh.agents[v].node_id().to_string();
-            let frames: u64 = slots.iter().filter(|(_, sp, _)| *sp == pid).map(|(slot, _, decided)| {
+            // Only the routes ballots' frames (#1017's review): those are the frames whose copy the route's writer
+            // could be handed, so the only ones that can make it redial.
+            let frames: u64 = slots.iter().enumerate().filter(|(i, (_, sp, _))| *sp == pid && meta[*i].2)
+                .map(|(_, (slot, _, decided))| {
                 answers(&per_node, slot, *decided).get(&vid).map_or(0, |(b, l, r, o)| b + l + (b + l + r + o).min(1))
             }).sum();
             dials.push((v, d, frames));
@@ -1507,9 +1523,12 @@ async fn measure_vote_cost_in_a_partial_mesh() {
             for &g in &gs {
                 for to_proposer in [false, true] {
                     partial_cases += 1;
+                    // PR 1's assertion, under #1017's rule: the `Individual` arm is always measured; the scope arm
+                    // may not be, only with its loss explained by counted drops (`partial_lost`).
                     match measure(n, g, to_proposer, concurrent, late, ballots, None).await {
                         Ok(c) => { eprintln!("{c:?}"); rows.push(c); }
-                        Err(lost) => eprintln!("not measured: {lost:?}"),
+                        Err(lost) if !to_proposer => eprintln!("not measured: {lost:?}"),
+                        Err(lost) => panic!("N={n} g={g}: the Individual arm lost a vote: {lost:?}"),
                     }
                 }
             }
@@ -1555,7 +1574,8 @@ fn describe(c: &Cost) -> String {
 /// counted in `cases`: `(cell, measured, run)`.
 struct Arms { grp: Option<Cost>, rte: Option<Cost>, nor: Option<Cost> }
 
-async fn run_arms(cell: &Cell, name: &str, with_scope: bool, with_nor: bool, rows: &mut Vec<Cost>, cases: &mut Vec<(String, usize, usize)>) -> Arms {
+async fn run_arms(cell: &Cell, name: &str, with_scope: bool, with_nor: bool, rows: &mut Vec<Cost>,
+    cases: &mut Vec<(String, usize, usize)>, out: &mut Vec<Verdict>) -> Arms {
     let mut results: Vec<(Arm, Result<Cost, Lost>)> = Vec::new();
     if with_scope {
         let mut c = cell.clone();
@@ -1579,6 +1599,14 @@ async fn run_arms(cell: &Cell, name: &str, with_scope: bool, with_nor: bool, row
         }
     }
     cases.push((name.to_string(), measured, run));
+    // Which arms may be not measured (#1017's review): only a comparison arm (scope or no-route), and only when its loss
+    // is explained (`partial_lost`). The routes arm is the cell's subject, and a cell keeps at least half its arms.
+    if arms.rte.is_none() {
+        verdict(out, name, "the routes arm is measured", "not measured: a routed vote was lost".into(), Some(false));
+    }
+    if 2 * measured < run {
+        verdict(out, name, "at least half the arms measured", format!("{measured} of {run}"), Some(false));
+    }
     arms
 }
 
@@ -1624,7 +1652,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
                     let cell = Cell::base(n, g, Arm::Group, concurrent, late, ballots);
                     let name = format!("Base N={n} g={g} {} {}", if late { "last" } else { "first" },
                         if concurrent { "g in flight" } else { "1 in flight" });
-                    let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases).await;
+                    let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases, &mut out).await;
                     verdict(&mut out, &name, "sends ≤ Group's",
                         format!("{} ≤ {}? (no-route {})", a.rte.as_ref().map_or("—".into(), describe),
                             a.grp.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost()))),
@@ -1643,7 +1671,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
             let mut cell = Cell::base(30, g, Arm::Group, false, true, ballots);
             cell.tls = true;
             let name = format!("TLS N=30 g={g} last");
-            let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases).await;
+            let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases, &mut out).await;
             verdict(&mut out, &name, "sends ≤ Group's",
                 format!("{} ≤ {}? (no-route {}; route floods {} a ballot)", a.rte.as_ref().map_or("—".into(), describe),
                     a.grp.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost())),
@@ -1653,7 +1681,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
             verdict(&mut out, &name, "admissions 2(g − 1)", adm.as_ref().map_or("—".into(), |m| m.0.clone()), adm.map(|m| m.1));
         }
         #[cfg(not(feature = "tls"))]
-        verdict(&mut out, "TLS", "run with --features tls", "not run: built without tls".into(), None);
+        verdict(&mut out, "TLS", "run with --features tls", "not run: built without tls".into(), Some(false));
     }
 
     // **Sparse**: `writer_idle_timeout_secs = 1`, 2 s between ballots: every route has idled out before each ballot.
@@ -1662,7 +1690,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         cell.idle_secs = Some(1);
         cell.gap = Some(Duration::from_secs(2));
         let name = "Sparse N=30 g=5 last";
-        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases, &mut out).await;
         verdict(&mut out, name, "sends ≤ Group's",
             format!("{} ≤ {}? (no-route {}; warms opened, re-stamped {})", a.rte.as_ref().map_or("—".into(), describe),
                 a.grp.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost())),
@@ -1676,7 +1704,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         // 610 ms start to start: the 200th ballot starts 121 s in (at 600 ms it started at 119.4 s, short of §8.6's 120).
         cell.pace = Some(Duration::from_millis(610));
         let name = "Long run N=30 g=5 last, 200 ballots";
-        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases, &mut out).await;
         let detail = a.rte.as_ref().map_or("—".into(), |c| {
             let s = c.sample.clone().unwrap_or_default();
             format!("run {:.0} s; route floods {:.3} a ballot, {:.0} in all; routed writers that ended while routed {} in {} samples",
@@ -1694,7 +1722,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         let mut cell = Cell::base(30, 7, Arm::Group, false, true, ballots);
         cell.route_cap = Some(2);
         let name = "Cap N=30 g=7 last, cap 2";
-        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases, &mut out).await;
         verdict(&mut out, name, "sends ≤ the no-route arm's",
             format!("{} ≤ {}? (Group {}; refusals, opened {})", a.rte.as_ref().map_or("—".into(), describe),
                 a.nor.as_ref().map_or("—".into(), describe), a.grp.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost())),
@@ -1713,7 +1741,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         let mut cell = Cell::base(30, 5, Arm::Group, true, false, 150);
         cell.groups = 5;
         let name = "Many groups N=30, 5 × g=5 a node";
-        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases, &mut out).await;
         verdict(&mut out, name, "sends ≤ Group's",
             format!("{} ≤ {}? (no-route {}; refusals, opened, re-stamped, direct {})", a.rte.as_ref().map_or("—".into(), describe),
                 a.grp.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost())),
@@ -1738,7 +1766,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         cell.restart = true;
         cell.pace = Some(Duration::from_millis(250));
         let name = "Restart N=30 g=5 last";
-        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, true, &mut rows, &mut cases, &mut out).await;
         let back_at = total / 4 + 5;
         let after = |c: &Cost| c.per_slot[back_at..].iter().map(|s| s.sends).sum::<u64>();
         // Every warm-up `Ping` of the half is charged to the ballots after the restart (no per-ballot attribution).
@@ -1769,7 +1797,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         cell.interleave = true;
         cell.pace = Some(Duration::from_millis(250));
         let name = "Undialable N=30 g=5 last";
-        let a = run_arms(&cell, name, true, false, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, false, &mut rows, &mut cases, &mut out).await;
         // **The criterion, restated by the lead on 2026-12-16** to measure the promise itself: copies handed to a
         // routed writer that is not connected, counted per send — at most one per vote frame its originator sent,
         // and none by a relay (#1016's rule).
@@ -1777,8 +1805,8 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
             a.rte.as_ref().map_or("—".into(), |c| format!("{} originated copies, {} relayed, at most {} for one vote frame",
                 c.copies.0, c.copies.1, c.copies.2)),
             a.rte.as_ref().map(|c| c.copies.1 == 0 && c.copies.2 <= 1));
-        // **Reported** beside it: the criterion as first stated (sends ≤ no-route's + one copy per vote), now on the
-        // interleaved ballots, with each arm's spread of sends per remote frame.
+        // **The criterion as first stated** (§8.6: its sends ≤ the no-route arm's plus one copy per vote), judged on
+        // the interleaved ballots too (#1017's review), with each arm's spread of sends per remote frame.
         let p_figs = |c: &Cost, on: bool| {
             let p = c.per_slot[0].proposer;
             let mine: Vec<&SlotCost> = c.per_slot.iter().filter(|s| s.proposer == p && s.routes_on == on).collect();
@@ -1786,16 +1814,16 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
             let per: Vec<f64> = mine.iter().map(|x| x.sends as f64 / x.remote.max(1) as f64).collect();
             (s, r, per.iter().cloned().fold(f64::INFINITY, f64::min), per.iter().cloned().fold(0.0, f64::max), mine.len())
         };
-        verdict(&mut out, name, "reported: its sends against no-route's + one copy per vote (interleaved)",
-            a.rte.as_ref().map_or("—".into(), |c| {
-                let (rs, rr, rlo, rhi, rn) = p_figs(c, true);
-                let (ns, _, nlo, nhi, nn) = p_figs(c, false);
-                let pings = c.pings_to.get(&c.per_slot[0].proposer).copied().unwrap_or(0);
-                format!("routes ballots ({rn}): {rs} + {pings} pings, {rlo:.0}–{rhi:.0} a remote frame; no-route ballots ({nn}): \
-                    {ns} + {rr} = {}, {nlo:.0}–{nhi:.0} a remote frame (scope arm {})", ns + rr,
-                    a.grp.as_ref().map_or("—".into(), |g| p_figs(g, true).0.to_string()))
-            }),
-            Some(true));
+        let first_stated = a.rte.as_ref().map(|c| {
+            let (rs, rr, rlo, rhi, rn) = p_figs(c, true);
+            let (ns, _, nlo, nhi, nn) = p_figs(c, false);
+            let pings = c.pings_to.get(&c.per_slot[0].proposer).copied().unwrap_or(0);
+            (format!("routes ballots ({rn}): {rs} + {pings} pings, {rlo:.0}–{rhi:.0} a remote frame; no-route ballots ({nn}): \
+                {ns} + {rr} = {}, {nlo:.0}–{nhi:.0} a remote frame (scope arm {})", ns + rr,
+                a.grp.as_ref().map_or("—".into(), |g| p_figs(g, true).0.to_string())), rs + pings <= ns + rr)
+        });
+        verdict(&mut out, name, "as first stated: its sends ≤ no-route + one copy per vote (interleaved)",
+            first_stated.as_ref().map_or("—".into(), |f| f.0.clone()), first_stated.map(|f| f.1));
         verdict(&mut out, name, "the route floods, counted",
             a.rte.as_ref().map_or("—".into(), |c| format!("electorate_route_floods {:.0} in all", c.route_floods * c.ballots as f64)),
             a.rte.as_ref().map(|c| c.route_floods > 0.0));
@@ -1813,7 +1841,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         for late in [false, true] {
             let cell = Cell::base(30, 15, Arm::Group, false, late, ballots);
             let name = format!("Larger than k N=30 g=15 {}", if late { "last" } else { "first" });
-            let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases).await;
+            let a = run_arms(&cell, &name, true, true, &mut rows, &mut cases, &mut out).await;
             verdict(&mut out, &name, "report: Group against unrouted Individual",
                 format!("{} against {} (no-route {})", a.grp.as_ref().map_or("—".into(), describe),
                     a.rte.as_ref().map_or("—".into(), describe), a.nor.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost()))),
@@ -1828,7 +1856,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         let mut cell = Cell::base(30, 30, Arm::Group, false, false, ballots);
         cell.cluster = true;
         let name = "Cluster N=30";
-        let a = run_arms(&cell, name, true, false, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, true, false, &mut rows, &mut cases, &mut out).await;
         verdict(&mut out, name, "Individual sends ≤ Cluster's",
             format!("{} ≤ cluster-scope {}?", a.rte.as_ref().map_or("—".into(), describe),
                 a.grp.as_ref().map_or("—".into(), |c| format!("{:.1}", c.cost()))),
@@ -1842,7 +1870,7 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
         let mut cell = Cell::base(30, 5, Arm::Group, false, true, ballots);
         cell.electorate = false;
         let name = "Roster control N=30 g=5 last";
-        let a = run_arms(&cell, name, false, false, &mut rows, &mut cases).await;
+        let a = run_arms(&cell, name, false, false, &mut rows, &mut cases, &mut out).await;
         verdict(&mut out, name, "no route opens", a.rte.as_ref().map_or("—".into(), |c| format!("warms {:?}", c.warms)),
             a.rte.as_ref().map(|c| c.warms[0] + c.warms[1] == 0 && c.pings == 0.0));
     }
@@ -1851,9 +1879,8 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
     eprintln!("| cell | criterion | measured | verdict |");
     eprintln!("|---|---|---|---|");
     for v in &out { eprintln!("| {} | {} | {} | {} |", v.cell, v.criterion, v.measured, verdict_word(v.pass)); }
-    for (cell, measured, run) in &cases {
-        if 2 * measured < *run { eprintln!("FEWER THAN HALF MEASURED | {cell} | {measured} of {run} arms |"); }
-    }
+    // A `None` verdict is a criterion whose comparison arm was not measured, its loss explained; any other is a failure
+    // recorded above (the routes arm, or fewer than half the arms).
     let failed: Vec<String> = out.iter().filter(|v| v.pass == Some(false)).map(|v| format!("{}: {}", v.cell, v.criterion)).collect();
     assert!(failed.is_empty(), "§8.6 criteria failed: {failed:#?}");
 }
