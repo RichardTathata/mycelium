@@ -545,13 +545,21 @@ keep a connection to. Check:
 - **A certificate refusal** on the proposer's side under `[tls]` (`gossip_mesh_handshakes_refused_total` there).
 
 **How it reads beside `individual_flood_fallbacks`.** With the switch on and routes holding, `individual_flood_fallbacks`
-falls for consensus traffic, so re-baseline it when you turn the switch on. Every route flood is also a fallback, so
-`individual_flood_fallbacks − electorate_route_floods` is what flooded with no route at all: votes in groups larger
-than `k` (the fleet-wide `consensus_electorate` included), `Cluster` and `Groups` proposals, votes whose route was
-refused because the set was full (`gossip_electorate_routes` held at `k`), and RPC between unpinned pairs. A rising
-fallback count with route floods flat is therefore a missing route, not a failing one: pin the RPC pair
-(`connect_peer`), or accept the flood for a large group. Both counters include frames this node **relays** to a peer it
-routes to, not only its own.
+falls for consensus traffic, so re-baseline it when you turn the switch on. Every route flood is also a fallback.
+`individual_flood_fallbacks − electorate_route_floods` counts the rest, which is more than the frames with no route:
+- frames with no direct route at all: votes in groups larger than `k` (the fleet-wide `consensus_electorate`
+  included), `Cluster` and `Groups` proposals, votes whose route was refused because the set was full
+  (`gossip_electorate_routes` held at `k`), and RPC between unpinned pairs;
+- frames to a forwarding target or a pin, not routed, whose writer is backing off (§226; the same branch,
+  `src/agent/tasks.rs`, counts these and route floods);
+- frames sent while this node has **no forwarding targets at all**: each `Individual` frame is counted a fallback with
+  no route flood, even to a routed peer, and it is not flooded — it is handed to a pin's writer, or dropped
+  (above).
+
+So a rising fallback count with route floods flat does not by itself say which: an undialable target or pin gives the
+same signature as a missing route. Read the `warn` lines (the first and every 256th of each kind), which name the target and say which branch
+counted it. Both
+counters include frames this node **relays** to a peer it routes to, not only its own.
 
 ## Reconnect storm mitigation
 

@@ -15,8 +15,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   section: what a rising `electorate_route_floods` means and what to check, and how it reads beside
   `individual_flood_fallbacks`. `metrics.md` lists `gossip_electorate_routes` and `gossip_electorate_route_floods_total`.
   The owner-signed-records inventory names the routes' `grp/` reader as *Outside: availability*. §227 (and design note
-  §8.2) state the connection bound exactly: at most `k`, plus one per entry replaced as its writer connected, so
-  briefly `k + 1`. The deprecations index gains §228's row.
+  §8.2) state the connection bound exactly: at most `k`, plus one per entry removed (by a replacement or the tick's
+  release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
+  `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
+  say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
+  proposer (bounded by its `max_connections`); whether `[tls]` closes it is under investigation. The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
