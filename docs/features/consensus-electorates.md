@@ -88,7 +88,10 @@ in [`src/lib_tests.rs`](../../src/lib_tests.rs).
   value the predecessor outvoted, unless the node completing the migration has
   `consensus_record_acceptance_group` on and every acceptance its carry hears of names its group — detected (the
   completion reports the conflict), not prevented
-  ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)).
+  ([ledger](../operations/what-is-proven.md#carry-across-overlapping-electorates-keeps-value)). Where the carrier
+  holds the decision's record, the carry decides nothing new but can leave the outvoted value accepted by a majority
+  of the successor. The run then returns *not decided*, or completes with the slot counted as a conflict, including
+  when the record is the value it set out to carry ([deprecations §228](../guide/deprecations.md)).
 - **Consensus messages are never shed under load; a full queue can still drop one, counted** (2.41.0;
   [deprecations §183](../guide/deprecations.md), provisional). The signal mesh's load-shed exempts the four
   `consensus.*` kinds: an electorate is fixed, so shedding a prepare, proposal or vote moves no work to another node

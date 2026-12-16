@@ -16,6 +16,18 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
   sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
   whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
+- **Tests: a carry its own acceptor refuses is pinned by what it keeps, in both interleavings** (2026-12-15; CR30's
+  default, design note §8.5). With the acceptance group unrecorded, a carrier holding a live record refuses its own
+  carry proposal. Two tests pinned the run's result as *not decided*. That holds only when the carrier reads its own
+  refusal before the shared member's vote. Read the other way, the commit is refused at the live record and the run
+  completes. CI met this once under load. No second value is decided either way. The two tests now assert that,
+  including that no node holds another record, and they accept the two allowed results. Four new tests force each
+  order: `consensus::hold_proposals` for vote first, and a frame filter on the vote for refusal first. The guide
+  (§107's "three more things"), the design note and `what-is-proven.md` are corrected.
+- **A carry superseded at the live record counts a conflict when the carrier's own acceptor holds another value above
+  it** (§228, #1009). In the vote-first order with the carrier holding the predecessor's record, the completion
+  reported `conflicts: 0` while a majority of the successor held the outvoted value. It now counts and reports the
+  slot, so the gap §8.5 calls detected is detected in every order.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
