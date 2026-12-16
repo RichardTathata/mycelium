@@ -9912,11 +9912,14 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
   node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
   left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
   in `peers` can also inflate `k` itself, logarithmically. A route that fails to connect is replaceable, and a route
-  decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery. **Per proposer
-  there is no such bound for a roster group** (one with no verified electorate): forged two-member groups
-  (`grp/{h}/{X}` and `grp/{h}/{P}`) plus forged proposals naming `P` can direct up to one route per node at `P`, a
-  fan-in of about N, bounded by `P`'s `max_connections`. A verified electorate requires both voter and proposer in its
-  certified member set. Whether `[tls]` closes this for roster groups is under investigation (#1014's review).
+  decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery. **Per
+  proposer**, forged two-member groups (`grp/{h}/{X}` and `grp/{h}/{P}`) plus a proposal naming `P` under `Group(h)`
+  could direct up to one route per node at `P` (about N, bounded by `P`'s `max_connections`), and `[tls]` does not
+  close it: the scope is outside the signed payload, so a member can re-scope `P`'s genuine signed `PREPARE`. So since
+  2026-12-16 (maintainer's decision) a roster group opens routes only on its `leader/{g}` slot, which
+  `check_slot_family` refuses under any other group (the first condition above); a verified electorate requires both
+  voter and proposer in its certified member set. The residual is the `k − |G|` forged members of a leader-slot group
+  (*Forged rosters*, above).
 
 **New readings.** `SystemStats::electorate_routes` (the set's size) and `SystemStats::electorate_route_floods` (frames
 to a routed peer that flooded because its writer was not connected), the same keys in `GET /stats`, and the metrics

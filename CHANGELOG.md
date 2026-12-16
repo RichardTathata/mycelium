@@ -19,7 +19,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
   `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
   say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
-  proposer (bounded by its `max_connections`); whether `[tls]` closes it is under investigation. The deprecations index gains §228's row.
+  proposer (bounded by its `max_connections`); `[tls]` does not close it, so a roster group now opens routes only on
+  its `leader/{g}` slot (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the

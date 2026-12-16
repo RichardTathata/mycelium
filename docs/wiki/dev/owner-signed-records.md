@@ -254,8 +254,11 @@ that electorate's members. **For a roster group without `[tls]` it does not hold
 `grp/{h}/{X}` and `grp/{h}/{P}` for many forged two-member groups `h`; each `X` then admits `Group(h)` (its signal
 boundary follows its own `grp/` key, `mycelium-core/src/connection.rs`), and a forged unsigned `PREPARE` naming `P`
 makes each open a route to `P`. Forged groups plus forged proposals can so direct up to one route per node at a
-proposer: fan-in of about N, bounded by `P`'s `max_connections`. Whether `[tls]` closes this for roster groups —
-whether a relay can re-scope a signed `PREPARE` — is **under investigation** (#1014's review) |
+proposer: fan-in of about N, bounded by `P`'s `max_connections`. `[tls]` does not close it — the scope is outside the
+signed payload, so a member can re-scope a genuine signed `PREPARE` — so since 2026-12-16 (maintainer's decision) a
+roster group opens routes only on its `leader/{g}` slot, which `check_slot_family` binds to the scope
+(`warm_electorate_route`; test `a_prepare_re_scoped_under_a_forged_group_opens_no_route`). Residual: forged `grp/`
+entries can add at most `k − |G|` members to a leader-slot group before it exceeds `k` and opens no route |
 | `sys/quorum/{kind}/{sender}` | No | No | No; excluded from the tripwire by design (`mycelium-core/src/connection.rs:27`) | None | **Does not hold.** Forged sender evidence is read live by `quorum_persistent` (`mycelium-core/src/kv_handle.rs:446`–`464`) and seeds `quorum()` at start (`src/agent/lifecycle.rs:1252`) |
 | `sys/load/{node}/…` | No | No | No | The tripwire test only | **Bounded, not detected** by default (opacity routing; the `sys/` tripwire counts at the owner only). **Does not hold** with `count_opaque_as_absent`: `count_opaque_members_ctx` counts **entries**, not nodes (`src/agent/opacity.rs:113`–`124`), and the quorum is `raw_members − opaque_count`, floored at 1 (`src/agent/consensus_handle.rs:242`–`244`) — several forged keys under one member take a non-electorate quorum to 1 |
 | `lock/{name}` (raw key) | — | — | — | — | **Outside: no decision.** Locks decide under `consensus/life/` |
