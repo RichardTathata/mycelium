@@ -498,6 +498,16 @@ exchange (`consensus_votes_to_proposer_tests`' `markers`).
 nodes that have never met while each has a peer); it does not guard the call sites, and a site reverted to the any-peer
 form would stay green.
 
+**A cap on what a node dials is not a cap on what it answers** (2026-12-16). `max_active_connections` (and the auto
+fan-out) bounds the peers a node pings and forwards to; a peer that dials it is still answered on the node's own writer
+to that peer — the ping-back to a connection's first Ping (`mycelium-core/src/connection.rs`, the Ping arm's
+`answer`), the reply to a `StateRequest` — and that writer idles out after `writer_idle_timeout_secs`. A test that
+needs "A has no writer to P" must keep P from dialling A, not only cap A: with SWIM off, P learns A second-hand from a
+shared neighbour's `known_peers` and its next health tick (every 10 s by default) pings A and pulls A's state.
+`request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` caps P's table at one peer
+(`max_peers = 1`) and asserts P never learns A; before that it failed whenever its line took past P's second tick to
+link (CI, PR #1006's run).
+
 **Poll the predicate you actually depend on.** A structural poll is only as good as what it
 proves, and the easy mistake is gating on the readiest signal rather than the needed one. CI's
 reason-node job waited for `/health` and then dispatched through the gateway: `/health` proves the
