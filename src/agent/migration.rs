@@ -308,6 +308,36 @@ fn carry_set_digest(set: &BTreeMap<Arc<str>, Highest>) -> [u8; 32] {
     h.finalize().into()
 }
 
+/// Whether this node's own acceptor holds, for `slot`, an acceptance **above** the top decision record `top` of
+/// another value — one this node claimed after the decision, and so one a quorum of its electorate may hold beside
+/// it (§228). The comparison is [`acceptance_above_differs`].
+fn own_acceptance_above_differs(ctx: &TaskCtx, slot: &str, top: &crate::consensus_life::Top) -> bool {
+    let Some(own) = ctx.consensus_accepted.pin().get(slot).cloned() else { return false };
+    let Some((ballot, accepted)) = own.accepted else { return false };
+    acceptance_above_differs(ballot, &accepted, top)
+}
+
+/// Whether an acceptance at `ballot` is above the top record `top` and of another value than the record's:
+/// - an **envelope**, by identity (value, original proposer, lineage — an adoption or a renewal of the decision is
+///   the decision);
+/// - a **legacy** value, by its digest against the record envelope's `value_digest` (SHA-256 of the value);
+/// - one known **only by digest** (a restarted acceptor: the digest of the bytes it accepted, an envelope's encoding
+///   or a legacy value), against both the record's `value_digest` and the digest of the record's envelope encoded
+///   with its value inline (resolved from `top.value` when the record keeps the value content-addressed). The same
+///   identity in a differently encoded envelope cannot be told from a digest, and reads as another value.
+fn acceptance_above_differs(ballot: u64, accepted: &crate::consensus::Accepted, top: &crate::consensus_life::Top) -> bool {
+    use crate::consensus::{value_digest, Accepted};
+    if ballot <= top.ballot { return false; }
+    match accepted {
+        Accepted::Envelope(e) => crate::consensus_life::Envelope::decode(e).is_none_or(|e| e.identity() != top.env.identity()),
+        Accepted::Full(raw) => value_digest(raw) != top.env.value_digest,
+        Accepted::DigestOnly(d) => {
+            let inline = crate::consensus_life::Envelope { value: top.env.value.clone().or_else(|| top.value.clone()), ..top.env.clone() };
+            *d != top.env.value_digest && *d != value_digest(&inline.encode())
+        }
+    }
+}
+
 /// What one slot's carry did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Carried {
@@ -364,12 +394,17 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
         // A carry ballot never stops at a live decision, so `AlreadyDecided` does not arise here; read like `Superseded`.
         ConsensusResult::Superseded { .. } | ConsensusResult::AlreadyDecided { .. } => {
             // The successor decided something else: its own earlier carry of the same decision (a restart re-carry, the
-            // same identity) is carried; another identity is a conflict.
+            // same identity) is carried; another identity is a conflict. So is the carried identity on top while this
+            // node's own acceptor holds **another** value above the record: this ballot adopted a predecessor
+            // acceptance, claimed it, and the commit was refused at the live record (`try_commit_if_ready`) — a
+            // quorum of the successor may hold that value, which the completion must report (§228).
             let top = match crate::consensus_life::read_slot(&ctx.kv_state, slot, mycelium_core::sim_seam::wall_now_ms()) {
-                crate::consensus_life::SlotView::Top(t) => Some(t.env.identity()),
+                crate::consensus_life::SlotView::Top(t) => Some(*t),
                 _ => None,
             };
-            if top.is_some() && top == carried_identity {
+            let top_identity = top.as_ref().map(|t| t.env.identity());
+            let stranded = top.as_ref().is_some_and(|t| own_acceptance_above_differs(ctx, slot, t));
+            if top_identity.is_some() && top_identity == carried_identity && !stranded {
                 note(&SLOTS_CARRIED, "mycelium_electorate_slots_carried_total");
                 return Ok(Carried::Carried);
             }
@@ -390,5 +425,55 @@ async fn carry_slot(engine: &ConsensusEngine, ctx: &Arc<TaskCtx>, d: &Electorate
             Ok(Carried::Conflict)
         }
         other => Err(format!("slot {slot}: the carry ballot in {} did not decide: {other:?}", d.group)),
+    }
+}
+
+#[cfg(test)]
+mod acceptance_above_tests {
+    use super::acceptance_above_differs;
+    use crate::consensus::{value_digest, Accepted};
+    use crate::consensus_life::{Envelope, Term, Top};
+    use crate::node_id::NodeId;
+    use bytes::Bytes;
+
+    fn node(port: u16) -> NodeId { NodeId::new("127.0.0.1", port).unwrap() }
+    fn top(env: &Envelope, ballot: u64) -> Top { Top { ballot, env: env.clone(), value: env.value.clone(), ended: false } }
+
+    /// An envelope: the decision's own identity (re-wrapped with another term) is the decision; another value, or the
+    /// same value from another proposer, is not; at or below the record's ballot nothing counts.
+    #[test]
+    fn an_envelope_acceptance_is_compared_by_identity_and_only_above_the_record() {
+        let kept = Envelope::new("s", Bytes::from_static(b"v0"), Term::Permanent, 2, node(1), 7);
+        let t = top(&kept, 2);
+        let same = Envelope { term: Term::Lease { ms: 5, expires_at_ms: 9 }, ..kept.clone() };
+        let other = Envelope::new("s", Bytes::from_static(b"v1"), Term::Permanent, 1, node(2), 3);
+        assert!(!acceptance_above_differs(5, &Accepted::Envelope(same.encode()), &t));
+        assert!(acceptance_above_differs(5, &Accepted::Envelope(other.encode()), &t));
+        assert!(!acceptance_above_differs(2, &Accepted::Envelope(other.encode()), &t), "at the record's ballot");
+    }
+
+    /// A legacy value is compared with the value's own digest, not the record's encoding.
+    #[test]
+    fn a_legacy_acceptance_is_compared_by_the_values_digest() {
+        let kept = Envelope::new("s", Bytes::from_static(b"v0"), Term::Permanent, 2, node(1), 7);
+        let t = top(&kept, 2);
+        assert!(!acceptance_above_differs(5, &Accepted::Full(Bytes::from_static(b"v0")), &t));
+        assert!(acceptance_above_differs(5, &Accepted::Full(Bytes::from_static(b"v1")), &t));
+    }
+
+    /// A digest-only acceptance matches the record's value digest (a legacy acceptance of the value) or the record's
+    /// envelope with its value inline — also when the record keeps the value content-addressed.
+    #[test]
+    fn a_digest_only_acceptance_matches_the_value_or_the_records_envelope() {
+        let kept = Envelope::new("s", Bytes::from_static(b"v0"), Term::Permanent, 2, node(1), 7);
+        let t = top(&kept, 2);
+        assert!(!acceptance_above_differs(5, &Accepted::DigestOnly(value_digest(&Bytes::from_static(b"v0"))), &t));
+        assert!(!acceptance_above_differs(5, &Accepted::DigestOnly(value_digest(&kept.encode())), &t));
+        let addressed = Top { env: Envelope { value: None, ..kept.clone() }, ..top(&kept, 2) };
+        assert!(!acceptance_above_differs(5, &Accepted::DigestOnly(value_digest(&kept.encode())), &addressed),
+            "a content-addressed record is compared with its value inline");
+        let other = Envelope::new("s", Bytes::from_static(b"v1"), Term::Permanent, 1, node(2), 3);
+        assert!(acceptance_above_differs(5, &Accepted::DigestOnly(value_digest(&other.encode())), &t));
+        assert!(acceptance_above_differs(5, &Accepted::DigestOnly(value_digest(&Bytes::from_static(b"v1"))), &t));
     }
 }
