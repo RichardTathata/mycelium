@@ -2318,6 +2318,39 @@ impl ConsensusEngine {
         }
     }
 
+    /// **The scope this node's phase-2 votes go at** — the one place it is chosen, for both vote forms
+    /// (`VoteForValue`, `VoteWithLocality`) of every proposal its listener votes on (#874; design note §9, deprecations
+    /// §229). Phase-1 promises, refusals and carry manifest pages always go `Individual` and do not come here.
+    ///
+    /// With `consensus_votes_to_proposer` off, the scope the proposal arrived with, as before #874. With it on (the
+    /// default since 2.44.0), `Individual(proposer)` only where that is measured cheaper (the maintainer's decision of
+    /// 2026-12-16; §6.4's precondition, "no electorate pays more than today"):
+    /// - a `Cluster` proposal (§8.10's Cluster cell: 4 794 sends against 17 148), and a `Groups` one, which forwards as
+    ///   `ForwardHint::All` like a `Cluster` frame (`mycelium_core::ops`), so the same comparison applies (*inferred*);
+    /// - a `Group(g)` proposal when this node holds a verified electorate for `g` (`electorate_view`), where an
+    ///   electorate route carries the vote (§227; §8.10's base cells).
+    ///
+    /// A `Group` proposal on a plain `grp/` roster keeps the group's scope: no route opens for it (§227), and an
+    /// unrouted `Individual` vote measured dearer than the group's scope on a low-in-degree group (§6.2, §8.10's no-route
+    /// arms). The choice is the voter's own, from its own view: the proposer counts a vote whatever its scope
+    /// (`collect_one_ballot`, `cross_propose_inner`), so a voter whose electorate view differs from the proposer's, or
+    /// a node with the switch off, still has its vote counted.
+    pub(crate) fn phase2_vote_scope(&self, scope: &SignalScope, proposer: &NodeId) -> SignalScope {
+        if !self.task_ctx.config.consensus_votes_to_proposer { return scope.clone(); }
+        let to_proposer = match scope {
+            SignalScope::Cluster | SignalScope::Groups(_) => true,
+            SignalScope::Group(g) => {
+                #[cfg(test)]
+                if TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS.pin().contains(&self.task_ctx.node_id.to_string()) { return SignalScope::Individual(proposer.clone()); }
+                #[cfg(test)]
+                if TEST_NO_ELECTORATE_VIEW_FOR_VOTES.pin().contains(&self.task_ctx.node_id.to_string()) { return scope.clone(); }
+                self.electorate_view(g).is_some()
+            }
+            SignalScope::Individual(_) => false,
+        };
+        if to_proposer { SignalScope::Individual(proposer.clone()) } else { scope.clone() }
+    }
+
     /// **Warms an electorate route to `proposer`** (#874 PR 3a, `docs/design/consensus-votes-individual.md` §8.2,
     /// deprecations §227), once its `PREPARE*` or `PROPOSE*` passed `electorate_admits` (and, under `[tls]`, its signer
     /// is the proposer it names: `decode_verify`). Only while `consensus_votes_to_proposer` is on, for a `Group(g)`
@@ -5405,6 +5438,19 @@ impl ConsensusRefused {
 
 // ── Voter task ───────────────────────────────────────────────────────────────
 
+/// Test hook, per voter node: votes on a plain group's proposal go `Individual` to the proposer, as before the
+/// maintainer's decision of 2026-12-16 (`ConsensusEngine::phase2_vote_scope`). For tests and measurements of the
+/// `Individual` address itself on a plain group (#874 PR 1/2's tests, §8.10's roster control), not a shipped path.
+#[cfg(test)]
+pub(crate) static TEST_VOTES_TO_PROPOSER_ON_PLAIN_GROUPS: std::sync::LazyLock<papaya::HashSet<String>> =
+    std::sync::LazyLock::new(papaya::HashSet::new);
+
+/// Test hook, per voter node: its vote-scope choice reads no electorate view, as a voter that has not adopted the
+/// electorate yet would (`ConsensusEngine::phase2_vote_scope`); its electorate gate and routes are unchanged.
+#[cfg(test)]
+pub(crate) static TEST_NO_ELECTORATE_VIEW_FOR_VOTES: std::sync::LazyLock<papaya::HashSet<String>> =
+    std::sync::LazyLock::new(papaya::HashSet::new);
+
 /// Test hook, per voter node: the cap its electorate route set is held to in place of `k` — `2` for §8.6's Cap cell,
 /// `0` for the measurement's arm with no routes (every warm `Refused`, no writer spawned, no `Ping`).
 #[cfg(test)]
@@ -5914,19 +5960,9 @@ pub(crate) async fn run_consensus_listener(
                         value_digest: value_digest(&value),
                         locality:     ctx.self_locality.clone(),
                     };
-                    // **Where the vote goes** (#874, `docs/design/consensus-votes-individual.md`): to the proposer
-                    // alone with `GossipConfig::consensus_votes_to_proposer` — the scope this node's promises and
-                    // refusals already use — and otherwise at the scope the proposal arrived with (`Group`, `Groups`
-                    // or `Cluster`). Only the address changes. Layer II forwards an `Individual` frame by its usual
-                    // rule (direct when the proposer is a forwarding target or pinned, the unconditional flood
-                    // otherwise); the scope is a frame field outside the signed payload; and a proposer counts a vote
-                    // whatever its scope (`collect_one_ballot`, `cross_propose_inner`), so nodes with the switch on
-                    // and off mix. Both forms below take it.
-                    let vote_scope = if ctx.task_ctx.config.consensus_votes_to_proposer {
-                        SignalScope::Individual(proposer.clone())
-                    } else {
-                        sig.scope
-                    };
+                    // **Where the vote goes**: [`ConsensusEngine::phase2_vote_scope`], the one place it is chosen
+                    // (#874; design note §9). Both forms below take it.
+                    let vote_scope = ctx.phase2_vote_scope(&sig.scope, &proposer);
                     ctx.emit(
                         Arc::from(consensus_kind::VOTE),
                         vote_scope.clone(),

@@ -60,10 +60,12 @@ does not depend on membership).
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) — forwarded, or `ttl_exhausted`,
   `terminates_here`, `seen`; [`signal.suppression`](../reference/rule-catalogue.md#signalsuppression) — `suppressed` (dropped) or
   `delivered`, rev 2 (rev 1 described a hold the code does not have), never changing forwarding.
-- **A consensus vote is `Individual`, by default since 2.44.0** (a switch since 2.42.0, [deprecations §197 and §229](../guide/deprecations.md)):
-  with [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) (on unless set `false`) a node addresses
-  its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the proposal's group or
-  the cluster. Only the address changes: a vote with no direct route to its proposer floods and is relayed without
+- **A consensus vote is `Individual` where that is cheaper, by default since 2.44.0** (a switch since 2.42.0,
+  [deprecations §197 and §229](../guide/deprecations.md)): with
+  [`consensus_votes_to_proposer`](../reference/configuration.md#consensus_votes_to_proposer) (on unless set `false`) a
+  node addresses its phase-2 votes to the proposer, as its promises and refusals already are, instead of to the
+  proposal's scope — for a `Cluster` or `Groups` proposal, and for a `Group` proposal of a verified electorate it holds;
+  a plain group's votes stay at the group's scope (`ConsensusEngine::phase2_vote_scope`). Only the address changes: a vote with no direct route to its proposer floods and is relayed without
   being admitted, like every `Individual` frame, and `individual_flood_fallbacks` counts it.
 - **An `Individual` frame skips a direct route whose writer is backing off** ([deprecations §226](../guide/deprecations.md)):
   a frame to a forwarding target or a pinned peer (`connect_peer`) goes to that peer's writer alone, as before, while

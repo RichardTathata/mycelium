@@ -1,21 +1,25 @@
-## [2026-12-16] ingest | #874 PR 4: phase-2 votes to the proposer by default, electorate routes with them
+## [2026-12-16] ingest | #874 PR 4: votes to the proposer by default, only where measured cheaper
 
 `GossipConfig::consensus_votes_to_proposer` is `true` by default from 2.44.0 (`deprecations.md` §229, with §197 and
-§227 amended to point to it; design note §9). Built on PR 3b (§8.10): routes follow the switch (§8.8, decision 1), so
-the flip turns both on and there is no second default. Pages changed: [runtime-invariants](../architecture/runtime-invariants.md)
+§227 amended to point to it; design note §9). The maintainer's decision of 2026-12-16 narrowed what it does: a vote
+goes `Individual` to the proposer only for a `Cluster` or `Groups` proposal, or a `Group` proposal of a verified
+electorate the voter holds; a plain group's vote stays at the group's scope. The one place the scope is chosen is
+`ConsensusEngine::phase2_vote_scope` (`src/consensus.rs`). Pages changed: [runtime-invariants](../architecture/runtime-invariants.md)
 § Individual-scope routing.
 
 Durable knowledge:
-- **A `GossipConfig` bool that defaults to `true` must not carry a field-level `#[serde(default)]`.** The struct is
-  `#[serde(default)]`, which fills a missing key from `GossipConfig::default()`; a field-level `#[serde(default)]`
-  overrides that with `bool::default()`, so a configuration file that never names the key reads `false` whatever the
-  `Default` impl says. Flipping a default from `false` to `true` therefore means removing the field's attribute too, and
-  a test that parses a file without the key (`a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`).
-  `consensus_record_acceptance_group`, the other switch announced as "`true` one MINOR later", carries the same
-  attribute.
-- **A test written for the old default pins it.** `test_individual_consumers_over_random_partial_meshes` relied on votes
-  at the proposal's scope; it now sets the switch `false`, so both vote addresses keep a partial-mesh gate.
-- **The default has a stated degraded case.** A proposer its voters cannot dial gets no route, and its votes flood:
-  about 1.7× the group scope's sends in §8.10's run of record (about 21 700 against 12 527, unpaired). §229 discloses it
-  with the opt-out; §8.10 and `what-is-proven.md` now give each Undialable run's ratio separately (about 1.15× in the
-  earlier run with one voter dialable).
+- **Send `Individual` only where something carries it cheaper.** Routes open for verified electorates only (#1016),
+  so a plain group's `Individual` vote floods, and in a partial mesh it measured dearer than the group's scope (§6.2,
+  §8.10's no-route arms). §6.4's precondition for the flip ("no electorate pays more than today") holds only where a
+  route can hold. The choice is the voter's alone: the proposer counts a vote whatever its scope, so differing views
+  (a voter that has not adopted the electorate; a genesis ballot, voted before anyone holds it) still commit.
+- **A `GossipConfig` field must not carry a field-level `#[serde(default)]`.** The struct is `#[serde(default)]`, which
+  fills a missing key from `GossipConfig::default()`; a field-level one fills it from the type's default, so a `bool`
+  that defaults to `true` reads `false` from a file that never names it. `an_empty_configuration_file_is_the_default_configuration`
+  (`mycelium-core/src/config.rs`) now holds every field; the attribute is gone from `consensus_votes_to_proposer` and
+  `consensus_record_acceptance_group`.
+- **A test written for the old behaviour pins it.** `test_individual_consumers_over_random_partial_meshes` pins the
+  switch off; PR 1/2's tests that sent votes `Individual` on a `Group` proposal now declare it an electorate, and the
+  cost harness's roster control forces the plain-group `Individual` address with a `#[cfg(test)]` hook.
+- **The default has stated degraded cases.** For a verified electorate, a proposer its voters cannot dial costs about
+  1.7× the group scope's sends (§8.10, unpaired), and a full route set about 4 % more (the Cap cell).

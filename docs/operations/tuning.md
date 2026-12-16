@@ -517,8 +517,9 @@ membership, not pinning: check that the node has discovered its peers (`GossipAg
 ### Electorate routes (`consensus_votes_to_proposer`)
 
 With `consensus_votes_to_proposer` on (the default since 2.44.0, [deprecations
-§229](../guide/deprecations.md#229-consensus_votes_to_proposer-is-on-by-default-and-electorate-routes-with-it-2440-874)),
-a node's phase-2 votes go `Individual` to the proposer, so in a partial mesh they would pay the flood above. Its
+§229](../guide/deprecations.md#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)), a node's phase-2 votes go `Individual` to the proposer for a `Cluster` or `Groups`
+proposal and for a verified electorate's `Group` proposal (a plain group's stay at the group's scope), so in a partial
+mesh they would pay the flood above. Its
 consensus listener therefore opens an **electorate route** to the proposer of each `Group(g)` proposal of a verified
 electorate it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
 its `peers`, and is neither a forwarding target nor pinned (2.44.0, [deprecations
@@ -546,9 +547,10 @@ keep a connection to. Check:
   `gossip_inbound_per_source_refused_total` there, and raise the cap or the per-source limit.
 - **A certificate refusal** on the proposer's side under `[tls]` (`gossip_mesh_handshakes_refused_total` there).
 
-**What a proposer its voters cannot dial costs.** No route holds, so every vote floods. Measured (design note §8.10,
-N = 30, g = 5, all four voters undialable): about 21 700 sends over 12 ballots against 12 527 at the group's scope,
-**about 1.7×**, the scope arm unpaired. If the cause cannot be fixed, opt the electorate's members out with
+**What it costs when routes do not hold.** Every vote floods. Measured (design note §8.10, N = 30, g = 5): a proposer
+all four voters cannot dial cost about 21 700 sends over 12 ballots against 12 527 at the group's scope, **about
+1.7×**, the scope arm unpaired; a full route set (the Cap cell, cap forced to 2) cost 1 646 sends a ballot against
+1 585, about 4 % more. If the cause cannot be fixed, opt the electorate's members out with
 `consensus_votes_to_proposer = false`: their votes go at the group's scope again and they open no route.
 
 **How it reads beside `individual_flood_fallbacks`.** With the switch on and routes holding, `individual_flood_fallbacks`

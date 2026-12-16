@@ -179,7 +179,7 @@ the notice.
 | 226 | an embedder or companion that pins a peer (`connect_peer`), as `mycelium-tuple-space` does between its primary and secondary, or that pins an electorate before turning on `consensus_votes_to_proposer` (§197); a dashboard or alert on `individual_flood_fallbacks` or `dropped_frames` (`/stats`); code that builds a `mycelium_core::writer::WriterEntry` by struct expression or calls `run_peer_writer` | 2.44.0 (§226) | add `backing_off` to a `WriterEntry` literal and to a `run_peer_writer` call; re-baseline the two counters: an Individual frame to a pinned peer or forwarding target whose writer is backing off now floods (a bounded flood per frame to a dead peer) instead of being lost | **Yes** for the `WriterEntry` literal and the `run_peer_writer` call; **no** for the routing change ([§226](#226-an-individual-frame-skips-a-direct-route-whose-writer-is-backing-off-and-floods-2440)) |
 | 227 | an operator or embedder running `consensus_votes_to_proposer` on (§197); a dashboard or alert on `individual_flood_fallbacks`, `dropped_frames` or a node's outbound connection count; a proposer near its `max_connections` or `max_connections_per_source`; code that builds a `SystemStats` by struct expression | 2.44.0 (#874 PR 3a) | add `electorate_routes` and `electorate_route_floods` to a `SystemStats` literal (or build with `..`); re-baseline `individual_flood_fallbacks` (it falls for consensus traffic) and the connection counts: with the switch on, a node opens up to `k` more outbound connections (plus orphans of a removal race, brief with a non-zero `writer_idle_timeout_secs`), to proposers of its groups of at most `k` members | **Yes** for the `SystemStats` literal; **no** for the routes ([§227](#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440))  |
 | 228 | an operator who reads `commit_conflicts`, `mycelium_electorate_carry_conflicts_total`, the carry-conflict warning or a completion's `conflicts` while migrating between overlapping electorates with `consensus_record_acceptance_group` off at the carrier | unreleased (#1009) | read a new carry conflict as the stranded acceptance §107 describes; turn `consensus_record_acceptance_group` on at the carrier to prevent it | **No** — a counter and a report; nothing that is decided or read changes ([§228](#228-a-carry-superseded-at-the-live-record-counts-a-conflict-when-the-carriers-own-acceptor-holds-another-value-above-it-unreleased-1009)) |
-| 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; an electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where a proposer's voters cannot dial it (about 1.7× the group scope's sends, measured), or to keep 2.43.0's behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-and-electorate-routes-with-it-2440-874)) |
+| 229 | every operator or embedder of a node that does not set `consensus_votes_to_proposer` (file, `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`, or code); an operator who set it on in 2.42.0 or 2.43.0 (a plain group's votes return to the group's scope); an embedder whose in-process code reads other proposers' phase-2 votes; a dashboard or alert on `individual_flood_fallbacks`, `gossip_signals_delivered_total{kind="consensus.vote"}`, `electorate_route_floods` or a node's outbound connection count; a proposer near its `max_connections`; a verified electorate whose voters cannot dial its proposer | 2.44.0 (#874 PR 4) | nothing, to take the default; re-baseline those counters and connection counts; where an electorate's proposer cannot be dialled from its voters (about 1.7× the group scope's sends, measured), or to keep 2.43.0's default behaviour, set `consensus_votes_to_proposer = false` on the nodes concerned, in any order; to get one-send votes for a plain group, declare it an electorate | **No** — a behaviour change at run time on every node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)) |
 
 **Entry 10 is the loud kind**, and deliberately so: a signature change, caught by the compiler, not
 a behaviour change to discover at runtime. You cannot authorise a federated call without saying
@@ -8125,15 +8125,16 @@ release; the default becomes `true` one MINOR later**, when this entry is amende
 ledger. **Amended at 2.43.0:** the default stays `false` in 2.43.0, and the flip moved to **v2.44.0** — a consensus
 default changes in its own reviewed pull request (design note #874's PR 4), not in a release cut.
 
-**Amended at 2.44.0: the default is `true`** (#874 PR 4; the flip and its effects are
-[§229](#229-consensus_votes_to_proposer-is-on-by-default-and-electorate-routes-with-it-2440-874)). A node that does not
-set the switch now sends both vote forms `Individual(proposer)`, so every item under *What you may notice with it on*
-below applies by default, on every node upgraded to 2.44.0 that does not opt out, and electorate routes (§227) come
-with it. A configuration file that does not name `consensus_votes_to_proposer` takes the new default too. **To opt
-out**, set `consensus_votes_to_proposer = false` in the node's configuration or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`
-(any value other than `1`, `true`, `yes`, `on` turns it off); the node then votes at the proposal's scope and opens no
-route, as 2.43.0 did. The mixed-fleet promise is unchanged: a 2.44.0 node on the default and a node that opts out, or
-runs 2.43.0 or earlier, commit each other's proposals in either direction. The switch stays until 3.0.0's ledger.
+**Amended at 2.44.0: the default is `true`, and the switch narrows where a vote goes** (#874 PR 4;
+[§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)). With the switch on — now the default — a vote goes `Individual(proposer)` only for a `Cluster`
+or `Groups` proposal, or a `Group` proposal of a verified electorate the voter holds (where electorate routes, §227,
+carry it); **a plain group's vote stays at the group's scope**, which a node with the switch on in 2.42.0 or 2.43.0 sent
+`Individual`. The items under *What you may notice with it on* below apply to those votes only. A configuration file
+that does not name `consensus_votes_to_proposer` takes the new default. **To opt out**, set
+`consensus_votes_to_proposer = false` in the node's configuration or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false` (any value
+other than `1`, `true`, `yes`, `on` turns it off); the node then votes at the proposal's scope and opens no route, as
+2.43.0 did on its default. The mixed-fleet promise is unchanged: a 2.44.0 node on the default and a node that opts out,
+or runs 2.43.0 or earlier, commit each other's proposals in either direction. The switch stays until 3.0.0's ledger.
 
 - **What the switch changes, on the node that has it on.** Only where its own votes go. Its proposals, its
   promises, its refusals and how it counts the votes it receives are as before.
@@ -8164,8 +8165,10 @@ runs 2.43.0 or earlier, commit each other's proposals in either direction. The s
   every member that forwards it, up to `g − 1` copies; one lost copy costs nothing. Addressed to the proposer over a
   direct route, the vote is one hand-off to one writer (`try_send`): if that writer's queue is full the vote is lost
   (counted at the sender in `dropped_frames`, which is not by kind, and not in `consensus_signal_drops`), and the ballot
-  has to retry after its phase timeout. A vote that floods still travels several paths. Weigh this before the default
-  flips (the note's PR 4); promises and refusals already travel this way.
+  has to retry after its phase timeout. A vote that floods still travels several paths. Promises and refusals already
+  travel this way. **Weighed at 2.44.0** (the design note's §9.5): in the measurement every ballot committed in every
+  cell, and a lost copy is counted; how many ballots retried after a lost copy was not measured. From 2.44.0 the trade
+  applies by default, to a verified electorate's and a `Cluster` or `Groups` proposal's votes only.
 - **Decision traces.** With a decision sink attached, a node's own delivery of each vote it addresses to another
   node fails its local admission (`Individual(proposer)` admits only the proposer) and records a `signal.admission`
   refusal, `scope_not_admitted` — about two records per voter per ballot that were not there before. Its promises
@@ -9946,7 +9949,7 @@ to a routed peer that flooded because its writer was not connected), the same ke
 `individual_flood_fallbacks`, says the routes are not holding.
 
 **With the switch off nothing changes.** **Amended at 2.44.0:** the switch is on by default, so routes open on every
-node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-and-electorate-routes-with-it-2440-874)).
+node that does not opt out ([§229](#229-consensus_votes_to_proposer-is-on-by-default-votes-go-to-the-proposer-only-for-a-cluster-or-groups-proposal-or-a-verified-electorate-2440-874)).
 
 **Will the compiler tell me?** For a `SystemStats` struct literal, yes: it gains two fields. For the routes, no: they
 are a run-time change. No wire, frame, `ConsensusMsg` variant or configuration field changes; the warm-up is the
@@ -9991,57 +9994,81 @@ Turning `consensus_record_acceptance_group` on at the carrier prevents it.
   with_the_group_unrecorded_a_recarry`.
 - **Code:** `src/agent/migration.rs` (`carry_slot`, `own_acceptance_above_differs`).
 
-## 229. `consensus_votes_to_proposer` is on by default, and electorate routes with it (2.44.0, #874)
+## 229. `consensus_votes_to_proposer` is on by default; votes go to the proposer only for a `Cluster` or `Groups` proposal, or a verified electorate (2.44.0, #874)
 
 **What changes.** `GossipConfig::consensus_votes_to_proposer`, a switch since 2.42.0 and off by default in 2.42.0 and
 2.43.0 ([§197](#197-phase-2-votes-addressed-to-the-proposer-behind-consensus_votes_to_proposer-off-by-default-2420-874)),
-is **`true` by default**. The flip is the one §197 announced at 2.42.0. On a node that does not set it:
-- its consensus listener sends both phase-2 vote forms (`VoteForValue`, `VoteWithLocality`) `Individual` to the
-  proposer, as its promises and refusals already go, instead of at the proposal's scope (everything §197 lists under
-  *What you may notice with it on* now applies by default);
-- it opens **electorate routes** (§227), because routes follow the switch and have no switch of their own (design note
-  §8.8, decision 1): a direct route to the proposer of each `Group(g)` proposal of a verified electorate it admits,
-  when `g` is no larger than its resolved fan-out `k`, at most `k` routes, outside `max_active_connections`; each
-  proposer gains up to `g − 1` inbound connections per group, against its `max_connections`.
+is **`true` by default**, and **what it does is narrowed** (the maintainer's decision of 2026-12-16; design note §9).
+With it on, a node's consensus listener sends both phase-2 vote forms (`VoteForValue`, `VoteWithLocality`) `Individual`
+to the proposer **only**:
+- for a **`Cluster`** proposal, or a **`Groups`** (cross-group) one;
+- for a **`Group(g)`** proposal when this node holds a **verified electorate** for `g` — and then it also opens an
+  **electorate route** to the proposer (§227: a group of at most `k` members, at most `k` routes, outside
+  `max_active_connections`; each proposer gains up to `g − 1` inbound connections per group, against its
+  `max_connections`).
 
-A configuration file that does not name `consensus_votes_to_proposer` takes the new default: the field no longer
-carries a field-level `#[serde(default)]`, which would have read a missing key as `false`.
+**A `Group` proposal on a plain `grp/` roster keeps the group's scope**, as before #874. With the switch off, every
+vote goes at its proposal's scope and no route opens.
 
-**Why.** Only the proposer counts a phase-2 vote. At the proposal's scope every member admits, decodes and verifies
-every other member's votes: `2g(g − 1)` admissions a ballot instead of `2(g − 1)`. In a full mesh a vote also costs
-one send instead of `(g − 1)²`. In a partial mesh the routes keep a vote at about one send: measured, 4.1–14.4 sends a
-ballot against 512–4 036 at the group's scope, at N = 30 and 64 (design note §8.10).
+A configuration file that does not name `consensus_votes_to_proposer` takes the new default: the field no longer carries
+a field-level `#[serde(default)]`, which would have read a missing key as `false`.
 
-**The degraded case: a proposer its voters cannot dial.** A route needs the voter's own outbound connection. When the
-voters cannot dial the proposer (a firewall, a connection cap, a refused handshake) while other nodes reach it, no route
-holds, and every vote is an `Individual` frame that floods through the mesh. Measured in the design note's §8.10
-(N = 30, an electorate of five, all four voters undialable, 12 ballots): **about 21 700 sends with the switch on, with
-or without routes, against 12 527 at the group's scope — about 1.7×**. The scope arm ran on a mesh of its own, so the
-two are unpaired. Every ballot committed. In that case the default costs more bandwidth than 2.43.0 did. It shows as
-`electorate_route_floods` rising beside `individual_flood_fallbacks` (`tuning.md`, *Electorate routes*). The other
-cases where routes do not help, a group larger than `k` (the fleet-wide `consensus_electorate` included) and `Cluster`
-or `Groups` proposals, flood as §197 describes.
+**For operators who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`. From 2.44.0, **a
+plain group's votes go at the group's scope again**: its other members admit and verify them, and the delivered metric
+for `consensus.vote` rises on them. In a full mesh that costs `(g − 1)²` sends a vote instead of one. To keep one-send
+votes for such a group, declare it an electorate (`declare_electorate`).
+
+**Why.** Only the proposer counts a phase-2 vote, and at the proposal's scope every member admits, decodes and
+verifies every other member's votes (`2g(g − 1)` admissions a ballot instead of `2(g − 1)`). Addressed to the proposer,
+a vote is cheaper only where something carries it directly or its flood is no larger than the scope's. Measured (design
+note §8.10): for a verified electorate, routes keep a vote at about one send, 4.1–14.4 sends a ballot against 512–4 036
+at the group's scope, at N = 30 and 64; for a `Cluster` proposal, 4 794.0 against 17 147.6. For a plain group no route
+opens (§227), and its unrouted `Individual` votes cost more than the group's scope in a partial mesh: 946.9 against
+525.8 and 2 567.9 against 1 746.5 (TLS, g = 3 and 7), 1 483.0 against 1 009.2 (Sparse), and 1.2–1.5× at 30 nodes and
+2.9–3.2× at 64 for a low-in-degree group (§6.2). So the default sends `Individual` only where it measured cheaper. A
+`Groups` proposal forwards as the same full flood as a `Cluster` one, so the Cluster comparison applies to it
+(*inferred*, not measured).
+
+**The degraded cases.** Where a vote goes `Individual` and no route can hold, it floods:
+- **A proposer its voters cannot dial** (a firewall, a connection cap, a refused handshake) while other nodes reach it.
+  Measured (§8.10: N = 30, an electorate of five, all four voters undialable, 12 ballots): **about 21 700 sends with
+  the switch on, with or without routes, against 12 527 at the group's scope — about 1.7×**. The scope arm ran on a
+  mesh of its own, so the two are unpaired. Every ballot committed. In that case the default costs more bandwidth than
+  2.43.0's default did.
+- **A full route set** (more proposers than `k`): §8.10's Cap cell, cap forced to 2, **1 646.3 sends a ballot against
+  1 585.2 at the group's scope**, about 4 % more.
+
+Both show as `electorate_route_floods` rising beside `individual_flood_fallbacks` (`tuning.md`, *Electorate routes*).
+A group larger than `k` (the fleet-wide `consensus_electorate` included) opens no route either, and its votes flood as
+§197 describes.
+
+**The liveness trade** (§197, *One copy of each vote*). A vote over a direct route is one copy; if the writer's queue
+is full it is lost, counted in `dropped_frames`, and the ballot retries after its phase timeout. In §8.10 every ballot
+committed in every cell; how many retried after a lost copy was not measured (design note §9.5).
 
 **Opting out.** Set `consensus_votes_to_proposer = false` in the node's configuration, or
 `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false` (any value but `1`, `true`, `yes`, `on`), or the field in code. The node then
-votes at the proposal's scope and opens no route, exactly as 2.43.0 did. Opt out on an electorate's members where its
-proposer cannot be dialled from them and the sends matter more than the admissions saved. Nodes on and off mix in any
-order and any release: a proposer counts a vote whatever its scope.
+votes at every proposal's scope and opens no route, exactly as 2.43.0 did on its default. Opt out on an electorate's
+members where its proposer cannot be dialled from them and the sends matter more than the admissions saved. Nodes on
+and off mix in any order and any release, and a voter whose electorate view differs from the proposer's is still
+counted: a proposer counts a vote whatever its scope.
 
-**Will the compiler tell me?** No: a default, at run time. No wire, frame, `ConsensusMsg` variant or signed byte
-changes. A recording made with the switch off and replayed on a 2.44.0 default diverges at the first vote forward, and
-the divergence is reported (§197's replay note).
+**Will the compiler tell me?** No: a default and a rule at run time. No wire, frame, `ConsensusMsg` variant or signed
+byte changes. A recording made with the switch in another position, or before 2.44.0 with it on, diverges at the first
+vote forward whose scope differs, and the divergence is reported (§197's replay note).
 
 **What you do.** To take the default, nothing; before upgrading, re-baseline `individual_flood_fallbacks`,
 `gossip_signals_delivered_total{kind="consensus.vote"}` and connection counts, move any in-process reader of other
 proposers' votes to the decision (`COMMIT`, `consensus/life/…`), and check proposers near `max_connections`. To keep
-2.43.0's behaviour, opt out as above.
+2.43.0's default behaviour, opt out as above.
 
 - ***Check:*** `cargo test --lib --features tls,test-frame-filter -- consensus_votes_to_proposer_tests::
-  electorate_routes::` (`a_default_node_votes_to_the_proposer_beside_one_that_opts_out`: a node on the default votes
-  `Individual`, one that opts out votes at the group's scope, each proposing to the other) and `cargo test -p
-  mycelium-core --lib -- votes_to_proposer` (`the_votes_to_proposer_switch_comes_from_the_environment`,
-  `a_file_without_the_votes_to_proposer_key_keeps_the_default_and_a_file_can_opt_out`).
+  electorate_routes::` (`a_plain_group_votes_at_the_groups_scope_with_the_switch_on`,
+  `a_default_voter_in_a_verified_electorate_votes_individual_and_warms_a_route`,
+  `a_cluster_ballot_votes_individual_by_default`, `with_the_switch_off_every_vote_goes_at_the_proposals_scope`,
+  `a_voter_without_the_electorate_view_votes_at_the_groups_scope_beside_one_with_it`,
+  `a_default_node_votes_to_the_proposer_beside_one_that_opts_out`) and `cargo test -p mycelium-core --lib --
+  votes_to_proposer an_empty_configuration_file`.
 - **Code:** `mycelium-core/src/config.rs` (`GossipConfig::default`, `consensus_votes_to_proposer`); `src/consensus.rs`
-  (`run_consensus_listener`'s `vote_scope`, `warm_electorate_route`). Design: `docs/design/consensus-votes-individual.md`
-  §9 (the flip) and §8.10 (the measurement).
+  (`ConsensusEngine::phase2_vote_scope`, called from `run_consensus_listener`; `warm_electorate_route`). Design:
+  `docs/design/consensus-votes-individual.md` §9 (the decision and the flip) and §8.10 (the measurement).

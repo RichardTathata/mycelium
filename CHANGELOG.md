@@ -9,6 +9,25 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Behaviour change: `consensus_votes_to_proposer` is on by default; a vote goes to the proposer only where that is
+  measured cheaper** (#874 PR 4; `deprecations.md` §229; design note §9; the maintainer's decision of 2026-12-16). With
+  the switch on, a consensus acceptor sends both phase-2 vote forms `Individual` to the proposer **only for a `Cluster`
+  or `Groups` proposal, or a `Group` proposal of a verified electorate it holds**, and opens electorate routes (§227) for
+  the latter; **a plain group's votes stay at the group's scope**, where an unrouted `Individual` vote measured dearer
+  (§8.10's no-route arms; §6.2). The scope is chosen in one place, `ConsensusEngine::phase2_vote_scope`. **For operators
+  who turned the switch on in 2.42.0 or 2.43.0:** it sent every vote `Individual`; a plain group's votes now go at the
+  group's scope again (declare the group an electorate to keep one-send votes). A configuration file that does not name
+  the key takes the new default: the field-level `#[serde(default)]` is removed from `consensus_votes_to_proposer` and
+  from `consensus_record_acceptance_group` (whose default stays `false`; `configuration.md`'s stale "`true` one MINOR
+  later" is corrected). **The degraded cases**, for a verified electorate: a proposer its voters cannot dial floods every
+  vote, about 1.7× the group's scope (about 21 700 sends against 12 527 over 12 ballots, N = 30, g = 5; the scope arm
+  unpaired); a full route set cost 1 646 sends a ballot against 1 585 (the Cap cell). **Opt out** with
+  `consensus_votes_to_proposer = false` or `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER=false`: every vote at its proposal's
+  scope and no route, as 2.43.0's default. Nodes on and off mix in any order. The design note's §8.10 and
+  `what-is-proven.md` now give each Undialable run's ratio separately (about 1.7× in the run of record, about 1.15× in
+  the earlier run with one voter dialable). *Check:* `cargo test --lib --features tls,test-frame-filter --
+  consensus_votes_to_proposer_tests:: electorate_routes::` and `cargo test -p mycelium-core --lib -- votes_to_proposer
+  an_empty_configuration_file`.
 - **Behaviour change: `consensus_votes_to_proposer` is on by default, and electorate routes with it** (#874 PR 4;
   `deprecations.md` §229; design note §9). A consensus acceptor that does not set the switch now sends both phase-2
   vote forms `Individual` to the proposer, as its promises and refusals already go, instead of at the proposal's scope,
