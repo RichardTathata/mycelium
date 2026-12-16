@@ -1141,6 +1141,50 @@ A quiet phase slowed past 2.2 s by the same stall put the quiet calls past their
 It now collects at the instant captured when the wait ends, before the quiet calls are minted. A planted 2.5 s sleep
 after the quiet revokes failed it (1010 against 1000) and passes it now.
 
+### A held write needs no disk under it (PR #1000's CI, 2026-12-15)
+
+**The flake.** `a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept`
+(`src/agent/call_cancel_tests.rs`) panicked *"the cancel is answered: Elapsed(())"* in the strict `compliance,a2a` lib
+run of run 49552826569 (job 152571390633), on a branch that changed no Rust; first sighting in the last 200 failed CI
+runs. The test holds the gateway's revoke write (`hold_revoke_writes`), releases it, and bounds the `tasks/cancel`
+answer at 15 s. After the release the answer waits on one thing that can take long: the WAL's required-sync write
+(`finish_revoke` → `kv_set_requiring_sync` → `append_sync`), whose `fdatasync` has no bound by design (`CallSink::decided`'s
+doc). The forward's answer was already noted, so `forwarded_class` returned at once.
+
+**Consistent with a disk stall, not a hang.** The four tests in flight then (this one, `a2a_a_repeated_cancel_against_a_predating_provider_…`,
+`a_cancel_forward_from_another_node_…`, `a_cancel_forward_stops_a_running_call_without_the_kv`) reported within 150 ms
+of each other after 18 s with no result from any test; the last two take 1–2 s alone, have no WAL, and could have
+waited only on their `Lenient` evidence journals (up to 5 s an append) or on setup's file writes. The failure was
+reported 0.6 ms before the next test's `ok`, which a timeout firing on its own clock does not explain. A
+`#[tokio::test]` drops its runtime while it unwinds, and the drop waits for the runtime's blocking tasks — here the
+WAL's `sync_data` (`tokio::fs`, a blocking task) — so under a disk stall the timeout fires mid-stall and the failure is
+reported only once the disk comes back and releases every test at once. **A VM freeze would look the same** (the
+overdue timer fires on resume, beside everything else); the fix is harmless there too. Locally the test passed 3 of 3
+alone and the `agent::call_cancel` module 6 of 6 at eight threads; no product path after the release waits on
+anything but that write.
+
+**The rule.** A test that holds the revoke write to order a cancel's answer, and bounds the answer once released,
+runs its gateway without `[persistence]` and without an evidence journal (`no_journal`; none of these reads it). The
+gate is the stand-in for the write's wait, and the "answered once on disk" and "nothing in the KV before the sync"
+assertions read the gate (`before_revoke_write` in `finish_revoke`), not the disk; without a WAL `finish_revoke`
+writes through `kv_set_with_receipt`, past the same hooks (`before_revoke_write`, `REFUSE_REVOKE_WRITES`) to the same
+KV. Ten tests had the shape, `the_forward_goes_out_while_the_durable_write_is_held_at_every_door` among them (#1006's
+review), and dropped `persist: true`; a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
+(each at its bounded wait after the release; the every-door test at *"answered once on disk: Elapsed"*) and passes
+them now. A required-sync write's ordering (nothing applied before the sync) is pinned in core, by
+`a_refused_required_sync_write_leaves_nothing_visible` and
+`a_synced_write_keeps_its_slot_and_a_crash_restores_exactly_what_was_acknowledged` (`hold_after_sync_under`) in
+`src/lib_tests.rs`; **no test pins it for the revoke write itself.** `a_gateway_crash_between_the_forward_and_the_sync_…`
+aborts the cancel at the gate, before `write_durable` reaches the WAL, so it pins only that a crash before the write
+leaves no record (it would pass with apply-then-persist too, #1006's second review). **Kept on the WAL:** the two `…_while_the_revoke_write_is_held` modes, whose
+`mode` is the WAL's sync mode; their 30 s bound after the release passed under the same 16 s plant, so a stall past
+about 30 s would still fail them.
+
+**The harness's directories** (#1006's review). `node` and `pair_with` named their directories by port alone
+(`i4-mint-{port}`, `i4-mint-ca-{port}`) and removed them before use; ports are unique within a test process, not across
+the test binaries one machine runs at once, so another process could delete a live node's directory. They are named
+by process id too now (`call_mint_tests::test_dir`).
+
 ## Two in-process nodes on one runtime share its starvation (#868, 2026-12-07)
 
 **The flake.** `under_the_default_mode_the_providers_stop_beats_the_acknowledgement_behind_concurrent_mints`

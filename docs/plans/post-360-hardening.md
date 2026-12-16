@@ -2523,6 +2523,24 @@ and exit 13 in `call_mint_tests.rs`) time one call's window and fill nothing. Th
 (`gateway_authority.rs`'s window and hold caps, `evidence_journal.rs`'s actors, `grant_spent.rs`'s prune, `collect`'s
 4 000 terms) pass their times explicitly or hold hour-long windows.
 
+**Known flake, closed (PR #1000's CI, 2026-12-15): a stall under a held write, not a product defect.**
+`agent::call_cancel_tests::a_call_that_completes_while_its_cancel_is_recorded_is_answered_completed_and_its_result_kept`
+panicked *"the cancel is answered: Elapsed(())"* (run 49552826569, job 152571390633, the strict `compliance,a2a` lib
+run) on a branch that changed no Rust; not seen in the 200 failed CI runs before it. Once its held revoke write is
+released, the cancel's answer waits only on the gateway's WAL `fdatasync`. The four tests then in flight reported
+together after an 18 s silence, two of them 1–2 s tests, and the failure 0.6 ms before the next `ok` — consistent with
+a disk stall (the runtime's drop waits for the blocking sync, so the timeout fired mid-stall and was reported when the
+disk returned); a VM freeze would look the same, and the fix is harmless there. **Fixed in the tests:** the ten tests
+that hold the revoke write and bound the released answer, the every-door test among them (#1006's review), run their
+gateway without `[persistence]` and without an evidence journal; the gate stands in for the write, and their "on disk"
+assertions read the gate. Fail-first: a 16 s sleep planted in `finish_revoke` when a WAL is attached failed all ten
+with the WAL, and they pass with it planted. The two `…_while_the_revoke_write_is_held` modes keep the WAL (`mode` is
+its sync mode; 30 s bound, passed under the plant). Persist-before-apply for a required-sync write is pinned in core
+(`a_refused_required_sync_write_leaves_nothing_visible`, the `hold_after_sync_under` test in `src/lib_tests.rs`); no
+test pins it for the revoke write itself — the crash test aborts the cancel before its write, so it pins only that a
+crash before the write leaves no record. The harness's directories are named by process id as well as port.
+Rule: [testing](../wiki/dev/testing/testing.md), *A held write needs no disk under it*.
+
 **Known flake, closed (#962, 2026-12-11): two sleeps ordered the calls, not a product defect.**
 `agent::fleet_history::tests::a_full_set_of_deferred_checks_stops_draining_the_channel` failed intermittently in local
 gate runs under parallel load; no log was kept. The test pins N2 of #642's review: with the deferred-check bound at 1
