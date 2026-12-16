@@ -670,6 +670,11 @@ async fn partial_lost(mesh: &Mesh, slots: &[(String, String, u64)], lost_before:
     lost
 }
 
+/// The Undialable cell's precondition (§8.6: "while relays reach it"): at least this many non-voters hold a connected
+/// writer to the proposer when the cell starts — half the fan-out at N = 30 (`k` = 10). Non-voters can always dial it,
+/// so a relay that loses its writer redials.
+const UNDIALABLE_RELAYS_MIN: usize = 5;
+
 /// Removes the Undialable cell's pause and dial counters, however the case ends.
 struct Undialable { keys: Vec<String> }
 
@@ -716,11 +721,22 @@ async fn measure_phases(cell: &Cell, arms: &[Arm]) -> Vec<Result<Cost, Lost>> {
     let mut first = cell.clone();
     first.arm = arms[0];
     let mut mesh = Mesh::start(&first).await;
-    // The Undialable cell: every writer already up to the first member (its forwarding in-degree's) is connected
-    // first, so relays reach it; then no node can dial it, for the whole run.
+    // The Undialable cell: its voters cannot dial the proposer, **while relays reach it** (§8.6). That precondition is
+    // chosen and asserted, not hoped for (the lead's decision of 2026-12-16): a proposer whose inbound forwarding is
+    // mostly its own voters loses votes at any scope once they cannot dial it (seen: 18 of 60 at `Group` scope). The
+    // proposer is the member that the most non-voters hold as a forwarding target, moved to the head of the rotation;
+    // once their writers to it are up, at least `UNDIALABLE_RELAYS_MIN` of them must be connected, or the cell fails
+    // as a setup failure — not "not measured".
     let mut undialable: Option<(usize, Undialable)> = None;
     if cell.undialable {
-        let p = mesh.groups[0].1[0];
+        let members = mesh.groups[0].1.clone();
+        let relays_to = |m: &Mesh, p: usize| -> Vec<usize> {
+            let id = m.agents[p].node_id();
+            (0..n).filter(|i| !members.contains(i) && m.agents[*i].peer_list_tx.borrow().contains(id)).collect()
+        };
+        let p = *members.iter().max_by_key(|&&m| relays_to(&mesh, m).len()).expect("a member");
+        let at = members.iter().position(|&m| m == p).expect("p is a member");
+        mesh.groups[0].1.rotate_left(at);
         let pid = mesh.agents[p].node_id().clone();
         let keepers_up = |m: &Mesh| (0..n).filter(|&i| i != p && m.agents[i].peer_list_tx.borrow().contains(&pid))
             .all(|i| m.agents[i].peer_writers.pin().get(&pid).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire)));
@@ -751,6 +767,12 @@ async fn measure_phases(cell: &Cell, arms: &[Arm]) -> Vec<Result<Cost, Lost>> {
             !mesh.agents[v].peer_writers.pin().get(&pid).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire))
         })).await;
         assert!(none_connected, "N={n} g={g}: a voter still holds a connected writer to node {p} after its eviction");
+        // The precondition: relays reach it.
+        let relays: Vec<usize> = relays_to(&mesh, p).into_iter().filter(|&i| mesh.agents[i].peer_writers.pin().get(&pid)
+            .is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire))).collect();
+        assert!(relays.len() >= UNDIALABLE_RELAYS_MIN, "N={n} g={g}: SETUP FAILURE, not a measurement: node {p} has {} \
+            connected writers from non-voters ({relays:?}), fewer than {UNDIALABLE_RELAYS_MIN}: relays would not reach it", relays.len());
+        eprintln!("Undialable: proposer node {p}, {} non-voters with a connected writer to it: {relays:?}", relays.len());
         undialable = Some((p, Undialable { keys }));
     }
     let mut out = Vec::new();
