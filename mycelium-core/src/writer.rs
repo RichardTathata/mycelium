@@ -34,6 +34,30 @@ const STATE_REQ_CHAN: &str = "writer/state-request";
 pub static TEST_CONNECT_PAUSE_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
     std::sync::LazyLock::new(papaya::HashMap::new);
 
+/// **Test-only** count of a data writer's dial attempts, per **source node and destination peer**: inert unless a test
+/// inserts the key ([`test_dial_key`]), as for [`TEST_CONNECT_PAUSE_MS`]. The source node is told apart by its
+/// `dropped_frames` counter, one `Arc` per node, which every data writer of that node holds (#874 PR 3b's Undialable
+/// cell: dials per voter to one proposer).
+#[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_DIALS: std::sync::LazyLock<papaya::HashMap<String, Arc<AtomicU64>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// **Test-only** pause before a data writer's connect, per **source node and destination peer** (keyed as
+/// [`TEST_DIALS`]): past the connect bound, one node cannot dial one peer while every other node can (#874 PR 3b's
+/// Undialable cell: its voters cannot dial the proposer; relays can). Inert unless a test fills it.
+#[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+#[doc(hidden)]
+pub static TEST_CONNECT_PAUSE_FROM_MS: std::sync::LazyLock<papaya::HashMap<String, u64>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// The key of [`TEST_DIALS`] for the node whose `dropped_frames` counter is `dropped_frames`, dialling `peer`.
+#[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
+#[doc(hidden)]
+pub fn test_dial_key(dropped_frames: &Arc<AtomicU64>, peer: &str) -> String {
+    format!("{:p}|{peer}", Arc::as_ptr(dropped_frames))
+}
+
 /// **Test-only** pause, per destination peer (`NodeId` as a string), in each batch a writer writes,
 /// after the queue is drained into the buffer and before the flush — so a test can hold dequeued frames
 /// inside the write while the node shuts down.
@@ -530,6 +554,12 @@ pub async fn run_peer_writer(
                 // `test-support` as for the map (see `TEST_CONNECT_PAUSE_MS`): inert unless a test fills it.
                 #[cfg(any(test, feature = "test-frame-filter", feature = "test-support"))]
                 {
+                    let from = test_dial_key(&dropped_frames, &hook);
+                    if let Some(c) = TEST_DIALS.pin().get(&from) {
+                        c.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let pause_from = TEST_CONNECT_PAUSE_FROM_MS.pin().get(&from).copied();
+                    if let Some(ms) = pause_from { crate::sim_seam::sleep_ms("writer/test-connect-pause", ms).await; }
                     let pause = TEST_CONNECT_PAUSE_MS.pin().get(&hook).copied();
                     if let Some(ms) = pause { crate::sim_seam::sleep_ms("writer/test-connect-pause", ms).await; }
                 }

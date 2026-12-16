@@ -9,6 +9,13 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Electorate routes measured** (#874 PR 3b, design note §8.10; test only). The `#[ignore]`d
+  `vote_sends_with_electorate_routes_are_at_or_below_group_scope` runs every cell of §8.6, and its results are recorded:
+  a routed vote costs about one send (4.1–14.4 sends a ballot against 512–4 036 at the group's scope, N = 30 and 64).
+  Every measured cell passes its criterion except Undialable's send criterion, not met by 48 sends of about 21 700
+  (0.2 %, within one flood's per-frame variance); its copy count, which measures #1016's promise directly, passes. Four
+  scope arms are not measured, each loss explained by counted drops. Test-only hooks (`TEST_ROUTE_CAP`, `TEST_DIALS`,
+  `TEST_CONNECT_PAUSE_FROM_MS`, a route-copy tally); no change to a shipped build.
 - **Docs: electorate routes, for operators** (2026-12-16; the docs #1013 deferred). Documentation only. The
   `consensus_votes_to_proposer` field (`configuration.md` and its doc comment) says that with it on a voter opens
   electorate routes to proposers of groups of at most `k` members (§227). `tuning.md` gains an *Electorate routes*

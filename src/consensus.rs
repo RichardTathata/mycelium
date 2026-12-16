@@ -2345,7 +2345,14 @@ impl ConsensusEngine {
         let in_peers = peers.pin().contains_key(proposer);
         if !crate::agent::electorate_routes::route_wanted(g, k, member, in_peers) { return; }
         let t = &self.task_ctx;
-        t.electorate_routes.warm(proposer, k, || {
+        // The measurement's hook (§8.6): a forced cap on this node's route set, `0` for the arm with no routes.
+        #[cfg(test)]
+        let cap = TEST_ROUTE_CAP.pin().get(&t.node_id.to_string()).copied().unwrap_or(k);
+        #[cfg(not(test))]
+        let cap = k;
+        #[cfg(test)]
+        let tally = crate::agent::tasks::send_tally::for_node(&t.node_id);
+        let _warm = t.electorate_routes.warm(proposer, cap, || {
             // As `connect_peer`'s warm-up: spawn the writer and hand it a `Ping` so it dials now, during the
             // proposer's phase 1, ahead of the votes. Best effort: a full queue or a stopping node skips it.
             if let Some(tx) = mycelium_core::writer::get_or_spawn_writer(
@@ -2363,9 +2370,18 @@ impl ConsensusEngine {
                     sender: t.node_id.clone(),
                     known_peers: Vec::new(),
                 });
-                let _ = tx.try_send_counted("writer/route-ping", ping);
+                let _verdict = tx.try_send_counted("writer/route-ping", ping);
+                // A warm-up `Ping` the writer took: one send in the measurement (§8.6).
+                #[cfg(test)]
+                if matches!(_verdict, mycelium_core::sim_seam::ChanVerdict::Sent)
+                    && let Some(tally) = &tally
+                {
+                    tally.count(&format!("ping|route|{proposer}"));
+                }
             }
         });
+        #[cfg(test)]
+        if let Some(tally) = &tally { tally.count(&format!("warm|{_warm:?}|{proposer}")); }
     }
 
     // ── P2: electorate groups (`docs/design/consensus-electorate.md` §8) ─────────────────────────
@@ -5388,6 +5404,12 @@ impl ConsensusRefused {
 }
 
 // ── Voter task ───────────────────────────────────────────────────────────────
+
+/// Test hook, per voter node: the cap its electorate route set is held to in place of `k` — `2` for §8.6's Cap cell,
+/// `0` for the measurement's arm with no routes (every warm `Refused`, no writer spawned, no `Ping`).
+#[cfg(test)]
+pub(crate) static TEST_ROUTE_CAP: std::sync::LazyLock<papaya::HashMap<String, usize>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
 
 /// Test hook, per acceptor node: a slot prefix and how many of its prepares still go unanswered — a promise lost, so
 /// the proposer's prepare phase waits out its timeout and the next ballot decides.

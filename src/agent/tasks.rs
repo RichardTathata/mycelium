@@ -602,6 +602,15 @@ pub(super) async fn run_gossip_shard(
                                     // relay handed before this rule, with no amplification.
                                     let originated = sender_hash == self_id.id_hash();
                                     if (pinned || (routed && originated)) && !is_target {
+                                        // The measurement's count of this rule (PR 3b's Undialable cell): each copy
+                                        // handed to a peer that is only routed, labelled by whether this node
+                                        // originated the frame — a relayed one, which the rule forbids, would show.
+                                        #[cfg(all(test, feature = "consensus"))]
+                                        if routed && !pinned
+                                            && let Some((t, l)) = &tally_label
+                                        {
+                                            t.count(&format!("copy|{}|{l}", if originated { "originated" } else { "relayed" }));
+                                        }
                                         send_to_peer!(target, data);
                                     }
                                 } else {
