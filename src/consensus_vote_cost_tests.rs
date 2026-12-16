@@ -93,24 +93,103 @@ fn classify_decode(me: &NodeId, sig: &crate::Signal) -> Option<String> {
     Some(format!("decode|{slot}|{form}|{me}"))
 }
 
+/// Which votes a case measures: at the proposal's scope (`Group`, or `Cluster` for a cluster proposal), or
+/// `Individual` to the proposer with the electorate routes PR 3a built, or `Individual` with routes disabled
+/// (`consensus::TEST_ROUTE_CAP` = 0: §6.2's baseline, the design note's "no-route arm").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arm { Group, Routes, NoRoutes }
+
+impl Arm {
+    fn to_proposer(self) -> bool { self != Arm::Group }
+    fn label(self) -> &'static str {
+        match self { Arm::Group => "scope", Arm::Routes => "routes", Arm::NoRoutes => "no-route" }
+    }
+}
+
+/// One case of the measurement: a mesh, an electorate placement, an arm, and the ballots run on it.
+#[derive(Clone, Debug)]
+struct Cell {
+    n:          usize,
+    g:          usize,
+    arm:        Arm,
+    /// Every member proposing its own slot at once (`g` proposals in flight), or one ballot at a time.
+    concurrent: bool,
+    /// The electorate is the last `g` nodes to start, not the first.
+    late:       bool,
+    ballots:    usize,
+    /// The ballot whose proposer's own listener is held (`a_proposers_own_listener_…`).
+    hold:       Option<usize>,
+    /// `cluster_propose` over every node, rotating over the first nodes, instead of a group proposal.
+    cluster:    bool,
+    /// Groups each node is in: 1, or 3 (§8.6's Many-groups cell: `n / g` groups of `g` in each of three partitions;
+    /// every group proposes at once in each round, its proposer rotating over its members).
+    groups:     usize,
+    tls:        bool,
+    /// `writer_idle_timeout_secs` on every node.
+    idle_secs:  Option<u64>,
+    /// The least time from one round's start to the next's (the long run's 200 ballots over 120 s).
+    pace:       Option<Duration>,
+    /// A wait after each round ends (the sparse cell's 2 s, so every route idles out between ballots).
+    gap:        Option<Duration>,
+    /// A forced cap on every node's route set (`TEST_ROUTE_CAP`); the no-route arm forces 0 whatever this says.
+    route_cap:  Option<usize>,
+    /// The first member cannot be dialled (`TEST_CONNECT_PAUSE_MS`) once the writers already up to it are connected.
+    undialable: bool,
+    /// The second member is shut down and started again mid-run.
+    restart:    bool,
+}
+
+impl Cell {
+    fn base(n: usize, g: usize, arm: Arm, concurrent: bool, late: bool, ballots: usize) -> Cell {
+        Cell {
+            n, g, arm, concurrent, late, ballots, hold: None, cluster: false, groups: 1, tls: false, idle_secs: None,
+            pace: None, gap: None, route_cap: None, undialable: false, restart: false,
+        }
+    }
+    /// The full mesh `N = g` whose counts the model gives exactly.
+    fn full_mesh(&self) -> bool { self.n == self.g && !self.cluster && self.groups == 1 }
+}
+
 struct Mesh {
     agents:     Vec<Arc<GossipAgent>>,
-    members:    Vec<usize>,
+    cfgs:       Vec<GossipConfig>,
+    /// Each group's name and members (indices); for a cluster proposal, one unnamed "group" of every node.
+    groups:     Vec<(String, Vec<usize>)>,
     tallies:    Vec<Arc<Tally>>,
     _listeners: Vec<ConsensusListenerHandle>,
     taps:       Vec<tokio::task::JoinHandle<()>>,
+    k:          usize,
+    tls:        bool,
+}
+
+/// A tap on `a` that counts the votes it admits from another node; it never counts toward the kind's fill.
+fn spawn_tap(a: &GossipAgent, t: &Arc<Tally>) -> tokio::task::JoinHandle<()> {
+    let mut rx = a.task_ctx.signal_handlers.register_tap(Arc::from(consensus_kind::VOTE), 65_536);
+    let (me, t) = (a.node_id().clone(), Arc::clone(t));
+    tokio::spawn(async move {
+        while let Some(sig) = rx.recv().await {
+            if sig.sender == me { continue; }
+            if let Some((form, slot)) = phase2(&sig.payload) {
+                t.count(&format!("deliver|{slot}|{form}|{me}|{}", sig.sender));
+            }
+        }
+    })
 }
 
 impl Mesh {
-    /// `n` nodes on defaults (SWIM on, auto fan-out), each bootstrapped to one earlier node; the first `g` to start
-    /// (or, `late`, the last `g`) join the group.
-    /// Ready when every node knows every other, holds its full forwarding set, and sees the whole roster.
-    async fn start(n: usize, g: usize, to_proposer: bool, late: bool) -> Mesh {
+    /// `n` nodes on defaults (SWIM on, auto fan-out), each bootstrapped to one earlier node; the electorate (or, for
+    /// the Many-groups cell, the groups) join. Ready when every node knows every other, holds its full forwarding set,
+    /// sees every roster whole, and, under `[tls]`, holds every other node's key.
+    async fn start(cell: &Cell) -> Mesh {
+        let (n, g) = (cell.n, cell.g);
         let ports: Vec<u16> = (0..n).map(|_| alloc_port()).collect();
         let ids: Vec<NodeId> = ports.iter().map(|p| NodeId::new("127.0.0.1", *p).unwrap()).collect();
         let mut agents = Vec::with_capacity(n);
         let mut tallies = Vec::with_capacity(n);
+        let mut cfgs = Vec::with_capacity(n);
         let mut tree = fastrand::Rng::with_seed(874);
+        let cert_dir = std::env::temp_dir().join(format!("myc-votecost-{}", ports[0]));
+        if cell.tls { let _ = std::fs::remove_dir_all(&cert_dir); }
         for i in 0..n {
             let mut cfg = GossipConfig::default();
             cfg.bind_port = ports[i];
@@ -129,43 +208,100 @@ impl Mesh {
             // first by a five-link chain (the direct copy from the origin late in a busy writer queue) admits the
             // frame and relays it to no one, counted `relays_hops_spent` — no loss (every other member had its own
             // direct copy), but one shard entry and `g − 2` sends short of the model (the CI flake on PR #1004).
-            if n == g { cfg.default_ttl = cfg.default_ttl.max(n as u8); }
+            if cell.full_mesh() { cfg.default_ttl = cfg.default_ttl.max(n as u8); }
+            if let Some(s) = cell.idle_secs { cfg.writer_idle_timeout_secs = s; }
+            #[cfg(feature = "tls")]
+            if cell.tls {
+                cfg.tls = Some({
+                    let mut t = crate::config::TlsConfig::default();
+                    t.auto_cert_dir = cert_dir.clone();
+                    t
+                });
+            }
             let t = Arc::new(Tally { classify_frame, classify_decode, counts: papaya::HashMap::new() });
             TALLIES.pin().insert(ids[i].to_string(), Arc::clone(&t));
-            cfg.consensus_votes_to_proposer = to_proposer;
+            match (cell.arm, cell.route_cap) {
+                (Arm::NoRoutes, _) => { crate::consensus::TEST_ROUTE_CAP.pin().insert(ids[i].to_string(), 0); }
+                (_, Some(cap)) => { crate::consensus::TEST_ROUTE_CAP.pin().insert(ids[i].to_string(), cap); }
+                _ => {}
+            }
+            cfg.consensus_votes_to_proposer = cell.arm.to_proposer();
             tallies.push(t);
+            cfgs.push(cfg.clone());
             agents.push(Arc::new(GossipAgent::new(ids[i].clone(), cfg)));
         }
         for a in &agents { a.start().await.unwrap(); }
         // Listeners on every node before any proposal (testing.md § Multi-node consensus tests).
         let listeners = agents.iter().map(|a| a.consensus().start_consensus_listener(ConsensusConfig::default())).collect();
-        // A tap on every node counts the votes it admits from another node; it never counts toward the kind's fill.
-        let taps = agents.iter().zip(&tallies).map(|(a, t)| {
-            let mut rx = a.task_ctx.signal_handlers.register_tap(Arc::from(consensus_kind::VOTE), 65_536);
-            let (me, t) = (a.node_id().clone(), Arc::clone(t));
-            tokio::spawn(async move {
-                while let Some(sig) = rx.recv().await {
-                    if sig.sender == me { continue; }
-                    if let Some((form, slot)) = phase2(&sig.payload) {
-                        t.count(&format!("deliver|{slot}|{form}|{me}|{}", sig.sender));
-                    }
+        let taps = agents.iter().zip(&tallies).map(|(a, t)| spawn_tap(a, t)).collect();
+        let groups: Vec<(String, Vec<usize>)> = if cell.cluster {
+            vec![(String::new(), (0..n).collect())]
+        } else if cell.groups == 1 {
+            vec![(GROUP.to_string(), if cell.late { (n - g..n).collect() } else { (0..g).collect() })]
+        } else {
+            // Three partitions of the nodes into groups of `g`, each a seeded shuffle: every node is in three groups,
+            // so it hears up to 3(g − 1) proposers, more than `k`.
+            assert_eq!(n % g, 0, "the Many-groups cell partitions {n} nodes into groups of {g}");
+            let mut out = Vec::new();
+            for part in 0..cell.groups {
+                let mut order: Vec<usize> = (0..n).collect();
+                fastrand::Rng::with_seed(8740 + part as u64).shuffle(&mut order);
+                for (j, chunk) in order.chunks(g).enumerate() {
+                    out.push((format!("{GROUP}-{part}-{j}"), chunk.to_vec()));
                 }
-            })
-        }).collect();
-        let members: Vec<usize> = if late { (n - g..n).collect() } else { (0..g).collect() };
-        for &m in &members { agents[m].mesh().join_group(GROUP); }
-
+            }
+            out
+        };
+        for (name, members) in groups.iter().filter(|(name, _)| !name.is_empty()) {
+            for &m in members { agents[m].mesh().join_group(name.as_str()); }
+        }
         let k = mycelium_core::config::resolved_fanout(0, 0, n - 1);
-        let ready = until(Duration::from_secs(60), || agents.iter().all(|a| {
+        let mesh = Mesh { agents, cfgs, groups, tallies, _listeners: listeners, taps, k, tls: cell.tls };
+        mesh.ready().await;
+        mesh
+    }
+
+    /// The structural readiness poll (`start`'s, and after a restart).
+    async fn ready(&self) {
+        let (n, k) = (self.agents.len(), self.k);
+        let ids: Vec<NodeId> = self.agents.iter().map(|a| a.node_id().clone()).collect();
+        let ok = until(Duration::from_secs(90), || self.agents.iter().all(|a| {
             a.peers().len() == n - 1
                 && a.peer_list_tx.borrow().len() == k
-                && a.mesh().group_members(GROUP).len() == g
+                && self.groups.iter().filter(|(name, _)| !name.is_empty())
+                    .all(|(name, m)| a.mesh().group_members(name).len() == m.len())
+                && (!self.tls || ids.iter().filter(|id| *id != a.node_id())
+                    .all(|id| a.task_ctx.peer_keys.pin().get(id).is_some_and(|key| !key.is_empty())))
         })).await;
-        assert!(ready, "the mesh of {n} never settled: peers {:?}, forwarding sets {:?} (want {k}), rosters {:?}",
-            agents.iter().map(|a| a.peers().len()).collect::<Vec<_>>(),
-            agents.iter().map(|a| a.peer_list_tx.borrow().len()).collect::<Vec<_>>(),
-            agents.iter().map(|a| a.mesh().group_members(GROUP).len()).collect::<Vec<_>>());
-        Mesh { agents, members, tallies, _listeners: listeners, taps }
+        assert!(ok, "the mesh of {n} never settled: peers {:?}, forwarding sets {:?} (want {k}), rosters {:?}",
+            self.agents.iter().map(|a| a.peers().len()).collect::<Vec<_>>(),
+            self.agents.iter().map(|a| a.peer_list_tx.borrow().len()).collect::<Vec<_>>(),
+            self.agents.iter().map(|a| self.groups.iter().filter(|(name, _)| !name.is_empty())
+                .map(|(name, _)| a.mesh().group_members(name).len()).sum::<usize>()).collect::<Vec<_>>());
+    }
+
+    /// Every member, once.
+    fn members(&self) -> Vec<usize> {
+        let mut m: Vec<usize> = self.groups.iter().flat_map(|(_, m)| m.iter().copied()).collect();
+        m.sort_unstable();
+        m.dedup();
+        m
+    }
+
+    /// Shuts node `i` down and starts it again on the same address and configuration (§8.6's Restart cell): a new
+    /// listener and tap, its tally kept, its groups re-joined; then waits for the whole mesh to be ready again.
+    async fn restart(&mut self, i: usize) {
+        self.taps[i].abort();
+        self.agents[i].shutdown().await;
+        let a = Arc::new(GossipAgent::new(self.agents[i].node_id().clone(), self.cfgs[i].clone()));
+        a.start().await.expect("the restarted node binds its address again");
+        self._listeners.push(a.consensus().start_consensus_listener(ConsensusConfig::default()));
+        self.taps[i] = spawn_tap(&a, &self.tallies[i]);
+        for (name, members) in self.groups.iter().filter(|(name, _)| !name.is_empty()) {
+            if members.contains(&i) { a.mesh().join_group(name.as_str()); }
+        }
+        self.agents[i] = a;
+        self.ready().await;
     }
 
     fn counts(&self) -> BTreeMap<String, u64> {
@@ -180,6 +316,7 @@ impl Mesh {
         for t in &self.taps { t.abort(); }
         for a in &self.agents {
             TALLIES.pin().remove(&a.node_id().to_string());
+            crate::consensus::TEST_ROUTE_CAP.pin().remove(&a.node_id().to_string());
         }
         for a in self.agents { a.shutdown().await; }
     }
@@ -271,6 +408,7 @@ struct Cost {
     g:           usize,
     k:           usize,
     scope:       &'static str,
+    arm:         Arm,
     /// Every member proposing its own slot at once (`g` proposals in flight), or one ballot at a time.
     concurrent:  bool,
     /// The electorate is the last `g` nodes to start, not the first.
@@ -304,16 +442,157 @@ struct Cost {
     fallbacks:   f64,
     /// Sends per vote frame, by ballot: the range across ballots.
     per_vote:    (f64, f64),
+    /// Warm-up `Ping`s a route's warm handed to a writer, every node: one send each (§8.6).
+    pings:       f64,
+    /// `electorate_route_floods` over the run, every node.
+    route_floods: f64,
+    /// Route warms by outcome over the run, every node (totals, not per ballot): opened, re-stamped, held, refused,
+    /// direct (the proposer already a target or pinned).
+    warms:       [u64; 5],
+    /// `cached_connections`, summed over the nodes, before the ballots and after.
+    conns:       (usize, usize),
+    /// Each ballot's own figures.
+    per_slot:    Vec<SlotCost>,
+    /// The route sets' samples (the routes arm; `None` otherwise).
+    sample:      Option<Sample>,
+    /// The undialable proposer's voters: `(voter, dials to it, frames to it)`, and the run's seconds from the pause.
+    dials:       Vec<(usize, u64, u64)>,
+    run_secs:    f64,
+    /// Warm-up `Ping`s to each proposer (index), every node.
+    pings_to:    BTreeMap<usize, u64>,
 }
 
 impl Cost {
     fn sends_per_vote(&self) -> f64 { self.sends / self.votes }
     fn sends_per_remote_vote(&self) -> f64 { (self.sends - self.own_sends) / (self.votes - self.own_votes) }
+    /// §8.6's figure: vote sends plus warm-up `Ping`s, per ballot.
+    fn cost(&self) -> f64 { self.sends + self.pings }
+    fn remote_votes(&self) -> f64 { self.votes - self.own_votes }
+}
+
+/// One ballot's figures.
+#[derive(Debug, Clone)]
+struct SlotCost {
+    /// The proposer's index.
+    proposer: usize,
+    /// Vote frames handed to writers, every node.
+    sends:    u64,
+    /// Vote frames emitted by members other than the proposer.
+    remote:   u64,
+    /// For a ballot run after the Restart cell's node was back: seconds since it was.
+    since_back: Option<f64>,
+}
+
+/// What the samples of every node's route set saw (§8.6's Cap and Many-groups bounds).
+#[derive(Debug, Clone, Default)]
+struct Sample {
+    cap:       usize,
+    samples:   usize,
+    /// The most routes any node held at a sample.
+    max_routes: usize,
+    /// The most connected or dialling writers, at one node, to peers it has ever routed that are neither forwarding
+    /// targets nor pinned.
+    max_live:  usize,
+    /// Node samples where the set held more than `cap`, or those writers outnumbered the set.
+    over:      usize,
+    /// A routed peer's writer that was live at one sample and ended at the next, the route still held: an
+    /// eviction (the shuffle's `evict_links`, SWIM) or an idle close.
+    writer_ends: usize,
+}
+
+/// Samples every node's route set every 25 ms until `stop` (the routes arm). The two reads of the set's size bracket
+/// the writer reads, and the larger is the one judged.
+fn spawn_sampler(agents: Vec<Arc<GossipAgent>>, cap: usize, stop: Arc<std::sync::atomic::AtomicBool>) -> tokio::task::JoinHandle<Sample> {
+    use std::collections::HashSet;
+    use std::sync::atomic::Ordering;
+    tokio::spawn(async move {
+        let n = agents.len();
+        let mut ever: Vec<HashSet<NodeId>> = vec![HashSet::new(); n];
+        let mut live_before: Vec<HashSet<NodeId>> = vec![HashSet::new(); n];
+        let mut s = Sample { cap, ..Sample::default() };
+        while !stop.load(Ordering::Acquire) {
+            for (i, a) in agents.iter().enumerate() {
+                let routes = &a.task_ctx.electorate_routes;
+                let before = routes.len();
+                let held = routes.peers();
+                for p in &held { ever[i].insert(p.clone()); }
+                let targets = a.peer_list_tx.borrow().clone();
+                let (pinned, writers) = (a.pinned_peers.pin(), a.peer_writers.pin());
+                let (mut live, mut now_live) = (0usize, HashSet::new());
+                for p in &ever[i] {
+                    let w = writers.get(p).filter(|e| e.is_live());
+                    if w.is_some_and(|e| !e.backing_off.load(Ordering::Acquire))
+                        && !targets.contains(p) && !pinned.contains_key(p)
+                    {
+                        live += 1;
+                    }
+                    if w.is_some() {
+                        now_live.insert(p.clone());
+                    } else if live_before[i].contains(p) && held.contains(p) {
+                        s.writer_ends += 1;
+                    }
+                }
+                live_before[i] = now_live;
+                let len = before.max(routes.len());
+                s.max_routes = s.max_routes.max(len);
+                s.max_live = s.max_live.max(live);
+                if len > cap || live > len { s.over += 1; }
+            }
+            s.samples += 1;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        s
+    })
+}
+
+/// The counted doors a frame can be lost on, every node: `dropped_frames`, `frames_fate_unknown`, a relay refused by a
+/// full or a stopped gossip shard (`SignalDropDoor::ForwardFull`, `ForwardClosed`) — and a relay not made because the
+/// signal arrived with its hop budget spent (`relays_hops_spent`; not a loss, but the model's full-mesh shard count
+/// assumes every member relays, #953 — a full mesh runs with a budget of `n`, so there it is none, asserted).
+fn lost_counts(mesh: &Mesh) -> (u64, u64, u64, u64, u64) {
+    use mycelium_core::signal::SignalDropDoor;
+    mesh.agents.iter().fold((0, 0, 0, 0, 0), |(d, f, r, c, h), a| {
+        let (s, sh) = (a.system_stats(), &a.task_ctx.signal_handlers);
+        (d + s.dropped_frames, f + s.frames_fate_unknown, r + sh.drops_at(SignalDropDoor::ForwardFull),
+         c + sh.drops_at(SignalDropDoor::ForwardClosed), h + sh.relays_hops_spent())
+    })
+}
+
+/// Named beside the doors when a case is not measured, not counted toward them (#1012's review, M4): a writer's
+/// frames dropped as it was evicted (a subset of `dropped_frames`), and writes that made no progress within
+/// `peer_write_stall_timeout_ms` (events, whose frames are counted on the doors).
+fn cause_counts(mesh: &Mesh) -> (u64, u64) {
+    mesh.agents.iter().fold((0, 0), |(e, st), a| {
+        let s = a.system_stats();
+        (e + s.frames_dropped_on_evict, st + s.outbound_stalls)
+    })
+}
+
+/// One slot's structural end (see `measure_cell`).
+#[allow(clippy::too_many_arguments)]
+fn slot_settled(per_node: &Snapshot, slot: &str, p: &str, decided: u64, require_group: bool, to_proposer: bool,
+    full_mesh: bool, n: usize, g: usize) -> bool {
+    if !answered_whole(per_node, slot, p, decided) { return false; }
+    let SlotCounts { emitted, emitted_remote, at_p, admitted, entered, done } = slot_counts(per_node, slot, p);
+    let group_ok = !require_group || to_proposer || admitted == emitted * (g as u64 - 1);
+    let shards_ok = !full_mesh
+        || entered == if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
+    emitted_remote > 0 && at_p >= emitted_remote && group_ok && entered == done && shards_ok
+}
+
+/// Removes the Undialable cell's pause and dial counters, however the case ends.
+struct Undialable { peer: String, keys: Vec<String> }
+
+impl Drop for Undialable {
+    fn drop(&mut self) {
+        mycelium_core::writer::TEST_CONNECT_PAUSE_MS.pin().remove(&self.peer);
+        for k in &self.keys { mycelium_core::writer::TEST_DIALS.pin().remove(k); }
+    }
 }
 
 /// Runs `ballots` group proposals in a mesh of `n` with an electorate of `g`, the proposer rotating over the
 /// electorate — one at a time, or (`concurrent`) in rounds where every member proposes its own slot at once — and
-/// counts every phase-2 vote frame they cost.
+/// counts every phase-2 vote frame they cost. `to_proposer`: the routes arm.
 ///
 /// `hold`: a ballot whose proposer's own listener is held (`consensus::hold_proposals`) until the proposal has
 /// ended, so it hears its own proposal only after its node decided.
@@ -321,60 +600,123 @@ impl Cost {
 /// `Err(Lost)`: in a full mesh, the case never settled and a frame was lost on a counted door while it ran, so its
 /// counts are not the model's to judge (see [`Lost`]).
 async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: bool, ballots: usize, hold: Option<usize>) -> Result<Cost, Lost> {
-    let mesh = Mesh::start(n, g, to_proposer, late).await;
+    let mut cell = Cell::base(n, g, if to_proposer { Arm::Routes } else { Arm::Group }, concurrent, late, ballots);
+    cell.hold = hold;
+    measure_cell(&cell).await
+}
+
+/// [`measure`] for any [`Cell`]: its arm, its proposals (group, cluster, many groups), its settings (TLS, idle timeout,
+/// pacing, a forced cap) and its faults (an undialable proposer, a restart).
+async fn measure_cell(cell: &Cell) -> Result<Cost, Lost> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let (n, g) = (cell.n, cell.g);
+    let to_proposer = cell.arm.to_proposer();
+    let mut mesh = Mesh::start(cell).await;
+    let members = mesh.members();
     // How many nodes hold each member as a forwarding target: in a freshly formed mesh the first nodes to start are
     // over-represented (each node's active set fills from the peers it learned first, and drifts by one swap a tick).
-    let in_degree = mesh.members.iter().map(|&m| {
+    let in_degree = members.iter().map(|&m| {
         let id = mesh.agents[m].node_id();
         mesh.agents.iter().filter(|a| a.peer_list_tx.borrow().contains(id)).count()
-    }).sum::<usize>() as f64 / g as f64;
-    let k = mycelium_core::config::resolved_fanout(0, 0, n - 1);
+    }).sum::<usize>() as f64 / members.len() as f64;
+    let k = mesh.k;
     let fallbacks_before: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
-    // Frames lost on the way, every node: a peer writer's accepted and dropped, or a shard's copy no writer took
-    // (`dropped_frames`), one of unknown fate (`frames_fate_unknown`), a relay refused by a full or a stopped gossip
-    // shard (`SignalDropDoor::ForwardFull`, `ForwardClosed`) — and a relay not made because the signal arrived with its
-    // hop budget spent (`relays_hops_spent`; not a loss, but the model's full-mesh shard count assumes every member
-    // relays, #953 — a full mesh runs with a budget of `n`, so there it is none, asserted below). The model's counts
-    // assume none. A settle that never comes names them, so a frame lost under
+    let floods_before: u64 = mesh.agents.iter().map(|a| a.system_stats().electorate_route_floods).sum();
+    let conns_before: usize = mesh.agents.iter().map(|a| a.system_stats().cached_connections).sum();
+    // The model's counts assume no frame is lost. A settle that never comes names the doors, so a frame lost under
     // starvation — a writer SWIM evicted (#868), a shard the load filled — is told apart from a count the model gets wrong.
-    let lost = || -> (u64, u64, u64, u64, u64) {
-        use mycelium_core::signal::SignalDropDoor;
-        mesh.agents.iter().fold((0, 0, 0, 0, 0), |(d, f, r, c, h), a| {
-            let (s, sh) = (a.system_stats(), &a.task_ctx.signal_handlers);
-            (d + s.dropped_frames, f + s.frames_fate_unknown, r + sh.drops_at(SignalDropDoor::ForwardFull),
-             c + sh.drops_at(SignalDropDoor::ForwardClosed), h + sh.relays_hops_spent())
-        })
-    };
-    let lost_before = lost();
-    // Named beside the doors when a case is not measured, not counted toward them (#1012's review, M4): a writer's
-    // frames dropped as it was evicted (a subset of `dropped_frames`), and writes that made no progress within
-    // `peer_write_stall_timeout_ms` (events, whose frames are counted on the doors).
-    let causes = || -> (u64, u64) {
-        mesh.agents.iter().fold((0, 0), |(e, st), a| {
-            let s = a.system_stats();
-            (e + s.frames_dropped_on_evict, st + s.outbound_stalls)
-        })
-    };
-    let causes_before = causes();
-    let tag = format!("{}{}{}", if to_proposer { "ind" } else { "grp" }, if concurrent { "c" } else { "s" }, if late { "l" } else { "e" });
-    // Each ballot's slot, proposer and decided ballot.
+    let lost_before = lost_counts(&mesh);
+    let causes_before = cause_counts(&mesh);
+    let arm = match cell.arm { Arm::Group => "grp", Arm::Routes => "rte", Arm::NoRoutes => "nor" };
+    let tag = format!("{arm}{}{}", if cell.concurrent { "c" } else { "s" }, if cell.late { "l" } else { "e" });
+
+    // The Undialable cell: every writer already up to the first member (its forwarding in-degree's) is connected
+    // first, so relays reach it; then no node can dial it.
+    let mut undialable: Option<(usize, Undialable, tokio::time::Instant)> = None;
+    if cell.undialable {
+        let p = mesh.groups[0].1[0];
+        let pid = mesh.agents[p].node_id().clone();
+        let keepers_up = |m: &Mesh| (0..n).filter(|&i| i != p && m.agents[i].peer_list_tx.borrow().contains(&pid))
+            .all(|i| m.agents[i].peer_writers.pin().get(&pid).is_some_and(|e| e.is_live() && e.connected.load(Ordering::Acquire)));
+        let mut up = false;
+        for _ in 0..60 {
+            for a in &mesh.agents { let _ = a.mesh().emit("votecost.warm", SignalScope::Cluster, Bytes::from_static(b"w")); }
+            up = until(Duration::from_millis(500), || keepers_up(&mesh)).await;
+            if up { break; }
+        }
+        assert!(up, "N={n} g={g} {tag}: the writers to node {p} from its forwarding in-degree never all connected");
+        let keys: Vec<String> = mesh.groups[0].1.iter().filter(|&&v| v != p).map(|&v| {
+            let key = mycelium_core::writer::test_dial_key(&mesh.agents[v].kv_state.dropped_frames, &pid.to_string());
+            mycelium_core::writer::TEST_DIALS.pin().insert(key.clone(), Arc::new(AtomicU64::new(0)));
+            key
+        }).collect();
+        // Past every node's connect bound (`handshake_timeout_ms`): a dial to it fails, and its writer backs off.
+        mycelium_core::writer::TEST_CONNECT_PAUSE_MS.pin().insert(pid.to_string(), 600_000);
+        undialable = Some((p, Undialable { peer: pid.to_string(), keys }, tokio::time::Instant::now()));
+    }
+    let sampler = (cell.arm == Arm::Routes && !cell.restart).then(|| {
+        let stop = Arc::new(AtomicBool::new(false));
+        (spawn_sampler(mesh.agents.clone(), cell.route_cap.unwrap_or(k), Arc::clone(&stop)), stop)
+    });
+
+    // Each ballot's slot, proposer and decided ballot; and its proposer's index and time since a restart.
     let mut slots: Vec<(String, String, u64)> = Vec::new();
-    let round = if concurrent { g } else { 1 };
-    let mut b = 0;
-    while b < ballots {
-        let this_round: Vec<(usize, String)> = (b..(b + round).min(ballots))
-            .map(|i| (mesh.members[i % g], format!("votecost/{tag}/{n}/{g}/{i}")))
-            .collect();
+    let mut meta: Vec<(usize, Option<f64>)> = Vec::new();
+    let full_mesh = cell.full_mesh();
+    let settled = |per_node: &Snapshot, slots: &[(String, String, u64)], require_group: bool| {
+        slots.iter().all(|(slot, p, decided)| slot_settled(per_node, slot, p, *decided, require_group, to_proposer, full_mesh, n, g))
+    };
+    // The Restart cell: its second member goes down before a quarter of the ballots has run, stays down for `g`
+    // ballots (its turns taken by the next member), and comes back.
+    let restart = cell.restart.then(|| (mesh.groups[0].1[1], cell.ballots / 4, cell.ballots / 4 + g));
+    let mut back: Option<tokio::time::Instant> = None;
+    let started = tokio::time::Instant::now();
+    let (mut b, mut round_no) = (0usize, 0usize);
+    while b < cell.ballots {
+        if let Some(pace) = cell.pace { tokio::time::sleep_until(started + pace * round_no as u32).await; }
+        let mut down = false;
+        if let Some((rp, kill_at, back_at)) = restart {
+            if b == kill_at {
+                // Every answer it owed is in before it goes.
+                let ok = settle(&mesh, |snap| settled(snap, &slots, false)).await;
+                assert!(ok.is_some(), "N={n} g={g} {tag}: the ballots before the restart never settled");
+                mesh.taps[rp].abort();
+                mesh.agents[rp].shutdown().await;
+            }
+            if b == back_at {
+                mesh.restart(rp).await;
+                back = Some(tokio::time::Instant::now());
+            }
+            down = (kill_at..back_at).contains(&b);
+        }
+        let this_round: Vec<(usize, String, String)> = if cell.groups > 1 {
+            mesh.groups.iter().enumerate()
+                .map(|(j, (name, m))| (m[round_no % m.len()], name.clone(), format!("votecost/{tag}/{n}/{g}/{j}/{round_no}")))
+                .collect()
+        } else {
+            let round = if cell.concurrent { g } else { 1 };
+            let (name, m) = &mesh.groups[0];
+            (b..(b + round).min(cell.ballots)).map(|i| {
+                let mut p = m[i % m.len()];
+                if down && restart.is_some_and(|(rp, ..)| rp == p) { p = m[(i + 1) % m.len()]; }
+                (p, name.clone(), format!("votecost/{tag}/{n}/{g}/{i}"))
+            }).collect()
+        };
         // The held ballot's proposer listens for nothing until its proposal ends (committed on the remote votes and
         // its own claim): then its listener hears the proposal with the decision already recorded on its node.
         let held: Vec<crate::consensus::ProposalHoldGuard> = this_round.iter().enumerate()
-            .filter(|(j, _)| hold == Some(b + j))
-            .map(|(_, (proposer, slot))| crate::consensus::hold_proposals(mesh.agents[*proposer].node_id(), slot))
+            .filter(|(j, _)| cell.hold == Some(b + j))
+            .map(|(_, (proposer, _, slot))| crate::consensus::hold_proposals(mesh.agents[*proposer].node_id(), slot))
             .collect();
-        let handles: Vec<_> = this_round.iter().map(|(proposer, slot)| {
-            let (a, slot) = (Arc::clone(&mesh.agents[*proposer]), slot.clone());
+        let handles: Vec<_> = this_round.iter().map(|(proposer, group, slot)| {
+            let (a, group, slot) = (Arc::clone(&mesh.agents[*proposer]), group.clone(), slot.clone());
             tokio::spawn(async move {
-                a.consensus().group_propose(GROUP, &slot, Bytes::from(slot.clone()), ConsensusConfig::default()).await
+                let value = Bytes::from(slot.clone());
+                if group.is_empty() {
+                    a.consensus().cluster_propose(&slot, value, ConsensusConfig::default()).await
+                } else {
+                    a.consensus().group_propose(&group, &slot, value, ConsensusConfig::default()).await
+                }
             })
         }).collect();
         let mut results = Vec::new();
@@ -384,17 +726,21 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             let engaged = until(Duration::from_secs(10), || guard.reached() >= 1).await;
             assert!(engaged, "N={n} g={g} {tag}: the held listener never reached its proposal");
         }
-        for ((proposer, slot), res) in this_round.into_iter().zip(results) {
+        for ((proposer, _, slot), res) in this_round.iter().zip(results) {
             let ConsensusResult::Committed { ballot, .. } = res else {
                 let mut c: Vec<_> = mesh.counts().into_iter().filter(|(k, _)| k.contains("other|")).collect();
                 c.sort();
                 panic!("N={n} g={g} {tag} {slot}: {res:?}; other consensus traffic: {c:#?}");
             };
-            slots.push((slot, mesh.agents[proposer].node_id().to_string(), ballot));
+            slots.push((slot.clone(), mesh.agents[*proposer].node_id().to_string(), ballot));
+            meta.push((*proposer, back.map(|t| t.elapsed().as_secs_f64())));
         }
-        b += round;
+        b += this_round.len();
+        round_no += 1;
+        if let Some(gap) = cell.gap { tokio::time::sleep(gap).await; }
     }
-    // Structural end, per slot:
+    let run_secs = undialable.as_ref().map_or(started.elapsed(), |(_, _, t)| t.elapsed()).as_secs_f64();
+    // Structural end, per slot (`slot_settled`):
     // - every node that answered the proposal has answered whole: both vote forms, or a refusal (`answer`);
     // - the proposer's own listener has answered — it hears every proposal of its node, and answers after the
     //   decision too, with a refusal (#951: the settle read the tally before it, and missed its two votes). Its answer
@@ -408,26 +754,15 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
     //   origin and the proposer under `Individual`.
     // A partial mesh has no such closed form (a `Group` frame need not reach every member), so there the `Group`
     // admissions and the shard totals are not required, and the tally is then read once it stops moving.
-    let full_mesh = n == g;
-    let settled = |per_node: &Snapshot, require_group: bool| {
-        slots.iter().all(|(slot, p, decided)| {
-            if !answered_whole(per_node, slot, p, *decided) { return false; }
-            let SlotCounts { emitted, emitted_remote, at_p, admitted, entered, done } = slot_counts(per_node, slot, p);
-            let group_ok = !require_group || to_proposer || admitted == emitted * (g as u64 - 1);
-            let shards_ok = !full_mesh
-                || entered == if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
-            emitted_remote > 0 && at_p >= emitted_remote && group_ok && entered == done && shards_ok
-        })
-    };
     // Every condition is read on a snapshot that is the tally's state at one instant (`consistent_snapshot`), and the
     // figures below are computed from that same snapshot, never from a later read. A member that answers after the
     // commit — votes, if the decision has not reached its node yet, or refuses, if it has — is then either wholly in it,
     // with every consequence the conditions demand, or wholly outside it; the proposer's own answer is always in it.
-    let mut settled_on = settle(&mesh, |snap| settled(snap, true)).await;
+    let mut settled_on = settle(&mesh, |snap| settled(snap, &slots, true)).await;
     if full_mesh {
         // The model's precondition, held by construction (`Mesh::start`'s hop budget of `n`): no relay ran out of it.
-        assert_eq!(lost().4, lost_before.4, "N={n} g={g} {tag}: a relay spent its hop budget in a full mesh with a \
-            budget of n");
+        assert_eq!(lost_counts(&mesh).4, lost_before.4, "N={n} g={g} {tag}: a relay spent its hop budget in a full mesh \
+            with a budget of n");
         // A case that never settled while frames were lost on a counted door: a lost vote frame is never admitted, so
         // the settle cannot hold. That is the product's promise under starvation — the frame is counted, not delivered
         // (a write to a peer that fails drops the writer's queue through its reconnect backoff; a writer that stops
@@ -438,7 +773,7 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         // model does not have), an incomplete answer, or a frame stuck in a shard fails as before, whatever was lost.
         // A case that settled is measured whatever was lost: under load other traffic loses frames in about one case
         // in 25 (measured 2026-12-15: 21 of 480, every one settled and every one the model's).
-        let now = lost();
+        let now = lost_counts(&mesh);
         let doors = (now.0 - lost_before.0, now.1 - lost_before.1, now.2 - lost_before.2, now.3 - lost_before.3);
         let lost_frames = doors.0 + doors.1 + doors.2 + doors.3;
         if settled_on.is_none() && lost_frames > 0 {
@@ -449,7 +784,7 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
                 && short <= lost_frames
             {
                 let scope = if to_proposer { "individual" } else { "group" };
-                let c = causes();
+                let c = cause_counts(&mesh);
                 let lost = Lost {
                     g, scope, short,
                     dropped: doors.0, fate_unknown: doors.1, shard_full: doors.2, shard_stopped: doors.3,
@@ -464,10 +799,10 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         }
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: the votes never settled (frames dropped, of unknown fate, relays \
             refused by a full shard, by a stopped shard, not made with the hop budget spent: {:?} before the ballots, {:?} \
-            now): {:?}", lost_before, lost(), mesh.counts());
+            now): {:?}", lost_before, lost_counts(&mesh), mesh.counts());
     } else if settled_on.is_none() {
         // A partial mesh: a `Group` frame that missed a member is not waited for further.
-        settled_on = settle(&mesh, |snap| settled(snap, false)).await;
+        settled_on = settle(&mesh, |snap| settled(snap, &slots, false)).await;
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: not every vote reached its proposer: {:?}", mesh.counts());
     }
     if !full_mesh {
@@ -480,14 +815,22 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             let now = mesh.counts();
             if now == last { stable += 1; } else { stable = 0; last = now; }
         }
-        settled_on = settle(&mesh, |snap| settled(snap, false)).await;
+        settled_on = settle(&mesh, |snap| settled(snap, &slots, false)).await;
         assert!(settled_on.is_some(), "N={n} g={g} {tag}: the tally never settled: {:?}", mesh.counts());
     }
+    let sample = match sampler {
+        Some((h, stop)) => { stop.store(true, Ordering::Release); Some(h.await.expect("the sampler")) }
+        None => None,
+    };
     let fallbacks_after: u64 = mesh.agents.iter().map(|a| a.system_stats().individual_flood_fallbacks).sum();
+    let floods_after: u64 = mesh.agents.iter().map(|a| a.system_stats().electorate_route_floods).sum();
+    let conns_after: usize = mesh.agents.iter().map(|a| a.system_stats().cached_connections).sum();
 
     let per_node = settled_on.expect("a settled snapshot");
+    let index: BTreeMap<String, usize> = mesh.agents.iter().enumerate().map(|(i, a)| (a.node_id().to_string(), i)).collect();
     let mut t = [0u64; 8]; // votes, own_votes, sends, own_sends, deliveries, at_proposer, decodes_own, decodes_other
     let mut per_ballot = Vec::new();
+    let mut per_slot = Vec::new();
     let mut scope_seen = std::collections::BTreeSet::new();
     let (mut refusals, mut own_refused_at) = (0u64, Vec::new());
     for (i, (slot, p, decided)) in slots.iter().enumerate() {
@@ -497,7 +840,7 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
                 if &node == p { own_refused_at.push(i); }
             }
         }
-        let (mut v, mut s) = (0u64, 0u64);
+        let (mut v, mut own, mut s) = (0u64, 0u64, 0u64);
         for (node, snap) in &per_node {
             for (key, cnt) in snap {
                 let parts: Vec<&str> = key.split('|').collect();
@@ -505,7 +848,7 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
                     // A frame entering its origin's own shard is its emission.
                     ["frame", "send", sl, _, _, origin] if sl == slot && origin == node => {
                         v += cnt;
-                        if origin == p { t[1] += cnt; }
+                        if origin == p { t[1] += cnt; own += cnt; }
                     }
                     ["send", sl, _, scope, origin] if sl == slot => {
                         s += cnt;
@@ -526,7 +869,42 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
         t[0] += v;
         t[2] += s;
         per_ballot.push(s as f64 / v as f64);
+        let (proposer, since) = meta[i];
+        let since_back = since.filter(|_| restart.is_some_and(|(rp, ..)| rp == proposer));
+        per_slot.push(SlotCost { proposer, sends: s, remote: v - own, since_back });
     }
+    // The routes' own counts: warm-up `Ping`s (by proposer) and warms by outcome.
+    let (mut pings, mut pings_to, mut warms) = (0u64, BTreeMap::<usize, u64>::new(), [0u64; 5]);
+    for (_, snap) in &per_node {
+        for (key, cnt) in snap {
+            match key.split('|').collect::<Vec<_>>().as_slice() {
+                ["ping", "route", p] => {
+                    pings += cnt;
+                    if let Some(&i) = index.get(*p) { *pings_to.entry(i).or_default() += cnt; }
+                }
+                ["warm", outcome, _] => {
+                    let at = match *outcome { "Opened" => 0, "Restamped" => 1, "Held" => 2, "Refused" => 3, _ => 4 };
+                    warms[at] += cnt;
+                }
+                _ => {}
+            }
+        }
+    }
+    // The undialable proposer's voters: their dials to it, and the frames they addressed to it (each ballot's vote
+    // frames, and one promise for each ballot answered).
+    let mut dials = Vec::new();
+    if let Some((p, guard, _)) = &undialable {
+        let pid = mesh.agents[*p].node_id().to_string();
+        for (&v, key) in mesh.groups[0].1.iter().filter(|&&v| v != *p).zip(&guard.keys) {
+            let d = mycelium_core::writer::TEST_DIALS.pin().get(key).map_or(0, |c| c.load(Ordering::Relaxed));
+            let vid = mesh.agents[v].node_id().to_string();
+            let frames: u64 = slots.iter().filter(|(_, sp, _)| *sp == pid).map(|(slot, _, decided)| {
+                answers(&per_node, slot, *decided).get(&vid).map_or(0, |(b, l, r, o)| b + l + (b + l + r + o).min(1))
+            }).sum();
+            dials.push((v, d, frames));
+        }
+    }
+    drop(undialable);
     if std::env::var("MYCELIUM_VOTE_COST_DUMP").is_ok() {
         for (node, snap) in &per_node {
             let mut v = snap.clone();
@@ -534,13 +912,13 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             eprintln!("NODE {node}: {v:?}");
         }
     }
-    let scope = if to_proposer { "individual" } else { "group" };
+    let scope = if to_proposer { "individual" } else if cell.cluster { "cluster" } else { "group" };
     assert!(scope_seen.iter().all(|s| s == scope), "N={n} g={g}: vote frames went at {scope_seen:?}, not {scope}");
     mesh.stop().await;
-    let b = ballots as f64;
+    let b = slots.len() as f64;
     let f = |x: u64| x as f64 / b;
     Ok(Cost {
-        n, g, k, scope, concurrent, late, in_degree, ballots,
+        n, g, k, scope, arm: cell.arm, concurrent: cell.concurrent, late: cell.late, in_degree, ballots: slots.len(),
         votes: f(t[0]), own_votes: f(t[1]), refusals: f(refusals), own_refused: f(own_refused_at.len() as u64), own_refused_at,
         sends: f(t[2]), own_sends: f(t[3]),
         deliveries: f(t[4]), at_proposer: f(t[5]), decodes_own: f(t[6]), decodes_other: f(t[7]),
@@ -549,6 +927,8 @@ async fn measure(n: usize, g: usize, to_proposer: bool, concurrent: bool, late: 
             per_ballot.iter().cloned().fold(f64::INFINITY, f64::min),
             per_ballot.iter().cloned().fold(0.0, f64::max),
         ),
+        pings: f(pings), route_floods: f(floods_after - floods_before), warms, conns: (conns_before, conns_after),
+        per_slot, sample, dials, run_secs, pings_to,
     })
 }
 
@@ -822,14 +1202,14 @@ fn assert_close(left: f64, right: f64, what: impl std::fmt::Display) {
 }
 
 fn print_table(rows: &[Cost]) {
-    eprintln!("| N | k | g | electorate (in-degree) | scope | ballots | in flight | vote frames | sends | sends/frame (by ballot) | \
-               sends/remote frame | deliveries (at proposer) | decodes own + other | flood fallbacks | refusals (own) |");
-    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    eprintln!("| N | k | g | electorate (in-degree) | scope | arm | ballots | in flight | vote frames | sends | pings | sends/frame (by ballot) | \
+               sends/remote frame | deliveries (at proposer) | decodes own + other | flood fallbacks | route floods | refusals (own) | connections before → after |");
+    eprintln!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for c in rows {
-        eprintln!("| {} | {} | {} | {} ({:.1}) | {} | {} | {} | {:.1} | {:.1} | {:.2} ({:.2}–{:.2}) | {:.2} | {:.1} ({:.1}) | {:.1} + {:.1} | {:.1} | {:.2} ({:.2}) |",
-            c.n, c.k, c.g, if c.late { "last" } else { "first" }, c.in_degree, c.scope, c.ballots, if c.concurrent { c.g } else { 1 }, c.votes, c.sends,
-            c.sends_per_vote(), c.per_vote.0, c.per_vote.1, c.sends_per_remote_vote(),
-            c.deliveries, c.at_proposer, c.decodes_own, c.decodes_other, c.fallbacks, c.refusals, c.own_refused);
+        eprintln!("| {} | {} | {} | {} ({:.1}) | {} | {} | {} | {} | {:.1} | {:.1} | {:.2} | {:.2} ({:.2}–{:.2}) | {:.2} | {:.1} ({:.1}) | {:.1} + {:.1} | {:.1} | {:.2} | {:.2} ({:.2}) | {} → {} |",
+            c.n, c.k, c.g, if c.late { "last" } else { "first" }, c.in_degree, c.scope, c.arm.label(), c.ballots, if c.concurrent { c.g } else { 1 }, c.votes, c.sends,
+            c.pings, c.sends_per_vote(), c.per_vote.0, c.per_vote.1, c.sends_per_remote_vote(),
+            c.deliveries, c.at_proposer, c.decodes_own, c.decodes_other, c.fallbacks, c.route_floods, c.refusals, c.own_refused, c.conns.0, c.conns.1);
     }
 }
 
@@ -970,4 +1350,235 @@ async fn measure_vote_cost_in_a_partial_mesh() {
     let full_measured = rows.len() - partial_cases;
     eprintln!("cases measured: full mesh {full_measured} of {full_cases} ({} not measured: a frame lost), partial mesh \
         {partial_cases} of {partial_cases}", full_cases - full_measured);
+}
+
+/// One criterion of one §8.6 cell, judged.
+struct Verdict { cell: String, criterion: &'static str, measured: String, pass: bool }
+
+fn verdict(out: &mut Vec<Verdict>, cell: impl Into<String>, criterion: &'static str, measured: String, pass: bool) {
+    let v = Verdict { cell: cell.into(), criterion, measured, pass };
+    eprintln!("VERDICT | {} | {} | {} | {} |", v.cell, v.criterion, v.measured, if v.pass { "pass" } else { "FAIL" });
+    out.push(v);
+}
+
+/// An `Individual` arm's admissions: only the proposer admits, each remote vote frame once, and a ballot has at most
+/// `2(g − 1)` of them (fewer only by #951's refusals).
+fn admissions(c: &Cost) -> (String, bool) {
+    let ok = (c.deliveries - c.at_proposer).abs() < 1e-9
+        && (c.at_proposer - c.remote_votes()).abs() < 1e-9
+        && c.remote_votes() <= 2.0 * (c.g as f64 - 1.0) + 1e-9;
+    (format!("{:.2} a ballot, all at the proposer (2(g − 1) = {})", c.deliveries, 2 * (c.g - 1)), ok)
+}
+
+/// Runs one arm of a cell.
+async fn arm(cell: &Cell, arm: Arm) -> Cost {
+    let mut c = cell.clone();
+    c.arm = arm;
+    let cost = measure_cell(&c).await.expect("a partial mesh is never reported lost");
+    eprintln!("{cost:?}");
+    cost
+}
+
+fn describe(c: &Cost) -> String {
+    format!("{} {:.1} (votes {:.1} + pings {:.2})", c.arm.label(), c.cost(), c.sends, c.pings)
+}
+
+/// **The evidence for electorate routes** (#874 PR 3b; `docs/design/consensus-votes-individual.md` §8.6, its figures in
+/// § 8.10). `#[ignore]`: run by hand. Each §8.6 cell runs its arms — votes at the proposal's scope, `Individual` with
+/// routes, `Individual` with routes disabled (the no-route arm, §6.2's baseline) — each a fresh mesh, and judges the
+/// cell's own criterion; every ballot must commit in every arm (`measure_cell` fails otherwise). Sends are the
+/// phase-2 vote frames the shards hand to writers plus every warm-up `Ping`, the whole run, first ballots included.
+/// The verdicts print as `VERDICT |` lines and a table; the test fails if any criterion failed.
+///
+/// `MYCELIUM_VOTE_COST_CELLS`: the cells to run, of `base30`, `base64`, `tls`, `sparse`, `long`, `cap`, `many`,
+/// `restart`, `undialable`, `bigg` (g > k), `cluster` (default: all but `base64`, which takes about half an hour).
+/// The `tls` cell needs `--features tls`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore]
+async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
+    let wanted: Vec<String> = std::env::var("MYCELIUM_VOTE_COST_CELLS").ok()
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
+        .unwrap_or_else(|| "base30,tls,sparse,long,cap,many,restart,undialable,bigg,cluster".split(',').map(String::from).collect());
+    let on = |name: &str| wanted.iter().any(|w| w == name);
+    let ballots: usize = std::env::var("MYCELIUM_VOTE_COST_BALLOTS").ok().and_then(|v| v.parse().ok()).unwrap_or(14);
+    let mut out: Vec<Verdict> = Vec::new();
+    let mut rows: Vec<Cost> = Vec::new();
+
+    // **Base**: sends ≤ the `Group` arm's in the same cell; admissions stay 2(g − 1).
+    for n in [30usize, 64].into_iter().filter(|n| on(&format!("base{n}"))) {
+        for late in [false, true] {
+            for concurrent in [false, true] {
+                for g in [3usize, 5, 7] {
+                    let cell = Cell::base(n, g, Arm::Group, concurrent, late, ballots);
+                    let name = format!("Base N={n} g={g} {} {}", if late { "last" } else { "first" },
+                        if concurrent { "g in flight" } else { "1 in flight" });
+                    let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+                    verdict(&mut out, &name, "sends ≤ Group's",
+                        format!("{} ≤ {}? (no-route {:.1})", describe(&rte), describe(&grp), nor.cost()), rte.cost() <= grp.cost());
+                    let (m, ok) = admissions(&rte);
+                    verdict(&mut out, &name, "admissions 2(g − 1)", m, ok);
+                    rows.extend([grp, rte, nor]);
+                }
+            }
+        }
+    }
+
+    // **TLS**: sends ≤ `Group`'s with `[tls]` on both arms; the handshake must finish within phase 1, or the votes flood.
+    if on("tls") {
+        #[cfg(feature = "tls")]
+        for g in [3usize, 7] {
+            let mut cell = Cell::base(30, g, Arm::Group, false, true, ballots);
+            cell.tls = true;
+            let name = format!("TLS N=30 g={g} last");
+            let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+            verdict(&mut out, &name, "sends ≤ Group's",
+                format!("{} ≤ {}? (no-route {:.1}; route floods {:.2} a ballot)", describe(&rte), describe(&grp), nor.cost(), rte.route_floods),
+                rte.cost() <= grp.cost());
+            let (m, ok) = admissions(&rte);
+            verdict(&mut out, &name, "admissions 2(g − 1)", m, ok);
+            rows.extend([grp, rte, nor]);
+        }
+        #[cfg(not(feature = "tls"))]
+        verdict(&mut out, "TLS", "run with --features tls", "not run: built without tls".into(), false);
+    }
+
+    // **Sparse**: `writer_idle_timeout_secs = 1`, 2 s between ballots: every route has idled out before each ballot.
+    if on("sparse") {
+        let mut cell = Cell::base(30, 5, Arm::Group, false, true, ballots);
+        cell.idle_secs = Some(1);
+        cell.gap = Some(Duration::from_secs(2));
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        verdict(&mut out, "Sparse N=30 g=5 last", "sends ≤ Group's",
+            format!("{} ≤ {}? (no-route {:.1}; warms opened {}, re-stamped {}; route floods {:.2} a ballot)", describe(&rte),
+                describe(&grp), nor.cost(), rte.warms[0], rte.warms[1], rte.route_floods),
+            rte.cost() <= grp.cost());
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Long run, shuffle active**: 200 ballots over at least 120 s.
+    if on("long") {
+        let mut cell = Cell::base(30, 5, Arm::Group, false, true, 200);
+        cell.pace = Some(Duration::from_millis(600));
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        let s = rte.sample.clone().unwrap_or_default();
+        verdict(&mut out, "Long run N=30 g=5 last, 200 ballots", "sends ≤ Group's",
+            format!("{} ≤ {}? (no-route {:.1}; run {:.0} s; route floods {:.3} a ballot, {:.0} in all; routed writers ended \
+                while routed {}, of {} samples)", describe(&rte), describe(&grp), nor.cost(), rte.run_secs, rte.route_floods,
+                rte.route_floods * rte.ballots as f64, s.writer_ends, s.samples),
+            rte.cost() <= grp.cost() && rte.run_secs >= 120.0);
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Cap**: g = 7, all seven rotating, cap forced to 2: sends ≤ the no-route arm's; the sampled bounds.
+    if on("cap") {
+        let mut cell = Cell::base(30, 7, Arm::Group, false, true, ballots);
+        cell.route_cap = Some(2);
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        let s = rte.sample.clone().unwrap_or_default();
+        verdict(&mut out, "Cap N=30 g=7 last, cap 2", "sends ≤ the no-route arm's",
+            format!("{} ≤ {}? (Group {:.1}; refusals {}, opened {})", describe(&rte), describe(&nor), grp.cost(), rte.warms[3], rte.warms[0]),
+            rte.cost() <= nor.cost());
+        verdict(&mut out, "Cap N=30 g=7 last, cap 2", "every sample: routes ≤ 2, live writers ≤ set",
+            format!("most routes {} (cap {}), most live writers {}, {} over in {} samples × 30 nodes", s.max_routes, s.cap, s.max_live,
+                s.over, s.samples),
+            s.samples > 0 && s.cap == 2 && s.max_routes <= 2 && s.over == 0);
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Many groups**: each node in three groups of 5, rotating proposers: a voter hears 12 proposers, more than `k`.
+    if on("many") {
+        let mut cell = Cell::base(30, 5, Arm::Group, true, false, 90);
+        cell.groups = 3;
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        let s = rte.sample.clone().unwrap_or_default();
+        verdict(&mut out, "Many groups N=30, 3 × g=5 a node", "sends ≤ Group's",
+            format!("{} ≤ {}? (no-route {:.1}; refusals {}, opened {}, re-stamped {}, direct {})", describe(&rte), describe(&grp),
+                nor.cost(), rte.warms[3], rte.warms[0], rte.warms[1], rte.warms[4]),
+            rte.cost() <= grp.cost());
+        verdict(&mut out, "Many groups N=30, 3 × g=5 a node", "every sample: routes ≤ k, live writers ≤ set",
+            format!("most routes {} (k = {}), most live writers {}, {} over in {} samples × 30 nodes", s.max_routes, rte.k,
+                s.max_live, s.over, s.samples),
+            s.samples > 0 && s.max_routes <= rte.k && s.over == 0);
+        let (m, ok) = admissions(&rte);
+        verdict(&mut out, "Many groups N=30, 3 × g=5 a node", "admissions 2(g − 1)", m, ok);
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Restart**: one proposer shut down and started again mid-run.
+    if on("restart") {
+        let total = 60;
+        let mut cell = Cell::base(30, 5, Arm::Group, false, true, total);
+        cell.restart = true;
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        let back_at = total / 4 + 5;
+        let after = |c: &Cost| c.per_slot[back_at..].iter().map(|s| s.sends).sum::<u64>();
+        // Every warm-up `Ping` of the run is charged to the ballots after the restart (no per-ballot attribution).
+        let rte_after = after(&rte) + (rte.pings * rte.ballots as f64).round() as u64;
+        verdict(&mut out, "Restart N=30 g=5 last", "sends after the restart ≤ the no-route arm's",
+            format!("routes {} (every Ping of the run included) ≤ no-route {}? over the {} ballots after it (Group {})",
+                rte_after, after(&nor), total - back_at, after(&grp)),
+            rte_after <= after(&nor));
+        // How long its voters flooded after it was back: its ballots' sends per remote vote frame, by time since back.
+        let rp_slots: Vec<String> = rte.per_slot.iter().filter_map(|s| s.since_back.map(|t| format!("{t:.1} s: {:.2}", s.sends as f64 / s.remote.max(1) as f64))).collect();
+        let direct_from = rte.per_slot.iter().filter(|s| s.since_back.is_some())
+            .find(|s| s.sends == s.remote).and_then(|s| s.since_back);
+        verdict(&mut out, "Restart N=30 g=5 last", "report: flooding after it was back",
+            format!("its ballots' sends per remote frame by time since back [{}]; first all-direct ballot at {}", rp_slots.join(", "),
+                direct_from.map_or("never".into(), |t| format!("{t:.1} s"))), true);
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Undialable**: no voter can dial one proposer; relays reach it.
+    if on("undialable") {
+        let mut cell = Cell::base(30, 5, Arm::Group, false, true, 20);
+        cell.undialable = true;
+        let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+        let p_sends = |c: &Cost| c.per_slot.iter().filter(|s| s.proposer == c.per_slot[0].proposer).map(|s| (s.sends, s.remote))
+            .fold((0, 0), |(a, b), (s, r)| (a + s, b + r));
+        let ((r_sends, r_remote), (n_sends, _)) = (p_sends(&rte), p_sends(&nor));
+        let r_pings = rte.pings_to.get(&rte.per_slot[0].proposer).copied().unwrap_or(0);
+        verdict(&mut out, "Undialable N=30 g=5 last", "its sends ≤ no-route + one copy per vote",
+            format!("{} + {} pings ≤ {} + {}? (Group {})", r_sends, r_pings, n_sends, r_remote, p_sends(&grp).0),
+            r_sends + r_pings <= n_sends + r_remote);
+        verdict(&mut out, "Undialable N=30 g=5 last", "the route floods, counted",
+            format!("electorate_route_floods {:.0} in all", rte.route_floods * rte.ballots as f64), rte.route_floods > 0.0);
+        let backoff = GossipConfig::default().reconnect_backoff_secs as f64;
+        let cap = (rte.run_secs / backoff).ceil() as u64;
+        let worst = rte.dials.iter().map(|&(v, d, f)| (v, d, f.min(cap) + 1)).collect::<Vec<_>>();
+        verdict(&mut out, "Undialable N=30 g=5 last", "dials per voter ≤ min(frames, ⌈T/backoff⌉) + 1",
+            format!("(voter, dials, bound): {worst:?}; T = {:.1} s, backoff {backoff} s", rte.run_secs),
+            !worst.is_empty() && worst.iter().all(|&(_, d, b)| d <= b));
+        rows.extend([grp, rte, nor]);
+    }
+
+    // **Larger than `k`**: g = 15 > k = 10, no route by design: `Group` against unrouted `Individual`, reported.
+    if on("bigg") {
+        for late in [false, true] {
+            let cell = Cell::base(30, 15, Arm::Group, false, late, ballots);
+            let name = format!("Larger than k N=30 g=15 {}", if late { "last" } else { "first" });
+            let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
+            verdict(&mut out, &name, "report: Group against unrouted Individual",
+                format!("{} against {} (no-route {:.1})", describe(&grp), describe(&rte), nor.cost()), true);
+            verdict(&mut out, &name, "no route opens", format!("warms {:?}", rte.warms), rte.warms[0] + rte.warms[1] == 0 && rte.pings == 0.0);
+            rows.extend([grp, rte, nor]);
+        }
+    }
+
+    // **Cluster**: `cluster_propose`, no route by design: `Individual` sends ≤ `Cluster`'s.
+    if on("cluster") {
+        let mut cell = Cell::base(30, 30, Arm::Group, false, false, ballots);
+        cell.cluster = true;
+        let (cls, rte) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await);
+        verdict(&mut out, "Cluster N=30", "Individual sends ≤ Cluster's",
+            format!("{} ≤ cluster-scope {:.1}?", describe(&rte), cls.cost()), rte.cost() <= cls.cost());
+        verdict(&mut out, "Cluster N=30", "no route opens", format!("warms {:?}", rte.warms), rte.warms[0] + rte.warms[1] == 0 && rte.pings == 0.0);
+        rows.extend([cls, rte]);
+    }
+
+    print_table(&rows);
+    eprintln!("| cell | criterion | measured | verdict |");
+    eprintln!("|---|---|---|---|");
+    for v in &out { eprintln!("| {} | {} | {} | {} |", v.cell, v.criterion, v.measured, if v.pass { "pass" } else { "**FAIL**" }); }
+    let failed: Vec<String> = out.iter().filter(|v| !v.pass).map(|v| format!("{}: {}", v.cell, v.criterion)).collect();
+    assert!(failed.is_empty(), "§8.6 criteria failed: {failed:#?}");
 }
