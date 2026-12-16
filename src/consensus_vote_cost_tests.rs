@@ -236,7 +236,8 @@ impl Mesh {
             // default `sync_mode`, so a restarted node comes back with its store.
             if cell.electorate && !cell.cluster && !cell.full_mesh() {
                 cfg.persistence = Some(crate::config::PersistenceConfig {
-                    base_path: data_dir.clone(), sync_mode: crate::config::SyncMode::default(), snapshot_wal_threshold: 1_000,
+                    // One root per node: under `[tls]` the identity journals sit at the root, one owner each.
+                    base_path: data_dir.join(i.to_string()), sync_mode: crate::config::SyncMode::default(), snapshot_wal_threshold: 1_000,
                     snapshot_interval_secs: 3_600, on_unreadable: crate::config::OnUnreadable::Refuse,
                 });
             }
@@ -626,6 +627,34 @@ fn slot_settled(per_node: &Snapshot, slot: &str, p: &str, decided: u64, require_
     emitted_remote > 0 && at_p >= emitted_remote && group_ok && entered == done && shards_ok
 }
 
+/// A partial-mesh arm whose votes never all reached their proposers, while every ballot committed on its quorum: not
+/// measured, its doors named (the lead's decision of 2026-12-16, as #1012 does for the full mesh). In a partial mesh a
+/// frame can miss a node through the hop budget (`relays_hops_spent`, #1008: signal-mesh.md "Not built") as well as on
+/// the counted doors. A vote short with nothing lost fails as before. Short: the remote vote frames never admitted at
+/// their proposer.
+#[allow(clippy::too_many_arguments)]
+async fn partial_lost(mesh: &Mesh, slots: &[(String, String, u64)], lost_before: (u64, u64, u64, u64, u64),
+    causes_before: (u64, u64), g: usize, to_proposer: bool, case: &str) -> Lost {
+    let now = lost_counts(mesh);
+    let doors = (now.0 - lost_before.0, now.1 - lost_before.1, now.2 - lost_before.2, now.3 - lost_before.3);
+    let hops = now.4 - lost_before.4;
+    let last = final_snapshot(mesh).await;
+    let short: u64 = last.as_ref().map_or(0, |snap| slots.iter().map(|(slot, p, _)| {
+        let c = slot_counts(snap, slot, p);
+        c.emitted_remote.saturating_sub(c.at_p)
+    }).sum());
+    assert!(doors.0 + doors.1 + doors.2 + doors.3 + hops > 0, "{case}: {short} vote(s) never reached their proposer and \
+        nothing was lost on a counted door or to the hop budget: {:?}", mesh.counts());
+    let c = cause_counts(mesh);
+    let lost = Lost {
+        g, scope: if to_proposer { "individual" } else { "group" }, short,
+        dropped: doors.0, fate_unknown: doors.1, shard_full: doors.2, shard_stopped: doors.3,
+        dropped_on_evict: c.0 - causes_before.0, outbound_stalls: c.1 - causes_before.1, hops_spent: hops,
+    };
+    report_not_measured(case, &lost);
+    lost
+}
+
 /// Removes the Undialable cell's pause and dial counters, however the case ends.
 struct Undialable { peer: String, keys: Vec<String> }
 
@@ -764,8 +793,11 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
         if let Some((rp, kill_at, back_at)) = restart {
             if b == kill_at {
                 // Every answer it owed is in before it goes.
-                let ok = settle(mesh, |snap| settled(snap, &slots, false)).await;
-                assert!(ok.is_some(), "N={n} g={g} {tag}: the ballots before the restart never settled");
+                if settle(mesh, |snap| settled(snap, &slots, false)).await.is_none() {
+                    // As at the end (`partial_lost`): a vote lost before the restart leaves the half not measured.
+                    return Err(partial_lost(mesh, &slots, lost_before, causes_before, g, to_proposer,
+                        &format!("N={n} g={g} {tag} (before the restart)")).await);
+                }
                 mesh.taps[rp].abort();
                 mesh.agents[rp].shutdown().await;
             }
@@ -894,24 +926,7 @@ async fn run_phase(mesh: &mut Mesh, cell: &Cell, arm: Arm, undialable: &Option<(
             // as well as on the counted doors. As #1012 does for the full mesh, the case is not measured, its doors
             // named, when something was lost; a vote short with nothing lost fails as before. Short: the remote vote
             // frames never admitted at their proposer.
-            let now = lost_counts(mesh);
-            let doors = (now.0 - lost_before.0, now.1 - lost_before.1, now.2 - lost_before.2, now.3 - lost_before.3);
-            let hops = now.4 - lost_before.4;
-            let last = final_snapshot(mesh).await;
-            let short: u64 = last.as_ref().map_or(0, |snap| slots.iter().map(|(slot, p, _)| {
-                let c = slot_counts(snap, slot, p);
-                c.emitted_remote.saturating_sub(c.at_p)
-            }).sum());
-            assert!(doors.0 + doors.1 + doors.2 + doors.3 + hops > 0, "N={n} g={g} {tag}: {short} vote(s) never reached \
-                their proposer and nothing was lost on a counted door or to the hop budget: {:?}", mesh.counts());
-            let c = cause_counts(mesh);
-            let scope = if to_proposer { "individual" } else { "group" };
-            let lost = Lost {
-                g, scope, short,
-                dropped: doors.0, fate_unknown: doors.1, shard_full: doors.2, shard_stopped: doors.3,
-                dropped_on_evict: c.0 - causes_before.0, outbound_stalls: c.1 - causes_before.1, hops_spent: hops,
-            };
-            report_not_measured(&format!("N={n} g={g} {tag}"), &lost);
+            let lost = partial_lost(mesh, &slots, lost_before, causes_before, g, to_proposer, &format!("N={n} g={g} {tag}")).await;
             if let Some((h, stop)) = sampler { stop.store(true, Ordering::Release); let _ = h.await; }
             return Err(lost);
         }
