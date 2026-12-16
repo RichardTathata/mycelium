@@ -617,27 +617,160 @@ fn answered_whole(per_node: &Snapshot, slot: &str, p: &str, decided: u64) -> boo
 }
 
 /// A full mesh's unmet settle, read as a loss: `Ok(frames short)` when every unmet condition of every slot is a
-/// shortfall (#1012's review, S1), `Err(why not)` when one is an excess or cannot come from a lost frame. A lost frame
-/// is one link copy that never reached its receiver, which leaves that receiver one shard entry, one admission and (if
-/// it is the proposer) one admission at the proposer short; so a slot is short by the largest of those three
-/// shortfalls, and the case by their sum over slots.
+/// shortfall (#1012's review, S1), `Err(why not)` when anything is an excess, a misroute, or cannot come from a lost
+/// frame. Judged **per vote frame and per node**, not on totals (#1012's review, round 2): a vote frame is
+/// `(origin, form)`, emitted once (a whole answer), and the model names exactly where it goes —
+/// - under `Individual`, into its origin's shard and, if the origin is not the proposer `p`, into `p`'s shard and
+///   admitted at `p`, nowhere else;
+/// - under `Group`, into every node's shard and admitted at every member but its origin, once each.
+///
+/// A shard entry or an admission anywhere else, or more than once anywhere, is an `Err`: so a regression that routes a
+/// vote to the wrong member cannot net against a loss in the totals, nor one member's double admission against
+/// another's miss. A lost frame is a link copy that never reached its receiver: that receiver is short the frame's
+/// entry and admission. The case is short by the number of (frame, receiver) pairs missing — at least one lost copy
+/// each — which the caller requires be no more than the frames lost on the counted doors.
 fn shortfall(per_node: &Snapshot, slots: &[(String, String, u64)], to_proposer: bool, n: usize, g: usize) -> Result<u64, String> {
+    use std::collections::BTreeMap;
+    let nodes: Vec<&str> = per_node.iter().map(|(node, _)| node.as_str()).collect();
+    if nodes.len() != n || n != g { return Err(format!("not a full mesh of {g}: {} nodes", nodes.len())); }
     let mut short = 0u64;
     for (slot, p, decided) in slots {
         if !answered_whole(per_node, slot, p, *decided) { return Err(format!("{slot}: an answer is incomplete")); }
-        let SlotCounts { emitted, emitted_remote, at_p, admitted, entered, done } = slot_counts(per_node, slot, p);
+        let SlotCounts { emitted_remote, entered, done, .. } = slot_counts(per_node, slot, p);
         if emitted_remote == 0 { return Err(format!("{slot}: no remote vote emitted")); }
         if entered != done { return Err(format!("{slot}: {entered} frames entered a shard, {done} left it")); }
-        let want_entered = if to_proposer { emitted + emitted_remote } else { emitted * n as u64 };
-        let want_admitted = if to_proposer { admitted } else { emitted * (g as u64 - 1) };
-        if entered > want_entered { return Err(format!("{slot}: {entered} shard entries, more than the model's {want_entered}")); }
-        if admitted > want_admitted { return Err(format!("{slot}: {admitted} admissions, more than the model's {want_admitted}")); }
-        // `at_p ≥ emitted_remote` is the settle's own bound (the proposer may admit its own frames' relays too).
-        let at_p_short = emitted_remote.saturating_sub(at_p);
-        short += (want_entered - entered).max(want_admitted - admitted).max(at_p_short);
+        // Per frame `(origin, form)`: where it entered a shard, and where it was admitted, by node.
+        let mut emitted: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+        let mut entries: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
+        let mut admits: BTreeMap<(&str, &str, &str), u64> = BTreeMap::new();
+        for (node, snap) in per_node {
+            for (key, cnt) in snap {
+                match key.split('|').collect::<Vec<_>>().as_slice() {
+                    ["frame", "send", sl, form, _, origin] if *sl == slot => {
+                        if origin == node { *emitted.entry((*origin, *form)).or_default() += cnt; }
+                        *entries.entry((*origin, *form, node.as_str())).or_default() += cnt;
+                    }
+                    ["deliver", sl, form, receiver, sender] if *sl == slot => {
+                        *admits.entry((*sender, *form, *receiver)).or_default() += cnt;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let receivers = |origin: &str| -> Vec<&str> {
+            if to_proposer {
+                if origin == p.as_str() { vec![] } else { vec![p.as_str()] }
+            } else {
+                nodes.iter().copied().filter(|n| *n != origin).collect()
+            }
+        };
+        for (&(origin, form, node), &c) in &entries {
+            let Some(&e) = emitted.get(&(origin, form)) else {
+                return Err(format!("{slot}: {origin}'s {form} vote entered {node}'s shard, never emitted"));
+            };
+            if node != origin && !receivers(origin).contains(&node) {
+                return Err(format!("{slot}: {origin}'s {form} vote entered {node}'s shard, which the model does not route it to"));
+            }
+            if c > e { return Err(format!("{slot}: {origin}'s {form} vote entered {node}'s shard {c} times, emitted {e}")); }
+        }
+        for (&(origin, form, node), &c) in &admits {
+            let Some(&e) = emitted.get(&(origin, form)) else {
+                return Err(format!("{slot}: {origin}'s {form} vote admitted at {node}, never emitted"));
+            };
+            if !receivers(origin).contains(&node) {
+                return Err(format!("{slot}: {origin}'s {form} vote admitted at {node}, which the model does not route it to"));
+            }
+            if c > e { return Err(format!("{slot}: {origin}'s {form} vote admitted at {node} {c} times, emitted {e}")); }
+        }
+        for (&(origin, form), &e) in &emitted {
+            for r in receivers(origin) {
+                let entered = entries.get(&(origin, form, r)).copied().unwrap_or(0);
+                let admitted = admits.get(&(origin, form, r)).copied().unwrap_or(0);
+                short += (e - entered).max(e - admitted);
+            }
+        }
     }
     if short == 0 { return Err("no condition is short: the settle failed on something no loss explains".into()); }
     Ok(short)
+}
+
+/// A synthetic full-mesh snapshot of `g = n = 3` (`p` proposes slot `s`, decided at ballot 3), from `(node, label)`
+/// rows, each counted once; each node's `done|` count matches its shard entries, so only the routing is under test.
+fn synthetic(rows: &[(&str, String)]) -> Snapshot {
+    ["p", "a", "b"].iter().map(|node| {
+        let mut v: Vec<(String, u64)> = Vec::new();
+        for (_, label) in rows.iter().filter(|(n, _)| n == node) {
+            match v.iter_mut().find(|(l, _)| l == label) { Some((_, c)) => *c += 1, None => v.push((label.clone(), 1)) }
+        }
+        let entered: u64 = v.iter().filter(|(l, _)| l.starts_with("frame|send|")).map(|(_, c)| c).sum();
+        if entered > 0 { v.push(("done|send|s|x".into(), entered)); }
+        (node.to_string(), v)
+    }).collect()
+}
+
+/// The model's rows for every vote frame of slot `s`, less those `drop` names (`(origin, form, receiver)`).
+fn model_rows(to_proposer: bool, drop: &[(&str, &str, &str)]) -> Vec<(&'static str, String)> {
+    let scope = if to_proposer { "individual" } else { "group" };
+    let mut rows = Vec::new();
+    for origin in ["p", "a", "b"] {
+        for form in ["bound", "legacy"] {
+            rows.push((origin, format!("frame|send|s|{form}|{scope}|{origin}")));
+            let receivers: Vec<&'static str> = if to_proposer {
+                if origin == "p" { vec![] } else { vec!["p"] }
+            } else {
+                ["p", "a", "b"].into_iter().filter(|r| *r != origin).collect()
+            };
+            for r in receivers {
+                if drop.contains(&(origin, form, r)) { continue; }
+                rows.push((r, format!("frame|send|s|{form}|{scope}|{origin}")));
+                rows.push((r, format!("deliver|s|{form}|{r}|{origin}")));
+            }
+        }
+    }
+    rows
+}
+
+fn slots() -> Vec<(String, String, u64)> { vec![("s".into(), "p".into(), 3)] }
+
+/// `shortfall` reads a pure loss as one: one frame missing at its receiver under `Individual`, two under `Group`
+/// (one member missing both of a voter's frames). The controls for the three below.
+#[test]
+fn shortfall_counts_a_pure_loss() {
+    assert_eq!(shortfall(&synthetic(&model_rows(true, &[("a", "legacy", "p")])), &slots(), true, 3, 3), Ok(1));
+    assert_eq!(shortfall(&synthetic(&model_rows(false, &[("a", "bound", "b"), ("a", "legacy", "b")])), &slots(), false, 3, 3), Ok(2));
+}
+
+/// **A misroute is not a loss** (#1012's review, round 2). Under `Individual`, `a`'s legacy vote routed to `b`
+/// instead of `p`: the shard-entry and admission totals are the model's, only `p` is short. Seen failing first on the
+/// totals-only `shortfall`: `Ok(1)`, so a counted loss nearby waived a broken route.
+#[test]
+fn shortfall_refuses_a_vote_routed_to_the_wrong_member() {
+    let mut rows = model_rows(true, &[("a", "legacy", "p")]);
+    rows.push(("b", "frame|send|s|legacy|individual|a".into()));
+    rows.push(("b", "deliver|s|legacy|b|a".into()));
+    let got = shortfall(&synthetic(&rows), &slots(), true, 3, 3);
+    assert!(got.is_err(), "a misrouted vote read as a loss: {got:?}");
+}
+
+/// An excess hidden behind a shortfall: `a`'s bound vote enters `p`'s shard twice, `b`'s legacy vote not at all. The
+/// totals balance. Seen failing first on the totals-only `shortfall`: `Ok(1)`.
+#[test]
+fn shortfall_refuses_an_excess_hidden_behind_a_shortfall() {
+    let mut rows = model_rows(true, &[("b", "legacy", "p")]);
+    rows.push(("p", "frame|send|s|bound|individual|a".into()));
+    let got = shortfall(&synthetic(&rows), &slots(), true, 3, 3);
+    assert!(got.is_err(), "an excess netted against a shortfall: {got:?}");
+}
+
+/// Under `Group`, one member's double admission cannot net against another's miss: `b` admits `a`'s bound vote twice,
+/// `p` never. Seen failing first on the totals-only `shortfall`: `Ok(1)`.
+#[test]
+fn shortfall_refuses_a_group_double_admission_beside_a_miss() {
+    let mut rows = model_rows(false, &[]);
+    rows.retain(|(n, l)| !(*n == "p" && l == "deliver|s|bound|p|a"));
+    rows.push(("b", "deliver|s|bound|b|a".into()));
+    let got = shortfall(&synthetic(&rows), &slots(), false, 3, 3);
+    assert!(got.is_err(), "a double admission netted against a miss: {got:?}");
 }
 
 /// The tally's state at one instant once the settle has given up, read until two reads agree (a bounded wait: the
@@ -655,7 +788,9 @@ fn report_not_measured(case: &str, lost: &Lost) {
     use std::io::Write;
     let msg = format!("{case}: not measured, {lost:?}. Frames lost on a counted door explain why the votes never \
         settled; the case's counts are not the model's to judge (docs/design/consensus-votes-individual.md §6.1).");
-    let _ = writeln!(std::io::stdout(), "::warning title=VOTE-COST CASE NOT MEASURED::{msg}");
+    // A leading newline: under `--test-threads=1` (and `ci-retest.sh`'s `--exact` retry) libtest has printed
+    // "test … ... " on this line already, and a workflow command must start its own.
+    let _ = writeln!(std::io::stdout(), "\n::warning title=VOTE-COST CASE NOT MEASURED::{msg}");
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY")
         && let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(path)
     {

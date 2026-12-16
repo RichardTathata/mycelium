@@ -16,13 +16,17 @@
   queue or a full shard. A vote frame among them is never admitted at its proposer, so the case cannot settle — the
   product's counted loss, with the ballot already committed on a quorum. **Rule:** a full-mesh case that never settles
   while a counted door moved is reported *not measured* only when the loss explains it — on a final consistent
-  snapshot every unmet condition is a shortfall (a loss makes counts short, never in excess) and the frames short are
-  no more than the frames lost; it names its doors plus `frames_dropped_on_evict` and `outbound_stalls`, and prints a
+  snapshot each vote frame is checked node by node against where the model routes it (an entry or admission anywhere
+  else, or twice anywhere, is an excess or a misroute and fails; totals alone let a vote routed to the wrong member
+  net against a loss, review round 2), and the (frame, receiver) pairs missing are no more than the frames lost; it names its doors plus `frames_dropped_on_evict` and `outbound_stalls`, and prints a
   `::warning::` and a `GITHUB_STEP_SUMMARY` line (libtest captures a passing test's output). Bounds per test: one of the
   full-mesh test's six, none of the own-listener test's two. A case that settles is measured whatever was lost.
   Fail-first: one vote frame dropped on purpose failed the old test at the settle and is reported *not measured* by
-  the new one; the same drop beside an extra send planted in another slot fails the new test (the excess is not a
-  loss).
+  the new one; the same drop (ballot 1) beside an extra shard entry planted in another slot of the same case (ballot 0)
+  fails the new test (the excess is not a loss). Unit tests on synthetic `g = n = 3` snapshots
+  (`shortfall_refuses_a_vote_routed_to_the_wrong_member`, `…_an_excess_hidden_behind_a_shortfall`,
+  `…_a_group_double_admission_beside_a_miss`) each returned `Ok(1)` on the totals-only `shortfall`; a pure loss
+  (`shortfall_counts_a_pure_loss`) is `Ok(1)` / `Ok(2)` on both.
 - **Not built:** why a write to a live peer fails under starvation. The likely door (#1012's review) is
   `peer_write_stall_timeout_ms` (`mycelium-core/src/stall.rs`) expiring a write to a live but starved peer — a tuning
   question for `PEER_WRITE_STALL_DEFAULT_MS` against scheduling latency, for the maintainer. The report now names

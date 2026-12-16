@@ -405,8 +405,11 @@ full or stopped shard) while a case runs. Under `Individual` that is a vote the 
 never settle; under `Group` a relay copy, a send short of the model. That is the product's promise (counted, not
 delivered; the ballot commits on the quorum's votes), not a count the model gets wrong. So a case that never settles
 with frames lost is reported *not measured*, its doors named (in CI, as a `::warning::` and in the step summary),
-when the loss explains it: on a final snapshot every unmet condition is a shortfall, never an excess, and the frames
-short are no more than the frames lost. At most one of the CI test's six cases may be (2026-12-15,
+when the loss explains it. On a final snapshot each vote frame is checked against where the model sends it, node by
+node: under `Individual` into its origin's shard and the proposer's, admitted at the proposer only; under `Group` into
+every shard and admitted at every other member, once each. A shard entry or admission anywhere else, or more than once
+anywhere, fails the case (an excess or a misroute, never a loss); the frames short — (frame, receiver) pairs missing —
+must be no more than the frames lost. At most one of the CI test's six cases may be (2026-12-15,
 `FULL_MESH_LOST_CASES_MAX`); the own-listener test allows none. A case that settles is measured whatever was lost: under load other traffic loses a frame in about
 one case in 25, and those cases matched the model. Votes from one ballot can arrive while the next ballot's proposal is
 in flight, even with one ballot at a time. Under `Group` that proposal then decodes them: up to 1.7 decodes a ballot.
