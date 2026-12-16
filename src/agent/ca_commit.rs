@@ -177,10 +177,7 @@ pub(crate) fn publish(ctx: &TaskCtx) {
         }
         let path = ca_commit_key(&ctx.node_id, &commitment.predecessor);
         let bytes = commitment.to_pem().into_bytes();
-        if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
-            let _ = mycelium_core::ops::kv_set(ctx, Arc::from(path.as_str()), bytes::Bytes::from(bytes.clone()));
-        }
-        ctx.identity_ledger.own(path, bytes);
+        ctx.identity_ledger.publish_own(ctx, path, bytes);
     }
 }
 

@@ -9,6 +9,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Fixed: a change of roots could have its own certificate record written back to the old one** (2026-12-16; found as
+  the intermittent `after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key`). A change of roots
+  that changes the certificate a node presents for the same key wrote the new record to the KV and then registered it
+  as the node's own; the identity watcher, woken by the write, could republish the old registration between the two —
+  over the fleet, with a newer stamp — so the re-fold `change_roots` waits for judged the old-CA certificate and, after
+  narrowing, the node did not trust its own key until the next republish. Every own-record write (the change of roots,
+  `rotate_identity`, the start-time certificate and commitment publishes, `revoke_key` and the adopted revocations) and
+  `republish_own`'s compare-and-write now run under one lock, `IdentityLedger::own_lock` (lock-order row 88). Only
+  tests call the change of roots until I2's PR 2b; no wire, API or configuration change.
 - **CI pulls docker.io images through a mirror, Docker Hub the fallback** (2026-12-16). CI only. PR #1003's Docker
   jobs failed pulling `alpine:3.19` and `kindest/node` when Docker Hub refused the shared runners' anonymous pulls
   (429, "too many failed login attempts"). A composite step, `.github/actions/docker-hub-mirror`, points the runner's

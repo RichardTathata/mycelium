@@ -3052,11 +3052,10 @@ impl GossipAgent {
         self.task_ctx.peer_anchor_keys.pin().clear();
         let presented = tls.node_cert_der();
         if presented != presented_before {
+            // Written and registered as one step against `republish_own` (2026-12-16): the path is the same key's, so a
+            // republish between the write and the registration wrote the old certificate back over this one.
             let path = revocation::cert_record_key(&self.node_id, &tls.verifying_key_bytes());
-            if mycelium_core::ops::kv_get(&self.task_ctx, &path).as_deref() != Some(presented.as_slice()) {
-                let _ = self.kv().set(path.clone(), Bytes::from(presented.clone()));
-            }
-            self.task_ctx.identity_ledger.own(path, presented);
+            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, presented);
         }
         // The re-fold completes, under the new roots, before this returns: a fold already running re-runs on its own,
         // and would otherwise finish after the caller went on. A fold that started after the ticket answers it, whichever
@@ -3145,8 +3144,7 @@ impl GossipAgent {
         // standing, issued after every earlier key's, so it may revoke them.
         {
             let path = revocation::cert_record_key(&self.node_id, &new_vk);
-            let _ = self.kv().set(path.clone(), Bytes::from(material.node_cert_der.clone()));
-            self.task_ctx.identity_ledger.own(path, material.node_cert_der.clone());
+            self.task_ctx.identity_ledger.publish_own(&self.task_ctx, path, material.node_cert_der.clone());
         }
 
         // 2. Publish new ‖ (every previously-published key) — the full rotation

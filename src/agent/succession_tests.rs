@@ -414,6 +414,52 @@ async fn after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// **A change of roots publishes its own certificate record in one step against `republish_own`** (the intermittent
+/// failure of `after_narrowing_a_node_without_a_judged_successor_record_has_no_trusted_key`, 2026-12-16). The record at
+/// `sys/identity-cert/{self}/{key}` keeps its path when the certificate presented for the same key changes, and
+/// `change_roots` wrote the new certificate to the store **before** registering it as this node's own: the identity
+/// watcher, woken by that write, ran `republish_own` in between, found the store's new bytes different from the old own
+/// record, and wrote the old certificate back — over the fleet, with a newer stamp — so the re-fold `change_roots` waits
+/// for judged the old-CA certificate, dropped it at narrowing, and the node did not trust its own key. Here a thread
+/// runs `republish_own` without pause while the node changes the certificate it presents twenty times and then
+/// narrows: no republish may find this node's own record overwritten, since nothing but the node wrote it. Seen
+/// failing first on the unfixed code (the write, then the registration), with republishes counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_of_roots_publishes_its_record_in_one_step_against_republish() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let base = fresh_dir("own-record");
+    let ((ca1, der1), (ca2, der2)) = ca_and_successor(&base);
+    let (ia, cfg) = node_cfg(&base, "a", &ca1, &ca1.join("ca-cert.pem"), vec![]);
+    let a = started(&ia, &cfg).await;
+    let ka = a.task_ctx.tls.get().unwrap().verifying_key_bytes();
+    a.change_roots(a.task_ctx.tls.get().unwrap().node_cert_der(), vec![der1.clone(), der2.clone()]).await.unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let republisher = {
+        let (ctx, stop) = (Arc::clone(&a.task_ctx), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut rewritten = 0usize;
+            while !stop.load(SeqCst) {
+                rewritten += revocation::republish_own(&ctx, &ctx.identity_ledger);
+            }
+            rewritten
+        })
+    };
+    for i in 0..20 {
+        let (_, cert) = member_cert(&base, if i % 2 == 0 { &ca2 } else { &ca1 }, &ia, Some(ka));
+        a.change_roots(cert, vec![der1.clone(), der2.clone()]).await.unwrap();
+    }
+    let (_, a2) = member_cert(&base, &ca2, &ia, Some(ka));
+    a.change_roots(a2.clone(), vec![der2.clone()]).await.unwrap();
+    let own_key_trusted = a.task_ctx.trusted_keys(&ia).contains(&ka);
+    stop.store(true, SeqCst);
+    let rewritten = republisher.join().unwrap();
+    assert_eq!(rewritten, 0, "republish_own wrote a record back while this node alone wrote its records: a stale own record over the one just published");
+    assert!(own_key_trusted, "narrowed: the re-fold judged the successor record this node published");
+    assert_eq!(a.kv().get(&revocation::cert_record_key(&ia, &ka)).as_deref(), Some(a2.as_slice()));
+    a.shutdown().await;
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// **#796's review, must-address 7: removing every anchor of a node fails closed, with legacy open.** A change of roots
 /// between two generation-0 CAs leaves legacy open; a node N whose only anchor was a certificate of the dropped root
 /// keeps its (empty) entry and trusts nothing — it is not handed back to `peer_keys` — while a node never anchored stays
