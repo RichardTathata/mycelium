@@ -74,6 +74,14 @@ does not depend on membership).
   backing-off writer does not close on idle, so sparse traffic keeps flooding. A dial that fails still loses every
   frame taken while it dialled (up to `handshake_timeout_ms` of them), counted; a failed write loses its batch and the
   queue behind it.
+- **An electorate route is a third kind of direct route** (2.44.0, [deprecations §227](../guide/deprecations.md)):
+  with `consensus_votes_to_proposer` on, a node's consensus listener opens a route to a proposer whose `Group`
+  proposal it admitted, in a group of at most `k` members (its fan-out), and holds at most `k` of them. An `Individual`
+  frame to a peer that is only routed goes to that peer's writer alone only while the writer is connected; dialling or
+  backing off, it floods (counted in `electorate_route_floods` too) and the writer is handed its copy, as a pin's is.
+  Forwarding targets and pins keep §226's rule. A
+  route is not a forwarding target: it carries only frames addressed to its peer, so relays never fan out to it, and
+  forwarding stays unconditional. With `group_aware_forwarding` off routes carry nothing.
 - **Consensus messages are never shed** (2.41.0; [deprecations §183](../guide/deprecations.md)):
   [`never_shed`](../../mycelium-core/src/signal.rs) exempts the four `consensus.*` kinds, exactly, from the load-shed at
   the receiver and in an emitter's own delivery, as boundary transitions are exempt from the emitter's. An electorate is

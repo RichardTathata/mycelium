@@ -45,6 +45,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
   new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
   no longer start in a cancelled run (`testing.md`).
+- **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
+  (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
+  partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
+  opens an electorate route when it admits a `Group` proposal whose group is no larger than the node's fan-out `k`,
+  from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
+  when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
+  writer is connected; otherwise it floods and hands the writer its copy, so the writer connects or redials after its
+  backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
+  At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
+  peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases
+  an entry whose writer ended or whose peer gained another direct route. No route for `Cluster`/`Groups` proposals or
+  groups larger than `k`. New readings: `SystemStats::electorate_routes` and `electorate_route_floods`, the same in
+  `/stats`, and the metrics `gossip_electorate_routes` and `gossip_electorate_route_floods_total`. With the switch off
+  nothing changes. **Source break:** a `SystemStats` struct literal gains the two fields. No wire or configuration
+  change. *Check:* `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
 - **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
   forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
   reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer
