@@ -48,7 +48,7 @@ fn decode_any(payload: &Bytes) -> Option<ConsensusMsg> {
     #[cfg(feature = "tls")]
     {
         let signed: crate::consensus::SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(payload).ok()?;
-        return decode_consensus_msg(&signed.msg_bytes);
+        decode_consensus_msg(&signed.msg_bytes)
     }
     #[cfg(not(feature = "tls"))]
     None
