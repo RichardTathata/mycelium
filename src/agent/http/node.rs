@@ -273,7 +273,9 @@ pub(super) async fn stats_handler(State(ctx): State<Arc<HttpCtx>>) -> impl IntoR
     for (name, value) in feature_gated_counters() {
         body[name] = json!(value);
     }
-    // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded (writer backing off).
+    // #874 PR 3a (§227): the electorate routes held, and the frames to a routed peer that flooded — for a peer that is
+    // only routed, whenever the route's writer is not connected (#1013's rule, `route_connected!`); for a routed peer
+    // that is also a forwarding target or pinned, only while its writer is backing off (§226, `direct_route_usable!`).
     body["electorate_routes"] = json!(ctx.agent_ctx.electorate_routes.len());
     body["electorate_route_floods"] = json!(ctx.agent_ctx.electorate_routes.floods());
     // Post-360 row R: client serve streams closed because an in-process receiver took their kind.
