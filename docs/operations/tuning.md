@@ -514,6 +514,45 @@ WARN Individual-scoped frame has no forwarding targets and its pin's writer is i
 Otherwise the frame is dropped (`Individual-scoped frame dropped: no peers at all …`). The remedy there is
 membership, not pinning: check that the node has discovered its peers (`GossipAgent::peers()`, the bootstrap list).
 
+### Electorate routes (`consensus_votes_to_proposer`)
+
+With `consensus_votes_to_proposer` on, a node's phase-2 votes go `Individual` to the proposer, so in a partial mesh
+they would pay the flood above. Its consensus listener therefore opens an **electorate route** to the proposer of each
+`Group(g)` proposal it admits, when `g` is no larger than its resolved fan-out `k` and the proposer is a member, is in
+its `peers`, and is neither a forwarding target nor pinned (2.44.0, [deprecations
+§227](../guide/deprecations.md#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440)).
+No pinning is needed for consensus. A node holds at most `k` routes; they sit outside `max_active_connections`, and
+each proposer gains up to `g − 1` inbound connections per group it proposes in. `/stats` shows `electorate_routes`
+(the set's size) and `electorate_route_floods`; the metrics are `gossip_electorate_routes` and
+`gossip_electorate_route_floods_total` ([metrics.md](metrics.md)).
+
+A route is used only while its writer is **connected**. Otherwise the frame floods, is counted in both
+`individual_flood_fallbacks` and `electorate_route_floods`, and the writer is handed its copy so it connects or
+redials. A few route floods as each route warms are expected: the warm happens when the proposal is admitted, and the
+promise usually leaves while the dial is still in flight.
+
+**A rising `electorate_route_floods`** means the routes are not holding: this node keeps routes to proposers it cannot
+keep a connection to. Check:
+
+- **Undialable proposers.** The proposer is down, its address in `peers` is wrong, or the path is asymmetric (relays
+  reach it, this node does not). The writer's failed-connect warnings (`…; 1 frame dropped`, `Connect to X timed
+  out …`) name it. A route whose writer is backing off stays, and
+  redials about once per reconnect backoff while votes flow; its copies dropped in the backoff are counted in
+  `dropped_frames` and `peer_drop_counts`, which overstates loss — the relays carried the frame.
+- **Connection caps at the proposer.** Every voter of a group of `g` members opens one to it. A proposer near
+  `max_connections`, or behind one address with `max_connections_per_source` set, refuses some of them: read
+  `gossip_inbound_per_source_refused_total` there, and raise the cap or the per-source limit.
+- **A certificate refusal** on the proposer's side under `[tls]` (`gossip_mesh_handshakes_refused_total` there).
+
+**How it reads beside `individual_flood_fallbacks`.** With the switch on and routes holding, `individual_flood_fallbacks`
+falls for consensus traffic, so re-baseline it when you turn the switch on. Every route flood is also a fallback, so
+`individual_flood_fallbacks − electorate_route_floods` is what flooded with no route at all: votes in groups larger
+than `k` (the fleet-wide `consensus_electorate` included), `Cluster` and `Groups` proposals, votes whose route was
+refused because the set was full (`gossip_electorate_routes` held at `k`), and RPC between unpinned pairs. A rising
+fallback count with route floods flat is therefore a missing route, not a failing one: pin the RPC pair
+(`connect_peer`), or accept the flood for a large group. Both counters include frames this node **relays** to a peer it
+routes to, not only its own.
+
 ## Reconnect storm mitigation
 
 After a network partition heals, all partitioned nodes simultaneously try to
@@ -591,6 +630,7 @@ seconds, raise `propagation_window_secs` rather than relying on this multiplier.
 | `system_stats().gc_alive` | `true` | `false` — GC task crashed |
 | `GET /ready` | 200 | non-200 — caps advertised or dead shards |
 | `GET /stats` `dropped_frames` | same as above | — |
+| `system_stats().electorate_route_floods` (`consensus_votes_to_proposer` on) | a few as routes warm, then flat | a sustained rise beside `individual_flood_fallbacks` — undialable proposers or their connection caps ([electorate routes](#electorate-routes-consensus_votes_to_proposer)) |
 | `system_stats().active_bulk_handlers` | 0 or low | at `max_concurrent_bulk_handlers` ceiling — raise limit or reduce bulk call rate |
 | Warn log `Write to X failed` | occasional on restart | persistent — peer unreachable |
 | Warn log `Gossip shard N full` | none | writer_channel_depth or gossip_channel_capacity too small |

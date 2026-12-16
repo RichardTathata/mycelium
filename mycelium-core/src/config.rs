@@ -2208,8 +2208,12 @@ pub struct GossipConfig {
     /// admitting this node's votes (none reads them), `individual_flood_fallbacks` counts the votes that had no direct
     /// route, and `gossip_signals_delivered_total{kind="consensus.vote"}` falls on every node but the proposer. In a
     /// full mesh it sends `(g − 1)²` times fewer frames per vote; in a partial mesh an electorate whose members few
-    /// nodes hold as forwarding targets can pay more (the note's § Measured). `false` (default in this release; the
-    /// default becomes `true` one MINOR later) sends votes at the proposal's scope, as before (`deprecations.md` §197).
+    /// nodes hold as forwarding targets can pay more (the note's § Measured). With it on, this node also opens an
+    /// **electorate route** — a direct route, used while its writer is connected — to the proposer of a `Group(g)`
+    /// proposal it admitted when `g` is no larger than its resolved fan-out `k` (at most `k` routes), which recovers
+    /// the one-send vote in a partial mesh; a group larger than `k` has none, and its votes flood
+    /// (`deprecations.md` §227). `false` (default in this release; the default becomes `true` one MINOR later) sends
+    /// votes at the proposal's scope, as before, and opens no route (`deprecations.md` §197).
     /// Env `GOSSIP_CONSENSUS_VOTES_TO_PROPOSER`.
     #[serde(default)]
     pub consensus_votes_to_proposer: bool,

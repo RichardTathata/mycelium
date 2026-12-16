@@ -242,7 +242,15 @@ rejoining until it is written back (by itself or another writer). Since ER9-F3 t
 **stamp** to decide whether to leave: it writes an emergent group's departure only while `grp/{g}/{self}` still carries
 the stamp its projection began on (`leave_if_ours`), so a forged rewrite of the same value under a newer stamp pins the
 victim in a group it no longer matches — the watcher reads it as a join by someone else and leaves it standing. The
-statement is still true of the node (D9a: never projected without the filter match) and written by its own task |
+statement is still true of the node (D9a: never projected without the filter match) and written by its own task.
+**Outside: availability** reader (#874 PR 3a, 2.44.0): `warm_electorate_route` (`src/consensus.rs`) reads the roster,
+when the group has no verified electorate, for `g` and for whether the proposer is a member, and opens an electorate
+route only when `g` ≤ `k`. A route decides nothing about what a vote says or who counts it; it is where a vote is sent.
+A voter admits a `Group(g)` proposal only while its own `grp/{g}/{self}` key is live (its signal boundary follows that
+key, `mycelium-core/src/connection.rs`), so at most `g` nodes are members, in any node's view: deflating or forging
+the roster cannot produce O(N) fan-in at a proposer, and inflating it past `k` only takes the routes away (the votes
+flood, as before). Forged inflation of the routes themselves, without `[tls]`, is bounded by `k` routes at a time per
+node ([deprecations §227](../../guide/deprecations.md#227-electorate-routes-a-voter-holds-a-direct-route-to-a-proposer-it-heard-while-consensus_votes_to_proposer-is-on-2440)) |
 | `sys/quorum/{kind}/{sender}` | No | No | No; excluded from the tripwire by design (`mycelium-core/src/connection.rs:27`) | None | **Does not hold.** Forged sender evidence is read live by `quorum_persistent` (`mycelium-core/src/kv_handle.rs:446`–`464`) and seeds `quorum()` at start (`src/agent/lifecycle.rs:1252`) |
 | `sys/load/{node}/…` | No | No | No | The tripwire test only | **Bounded, not detected** by default (opacity routing; the `sys/` tripwire counts at the owner only). **Does not hold** with `count_opaque_as_absent`: `count_opaque_members_ctx` counts **entries**, not nodes (`src/agent/opacity.rs:113`–`124`), and the quorum is `raw_members − opaque_count`, floored at 1 (`src/agent/consensus_handle.rs:242`–`244`) — several forged keys under one member take a non-electorate quorum to 1 |
 | `lock/{name}` (raw key) | — | — | — | — | **Outside: no decision.** Locks decide under `consensus/life/` |

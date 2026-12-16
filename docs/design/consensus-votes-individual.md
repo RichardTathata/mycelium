@@ -715,8 +715,10 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
      `max_active_connections`); the set does not shrink when `k` falls. Without `[tls]`, hearsay in `peers` can
      inflate `peers.len()` and so `k`, logarithmically (`2⌈log2 n⌉`). A new
      route is refused when the set is full, unless an entry is stale (point 2). Every route connection belongs to an
-     entry, so routes add at most `k` outbound connections. A writer that other traffic keeps alive would exist
-     without the route.
+     entry, except one whose entry was replaced in point 2's one-warm window while its writer connected: that writer
+     keeps its socket, carrying nothing, until it idles out (with `writer_idle_timeout_secs = 0`, until an eviction
+     ends it). So routes add at most `k` outbound connections plus one per such replacement — in practice `k + 1`,
+     briefly (deprecations §227). A writer that other traffic keeps alive would exist without the route.
    - **When `k` shrinks,** the tick trims nothing. New warms are refused until entries release below the new `k`, which
      takes at most one idle window for an entry whose connected writer carries nothing. An entry whose writer is
      backing off is replaceable at once. An entry whose writer other traffic keeps alive is released once its peer is
