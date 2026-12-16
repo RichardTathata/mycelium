@@ -16,6 +16,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pinged back either way, at most once per connection; fan-out activation and the state pull still happen for a new
   sender only, and SWIM-on behaviour is unchanged. Found by `test_individual_consumers_over_random_partial_meshes`,
   whose dial-graph poll #1002 made strict; that poll now names the missing edge and each node's table on a timeout.
+- **Tests: two load flakes** (2026-12-15). Test-only. `writer::tests::a_lane_whose_write_failed_is_not_counted_as_a_yield`
+  failed 16 of 200 runs under load: its listener reset each connection at accept, and the reset could reach the lane's
+  socket before its connect was polled to completion, so the connect failed (`ECONNRESET`) instead of a write; the
+  listener now resets only once the lane reports the socket connected (0 of 200 beside it). `vote_sends_in_a_full_mesh_are_the_models`
+  failed when frames were lost on a counted door (four dropped) and the votes never settled: a case that never settles
+  is now reported *not measured* only when the loss explains it — each vote frame checked node by node against where
+  the model routes it, so an entry or admission anywhere else or twice anywhere (an excess or a misroute) fails, and no
+  more frames short than were lost — with its doors named, a `::warning::` line and a step-summary line in CI;
+  at most one of that test's six cases may be, and none of the own-listener test's two
+  (`docs/design/consensus-votes-individual.md` §6.1). *Check:* `cargo test -p mycelium-core --lib
+  a_lane_whose_write_failed`, `cargo test --lib --features test-frame-filter consensus_vote_cost_tests::`.
 - **Tests: a carry its own acceptor refuses is pinned by what it keeps, in both interleavings** (2026-12-15; CR30's
   default, design note §8.5). With the acceptance group unrecorded, a carrier holding a live record refuses its own
   carry proposal. Two tests pinned the run's result as *not decided*. That holds only when the carrier reads its own

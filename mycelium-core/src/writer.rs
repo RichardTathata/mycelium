@@ -2045,12 +2045,20 @@ mod tests {
     /// lane connects to a listener that resets each connection; frames are offered until a write fails and the lane is
     /// held on its stop path (`Stop::fate_unknown`). A control frame's `may_open` then meets it beside an unconnected
     /// data writer. Seen failing first on #945's first head: `yielded` = 1.
+    ///
+    /// The listener resets the connection only once the lane holds it connected. Reset at accept, the reset could
+    /// reach the lane's socket before its connect was polled to completion, and the connect itself then failed
+    /// (`ECONNRESET`, counted in `connect_failed`), which is not the case under test: 16 runs in 200 under load
+    /// (2026-12-15), against 0 in 200 with the reset held, the two interleaved. No deterministic fail-first: the writer
+    /// has no hold between the kernel's handshake and the connect's poll to plant the late poll in.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lane_whose_write_failed_is_not_counted_as_a_yield() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let peer = id(listener.local_addr().unwrap().port());
+        let (reset_now, reset_rx) = watch::channel(false);
         let resetter = tokio::spawn(async move {
             while let Ok((s, _)) = listener.accept().await {
+                let _ = reset_rx.clone().wait_for(|v| *v).await;
                 #[allow(deprecated)]
                 let _ = s.set_linger(Some(Duration::ZERO)); // closed with a reset
                 drop(s);
@@ -2066,6 +2074,11 @@ mod tests {
         let unsent = crate::outbound::Unsent::default();
         let tx = get_or_spawn_lane(&peer, &lane, Duration::from_secs(30),
             &c.timing(Duration::ZERO, Duration::from_secs(5), Duration::from_secs(60)), &sd, None, &unsent).unwrap();
+        // The first frame opens the lane; the reset waits until the lane holds the socket connected.
+        assert_eq!(tx.try_send_counted("t", Bytes::from_static(b"frame")), crate::sim_seam::ChanVerdict::Sent);
+        let connected = lane.writers().pin().get(&peer).map(|e| Arc::clone(&e.connected)).expect("the lane's entry");
+        assert!(wait_until(|| connected.load(Ordering::Acquire), Duration::from_secs(10)).await, "the lane connected");
+        reset_now.send_replace(true);
         // Offer frames until one's write fails: the first may land in the socket buffer before the reset arrives.
         let mut stopped = false;
         for _ in 0..50 {
