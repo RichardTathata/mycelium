@@ -503,7 +503,7 @@ fan-out) bounds the peers a node pings and forwards to; a peer that dials it is 
 to that peer — the ping-back to a connection's first Ping (`mycelium-core/src/connection.rs`, the Ping arm's
 `answer`), the reply to a `StateRequest` — and that writer idles out after `writer_idle_timeout_secs`. A test that
 needs "A has no writer to P" must keep P from dialling A, not only cap A: with SWIM off, P learns A second-hand from a
-shared neighbour's `known_peers` and its health tick (10 s after start by default) pings A and pulls A's state.
+shared neighbour's `known_peers` and its next health tick (every 10 s by default) pings A and pulls A's state.
 `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` caps P's table at one peer
 (`max_peers = 1`) and asserts P never learns A; before that it failed whenever its line took past P's second tick to
 link (CI, PR #1006's run).

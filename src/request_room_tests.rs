@@ -211,8 +211,8 @@ async fn a_request_to_a_writer_without_a_socket_goes_through_the_shard_counted()
 /// Seen failing first with the fallback planted out (no connected writer answered `NotSent`): the call was refused
 /// though P was reachable.
 ///
-/// **The line is strict because P cannot learn A** (`max_peers = 1`: P's table holds R, the sender of the first Ping
-/// it gets, and drops every peer R's Pings list). A's cap bounds only the peers A dials: a node answers a peer that
+/// **The line is strict because P cannot learn A** (`max_peers = 1`: P's table holds only R, because R is the only
+/// node that dials it — A is capped to R — and the cap drops every peer R's Pings list). A's cap bounds only the peers A dials: a node answers a peer that
 /// dials it on its own writer — the ping-back to a connection's first Ping, the reply to a `StateRequest`. With P
 /// uncapped, P heard of A from R, and its health tick 10 s after start pinged A and pulled A's state; A's answers
 /// opened a writer to P, and the assertion below failed whenever the line took that long to link (a loaded CI run).
