@@ -49,15 +49,17 @@ Hosted runners pull anonymously from shared IPs, and Docker Hub throttles them: 
 adds `mirror.gcr.io` (Google's public pull-through cache, no credential) to the daemon's `registry-mirrors` (existing
 mirrors keep their order), turns on the daemon's debug log, restarts the daemon, prints `Registry Mirrors` and fails if
 the mirror is absent. It then pulls a canary straight from the mirror (`mirror.gcr.io/library/alpine:3.19`, no
-fallback), so an unreachable mirror fails the job by name. The daemon falls back to Docker Hub on any mirror miss or
+fallback), so an unreachable mirror is named by a `::warning::` (not a failure: the pulls still fall back). The daemon falls back to Docker Hub on any mirror miss or
 error, so the mirror can only remove failures.
 
 **Reading a run.** Configured: the action's step prints `Registry Mirrors (docker info): ["https://mirror.gcr.io/"]`
 and `canary pulled from the mirror: …`. Used: each job's last step (the same action, `evidence: 'true'`, `if:
 always()`) prints `docker.io pulls via the mirror: N daemon log line(s) name mirror.gcr.io` and up to 20 of those
-journal lines, counted after the canary so its own lines are excluded. The confined-fleet log prints the same count per
+journal lines, counted after a journal cursor taken after the canary so its own lines are excluded (with no cursor the
+line says `cursor missing; count includes the canary`). The confined-fleet log prints the same count per
 kind node (`== <node>: docker.io pulls via the mirror: N containerd log line(s) name mirror.gcr.io`), from the node
-containerd's debug log, which `tests/confined-fleet/kind.yaml` turns on. **Known limit:** whether the daemon names the
+containerd's debug log, which `tests/confined-fleet/kind.yaml` turns on; that count is a hint, not a pull count, since
+containerd also names the host in config-load and resolve lines. **Known limit:** whether the daemon names the
 registry host at debug level depends on its image store; with the containerd image store it may not, and a zero
 count then shows only that the mirror was configured and served the canary, not that each pull used it. The step
 warns on zero rather than failing.

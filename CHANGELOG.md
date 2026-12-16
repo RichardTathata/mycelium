@@ -13,8 +13,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   jobs failed pulling `alpine:3.19` and `kindest/node` when Docker Hub refused the shared runners' anonymous pulls
   (429, "too many failed login attempts"). A composite step, `.github/actions/docker-hub-mirror`, points the runner's
   Docker daemon at Google's public `mirror.gcr.io` (no credential) in the five cluster-suite jobs and the WASM host
-  job, prints the daemon's `Registry Mirrors` and fails if it is missing or does not serve a canary
-  (`mirror.gcr.io/library/alpine:3.19`); each job's last step prints the daemon log lines that name the mirror. The
+  job, prints the daemon's `Registry Mirrors` and fails if it is missing, and warns (pulls still fall back) if the
+  mirror does not serve a canary (`mirror.gcr.io/library/alpine:3.19`); each job's last step prints the daemon log lines that name the mirror. The
   confined-fleet test gives each kind node's containerd the same mirror for Calico's and the stand-ins' images
   (`DOCKER_IO_MIRROR`) and prints the same count from the node's log. Image pins and digests are unchanged; unpinned
   tags (`adobe/s3mock:latest`, `alpine:3.19`, `rust:1.88-slim`, …) now resolve at the mirror's cache first and may
