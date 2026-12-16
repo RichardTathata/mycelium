@@ -488,6 +488,9 @@ pub async fn handle_connection(
         n => Some(Duration::from_secs(n)),
     };
     let mut spoke = false;
+    // Whether this connection's peer has been answered: its first Ping here gets the ping-back whether or not its
+    // sender was already in `peers` (see the Ping arm; the random-partial-mesh gate, 2026-12-15).
+    let mut greeted = false;
     // Test-only: the node this connection's peer last named itself (a `Ping` or `StateRequest`
     // sender) — what an anti-entropy entry is attributed to for the frame filter.
     #[cfg(any(test, feature = "test-frame-filter"))]
@@ -745,6 +748,17 @@ pub async fn handle_connection(
                     is_new
                 };
                 stamp_alive(&task_ctx, sender.id_hash());
+                // The ping-back answers a sender new to `peers` OR, with SWIM off, a connection's first Ping. `peers`
+                // also fills from other nodes' `known_peers`, so a sender heard of second-hand before its own Ping
+                // arrived was not new, got no ping-back, and did not list this node — its bootstrap peer — until this
+                // node's next health tick pinged it (10 s by default). Seen on the random partial-mesh gate
+                // (2026-12-15): node 0 learned node 2 from node 4's Ping before 2's hello arrived. Bounded: one
+                // answer per connection, so a pair exchanges at most three Pings per connection. Not under SWIM:
+                // TCP Pings still arrive there (`GossipAgent::connect_peer` sends one), and SWIM, not the ping-back,
+                // makes membership mutual. Activation and the state pull stay on a new sender only, so a known
+                // sender's reconnect never re-pulls state (#927's periodic pull and the dialer's own pull cover it).
+                let answer = sender_is_new || (!greeted && !task_ctx.config.swim_failure_detector && sender != node_id);
+                greeted = true;
                 if sender_is_new {
                     // Event-driven fan-out activation (WS-B M4: bounded). Add the new peer
                     // to the *current* active forwarding set so it is immediately sendable
@@ -776,13 +790,17 @@ pub async fn handle_connection(
                         *current = next.into();
                         true
                     });
+                }
+                if answer {
                     // Ping-back on first learn (2026-07-21): the reverse half of
                     // ping-before-pull. The activation above makes `sender` sendable
                     // FROM us, but they may not know US yet — their map fills only via
                     // *their* Ping arm. One Ping back closes both directions immediately.
-                    // Loop-safe: fires only on `sender_is_new`, and after this frame we
-                    // are no longer new to them (worst case three pings per pair). Under
-                    // SWIM no TCP pings arrive, so this stays inert there.
+                    // Loop-safe: fires only on `answer` (a new sender, or with SWIM off a
+                    // connection's first Ping), so a connection answers no Ping after its first
+                    // unless the sender is new (worst case three pings per connection). TCP
+                    // Pings do arrive under SWIM (`connect_peer`), but only a new sender's is
+                    // answered there.
                     //
                     // The ping-back MUST carry the peer-exchange sample like every tick
                     // ping: a seed's ping-back is often the newcomer's only introduction
@@ -810,6 +828,8 @@ pub async fn handle_connection(
                         // is worth replaying rather than re-provoking.
                         let _ = tx.try_send_counted("writer/pong", pong);
                     }
+                }
+                if sender_is_new {
                     let bucket_hashes = crate::store::store_bucket_hashes(&kv_state);
                     request_state(&sender, &peer_writers, task_ctx.hot.writer_depth(), backoff, &writer_timing, &shutdown, &node_id, &kv_state.hash_acc, &kv_state.dropped_frames, bucket_hashes, tls.clone(), gossip_txs.unsent());
                 }
