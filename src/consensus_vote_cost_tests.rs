@@ -41,9 +41,22 @@ async fn until(within: Duration, mut f: impl FnMut() -> bool) -> bool {
     f()
 }
 
+/// A consensus payload's message, read without verifying it: plain, or under `[tls]` the message inside its
+/// signed envelope (`SignedConsensusMsg`), which the classifiers read as the engine does before it verifies.
+fn decode_any(payload: &Bytes) -> Option<ConsensusMsg> {
+    if let Some(m) = decode_consensus_msg(payload) { return Some(m); }
+    #[cfg(feature = "tls")]
+    {
+        let signed: crate::consensus::SignedConsensusMsg = mycelium_core::serde_fixint::from_slice(payload).ok()?;
+        return decode_consensus_msg(&signed.msg_bytes);
+    }
+    #[cfg(not(feature = "tls"))]
+    None
+}
+
 /// A phase-2 vote's form and slot, or `None` for any other consensus message.
 fn phase2(payload: &Bytes) -> Option<(&'static str, String)> {
-    match decode_consensus_msg(payload)? {
+    match decode_any(payload)? {
         ConsensusMsg::VoteForValue { slot, .. } => Some(("bound", slot.to_string())),
         ConsensusMsg::VoteWithLocality { slot, .. } => Some(("legacy", slot.to_string())),
         _ => None,
@@ -70,14 +83,14 @@ fn classify_frame(_me: &NodeId, buf: &[u8]) -> Option<String> {
     // `PromiseTerm`), counted as `refuse|slot|seen_ballot|scope|origin` — the answer of a member that heard the
     // proposal after its node had decided, when `seen_ballot` is the decided ballot (`answers`).
     if &*kind == consensus_kind::NACK
-        && let Some(ConsensusMsg::Nack { slot, seen_ballot }) = decode_consensus_msg(&payload) {
+        && let Some(ConsensusMsg::Nack { slot, seen_ballot }) = decode_any(&payload) {
             return Some(format!("refuse|{slot}|{seen_ballot}|{}|{sender}", scope_label(&scope)));
         }
     match phase2(&payload) {
         Some((form, slot)) => Some(format!("send|{slot}|{form}|{}|{sender}", scope_label(&scope))),
         // Any other consensus message, by kind and variant, for the dump.
         None => {
-            let variant = decode_consensus_msg(&payload).map(|m| {
+            let variant = decode_any(&payload).map(|m| {
                 let d = format!("{m:?}");
                 d.split(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_string()
             }).unwrap_or_else(|| "undecoded".into());
@@ -1405,10 +1418,16 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
     let mut rows: Vec<Cost> = Vec::new();
 
     // **Base**: sends ≤ the `Group` arm's in the same cell; admissions stay 2(g − 1).
+    // `MYCELIUM_VOTE_COST_G`, `_PLACE` (`first`, `last`) and `_FLIGHT` (`1`, `g`) narrow the base cells, to re-run one.
+    let list = |var: &str, all: &str| -> Vec<String> {
+        std::env::var(var).unwrap_or_else(|_| all.into()).split(',').map(|s| s.trim().to_string()).collect()
+    };
+    let gs: Vec<usize> = list("MYCELIUM_VOTE_COST_G", "3,5,7").iter().filter_map(|g| g.parse().ok()).collect();
+    let (places, flights) = (list("MYCELIUM_VOTE_COST_PLACE", "first,last"), list("MYCELIUM_VOTE_COST_FLIGHT", "1,g"));
     for n in [30usize, 64].into_iter().filter(|n| on(&format!("base{n}"))) {
-        for late in [false, true] {
-            for concurrent in [false, true] {
-                for g in [3usize, 5, 7] {
+        for late in [false, true].into_iter().filter(|l| places.iter().any(|p| p == if *l { "last" } else { "first" })) {
+            for concurrent in [false, true].into_iter().filter(|c| flights.iter().any(|f| f == if *c { "g" } else { "1" })) {
+                for g in gs.iter().copied() {
                     let cell = Cell::base(n, g, Arm::Group, concurrent, late, ballots);
                     let name = format!("Base N={n} g={g} {} {}", if late { "last" } else { "first" },
                         if concurrent { "g in flight" } else { "1 in flight" });
@@ -1458,7 +1477,8 @@ async fn vote_sends_with_electorate_routes_are_at_or_below_group_scope() {
     // **Long run, shuffle active**: 200 ballots over at least 120 s.
     if on("long") {
         let mut cell = Cell::base(30, 5, Arm::Group, false, true, 200);
-        cell.pace = Some(Duration::from_millis(600));
+        // 610 ms start to start: the 200th ballot starts 121 s in (at 600 ms it started at 119.4 s, short of §8.6's 120).
+        cell.pace = Some(Duration::from_millis(610));
         let (grp, rte, nor) = (arm(&cell, Arm::Group).await, arm(&cell, Arm::Routes).await, arm(&cell, Arm::NoRoutes).await);
         let s = rte.sample.clone().unwrap_or_default();
         verdict(&mut out, "Long run N=30 g=5 last, 200 ballots", "sends ≤ Group's",
