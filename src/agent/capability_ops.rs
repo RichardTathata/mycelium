@@ -199,6 +199,20 @@ pub(super) async fn test_judge_lag(node: &NodeId) {
     if let Some(ms) = lag { mycelium_core::sim_seam::sleep_ms("test/judge-lag", ms).await; }
 }
 
+/// **Test-only:** run once, by the next standing watch or group loop on `node` to take its initial snapshot, right after
+/// it — a write landing between a watch's snapshot and its subscription, made certain (#1011's review, item 3).
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static TEST_AFTER_SNAPSHOT: std::sync::LazyLock<papaya::HashMap<String, Arc<dyn Fn() + Send + Sync>>> =
+    std::sync::LazyLock::new(papaya::HashMap::new);
+
+/// Runs and removes [`TEST_AFTER_SNAPSHOT`]'s hook for `node`; nothing outside a test build.
+#[cfg(test)]
+pub(super) fn test_after_snapshot(node: &NodeId) {
+    let hook = TEST_AFTER_SNAPSHOT.pin().remove(&node.to_string()).cloned();
+    if let Some(f) = hook { f(); }
+}
+
 /// The shortest sleep a watch takes before re-reading for an expiry.
 pub(super) const EXPIRY_WAKE_FLOOR_MS: u64 = 10;
 /// The longest; the watch recomputes on waking.
@@ -780,6 +794,7 @@ pub(super) async fn run_consolidated_opacity_watcher(
             next_freshness_change_ms(&ctx.kv_state, "cap/", |k| k.ends_with(needle.as_str()), l.filter.max_age, now)
         }).min()
     };
+    #[cfg(test)] test_judge_lag(&ctx.node_id).await; // the initial judgement's lag too
     let mut wake_at = next_change(&local, initial_judged);
     loop {
         let sleep = wake_at.map(|at| expiry_sleep_ms(at, now_ms()));
@@ -791,8 +806,9 @@ pub(super) async fn run_consolidated_opacity_watcher(
             _ = mycelium_core::sim_seam::sleep_ms("requirement/opacity-expiry", sleep.unwrap_or(0)), if sleep.is_some() => {}
         }
 
-        // Merge entries added since last wake. The pass is judged from here (`initial_judged`).
+        // Read before the pass judges satisfaction; the next wake is computed from it, as `initial_judged` is.
         let judged_at = now_ms();
+        // Merge entries added since last wake.
         adopt_newest(&ctx, &registry, &mut local);
 
         // Scan all live entries; remove cancelled ones after clearing their key.

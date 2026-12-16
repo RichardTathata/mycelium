@@ -19,5 +19,20 @@ still counted the demanding node.
   spawned) and passes it to its `next_change`. Test-only hook `TEST_JUDGE_LAG_MS` lags a node's loops between judging
   and computing the wake. Fail-first: with the wake read after the lag (the old order), all six loops missed the second
   of two expiries 150 ms apart (three new tests, every watch named); with the fix, all pass.
-- Pages touched: none in the wiki (the rule is recorded here). Outside the wiki: `docs/features/capability-discovery.md`,
-  `CHANGELOG.md`.
+- **The first wake too (#1011's review):** the lag is also applied between each loop's initial judgement and its
+  first wake. Fail-first: with every `next_change(.., initial_judged)` read at `now_ms()`, all four watches missed an
+  expiry 150 ms after they started. Not covered: the opacity watcher's and the group loop's initial wake, which an
+  event decides first in practice (`declare_requirement` notifies the watcher before spawning it).
+- **Clock reads:** each loop reads the wall clock as many times per wake as before, except `watch_capabilities`
+  (3 → 2: the judgement's read now serves the view and the wake) and the group `requires` loop, which reads none
+  when it has no requirement (`(!requires.is_empty()).then(now_ms)`, #734's replay hazard).
+- **Sibling (same family, fixed here):** `watch_requirement`, `watch_wiring`, `watch_demand`, the group `requires` loop
+  and `watch_mesh_states` took their initial snapshot before subscribing; a prefix subscription is a fresh channel, so
+  a write in the gap was missed until the entry's next write. Each subscribes first now. Enumerated by
+  `grep -rn "kv_subscribe_prefix_with_predicate(\|subscribe_prefix_on_kv(\|kv_subscribe_prefix(\|kv_subscribe(" src`:
+  the other sites (`watch_capabilities`, the opacity watcher, mailboxes, the log stream, the identity and capability
+  group watchers, `advertise_locality`, `peer_load_rx`, `consensus_rx`, electorate records) subscribe first or read
+  the receiver they subscribed. Fail-first: a test hook (`TEST_AFTER_SNAPSHOT`) writes in the gap; with each
+  subscription planted back after it, the three watches, the group member and `watch_mesh_states` missed the write.
+- Pages touched: `dev/architecture/runtime-invariants.md` (the two orderings, a new section). Outside the wiki:
+  `docs/features/capability-discovery.md`, `CHANGELOG.md`.
