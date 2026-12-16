@@ -11,8 +11,8 @@
   under investigation (#1014's review).
 - **Operations.** `docs/operations/tuning.md` § *Electorate routes*: a rising `electorate_route_floods` = routes to
   proposers this node cannot keep connected (undialable, or refused at their `max_connections` /
-  `max_connections_per_source`); every route flood is also an `individual_flood_fallbacks`, so the difference is what
-  flooded with no route at all. `metrics.md` lists `gossip_electorate_routes` (gauge, set on open and removal) and
+  `max_connections_per_source`); every route flood is also an `individual_flood_fallbacks`; what the difference holds is
+  listed below (no route, a target or pin backing off, and frames sent with no forwarding targets). `metrics.md` lists `gossip_electorate_routes` (gauge, set on open and removal) and
   `gossip_electorate_route_floods_total`.
 - **The bound, made exact (*code*: `ElectorateRoutes::warm`, `release_stale`, `stale`, `remove_if_stamp`;
   `writer_for!` in `run_gossip_shard`).** A removal — a replacement or the tick's release — judges an entry once; a

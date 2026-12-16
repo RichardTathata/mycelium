@@ -552,13 +552,15 @@ falls for consensus traffic, so re-baseline it when you turn the switch on. Ever
   (`gossip_electorate_routes` held at `k`), and RPC between unpinned pairs;
 - frames to a forwarding target or a pin, not routed, whose writer is backing off (§226; the same branch,
   `src/agent/tasks.rs`, counts these and route floods);
-- frames sent while this node has **no forwarding targets at all**: each `Individual` frame is counted a fallback with
-  no route flood, even to a routed peer, and it is not flooded — it is handed to a pin's writer, or dropped
-  (above).
+- frames sent while this node has **no forwarding targets at all**: each `Individual` frame is counted a fallback (with
+  no route flood, even to a routed peer) unless its target is pinned and that pin's writer is not backing off; it is
+  not flooded — it is handed to a pin's writer, or dropped (above).
 
 So a rising fallback count with route floods flat does not by itself say which: an undialable target or pin gives the
-same signature as a missing route. Read the `warn` lines (the first and every 256th of each kind), which name the target and say which branch
-counted it. Both
+same signature as a missing route. Read the `warn` lines, which name the target and say which branch counted it. They are sampled from the
+one shared count (the first and every 256th fallback overall, not per kind), so a rarer kind may not be logged; and the
+"direct route is in its reconnect backoff; flooding via relay" line covers both a target or pin backing off and a route
+whose writer is not yet connected. Both
 counters include frames this node **relays** to a peer it routes to, not only its own.
 
 ## Reconnect storm mitigation
