@@ -43,7 +43,7 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   go. Off by default (the default becomes on in v2.44.0, in its own reviewed PR, [deprecations §197](../guide/deprecations.md)); nodes
   with it on and off mix in any order. It saves admissions and signature checks at every other member, and in a full
   mesh most of a vote's sends. In a partial mesh, a vote with no direct route floods, and an electorate few nodes
-  forward to paid more sends than at the group's scope ([design note § Measured](../design/consensus-votes-individual.md)).
+  forward to paid more sends than at the group's scope ([design note § Measured](../design/consensus-votes-individual.md#810-measured-pr-3b-2026-12-16)).
   So, with the switch on, a voter opens an **electorate route** to a proposer it heard (2.44.0,
   [deprecations §227](../guide/deprecations.md)): when it admits a `Group` proposal of a **verified electorate** (a
   plain group opens none: its scope is not signed and a proposal carries no freshness), whose group is no larger than

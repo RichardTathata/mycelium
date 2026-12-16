@@ -4,8 +4,9 @@
 2, the switch off by default (#938, merged `6b411c1d`), is §7 (2026-12-07); both released in v2.42.0. PR 3's design
 (electorate routes) is §8 (2026-12-15), its open questions decided by the maintainer the same day (§8.8), and revised
 2026-12-15 for §226 (lead's decision): **PR 3a built** (the mechanism, §227), narrowed by #1016 (verified electorates
-only; a copy at the originator only); **PR 3b measured** (§8.10, 2026-12-16): every §8.6 cell passes its criterion,
-Undialable's as restated by the lead, four scope arms *not measured* with their doors named. The row closes on that
+only; a copy at the originator only); **PR 3b measured** (§8.10, 2026-12-16): every §8.6 cell ran, and every
+measured cell passes except Undialable's send criterion, missed by 48 sends of about 21 700 (0.2 %, within one flood's
+variance) while its copy count passes; 4 scope arms *not measured*, their losses explained. The row closes on that
 evidence. The maintainer decided PR 3 lands before PR 4 (the default flip, draft #1003), which can now rebase on it.** Issue #874. By default votes stay at the proposal's scope; with
 `consensus_votes_to_proposer` on they go to the proposer. Line numbers in §1–§6 are from `origin/main` at `92bc6898`;
 §7 gives PR 2's own; §8's are at `d93b1d08`. Each fact is marked *code* (read in the tree), *measured* (run here) or *inferred* (reasoned, not run).
@@ -775,6 +776,9 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
      frame's (`k·g + 3N` → `≈ N·k`). An `Individual` flood (`(N − k)·k`) is never above that (§2.3, *inferred*).
    - **The gap.** Between `k` and `N` the comparison is not closed. At N = 30, k = 10, g = 15, §2.3's model gives
      `Group` ≈ 240 sends per vote frame and the unrouted `Individual` ≈ 130–200 (*inferred*). §8.6 adds that cell.
+     **Measured (§8.10):** a first-placed group of 15 paid a third of its scope sends unrouted (2 618 against 8 003); a
+     last-placed one paid 4 % more (5 194 against 5 001, one unpaired pair). The gap is not closed for a low-in-degree
+     electorate.
    - **`Cluster` and `Groups(gs)`.** A `Cluster` proposal's baseline is the full flood. A `Groups(gs)` proposal
      forwards as `All`, so its baseline is the full flood too.
 8. **What else stays as it is.**
@@ -898,7 +902,7 @@ commit in every cell. The cells:
 | **Cap** | N = 30, g = 7 with all seven rotating (six proposers per voter), cap forced to 2 by a test hook | sends ≤ the **no-route** arm's, never above it. At every sample on every node, in the same mesh: `electorate_routes` ≤ 2, and live writers to route-set peers that are neither targets nor pinned ≤ the set's size. Refusals are reported. ≤ `Group` is not expected here: most votes flood by construction |
 | **Many groups** | N = 30, each node in three groups of g = 5 with rotating proposers, so a voter hears more than `k` proposers | sends ≤ `Group`'s at the default cap, with refusals active. At every sample on every node, in the same mesh: `electorate_routes` ≤ `k`, and live writers to route-set peers that are neither targets nor pinned ≤ the set's size |
 | **Restart** | N = 30, g = 5, last placed. One proposer is killed and restarted mid-run | every ballot after the restart commits. Sends ≤ the no-route arm's over the same ballots. Report how long its voters flooded after it was back, expected about one reconnect backoff (the votes' copies drive the redial; revised for §226) |
-| **Undialable** | N = 30, g = 5, last placed. A test hook makes every voter's dial to one proposer fail, while relays reach it | that proposer's ballots commit, and the route still floods (counted in `electorate_route_floods`). Its sends ≤ the no-route arm's plus one copy per vote to the backing-off writer. Dials per voter to it ≤ min(frames to it, ⌈run time / reconnect backoff⌉) + 1, which is no storm (revised for §226). **Restated by the lead, 2026-12-16** (§8.10): the total-send comparison could not see one copy through two floods' noise; the criterion counts the copies — at most one per vote frame its originator sent, none relayed — with the send comparison reported |
+| **Undialable** | N = 30, g = 5, last placed. A test hook makes every voter's dial to one proposer fail, while relays reach it | that proposer's ballots commit, and the route still floods (counted in `electorate_route_floods`). Its sends ≤ the no-route arm's plus one copy per vote to the backing-off writer. Dials per voter to it ≤ min(frames to it, ⌈run time / reconnect backoff⌉) + 1, which is no storm (revised for §226). **Measured 2026-12-16** (§8.10): not met by 48 sends of about 21 700 (0.2 %, within one flood's variance), the miss recorded; the copy count added beside it (at most one per vote frame its originator sent, none relayed) passes. The precondition, relays reach it, is asserted (`UNDIALABLE_RELAYS_MIN`) |
 | **Larger than `k`** | N = 30 (k = 10), g = 15; no route by design | report `Group` against unrouted `Individual`, which closes or reopens §8.2 point 7's gap |
 | **Cluster** | N = 30, `cluster_propose`; no route by design | `Individual` sends ≤ `Cluster`'s, which turns §2.3's "never worse for a cluster proposal" from *inferred* to *measured* |
 
@@ -996,9 +1000,9 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
   its writer is connected (point 3); `runtime-invariants.md` is updated here; `tuning.md`, `metrics.md`,
   `configuration.md`, the switch's field doc and `owner-signed-records.md` are left to the docs PR.
 - **PR 3b, the evidence — measured (2026-12-16, §8.10):** the harness extension with §8.6's cells, run by hand. Every
-  cell passes its criterion; Undialable's, as first stated, was not met in three runs and was restated by the lead to
-  count the copies themselves (§8.10). Four scope arms are *not measured*, their doors named. **The row closes on this
-  evidence.** PR 4 (#1003) rebases on 3b.
+  measured cell passes, except Undialable's send criterion, not met by 48 sends of about 21 700 (0.2 %, within one
+  flood's per-frame variance); its copy count, which measures the promise directly, passes. 4 scope arms are *not
+  measured*, their losses explained by counted drops. **The row closes on this evidence.** PR 4 (#1003) rebases on 3b.
 
 **Decided by the maintainer, 2026-12-15** (the questions as first put are in the PR's history):
 1. **Routes follow `consensus_votes_to_proposer`.** No separate switch: one knob, and PR 4 turns both on.
@@ -1044,14 +1048,15 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
   `runtime-invariants.md`'s "keeps a direct route" is right. Its "actively warms" holds only until the peer next leaves
   the active set.
 
-### 8.10 Measured (PR 3b, 2026-12-16): every §8.6 cell
+### 8.10 Measured (PR 3b, 2026-12-16)
 
 **What was run.** `vote_sends_with_electorate_routes_are_at_or_below_group_scope` (`src/consensus_vote_cost_tests.rs`,
 `#[ignore]`d, run by hand), on `main` after #1016 (routes for verified electorates only; a routed writer handed a copy
 at the frame's originator only). The base cells, Cap, Many groups, Sparse, Long run, g > k, Cluster and the roster
 control ran at `381e6e4a`; TLS and Restart at `cd16b27d`, after two harness fixes that touch only those cells (a vote
 lost before the restart is *not measured*, not a panic; one `[persistence]` root per node, which `[tls]`'s identity
-journals need); Undialable at `298d5252`. One laptop (12 cores, load average about 9 from other work), `cargo test
+journals need); Undialable at `899aca9e`, after #1017's review (all four voters undialable, the precondition asserted).
+One laptop (12 cores, load average about 9 from other work), `cargo test
 --lib --features tls` in a debug build.
 
 **How the harness runs a cell** (the lead's decisions of 2026-12-16):
@@ -1064,9 +1069,16 @@ journals need); Undialable at `298d5252`. One laptop (12 cores, load average abo
   same ballots on a plain group.
 - **Sends** are the phase-2 vote frames the shards hand to writers plus every warm-up `Ping`, per ballot, over the
   arm's whole half, first ballots included.
-- **Not measured.** A partial-mesh arm whose votes did not all reach their proposers, while every ballot committed, is
-  *not measured* and its loss doors named, as #1012 does for the full mesh; one with nothing lost fails. In a partial
-  mesh a `Group` frame can also miss a member through the hop budget (`relays_hops_spent`, #1008).
+- **Not measured** (tightened by #1017's review). A partial-mesh arm whose votes did not all reach their proposers,
+  while every ballot committed, is *not measured* and its loss doors named, as #1012 does for the full mesh — but only
+  when the shortfall is no more than the frames dropped on counted doors. Relays not made with the hop budget spent
+  (`relays_hops_spent`, #1008) are named and explain nothing: background traffic spends hop budget too. Only a
+  comparison arm (scope or no-route) may be not measured: the routes arm must be, and a cell must keep at least half
+  its arms, or the test fails. Seen failing first: a planted silent drop of one routed vote in the shard failed the base
+  cell N = 30, g = 3, last ("1 vote(s) never reached their proposer, and the 0 frame(s) lost on counted doors do not
+  explain it (79 relays not made with the hop budget spent are not an explanation)"); under the first rule those 79
+  relays made it *not measured*. `measure_vote_cost_in_a_partial_mesh` keeps PR 1's assertion under the same rule: its
+  `Individual` arm is always measured.
 - **Every ballot committed** in every arm of every cell (the harness fails otherwise).
 
 **Reproduce:**
@@ -1111,29 +1123,63 @@ g = 7 and 7.43–8.00 at g = 5 where a member that heard the proposal after the 
 | 64 | 7 | last | g | *not measured* | 14.4 (2.43) | 7 438.3 | not measured |
 
 **The four scope arms not measured**, each a vote that never reached its proposer, all on a last-placed (low
-in-degree) electorate. Each cell kept 2 of its 3 arms; no cell fell below half:
+in-degree) electorate. Each is explained under the tightened rule (shortfall ≤ counted drops), and each cell kept 2 of
+its 3 arms; no routes arm was lost:
 - N = 30, g = 7, g in flight: 1 vote short; 3 frames dropped, all as a writer was evicted (`frames_dropped_on_evict`);
   341 relays not made with the hop budget spent.
 - N = 64, g = 5, 1 in flight: 1 short; 20 dropped, all on eviction; 2 230 relays out of hop budget.
 - N = 64, g = 3, g in flight: 1 short; 3 dropped, all on eviction; 1 717 relays out of hop budget.
 - N = 64, g = 7, g in flight: 2 short; 3 dropped, all on eviction; 2 914 relays out of hop budget.
 
+**§8.6's reported items, base cells, routes arm** (from the same runs; totals over the 14 ballots).
+`individual_flood_fallbacks` counts every `Individual` frame (promises and refusals too); the no-route arm's is in
+brackets. *Route evictions* are the sampler's routed writers that ended while their peer was routed. **Dials per
+proposer: not built** for the base cells (counted only in the Undialable cell). The routes arm ran after the no-route
+half on its mesh, and its promises rarely flooded; why it was 0 in most cells is not established.
+
+| N | g | placement | in flight | connections before → after | `electorate_route_floods` | `individual_flood_fallbacks` (no-route arm) | routed writers ended while routed |
+|---|---|---|---|---|---|---|---|
+| 30 | 3 | first | 1 | 472 → 473 | 0 | 0 (165) | 0 |
+| 30 | 5 | first | 1 | 469 → 475 | 0 | 0 (717) | 0 |
+| 30 | 7 | first | 1 | 466 → 475 | 0 | 0 (1133) | 0 |
+| 30 | 3 | first | g | 452 → 454 | 0 | 0 (492) | 0 |
+| 30 | 5 | first | g | 452 → 456 | 0 | 0 (543) | 0 |
+| 30 | 7 | first | g | 481 → 490 | 0 | 0 (1704) | 0 |
+| 30 | 3 | last | 1 | 460 → 466 | 0 | 0 (1950) | 0 |
+| 30 | 5 | last | 1 | 467 → 480 | 0 | 0 (3304) | 0 |
+| 30 | 7 | last | 1 | 465 → 494 | 0 | 0 (5155) | 0 |
+| 30 | 3 | last | g | 443 → 447 | 0 | 0 (2012) | 0 |
+| 30 | 5 | last | g | 472 → 486 | 0 | 0 (3073) | 0 |
+| 30 | 7 | last | g | 467 → 491 | 0 | 0 (5026) | 0 |
+| 64 | 3 | first | 1 | 1290 → 1294 | 0 | 0 (2258) | 0 |
+| 64 | 5 | first | 1 | 1320 → 1324 | 0 | 0 (2976) | 0 |
+| 64 | 7 | first | 1 | 1345 → 1376 | 0 | 0 (5393) | 0 |
+| 64 | 3 | first | g | 1314 → 1316 | 0 | 0 (1982) | 0 |
+| 64 | 5 | first | g | 1319 → 1322 | 0 | 0 (3613) | 0 |
+| 64 | 7 | first | g | 1305 → 1327 | 0 | 0 (4641) | 0 |
+| 64 | 3 | last | 1 | 1322 → 1353 | 1 | 59 (3803) | 0 |
+| 64 | 5 | last | 1 | 1340 → 1368 | 1 | 55 (8807) | 0 |
+| 64 | 7 | last | 1 | 1312 → 1352 | 1 | 50 (13105) | 0 |
+| 64 | 3 | last | g | 1372 → 1377 | 0 | 0 (4354) | 0 |
+| 64 | 5 | last | g | 1305 → 1332 | 0 | 0 (7032) | 0 |
+| 64 | 7 | last | g | 1348 → 1401 | 0 | 0 (13175) | 0 |
+
 #### The other cells (N = 30)
 
 | Cell | Criterion | Measured | Verdict |
 |---|---|---|---|
 | **TLS**, g = 3, last | sends ≤ scope's | 4.4 (pings 0.43) ≤ 525.8 (no-route 946.9; 0.50 route floods a ballot); admissions 4.00 | pass |
-| **TLS**, g = 7, last | sends ≤ scope's | 74.1 (pings 2.21) ≤ 1 746.5 (no-route 2 567.9; 4.64 route floods a ballot); admissions 11.71 | pass |
+| **TLS**, g = 7, last | sends ≤ scope's | 74.1 (pings 2.21) ≤ 1 746.5 (no-route 2 567.9); admissions 11.71. **Not the base margin:** 74.1 against 14.1 without TLS, with 4.64 route floods a ballot — the handshake often did not finish within phase 1, so votes flooded | pass |
 | **Sparse**, g = 5, last, idle 1 s, 2 s gap | sends ≤ scope's | 10.8 (pings 2.79) ≤ 1 009.2 (no-route 1 483.0); 37 routes opened, 43 re-stamped; 0.93 route floods a ballot | pass |
 | **Long run**, g = 5, last, 200 ballots 610 ms apart | sends ≤ scope's, over ≥ 120 s | 8.1 (pings 0.09) ≤ 1 119.0 (no-route 1 000.4); 122 s; one route flood in 200 ballots; 8 routed writers ended while routed (5 668 samples × 30 nodes) | pass |
 | **Cap**, g = 7, last, cap 2 | sends ≤ no-route's | 1 646.3 (pings 0.57) ≤ 2 634.4 (scope 1 585.2); 96 refusals, 14 opened | pass |
 | Cap | every sample: routes ≤ 2, live writers ≤ the set | at most 2 routes and 2 live writers; 0 over in 111 samples × 30 nodes | pass |
-| **Many groups**, five groups of 5 a node, 150 ballots, every group at once | sends ≤ scope's | 27.5 (pings 1.29) ≤ 1 146.5 (no-route 1 079.3); admissions 7.95 | pass |
+| **Many groups**, five groups of 5 a node (§8.6 says three; five by the lead's decision, since three gave no refusal), 150 ballots, every group at once | sends ≤ scope's | 27.5 (pings 1.29) ≤ 1 146.5 (no-route 1 079.3); admissions 7.95 | pass |
 | Many groups | refusals > 0 (lead's decision) | 22 refusals; 279 opened, 470 re-stamped, 429 direct | pass |
 | Many groups | every sample: routes ≤ k, live writers ≤ the set | at most 10 routes (k = 10) and 10 live writers; 0 over in 1 094 samples × 30 nodes | pass |
 | **Restart**, g = 5, last, 80 ballots 250 ms apart, a proposer down for 5 ballots in each half | sends after the restart ≤ no-route's | 9 434 (every `Ping` of the half charged here) ≤ 72 208 over the 55 ballots after it (scope 58 322) | pass |
 | Restart | direct again after it is back (about one backoff) | sends per remote frame of its ballots, by time since it was back: 193, 187, 180 (0.2–1.0 s), 116, 116, 107, 94, 94, 46 (to 6.8 s), then 1.00 from 8.0 s; backoff 5 s, jittered to 2.5–7.5 s | pass |
-| **Undialable** | see below | | pass (as restated) |
+| **Undialable** | see below | | send criterion **not met** by 48 of about 21 700; copy count pass |
 | **g > k** (g = 15), first | report | scope 8 002.7 against unrouted `Individual` 2 617.8 (no-route 2 610.1); no route opened | reported |
 | **g > k** (g = 15), last | report | scope 5 001.2 against 5 194.0 (no-route 5 208.3); no route opened | reported |
 | **Cluster** | `Individual` ≤ `Cluster`'s | 4 794.0 ≤ 17 147.6; no route opened | pass |
@@ -1143,53 +1189,76 @@ in-degree) electorate. Each cell kept 2 of its 3 arms; no cell fell below half:
 a last-placed one paid 4 % more (5 194 against 5 001). §8.2 point 7's *inferred* "never above" does not hold for an
 electorate of low in-degree at g = 15, N = 30; it is a single unpaired pair, within the spread the base cells show.
 
-#### Undialable: the criterion as first stated was not met; restated by the lead
+#### Undialable: the send criterion missed by 0.2 %; the copy count passes
 
-**As first stated** (§8.6: "its sends ≤ the no-route arm's plus one copy per vote"), the cell **failed in all three
-runs**, counting the undialable proposer's ballots only:
-- 20 ballots, separate meshes (before #1016): 5 756 + 3 pings against 5 519 + 32;
-- the same, again: 8 160 + 4 pings against 7 068 + 32 — about 255 sends a remote frame against 221. Then a relay holding
-  a route also handed its writer a copy, up to `g − 1` copies a frame; #1016 limits the copy to the originator;
-- after #1016, 80 ballots, the two arms paired on one mesh: 32 145 + 2 pings against 30 018 + 128. Per remote frame,
-  the no-route half's ballots ran 246, 249 … 231, 222 … 220, 239 and the routes half's 248 … 256.
-
-**Why.** Both arms are full floods to the undialable proposer, and a flood's reach varied by about 30 sends a frame from
-one ballot to the next (the no-route half itself fell from 249 to 220 midway, as the mesh drifted under the shuffle
-and the hop budget). The criterion's margin is one send a vote. A total-send comparison cannot see one copy a vote
-through that noise, paired or not.
-
-**Restated by the lead, 2026-12-16:** measure the promise itself. Each copy handed to a writer whose peer is only routed
-is counted at the send (a test-only tally in `run_gossip_shard`), labelled by whether this node originated the frame.
-**Criterion: at most one copy per originated vote frame, and no relayed copy** (#1016's rule). The two `Individual`
-arms interleave ballot by ballot on one mesh, and the total-send comparison is reported beside it. The cell's fault
-is narrowed at the same time: only the electorate's voters cannot dial the proposer
-(`TEST_CONNECT_PAUSE_FROM_MS`, per source and peer). With every node's dial paused, the relays' own writers to it
-closed one by one under the shuffle and the idle timeout, and after about 30 s no vote reached it: both arms *not
-measured* (5 117 and 4 300 frames dropped), which is not the cell §8.6 describes ("while relays reach it").
-
-**Measured** (120 ballots 250 ms apart, 29.8 s, interleaved; 12 of the undialable proposer's ballots in each arm):
+**The cell as §8.6 describes it** ("every voter's dial to one proposer fails, while relays reach it"), as run at
+`899aca9e`: 120 ballots 250 ms apart (29.8 s, about six nominal backoffs), the two `Individual` arms **interleaved
+ballot by ballot** on one mesh (`TEST_ROUTE_CAP` flipped, and the route sets emptied before each no-route ballot), 12 of
+the proposer's ballots in each.
+- **All four voters undialable.** A per-source pause (`TEST_CONNECT_PAUSE_FROM_MS`) fails each voter's dial to the
+  proposer past the connect bound; each voter's writer to it is then evicted, and the cell starts only once no voter
+  holds a connected one (a structural poll). Every other node dials it as usual.
+- **The precondition, asserted** (the lead's decision): the proposer is the member most non-voters hold as a forwarding
+  target, and at least `UNDIALABLE_RELAYS_MIN = 5` non-voters must hold a connected writer to it when the cell starts,
+  or the cell fails as a setup failure, not *not measured*. It held: **7** relays on the paired mesh, **6** on the scope
+  arm's.
+- Every ballot committed, and every vote reached its proposer, in both meshes.
 
 | Criterion | Measured | Verdict |
 |---|---|---|
-| copies: ≤ 1 per originated vote frame, 0 relayed | 72 originated copies, 0 relayed, at most 1 for any vote frame | pass |
-| *reported:* its sends against no-route's + one copy per vote | routes ballots 14 824 + 3 pings, 149–156 a remote frame; no-route ballots 20 552 + 96 = 20 648, 214–215 a remote frame (scope arm 12 938) | reported |
-| the route floods, counted | 323 `electorate_route_floods` | pass |
-| dials per voter ≤ min(frames, ⌈T / backoff⌉) + 1, over ≥ 3 backoffs | 2, 0, 2, 2 dials against a bound of 7; T = 29.8 s, backoff 5 s | pass |
+| **As first stated:** its sends ≤ the no-route arm's plus one copy per vote | routes ballots 21 706 + 4 pings = 21 710, 222–231 sends a remote frame; no-route ballots 21 566 + 96 = 21 662, 221–230 a remote frame (scope arm 12 527) | **not met** by 48 sends of about 21 700 (0.2 %) |
+| copies to a routed writer that is not connected: ≤ 1 per originated vote frame, none relayed | 96 originated (4 voters × 2 frames × 12 ballots), 0 relayed, at most 1 for any vote frame | pass |
+| the route floods, counted | 575 `electorate_route_floods` | pass |
+| dials per voter ≤ min(frames on routes ballots, ⌈T / backoff⌉) + 1 | 2, 2, 2, 2 against a bound of 7; T = 29.8 s, backoff 5 s | pass |
 
-Fail-first for the count: with the shard's rule planted back to a copy at every routed node (`pinned || routed`), the
-same cell failed with 48 originated copies, 48 relayed and 2 for one vote frame.
+**The send criterion is not met by 48 sends of about 21 700 (0.2 %), within one flood's per-frame variance (±5 sends a
+frame); the copy count, which measures the promise directly, passes; the row closes on that evidence** (the user's
+decision of 2026-12-16: the miss is recorded, no tolerance added after the fact).
 
-*Not explained:* in the interleaved run the routes ballots cost less than the no-route ones (149–156 against 214–215 a
-remote frame). Each routes ballot is one send a frame above a flood by construction, so the difference is in the
-flood itself; the run does not say why.
+**What the copy count is, and is not.** It pins #1016's gate: `run_gossip_shard` hands a routed, unconnected writer its
+copy only when this node originated the frame (`src/agent/tasks.rs`, the `originated` test), so in shipped code the
+*relayed* half cannot be non-zero; the count holds that gate by construction. Fail-first: with the rule planted back to
+a copy at every routed node (`pinned || routed`), the cell failed with 48 originated copies, 48 relayed and 2 for one
+vote frame. It does not measure §8.6's cost promise; that rests on the send comparison above.
+
+**The dial bound** counts only the frames of routes ballots, those whose copy could make the writer redial. Interleaving
+halves those redial opportunities against §8.6's setting, where every ballot is a routes ballot.
+
+**The earlier runs were not §8.6's cell, and are recorded as such:**
+- **Three failures of the send criterion, on an over-broad fault** (every node's dial to the proposer paused, the
+  relays' included): 20 ballots on separate meshes before #1016, 5 756 + 3 pings against 5 519 + 32; the same again,
+  8 160 + 4 against 7 068 + 32 (about 255 sends a remote frame against 221, when a relay holding a route also handed a
+  copy — the finding behind #1016); after #1016, 80 ballots paired, 32 145 + 2 against 30 018 + 128. Both arms were full
+  floods whose reach varied by about 30 sends a frame. With that fault held for 120 ballots, the relays' writers closed
+  one by one and no vote reached the proposer after about 30 s (both arms *not measured*, 5 117 and 4 300 frames
+  dropped).
+- **A "pass as restated" run** (`298d5252`, per-source pause) **had one voter that was never undialable**: the pause
+  acts only inside a new connect, and that voter's writer was already connected (its dials 0; 72 copies = 3 voters ×
+  2 × 12). Its routes ballots cost 149–156 a remote frame against 214–215: on routes ballots that voter went direct
+  (about one send a frame), on no-route ballots it flooded. That explains the gap; with all four undialable the two
+  ranges are level (222–231 against 221–230).
+- **A run with all four undialable and no precondition** lost votes in both arms (scope 18, routes 16; 101 and 5 286
+  frames dropped), every ballot committed: see the open item below.
+
+#### Open, outside this row
+
+- **An undialable proposer whose inbound forwarding is mostly its own voters loses votes at any scope** (*inferred*).
+  Seen at `Group` scope with every voter undialable and no precondition: 18 of the remote vote frames never reached it
+  (101 frames dropped, 10 on eviction; 2 926 relays out of hop budget), and 16 at `Individual` scope with routes (5 286
+  dropped); every ballot still committed. Its relays were its voters, whose writers back off; the flood did not find the
+  others within the hop budget. `docs/operations/what-is-proven.md` lists it.
+- **g > k, last placed:** unrouted `Individual` paid 4 % more than at scope (5 194 against 5 001, one unpaired pair),
+  so §8.2 point 7's *inferred* "never above" is not shown for a low-in-degree electorate larger than `k`.
 
 #### What the numbers decide
 
-- **The row closes on this evidence.** In every base cell measured, at both sizes, both placements and both in-flight
-  settings, a routed vote costs about one send, plus about one `Ping` per voter and proposer for the run: 4.1–14.4
-  sends a ballot against 512–4 036 at the group's scope. In the cells where routes cannot help (Cap, Undialable,
-  Restart's window, g > k, Cluster) they cost no more than the flood they fall back to, by the criteria §8.6 and the lead
-  set. TLS and the long run pass by the same margin as the base.
+- **The row closes on this evidence.** Every cell ran; every measured cell passes its criterion except Undialable's send
+  criterion, which missed by 0.2 %, within one flood's variance, while the copy count that measures the promise
+  passes. Four scope arms are *not measured*, their loss explained by counted drops.
+- In every base cell measured, at both sizes, both placements and both in-flight settings, a routed vote costs about
+  one send, plus about one `Ping` per voter and proposer for the run: 4.1–14.4 sends a ballot against 512–4 036 at the
+  group's scope. The long run passes by the same margin. TLS passes by a smaller one at g = 7 (74.1), where handshakes
+  outlasted phase 1.
+- Where routes cannot help, Cap and Restart's window cost no more than the no-route flood; Undialable cost 0.2 % more;
+  at g > k and for `Cluster` no route opens.
 - **PR 4 (#1003, the default flip) can rebase on PR 3b.**
-- **Open, outside the row:** a low-in-degree electorate larger than `k` paid slightly more unrouted than at scope in one
-  pair (g > k, last placed); the Undialable interleaved run's cheaper routes ballots are not explained.

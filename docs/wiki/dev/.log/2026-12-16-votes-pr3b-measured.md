@@ -1,26 +1,30 @@
-## [2026-12-16] ingest | #874 PR 3b, electorate routes measured: every §8.6 cell (design note §8.10)
+## [2026-12-16] ingest | #874 PR 3b, electorate routes measured (design note §8.10)
 
 - **Result.** `vote_sends_with_electorate_routes_are_at_or_below_group_scope` (`#[ignore]`d, run by hand) ran every
-  §8.6 cell on `main` after #1016. Every cell passes its criterion. A routed vote costs about one send plus about one
-  warm-up `Ping` per voter and proposer: 4.1–14.4 sends a ballot against 512–4 036 at the group's scope, N = 30 and 64,
-  both placements, 1 and `g` in flight, TLS, sparse ballots, a 122 s run with the shuffle. Cap, many groups (22
-  refusals, at most `k` routes), restart (direct again 8 s after the proposer came back), cluster and the roster
-  control (no route) pass too. Four scope arms are *not measured*, each a vote lost to a writer's eviction, named.
-- **Undialable, as first stated, was not met** (three runs). Both arms are full floods, whose reach varied by about 30
-  sends a frame, against a margin of one send a vote. The lead restated the criterion to count the promise itself:
-  copies to a routed, unconnected writer per send, at most one per originated vote frame and none relayed. Measured:
-  72 originated, 0 relayed, at most 1. Seen failing first with the copy rule planted back to every routed node (48
-  relayed). **Lesson:** a criterion whose margin is smaller than the noise of what it compares cannot decide; count the
-  promised quantity directly.
-- **Harness lessons** (`src/consensus_vote_cost_tests.rs`):
-  - pair arms that share configuration on one mesh, and interleave them per ballot when the margin is small (mesh
-    drift moved a flood's cost by 10 % within one half);
-  - an electorate member needs `[persistence]`, and under `[tls]` each node needs its own root (the identity journals
-    sit there, one owner each);
-  - an undialable-peer fault must spare the relays' dials: with every node's dial paused, the relays' writers closed
-    one by one under the shuffle and no vote reached the peer after about 30 s;
-  - a partial mesh's lost vote is *not measured* with its doors named, as #1012 does for the full mesh.
-- **Test-only hooks added:** `consensus::TEST_ROUTE_CAP`, `writer::TEST_DIALS` and `TEST_CONNECT_PAUSE_FROM_MS` (per
-  source and peer), a `copy|originated|relayed` tally in `run_gossip_shard`, `ElectorateRoutes::{peers, clear}`.
-- **Open, outside the row:** at g = 15 > k a last-placed electorate paid 4 % more unrouted than at scope (one pair);
-  the interleaved Undialable run's routes ballots cost less than its no-route ones, unexplained.
+  §8.6 cell on `main` after #1016. **Every measured cell passes its criterion except Undialable's send criterion**,
+  not met by 48 sends of about 21 700 (0.2 %, within one flood's per-frame variance of about ±5 sends); its copy count,
+  which measures #1016's promise directly, passes. **4 scope arms are not measured**, each loss explained by counted
+  drops. A routed vote costs about one send plus about one warm-up `Ping` per voter and proposer: 4.1–14.4 sends a ballot
+  against 512–4 036 at the group's scope (N = 30 and 64, both placements, 1 and `g` in flight, sparse ballots, a 122 s
+  run). TLS at g = 7 cost 74.1, not ~14: handshakes outlasted phase 1 and votes flooded (4.64 route floods a ballot).
+  Cap, many groups (five groups a node, 22 refusals), restart (direct again 8 s after the proposer was back), cluster and
+  the roster control (no route) pass.
+- **Lessons:**
+  - **A criterion whose margin is smaller than the noise of what it compares cannot decide.** Undialable's "≤ no-route +
+    one copy a vote" compares two full floods whose reach varies by about 30 sends a frame across a run. The miss is
+    recorded as a miss (the user's decision: no tolerance after the fact), and the promised quantity is counted directly
+    beside it.
+  - **A fault must be the cell it claims.** Three failures paused every node's dial, the relays' too, so relays stopped
+    reaching the proposer; a later "pass" had one voter never undialable (a pause acts only inside a new connect, so a
+    connected writer must be evicted). Assert the cell's precondition (here, ≥ 5 non-voters with a connected writer to
+    the proposer) and fail setup loudly when it does not hold.
+  - **"Not measured" needs a tight rule:** a shortfall is explained only by counted drops, never by hop-budget relays
+    (background traffic spends them too); the subject arm must be measured. A planted silent drop of one routed vote
+    passed as "not measured" under the loose rule and fails under the tight one.
+  - Pair arms that share configuration on one mesh, and interleave them per ballot when the margin is small. An
+    electorate member needs `[persistence]`, and under `[tls]` each node its own root.
+- **Open, outside the row** (`docs/operations/what-is-proven.md`): an undialable proposer whose inbound forwarding is
+  mostly its own voters lost votes at any scope (18 at `Group` scope, 16 with routes; ballots committed), *inferred*;
+  at g = 15 > k a last-placed electorate paid 4 % more unrouted than at scope (one pair).
+- **Test-only hooks:** `consensus::TEST_ROUTE_CAP`, `writer::TEST_DIALS` and `TEST_CONNECT_PAUSE_FROM_MS` (per source and
+  peer), a `copy|originated|relayed` tally in `run_gossip_shard`, `ElectorateRoutes::{peers, clear}`.
