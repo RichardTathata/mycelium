@@ -39,6 +39,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it** (§228, #1009). In the vote-first order with the carrier holding the predecessor's record, the completion
   reported `conflicts: 0` while a majority of the successor held the outvoted value. It now counts and reports the
   slot, so the gap §8.5 calls detected is detected in every order.
+- **A standing watch no longer misses an expiry it judged in the window's last millisecond, nor a write just after
+  its first snapshot** (2026-12-15; the expiry wake of [§148](docs/guide/deprecations.md#148-a-standing-watch-learns-of-an-expiry-2410-engineering-review-er15)).
+  `watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand`, a requirement's opacity
+  (`declare_requirement`) and an emergent group's `requires` opacity each judged their view at one clock read and
+  computed their next expiry wake from a later one. An entry judged fresh whose window ended between the two reads was
+  then read as already stale, so as never changing again: the watch kept it — a provider still listed, a demanding
+  node still counted, a requirement still satisfied — until some other write or boundary woke it. Under load the gap
+  is a few milliseconds and the miss happened (`a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires`, under 30
+  CPU burners: a requirement stamped 1 ms after the advertisement stayed in demand). The wake, the first one included,
+  is now computed from the read made before the view is judged, which costs at most one extra wake per boundary.
+  Separately, `watch_requirement`, `watch_wiring`, `watch_demand`, the group `requires` loop and `watch_mesh_states`
+  took their initial snapshot before subscribing, so a write in between was missed until the entry's next write; each
+  now subscribes first. No API, wire or configuration change. *Check:* `cargo test --lib --features test-frame-filter
+  watch_expiry_tests`.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
