@@ -90,6 +90,12 @@ CI compiles it and checks its declaration, and does not run it. That a retired a
   (`declare_requirement`'s watcher) and an emergent group's `requires` opacity wake the same way, so a need whose last
   provider goes quiet turns opaque once its window passes
   (`a_requirements_opacity_follows_its_last_providers_expiry`, `a_groups_requirement_opacity_follows_its_providers_expiry`).
+  Each of these six loops computes its next wake from the clock read before it judged its view, never from a later
+  read, so an entry it judged fresh in the last millisecond of its window still wakes it at that window's end, however
+  late the loop computes the wake, the first wake included (2026-12-15; `…however_late_it_computes_the_wake`,
+  `the_first_wake_comes_from_the_initial_judgement_however_late_it_computes_it`, in the same file). Each subscribes to
+  its keys before taking its initial snapshot, so a provider advertised in between is never missed
+  (`a_watch_hears_a_provider_advertised_just_after_its_initial_snapshot`).
 - **A filter's `max_age` is the caller's bound at every local entry point** (decision D12; ER35, R10-04,
   [§215](../guide/deprecations.md)): `resolve`, `resolve_wiring` and `signal_wired_via` (with or without locality),
   `demand` (its providers — a demanding node keeps its requirement's own freshness), the requirement paths and the four

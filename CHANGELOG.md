@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **Docs: electorate routes, for operators** (2026-12-16; the docs #1013 deferred). Documentation only. The
+  `consensus_votes_to_proposer` field (`configuration.md` and its doc comment) says that with it on a voter opens
+  electorate routes to proposers of groups of at most `k` members (§227). `tuning.md` gains an *Electorate routes*
+  section: what a rising `electorate_route_floods` means and what to check, and how it reads beside
+  `individual_flood_fallbacks`. `metrics.md` lists `gossip_electorate_routes` and `gossip_electorate_route_floods_total`.
+  The owner-signed-records inventory names the routes' `grp/` reader as *Outside: availability*. §227 (and design note
+  §8.2) state the connection bound exactly: at most `k`, plus one per entry removed (by a replacement or the tick's
+  release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
+  `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
+  say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
+  proposer (bounded by its `max_connections`); whether `[tls]` closes it is under investigation. The deprecations index gains §228's row.
 - **Tests: the strict relay line keeps its far end from dialling back** (2026-12-16). Test-only.
   `request_room_tests::a_request_with_no_direct_writer_is_relayed_through_the_shard_counted` (A → R → P, A capped to one
   active connection) asserted A had no writer to P, and failed in CI when the line took longer to link than P's second
@@ -47,12 +58,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it** (§228, #1009). In the vote-first order with the carrier holding the predecessor's record, the completion
   reported `conflicts: 0` while a majority of the successor held the outvoted value. It now counts and reports the
   slot, so the gap §8.5 calls detected is detected in every order.
+- **A standing watch no longer misses an expiry it judged in the window's last millisecond, nor a write just after
+  its first snapshot** (2026-12-15; the expiry wake of [§148](docs/guide/deprecations.md#148-a-standing-watch-learns-of-an-expiry-2410-engineering-review-er15)).
+  `watch_capabilities`, `watch_requirement`, `watch_wiring`, `watch_demand`, a requirement's opacity
+  (`declare_requirement`) and an emergent group's `requires` opacity each judged their view at one clock read and
+  computed their next expiry wake from a later one. An entry judged fresh whose window ended between the two reads was
+  then read as already stale, so as never changing again: the watch kept it — a provider still listed, a demanding
+  node still counted, a requirement still satisfied — until some other write or boundary woke it. Under load the gap
+  is a few milliseconds and the miss happened (`a_refresh_moves_the_expiry_boundary_and_a_quiet_one_expires`, under 30
+  CPU burners: a requirement stamped 1 ms after the advertisement stayed in demand). The wake, the first one included,
+  is now computed from the read made before the view is judged, which costs at most one extra wake per boundary.
+  Separately, `watch_requirement`, `watch_wiring`, `watch_demand`, the group `requires` loop and `watch_mesh_states`
+  took their initial snapshot before subscribing, so a write in between was missed until the entry's next write; each
+  now subscribes first. No API, wire or configuration change. *Check:* `cargo test --lib --features test-frame-filter
+  watch_expiry_tests`.
 - **Tests: the peer-ready poll names its peer** (2026-12-15). `test_util::peered(x, y)` holds when each node holds the
   other in its peers table; the consensus pair helpers and the multi-node consensus and relay gates poll it instead of
   "each node has a peer", which a third node could satisfy before the peer the operation needs was connected. Test-only.
 - **CI cancels a pull request's superseded run.** `ci.yml` and `cluster-suites.yml` cancel a PR's older run when a
   new commit is pushed; pushes to `main`, schedules and dispatches are never cancelled or queued; the coverage jobs
   no longer start in a cancelled run (`testing.md`).
+- **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
+  (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
+  partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
+  opens an electorate route when it admits a `Group` proposal whose group is no larger than the node's fan-out `k`,
+  from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
+  when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
+  writer is connected; otherwise it floods and hands the writer its copy, so the writer connects or redials after its
+  backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
+  At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
+  peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases
+  an entry whose writer ended or whose peer gained another direct route. No route for `Cluster`/`Groups` proposals or
+  groups larger than `k`. New readings: `SystemStats::electorate_routes` and `electorate_route_floods`, the same in
+  `/stats`, and the metrics `gossip_electorate_routes` and `gossip_electorate_route_floods_total`. With the switch off
+  nothing changes. **Source break:** a `SystemStats` struct literal gains the two fields. No wire or configuration
+  change. *Check:* `cargo test --lib -- electorate_routes:: consensus_votes_to_proposer_tests::`.
 - **An `Individual` frame skips a direct route whose writer is backing off, and floods** (§226). A frame to a
   forwarding target or a pinned peer (`connect_peer`) went to that peer's writer alone, so while the writer was in its
   reconnect backoff the frame was lost and not flooded. This lasted for as long as this node could not dial the peer

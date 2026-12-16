@@ -417,9 +417,12 @@ impl AgentStateMachine {
     /// typically `await changed()` then read the new value.
     pub fn watch_mesh_states(&self) -> watch::Receiver<Vec<(NodeId, ExecutionState)>> {
         let kv = Arc::clone(&self.ctx.kv_state);
-        let initial = scan_agent_states(&kv);
-        let (tx, rx) = watch::channel(initial);
+        // Subscribed before the initial scan: a state written between a scan and a later subscription fired nothing,
+        // and the receiver missed it until the next `agent/` write (#1011's review, item 3).
         let mut change_rx = subscribe_prefix_on_kv(&kv, Arc::from("agent/"));
+        let initial = scan_agent_states(&kv);
+        #[cfg(test)] super::capability_ops::test_after_snapshot(&self.ctx.node_id);
+        let (tx, rx) = watch::channel(initial);
         tokio::spawn(async move {
             loop {
                 if change_rx.changed().await.is_err() { break; }

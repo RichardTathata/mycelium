@@ -1131,6 +1131,7 @@ impl GossipAgent {
             bootstrap_peers: Arc::clone(&self.bootstrap_peers),
             peer_writers:    Arc::clone(&self.peer_writers),
             pinned_peers:    Arc::clone(&self.pinned_peers),
+            electorate_routes: Arc::clone(&self.task_ctx.electorate_routes),
             prefix_index:    Arc::clone(&self.kv_state.prefix_index),
             grp_generation:  Arc::clone(&self.kv_state.grp_generation),
             self_locality:   self.self_locality(),
@@ -1246,6 +1247,7 @@ impl GossipAgent {
             hot:                  Arc::clone(&self.task_ctx.hot),
             health_monitor_alive: Arc::clone(&self.health_monitor_alive),
             depin_rounds:         Arc::clone(&self.depin_rounds),
+            electorate_routes:    Arc::clone(&self.task_ctx.electorate_routes),
             tls:                  self.task_ctx.tls.get().cloned(),
         }));
     }

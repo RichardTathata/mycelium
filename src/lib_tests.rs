@@ -409,6 +409,7 @@ fn spawn_handler_on(
         #[cfg(feature = "llm")]
         llm_dispatch_spawned: std::sync::atomic::AtomicBool::new(false),
         mailbox_in_flight: Default::default(),
+        electorate_routes: crate::agent::electorate_routes::ElectorateRoutes::detached(),
     });
     let ctx = ConnContext {
         task_ctx: Arc::clone(&task_ctx.core),
@@ -6078,6 +6079,7 @@ async fn test_subscribe_notified_via_gossip() {
             #[cfg(feature = "llm")]
             llm_dispatch_spawned: std::sync::atomic::AtomicBool::new(false),
             mailbox_in_flight: Default::default(),
+            electorate_routes: crate::agent::electorate_routes::ElectorateRoutes::detached(),
         });
         let ctx = ConnContext {
             task_ctx: Arc::clone(&task_ctx.core),
