@@ -678,21 +678,30 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
 
    Replaceability reads no clock. A connected route that carries nothing idles out within one window and its writer
    ends. When the writer is connected, the warm is two papaya lookups and a stamp. The set has one writer of new
-   entries, the node's one consensus listener task, so no other insert races the cap check.
-   The phase-1 promise sent at that moment still floods. The writer dials during the proposer's phase 1, so votes a
-   round trip later should find it connected (*inferred*; §8.6 measures it, under TLS too).
-3. **When a route is used: §226's rule, unless its writer is backing off.** The shard's test gains a third arm under
-   the dependency's rule as built (`direct_route_usable!`, which reads `WriterEntry::backing_off`): a routed target
-   takes the direct route while its writer is connected, still dialling, or absent (the frame spawns one). While the
-   writer is backing off, the frame floods exactly as a frame with no route does, counted in
+   entries: the cap assumes the node's **one** consensus listener task, so no other insert races the cap check (with
+   two listeners it would be best effort, by one). "Never replaced" is approximate: replaceability is judged once, so
+   a writer that connects between the judgement and the removal can be replaced, a window bounded by one warm.
+   The phase-1 promise sent at that moment still floods: a peer that is only routed takes its route only while the
+   writer is **connected** (point 3, #1013's review), and the writer is still dialling. The writer dials during the
+   proposer's phase 1, so votes a round trip later should find it connected (*inferred*; §8.6 measures it, under TLS
+   too).
+3. **When a route is used: only while its writer is connected.** A forwarding target and a pin keep §226's rule
+   (`direct_route_usable!`: direct unless backing off). A peer that is **only** routed takes its route only while its
+   writer is connected and not backing off (`route_connected!`, #1013's review, S1): a route is warmed at the proposal,
+   ahead of the promise, and under §226's rule the promise went into the dialling writer and was lost with a failed
+   dial, where before routes it flooded. While the writer is dialling, backing off or gone, the frame floods exactly as
+   a frame with no route does, counted in
    `individual_flood_fallbacks` and `electorate_route_floods`, **and the route's writer is handed its copy too**, last,
    as a pin's is: a writer dials only when it takes a frame, so this copy makes it redial once its backoff ends, and
-   the route is direct again when the proposer answers. In the backoff the copy is dropped and counted in
+   the route is direct again when the proposer answers; a dialling writer takes its copy and delivers it if the dial
+   succeeds (a duplicate the target's seen-set drops). In the backoff the copy is dropped and counted in
    `dropped_frames`, which overstates loss (the relays carry the frame), as §226 already says of pins. The first text
    said "only while connected" and "no `Ping` into a backoff keeps a dead route alive"; under §226 the writer stays
    alive regardless, so that concern no longer applies.
 4. **The bound.**
-   - **Routes per node:** at most `k` (the resolved fan-out, which already honours `max_active_connections`). A new
+   - **Routes per node:** at most `k` as resolved when each entry opened (the resolved fan-out, which already honours
+     `max_active_connections`); the set does not shrink when `k` falls. Without `[tls]`, hearsay in `peers` can
+     inflate `peers.len()` and so `k`, logarithmically (`2⌈log2 n⌉`). A new
      route is refused when the set is full, unless an entry is stale (point 2). Every route connection belongs to an
      entry, so routes add at most `k` outbound connections. A writer that other traffic keeps alive would exist
      without the route.
@@ -817,7 +826,7 @@ target sends to it directly, as it would for a forwarding target.
 node can only assess its own part, so PR 3 gives it two readings:
 - `electorate_routes`, a gauge: the set's size.
 - `electorate_route_floods`, a counter: `Individual` frames to a peer in the set that were flooded because its writer was
-  backing off.
+  not connected (for a target or pin also in the set: backing off).
 
 A sustained rise in the second, beside `individual_flood_fallbacks`, says the routes are not holding.
 
@@ -889,6 +898,12 @@ and where the criterion can fail.
   previous test's state the proposer answers dials again; the votes' copies make the writer redial after its backoff,
   it connects, and the next ballot's votes are one send each. Planted: the copy not handed to a route's writer, so the
   writer never redials.
+- **`a_first_warm_to_an_undialable_proposer_still_floods_the_promise_and_the_votes`** (#1013's review, S1). The
+  proposer is undialable before its first proposal warms the route; the promise and votes flood and the ballot commits
+  at its first try. Planted: §226's rule for a route (direct while dialling), so the promise was lost with the dial.
+- **`the_listener_opens_a_route_only_with_the_switch_on_to_a_member_of_a_group_no_larger_than_k`** (#1013's review,
+  M1). `warm_electorate_route` itself: the switch, the scope, `g` and membership read from the electorate or the
+  roster. Planted: each check removed in turn.
 - **`routes_open_only_to_admitted_members_of_groups_no_larger_than_k`.** No route opens for any of these: a proposer
   outside the roster; one outside `peers`; one already in `targets`; a group of `k + 1`; a `Cluster` or `Groups`
   proposal; the switch off.
@@ -955,7 +970,9 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
 - **PR 3a, the mechanism — built (2026-12-15):** the map, the trigger, the shard arm, eviction and release, the
   counters, the five CI tests (with the second renamed for §226) and the restart test the revision added, §227 and the
   feature pages. **Not built in 3a:** `tuning.md`, `metrics.md` and `runtime-invariants.md`'s *Individual-scope
-  routing* (§8.7's page list), left to 3b.
+  routing* (§8.7's page list), left to 3b. **After #1013's review:** a peer that is only routed is direct only while
+  its writer is connected (point 3); `runtime-invariants.md` is updated here; `tuning.md`, `metrics.md`,
+  `configuration.md`, the switch's field doc and `owner-signed-records.md` are left to the docs PR.
 - **PR 3b, the evidence:** the harness extension with §8.6's cells, run by hand, with results in this note (§8
   *measured*). It closes the row. PR 4 (#1003) rebases on 3b.
 
@@ -967,6 +984,7 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
 4. **E5** ("any connected writer is a direct route" for every `Individual` frame) is not part of this row; it would be
    its own question.
 5. **Warm at the first proposal heard** (§8.2), accepting one flooded promise round per idle period; not at join (E1).
+   As built after #1013's review, that flooded round is also what a failed first dial costs: nothing is lost to it.
 6. **All of §8.6's cells** close the row, TLS, the long run and many groups included.
 
 ### 8.9 Against §4, §6.4 and the feature page
