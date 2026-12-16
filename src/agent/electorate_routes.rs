@@ -124,11 +124,11 @@ impl ElectorateRoutes {
     pub(crate) fn len(&self) -> usize { self.routes.len() }
 
     /// Empties the set: the measurement's interleaved Undialable cell, before each ballot of its no-route arm.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "consensus"))]
     pub(crate) fn clear(&self) { self.routes.pin().clear(); }
 
     /// The routed peers, for the measurement's samples (§8.6's Cap and Many-groups cells).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "consensus"))]
     pub(crate) fn peers(&self) -> Vec<NodeId> { self.routes.pin().keys().cloned().collect() }
 
     /// `SystemStats::electorate_route_floods`.
