@@ -1093,11 +1093,17 @@ impl IdentityLedger {
         false
     }
 
-    /// Register one of this node's own records for republishing — a record already in the store (a node that writes
-    /// it uses [`Self::publish_own`]).
-    pub(crate) fn own(&self, path: String, bytes: Vec<u8>) {
+    /// Register one of this node's own records for republishing — a record found in the store (a node that writes it
+    /// uses [`Self::publish_own`]). Registered only if the store **still** holds `bytes` when the lock is held: `bytes`
+    /// were read before it, and a registration of bytes this node has since replaced at `path` would have
+    /// [`republish_own`] write them back. Whether it registered.
+    pub(crate) fn own(&self, ctx: &CoreCtx, path: String, bytes: Vec<u8>) -> bool {
         let _order = self.own_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if mycelium_core::ops::kv_get(ctx, &path).as_deref() != Some(bytes.as_slice()) {
+            return false;
+        }
         self.own_records.pin().insert(path, bytes);
+        true
     }
 
     /// Publish one of this node's own records: write `bytes` at `path` unless the store holds them already, and register
@@ -1858,7 +1864,7 @@ pub(crate) fn publish_own_certificate(ctx: &TaskCtx, tls: &mycelium_core::tls::N
         if let Some(k) = p.rsplit('/').next().and_then(parse_hex32)
             && valid(&stored, k)
         {
-            ledger.own(p.to_string(), stored.to_vec());
+            ledger.own(ctx, p.to_string(), stored.to_vec());
         }
     }
 }
@@ -1883,7 +1889,9 @@ pub(crate) fn adopt_own_revocations(ctx: &TaskCtx) {
             continue;
         }
         match c.named {
-            Some(s) if signers.contains(&s) && c.parsed.signed_by(&s) => ctx.identity_ledger.own(path.to_string(), bytes.to_vec()),
+            Some(s) if signers.contains(&s) && c.parsed.signed_by(&s) => {
+                ctx.identity_ledger.own(ctx, path.to_string(), bytes.to_vec());
+            }
             Some(_) => {}
             None => {
                 if !signers.iter().any(|k| c.parsed.signed.verify(k)) {

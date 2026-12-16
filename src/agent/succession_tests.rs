@@ -440,6 +440,7 @@ async fn a_change_of_roots_publishes_its_record_in_one_step_against_republish() 
             let mut rewritten = 0usize;
             while !stop.load(SeqCst) {
                 rewritten += revocation::republish_own(&ctx, &ctx.identity_ledger);
+                std::thread::yield_now();
             }
             rewritten
         })
