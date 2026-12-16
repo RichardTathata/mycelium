@@ -43,6 +43,7 @@ on:
       - 'examples/units/**'
       - 'examples/coop/**'
       - '.github/workflows/cluster-suites.yml'
+      - '.github/actions/docker-hub-mirror/**'
       - 'scripts/ci-test-coverage.py'
       - 'scripts/list-script-cases.py'
       - 'Makefile'
@@ -65,6 +66,7 @@ on:
       - 'examples/units/**'
       - 'examples/coop/**'
       - '.github/workflows/cluster-suites.yml'
+      - '.github/actions/docker-hub-mirror/**'
       - 'scripts/ci-test-coverage.py'
       - 'scripts/list-script-cases.py'
       - 'Makefile'
@@ -93,10 +95,17 @@ jobs:
           echo "@@test-universe@@ begin integration"
           bash tests/integration/run.sh --list
           echo "@@test-universe@@ end"
+      # docker.io pulls through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # `make test`: docker-compose up --build (node-a/b, late-joiner node-c, mgmt, runner),
       # runner drives tests/integration/scenarios/*, exit code is the runner's.
       - name: Integration suite (make test)
         run: make test
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   overlay:
     name: Overlay scenarios (S11/S12/S13, 3-node Docker cluster)
@@ -109,6 +118,8 @@ jobs:
           echo "@@test-universe@@ begin overlay"
           python3 tests/overlay/run.py --list
           echo "@@test-universe@@ end"
+      # docker.io pulls through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # `make test-overlay`: 3-node overlay cluster (task auction / leader election / shared
       # reasoning log). Un-held 2026-07-09 — the two defects that wiring it surfaced are fixed:
       #   #149  subscribe_log_group exact-once — leased consensus claim + converged-holder read.
@@ -116,6 +127,11 @@ jobs:
       #         direct route; verified `make test-overlay` 5/5 clean before this gate landed.
       - name: Overlay suite (make test-overlay)
         run: make test-overlay
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   confined-fleet:
     name: Confined-fleet deployment (Boundary H7 + closure plan C7/C12, kind + Calico)
@@ -129,12 +145,19 @@ jobs:
           echo "@@test-universe@@ begin confined-fleet"
           bash scripts/test-confined-fleet.sh --list
           echo "@@test-universe@@ end"
+      # docker.io pulls through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # Deployment evidence, not replay evidence: a real cluster with a CNI that enforces NetworkPolicy, the reference
       # manifests applied unchanged (stand-in images), and every blocked path paired with a positive control.
       # Phase 2 then runs the real node image as the authority, a provider and the gateway, and checks from the agent
       # pod that revoked work runs through no door (C7) and that running work stops within its bound (C12).
       - name: Confined-fleet deployment test (make test-confined-fleet)
         run: make test-confined-fleet
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   federation:
     name: Federation two-mesh suite (item 2's release gate, Docker)
@@ -147,6 +170,8 @@ jobs:
           echo "@@test-universe@@ begin federation"
           bash tests/integration/run_federation.sh --list
           echo "@@test-universe@@ end"
+      # docker.io pulls through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # `make test-federation`: two meshes under two CAs, one container per node, the consumer
       # disconnected from and reconnected to the edge network by the runner. This is the only
       # place item 2's release gate is claimed with **process isolation and a real network
@@ -154,6 +179,11 @@ jobs:
       # and severs by stopping a gateway, and the design record says so.
       - name: Federation suite (make test-federation)
         run: make test-federation
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   stem-examples:
     name: Stem examples (X2 — a demo run as stem nodes fed its declaration directory, Docker)
@@ -166,12 +196,19 @@ jobs:
           echo "@@test-universe@@ begin stem-examples"
           make -s list-stem-examples
           echo "@@test-universe@@ end"
+      # docker.io pulls through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # `make test-stem-examples`: for each recut demo, one image (`docker/Dockerfile.stem`), an init
       # that publishes the demo's artifact descriptions into a signed library, the driver (the roles
       # §16 keeps as code, and the asserts) and the stems fed `examples/units/<demo>/*.toml`. The
       # driver prints the same markers the code run prints — the both-ways contract.
       - name: Stem examples suite (make test-stem-examples)
         run: make test-stem-examples
+      # The daemon pulls that went through the mirror (the action's header says which log line to read).
+      - if: always()
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          evidence: 'true'
 
   case-coverage:
     # Verification policy rule 3 for these suites: ci.yml's test-coverage job reads only its own run, so this

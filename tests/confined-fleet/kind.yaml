@@ -5,3 +5,15 @@ apiVersion: kind.x-k8s.io/v1alpha4
 networking:
   disableDefaultCNI: true
   podSubnet: 192.168.0.0/16
+# The node's containerd reads per-registry hosts.toml files from certs.d, so scripts/test-confined-fleet.sh can give
+# docker.io a mirror (DOCKER_IO_MIRROR, set in CI) for the pods' pulls: Calico's images and the stand-ins. kind's node
+# images from v0.27.0 set `config_path` already; that patch is kind's documented one for older images, and harmless on newer.
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry]
+      config_path = "/etc/containerd/certs.d"
+  # Debug level so containerd's resolver logs the registry host each pull asks: the confined-fleet test greps the node's
+  # journal for the mirror's host, the evidence that the pulls went through it.
+  - |-
+    [debug]
+      level = "debug"

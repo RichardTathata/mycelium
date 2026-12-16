@@ -1,0 +1,109 @@
+# Docker Hub pulls through a public mirror, with Docker Hub as the fallback.
+#
+# Every Docker-using job here pulls docker.io images anonymously from shared GitHub runner IPs, and Docker Hub answers
+# those with 429 and "authentication required" when the IPs are throttled (2026-12-16, PR #1003's cluster suites and
+# WASM host job). This step points the runner's Docker daemon at Google's public pull-through mirror for docker.io,
+# `mirror.gcr.io`. The daemon tries the mirror first and falls back to Docker Hub on any miss or error, so a mirror
+# outage costs nothing that was not already at risk. It needs no credential.
+#
+# What it covers: every pull the daemon makes — `docker pull` / `docker run`, compose's pulls, and builds on the
+# default builder (dockerd's embedded BuildKit, which compose and `docker build` use here; it reads the daemon's
+# mirrors). A pull by digest stays a pull by digest: the content is verified against the pinned digest whichever
+# registry serves it. An unpinned tag now resolves at the mirror's cache first, which may lag Docker Hub.
+#
+# What it does not cover:
+#   - a puller of its own, such as the containerd inside a kind node. For that it exports DOCKER_IO_MIRROR, which
+#     `scripts/test-confined-fleet.sh` writes into each kind node's containerd hosts.toml;
+#   - a job that does not run this step. `release.yml` (a tag push, a dispatch, and pull requests touching
+#     `docker/Dockerfile.node`, `src/main.rs`, the stem's binaries or the workflow) pulls `moby/buildkit` for its
+#     `docker-container` buildx builder and runs `debian:bookworm-slim@sha256:…` for its smoke, both from docker.io
+#     through the host daemon, and its builder pulls the Dockerfile's digest-pinned bases itself; covering it is a
+#     follow-up of its own;
+#   - a job `container:` (`one-hour.yml`'s), pulled before any step runs.
+#
+# Modes. Default (`evidence: false`): configure the mirror, turn on the daemon's debug log (to the journal only, so
+# the evidence mode can find the registry host a pull used), restart, print `Registry Mirrors`, fail if the mirror is
+# absent, and pull a canary directly from the mirror (`mirror.gcr.io/library/alpine:3.19`), so an unreachable mirror
+# is named by a warning rather than every pull quietly falling back. It warns, never fails: with the mirror down the
+# daemon still falls back to Docker Hub, and this step must not add a failure of its own. `evidence: true` (a job's last step, `if:
+# always()`): print the daemon's journal lines, after the canary, that name the mirror host — the log line to look for is
+# `docker.io pulls via the mirror: N daemon log line(s) name mirror.gcr.io` and the lines below it. It warns rather
+# than fails when none do: with the containerd image store the daemon may not log the host, and that is a known limit
+# of the evidence, not of the mirror.
+name: Docker Hub mirror
+description: Point the runner's Docker daemon at a docker.io pull-through mirror (mirror.gcr.io), Docker Hub the fallback.
+inputs:
+  mirror:
+    description: The docker.io mirror's URL.
+    required: false
+    default: https://mirror.gcr.io
+  evidence:
+    description: "'true' prints the daemon log lines that name the mirror host (run last, if: always()) instead of configuring."
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Configure the Docker daemon's docker.io mirror
+      if: inputs.evidence != 'true'
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -euo pipefail
+        f=/etc/docker/daemon.json
+        cur='{}'
+        if sudo test -s "$f"; then cur=$(sudo cat "$f"); fi
+        # Merge into whatever the runner image configured; never replace it, and keep any existing mirrors' order.
+        jq --arg m "$MIRROR" '."registry-mirrors" = ((."registry-mirrors" // []) | if index([$m]) then . else . + [$m] end) | .debug = true' <<<"$cur" \
+          | sudo tee "$f.new" >/dev/null
+        sudo mv "$f.new" "$f"
+        echo "daemon.json:"; sudo cat "$f"
+        # docker.service is Type=notify: the restart returns once the daemon is serving.
+        sudo systemctl restart docker
+        mirrors=$(docker info --format '{{json .RegistryConfig.Mirrors}}')
+        echo "Registry Mirrors (docker info): $mirrors"
+        if ! grep -qF "${MIRROR%/}" <<<"$mirrors"; then
+          echo "::error::the Docker daemon did not take the docker.io mirror $MIRROR"
+          exit 1
+        fi
+        # The canary: straight from the mirror, no fallback, so an unreachable mirror is named here. A warning, not a
+        # failure: with the mirror down the daemon still falls back to Docker Hub, and this step must not add a failure.
+        canary="${MIRROR#https://}"; canary="${canary%/}/library/alpine:3.19"
+        if docker pull -q "$canary"; then
+          echo "canary pulled from the mirror: $canary"
+        else
+          echo "::warning::the docker.io mirror $MIRROR did not serve the canary $canary; pulls fall back to Docker Hub"
+        fi
+        echo "DOCKER_IO_MIRROR=$MIRROR" >> "$GITHUB_ENV"
+        # The evidence mode reads the journal after this point only, so the canary's own lines are not counted.
+        # -n 1: the last entry and its cursor (-n 0 prints no entry and so no cursor).
+        cursor=$(sudo journalctl -u docker -n 1 --show-cursor --no-pager 2>/dev/null | sed -n 's/^-- cursor: //p' || true)
+        [ -n "$cursor" ] || echo "::warning::no journal cursor for docker.service; the evidence count will include the canary"
+        echo "DOCKER_MIRROR_JOURNAL_CURSOR=$cursor" >> "$GITHUB_ENV"
+    - name: Show the daemon pulls that used the docker.io mirror
+      if: inputs.evidence == 'true'
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -uo pipefail
+        host="${MIRROR#https://}"; host="${host%/}"
+        after=()
+        if [ -n "${DOCKER_MIRROR_JOURNAL_CURSOR:-}" ]; then
+          after=(--after-cursor "$DOCKER_MIRROR_JOURNAL_CURSOR")
+        else
+          echo "::warning::cursor missing; count includes the canary"
+        fi
+        lines=$(sudo journalctl -u docker "${after[@]}" --no-pager -o cat 2>/dev/null | grep -F "$host" || true)
+        n=$(grep -c . <<<"$lines" || true)
+        if [ ${#after[@]} -gt 0 ]; then
+          echo "docker.io pulls via the mirror: $n daemon log line(s) name $host"
+        else
+          echo "docker.io pulls via the mirror (cursor missing; count includes the canary): $n daemon log line(s) name $host"
+        fi
+        if [ "$n" -gt 0 ]; then
+          head -n 20 <<<"$lines"
+        else
+          echo "::warning::no Docker daemon log line names $host; the daemon may not log the registry host it used (containerd image store), so this run shows the mirror configured and the canary served, not each pull"
+        fi
