@@ -236,6 +236,14 @@ there is at most one per peer this node cannot dial. A pin outside the
 forwarding targets is handed its copy beside the flood, so its writer redials once its backoff ends (a writer dials
 only when it takes a frame); a forwarding target is in the flood anyway. With an empty forwarding set, a pin is still a
 route (direct unless backing off, else handed the copy to redial, counted); only an unpinned frame is dropped there.
+**A third kind of direct route, not a carve-out** (#874 PR 3a, `deprecations.md` §227): with the switch on, a node's
+consensus listener opens an **electorate route** to a proposer whose `Group` proposal it admitted, in a group of at most
+`k` members, at most `k` routes (`src/agent/electorate_routes.rs`). A peer that is only routed takes its route **only
+while its writer is connected** (`route_connected!`), never while dialling: the route is warmed just ahead of the
+promise, and a failed dial would otherwise lose what flooded before. Dialling, backing off or gone, the frame floods and
+the route's writer is handed its copy, as a pin's is. A route is not a forwarding target: relays never fan out to it,
+and nothing about the unconditional fallback changes. Gates: `consensus_votes_to_proposer_tests::` (the four route
+tests) and `electorate_routes::`.
 The shard judges the writer-table entry and sends into that entry's queue, replacing a cached sender of a writer since
 replaced (`direct_route_usable!`, `src/agent/tasks.rs`). Until §226 (2026-12-15) a target or pin took the direct route
 whatever its writer's state, and a writer in its backoff drops what it takes. So every Individual frame to a peer this

@@ -9858,17 +9858,22 @@ The route warms the writer (spawn it and send a `Ping`, as `connect_peer` does) 
 proposer exists, so the dial happens during the proposer's phase 1, ahead of the votes. The route then carries every
 `Individual` frame to that proposer: votes, promises, refusals and RPC.
 
-- **Used by §226's rule.** The shard sends to a routed peer alone unless the route's writer is backing off. Then the
-  frame floods, counted in `individual_flood_fallbacks` and in the new `electorate_route_floods`. The route's writer is
-  handed its copy too, as a pin's is, so it redials once its backoff ends, and the route is direct again once the
-  proposer answers. In the backoff that copy is dropped and counted in `dropped_frames` and `peer_drop_counts`, which
+- **Used only while connected.** The shard sends to a peer that is only routed (neither a forwarding target nor
+  pinned) alone only while the route's writer is connected; targets and pins keep §226's rule. Otherwise (dialling,
+  backing off or gone) the frame floods, counted in `individual_flood_fallbacks` and in the new
+  `electorate_route_floods`, and the route's writer is handed its copy too, as a pin's is, so it connects or redials
+  once its backoff ends, and the route is direct again once the proposer answers. So the promise a warm races, and
+  the votes of a dial that fails, flood as they did before routes (#1013's review). In the backoff that copy is dropped and counted in `dropped_frames` and `peer_drop_counts`, which
   overstates loss: the relays carry the frame. A warm leaves a writer that is backing off alone; the votes drive its
   redial, so a voter redials a proposer about once per backoff while votes flow, and not at all while they do not.
-- **Bounded by `k`.** A node holds at most `k` routes, and routes add at most `k` outbound connections. They sit outside
+- **Bounded by `k`.** A node holds at most `k` routes, `k` as resolved when each entry opened (the set does not shrink
+  when `k` falls; it drains as entries release), and routes add at most that many outbound connections. The cap
+  assumes the node's one consensus listener; with two it is best effort, by one. They sit outside
   `max_active_connections`, the only exception besides pins, control lanes and reply writers. When the set is full, a
   new route is refused and its votes flood, unless an entry is **replaceable**: its writer has ended, is backing off,
-  or its peer is now a forwarding target or pinned. A connected or dialling route is never replaced. A set filled with
-  peers this node cannot dial cannot lock a new route out, and a connected route cannot be pushed out.
+  or its peer is now a forwarding target or pinned. A connected or dialling route is not replaced (approximately: the
+  state is judged once, a window of one warm). A set filled with peers this node cannot dial cannot lock a new route
+  out, and a connected route cannot be pushed out.
 - **Released at each health tick** when its writer has ended (idled out, or evicted by SWIM, the active set's trim or a
   removal) or its peer is now a forwarding target or pinned. A route whose writer is backing off stays, with its redial
   path; it leaves by replacement or when an eviction ends its writer.
@@ -9879,11 +9884,13 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
 - **With `group_aware_forwarding` off,** routes are opened and counted but carry nothing: that branch sends every
   frame to every forwarding target. With no forwarding targets at all, only a pin is a route, as under §226.
 - **Without `[tls]`** the roster and `peers` are hearsay, so a forged `PREPARE` can make this node open a route to a
-  node another member named, at most `k` of them. Such routes are replaceable once they fail to connect, and a route
+  node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
+  left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
+  in `peers` can also inflate `k` itself, logarithmically. A route that fails to connect is replaceable, and a route
   decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery.
 
 **New readings.** `SystemStats::electorate_routes` (the set's size) and `SystemStats::electorate_route_floods` (frames
-to a routed peer that flooded because its writer was backing off), the same keys in `GET /stats`, and the metrics
+to a routed peer that flooded because its writer was not connected), the same keys in `GET /stats`, and the metrics
 `gossip_electorate_routes` (gauge) and `gossip_electorate_route_floods_total`. A sustained rise in the second, beside
 `individual_flood_fallbacks`, says the routes are not holding.
 

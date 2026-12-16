@@ -5,25 +5,31 @@
 //! and a vote with no direct route floods. An electorate route is a third kind of direct route, beside a forwarding
 //! target and a pin (`connect_peer`): the consensus listener opens one to a proposer whose `Group(g)` proposal it
 //! admitted, when the group is no larger than this node's fan-out `k` ([`route_wanted`], [`ElectorateRoutes::warm`]).
-//! The gossip shard sends an `Individual` frame to a routed peer directly by §226's rule — unless its writer is backing
-//! off — and otherwise floods it and hands the route's writer its copy too, so the writer redials once its backoff
-//! ends, exactly as for a pin (`run_gossip_shard`, the `ForwardHint::Individual` arm).
+//! The gossip shard sends an `Individual` frame to a peer that is only routed directly **only while the route's writer
+//! is connected** (#1013's review: the warm races the promise, and a failed dial lost what flooded before routes);
+//! otherwise it floods it and hands the route's writer its copy too, so the writer connects or redials once its backoff
+//! ends, as for a pin (`run_gossip_shard`, `route_connected!` and the `ForwardHint::Individual` arm). Targets and pins
+//! keep §226's rule.
 //!
 //! **What the set holds.** A peer and a **warm stamp**, taken from a per-node sequence, never a clock (the sim-seam
 //! rule). The set is separate from `pinned_peers`, so it never adds or removes an embedder's pin, and its peers are
 //! never forwarding targets: a route carries only `Individual` frames addressed to the routed peer.
 //!
-//! **The bound.** At most `k` routes (`cap`). When the set is full a new route is refused, unless an entry is
-//! **replaceable**: its writer has ended, is backing off, or its peer is now a forwarding target or pinned
-//! ([`ElectorateRoutes::stale`]). A connected or dialling route is never replaced, so a genuine route is never pushed
-//! out and a set filled with peers this node cannot dial (or, without `[tls]`, forged proposers) cannot lock one out.
+//! **The bound.** At most `k` routes (`cap`), `k` as resolved when each entry opened: the set does not shrink when `k`
+//! falls, and without `[tls]` hearsay in `peers` can inflate `k`, logarithmically. When the set is full a new route is
+//! refused, unless an entry is **replaceable**: its writer has ended, is backing off, or its peer is now a forwarding
+//! target or pinned ([`ElectorateRoutes::stale`]). A connected or dialling route is not replaced — approximately: its
+//! state is judged once, so a writer that changes between the judgement and the removal is a window of one warm — so a
+//! genuine route is not pushed out and a set filled with peers this node cannot dial (or, without `[tls]`, forged
+//! proposers) cannot lock one out.
 //!
 //! **Release.** At each health tick ([`ElectorateRoutes::release_stale`]): an entry whose writer has ended, or whose
 //! peer is now a forwarding target or pinned, is removed. An entry whose writer is backing off stays, so its redial
 //! path stays; it leaves by replacement, by an eviction that ends its writer, or when its writer ends.
 //!
 //! **Concurrency.** papaya, no lock (so no lock-order row). One writer of new entries — the node's one consensus
-//! listener task — so the cap check and the insert are not raced by another insert; the health tick only removes. A
+//! listener task, assumed: with two the cap is best effort, by one — so the cap check and the insert are not raced by
+//! another insert; the health tick only removes. A
 //! removal is a `compute` that compares the stamp it read and nothing else, so it is retry-safe, and it never removes
 //! an entry a concurrent warm re-stamped (the papaya rule, `docs/wiki/dev/concurrency/lock-free-and-atomics.md`): a
 //! warm spawns its writer *before* it re-stamps, so a release that read the old stamp either sees the new writer or
@@ -68,7 +74,7 @@ pub(crate) struct ElectorateRoutes {
     /// build with `consensus`; without it no entry is ever inserted.
     #[cfg_attr(not(feature = "consensus"), allow(dead_code))]
     seq:     AtomicU64,
-    /// `Individual` frames to a routed peer that flooded because the route's writer was backing off.
+    /// `Individual` frames to a routed peer that flooded because the route's writer was not connected.
     floods:  AtomicU64,
     peer_writers: Arc<papaya::HashMap<NodeId, WriterEntry>>,
     pinned:       Arc<papaya::HashMap<NodeId, ()>>,
@@ -117,7 +123,7 @@ impl ElectorateRoutes {
     /// Whether `peer` has a route. Read by the gossip shard for an `Individual` frame's target.
     pub(crate) fn contains(&self, peer: &NodeId) -> bool { self.routes.pin().contains_key(peer) }
 
-    /// Counts one `Individual` frame to a routed peer that flooded because the route's writer was backing off.
+    /// Counts one `Individual` frame to a routed peer that flooded because the route's writer was not connected.
     pub(crate) fn note_flood(&self) {
         self.floods.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "metrics")]
@@ -224,19 +230,20 @@ impl ElectorateRoutes {
     }
 }
 
-/// **The listener's conditions for a route** (§8.2 point 2), beside [`ElectorateRoutes::warm`]'s own (the proposer not
-/// already a forwarding target or pinned; the set's bound): the switch on at this node; a `Group` proposal; the group
-/// (`g` members: the electorate's, or the `grp/` roster's) no larger than `k`; the proposer a member; and the proposer
-/// in this node's own view of the membership (`peers`).
+/// **The group's conditions for a route** (§8.2 point 2), once the listener has checked the switch and the `Group`
+/// scope (`ConsensusEngine::warm_electorate_route`), beside [`ElectorateRoutes::warm`]'s own (the proposer not already
+/// a forwarding target or pinned; the set's bound): the group (`g` members: the electorate's, or the `grp/` roster's)
+/// no larger than `k`; the proposer a member; and the proposer in this node's own view of the membership (`peers`).
 #[cfg(feature = "consensus")]
-pub(crate) fn route_wanted(switch_on: bool, scope: &crate::SignalScope, g: usize, k: usize, member: bool, in_peers: bool) -> bool {
-    switch_on && matches!(scope, crate::SignalScope::Group(_)) && g <= k && member && in_peers
+pub(crate) fn route_wanted(g: usize, k: usize, member: bool, in_peers: bool) -> bool {
+    g <= k && member && in_peers
 }
 
 #[cfg(all(test, feature = "consensus"))]
 mod tests {
     use super::*;
     use crate::SignalScope;
+    use crate::GossipConfig;
     use mycelium_core::outbound::{Unsent, WriterTx};
     use std::sync::atomic::AtomicBool;
     use tokio::sync::mpsc;
@@ -291,23 +298,20 @@ mod tests {
         }
     }
 
-    /// **The listener's conditions, and the warm's own** (§8.2 point 2): no route for a proposer outside the group,
-    /// one outside `peers`, a group of `k + 1`, a `Cluster` or `Groups` proposal, or with the switch off; and no entry
-    /// for a proposer already a forwarding target or pinned (`Warm::Direct`). Seen failing first (2026-12-15) twice: with
+    /// **The group's conditions, and the warm's own** (§8.2 point 2): no route for a proposer outside the group, one
+    /// outside `peers`, or a group of `k + 1`; and no entry for a proposer already a forwarding target or pinned
+    /// (`Warm::Direct`). Seen failing first (2026-12-15) twice: with
     /// `route_wanted` planted to `true`, at "a proposer outside the roster or electorate"; with `warm`'s direct-route check
     /// removed, at "a proposer already in targets" (`(Opened, true)`, not `(Direct, false)`).
     #[test]
     fn routes_open_only_to_admitted_members_of_groups_no_larger_than_k() {
-        let group = SignalScope::Group(Arc::from("g"));
         let k = 8;
-        assert!(route_wanted(true, &group, 3, k, true, true), "the baseline opens a route");
-        assert!(route_wanted(true, &group, k, k, true, true), "a group of exactly k opens a route");
-        assert!(!route_wanted(true, &group, 3, k, false, true), "a proposer outside the roster or electorate");
-        assert!(!route_wanted(true, &group, 3, k, true, false), "a proposer outside this node's peers");
-        assert!(!route_wanted(true, &group, k + 1, k, true, true), "a group of k + 1");
-        assert!(!route_wanted(true, &SignalScope::Cluster, 3, k, true, true), "a Cluster proposal");
-        assert!(!route_wanted(true, &SignalScope::Groups(vec![Arc::from("g")]), 3, k, true, true), "a Groups proposal");
-        assert!(!route_wanted(false, &group, 3, k, true, true), "the switch off");
+        assert!(route_wanted(3, k, true, true), "the baseline opens a route");
+        assert!(route_wanted(k, k, true, true), "a group of exactly k opens a route");
+        assert!(!route_wanted(3, k, false, true), "a proposer outside the roster or electorate");
+        assert!(!route_wanted(3, k, true, false), "a proposer outside this node's peers");
+        assert!(!route_wanted(k + 1, k, true, true), "a group of k + 1");
+        // The switch, the scope and where `g` and membership are read from: the listener-level test below.
 
         let f = fixture();
         let (target, pin) = (id(9701), id(9702));
@@ -382,5 +386,86 @@ mod tests {
             }
         });
         assert_eq!(f.held(), vec![live, backing, raced], "ended and target released; the raced warm survives");
+    }
+
+    /// A node's consensus engine over an unstarted agent: what the listener calls `warm_electorate_route` on.
+    fn engine(a: &crate::GossipAgent) -> crate::consensus::ConsensusEngine {
+        crate::consensus::ConsensusEngine {
+            task_ctx: Arc::clone(&a.task_ctx),
+            abstain_when_opaque: false,
+            use_trust_slices: false,
+            max_abstain_ballots: 0,
+            self_locality: None,
+            topology_policy: None,
+        }
+    }
+
+    fn agent(switch_on: bool) -> crate::GossipAgent {
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = crate::test_util::alloc_port();
+        cfg.consensus_votes_to_proposer = switch_on;
+        crate::GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg)
+    }
+
+    /// `group`'s `grp/` roster, as `members`.
+    fn roster(a: &crate::GossipAgent, group: &str, members: &[&NodeId]) {
+        for m in members {
+            assert!(a.kv().set(format!("{}{}", mycelium_core::signal::grp_prefix(group), m), b"1".to_vec()), "a roster key");
+        }
+    }
+
+    /// `group`'s verified electorate, as `members` (what `electorate_view` returns once adopted).
+    fn electorate(a: &crate::GossipAgent, group: &str, members: &[&NodeId]) {
+        let mut ids: Vec<NodeId> = members.iter().map(|m| (*m).clone()).collect();
+        ids.sort_by_key(|m| m.to_string());
+        let decl = crate::agent::electorate::ElectorateDecl { group: group.into(), epoch: 1, members: ids, ..Default::default() };
+        a.task_ctx.electorates.pin().insert(Arc::from(group), Arc::new(decl));
+    }
+
+    /// **The listener's own checks** (#1013's review, M1), driven through `ConsensusEngine::warm_electorate_route`
+    /// itself: a route opens for a member of a small group, from the roster and from an electorate (the controls); and
+    /// none with the switch off, for a `Cluster` or `Groups` proposal, for a group larger than `k` (by its electorate's
+    /// size, whatever the roster says), or for a proposer outside the group (by the electorate when there is one, even
+    /// if the roster names it). `k` = 8: the node knows ten peers. Seen failing first (2026-12-16) under three plants in
+    /// `warm_electorate_route`: membership forced `true` failed at "a roster non-member"; `g` forced to 0 failed at "a
+    /// roster group of k + 1"; the switch check dropped failed at "the switch off".
+    #[tokio::test]
+    async fn the_listener_opens_a_route_only_with_the_switch_on_to_a_member_of_a_group_no_larger_than_k() {
+        let (on, off) = (agent(true), agent(false));
+        let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();
+        for a in [&on, &off] {
+            for p in &peers { a.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
+        }
+        let (me, off_me) = (on.node_id().clone(), off.node_id().clone());
+        let outsider = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
+        let grp = |g: &str| SignalScope::Group(Arc::from(g));
+        let opened = |a: &crate::GossipAgent, scope: SignalScope, p: &NodeId| {
+            engine(a).warm_electorate_route(&scope, p);
+            a.task_ctx.electorate_routes.contains(p)
+        };
+        let big: Vec<&NodeId> = peers[1..9].iter().chain([&me]).collect();
+        roster(&on, "r", &[&me, &peers[0]]);
+        roster(&on, "r-out", &[&me, &outsider]);
+        roster(&on, "r-big", &big);
+        roster(&on, "e-out", &[&me, &peers[5]]);
+        roster(&on, "e-big", &[&me, &peers[6]]);
+        roster(&on, "r-unpeered", &[&me, &outsider]);
+        electorate(&on, "e", &[&me, &peers[4]]);
+        electorate(&on, "e-out", &[&me, &outsider]);
+        electorate(&on, "e-big", &big);
+        roster(&off, "r", &[&off_me, &peers[0]]);
+
+        assert!(opened(&on, grp("r"), &peers[0]), "control: a roster member of a group of 2");
+        assert!(opened(&on, grp("e"), &peers[4]), "control: an electorate member of a group of 2");
+        assert!(!opened(&on, grp("r-out"), &peers[1]), "a roster non-member");
+        assert!(!opened(&on, grp("e-out"), &peers[5]), "an electorate non-member the roster names");
+        assert!(!opened(&on, grp("r-big"), &peers[2]), "a roster group of k + 1");
+        assert!(!opened(&on, grp("e-big"), &peers[6]), "an electorate of k + 1 whose roster is 2");
+        assert!(!opened(&on, grp("r-unpeered"), &outsider), "a member outside this node's peers");
+        assert!(!opened(&on, SignalScope::Cluster, &peers[7]), "a Cluster proposal");
+        roster(&on, "r2", &[&me, &peers[8]]);
+        assert!(!opened(&on, SignalScope::Groups(vec![Arc::from("r2")]), &peers[8]), "a Groups proposal");
+        assert!(!opened(&off, grp("r"), &peers[0]), "the switch off");
+        assert_eq!(on.task_ctx.electorate_routes.len(), 2, "only the two controls opened a route");
     }
 }

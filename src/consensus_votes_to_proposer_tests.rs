@@ -546,9 +546,9 @@ fn writer_state(node: &GossipAgent, peer: &NodeId) -> Option<(bool, bool)> {
 
 /// **A vote over an electorate route is one send** (§8.6's first CI test). An electorate of 3 — node 0 and two nodes
 /// that do not forward to it — in the 14-node mesh. The first ballot warms each voter's route to node 0
-/// (`ElectorateRoutes::warm`, at the admitted `PREPARE`); on the next three, every vote frame a voter emits is handed
-/// to exactly one writer in the whole mesh, node 0's — no relay sends a copy. Seen failing first (2026-12-15) with the
-/// shard's route arm removed (`let routed = false && …`): node 1's two vote frames for the second ballot cost 148 sends.
+/// (`ElectorateRoutes::warm`, at the admitted `PREPARE`); once each route's writer is connected, on the next three
+/// ballots every vote frame a voter emits is handed to exactly one writer in the whole mesh, node 0's — no relay sends
+/// a copy. Seen failing first (2026-12-15) with the shard's route arm removed (`let routed = false && …`): node 1's two vote frames for the second ballot cost 148 sends.
 #[tokio::test]
 async fn a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh() {
     let (nodes, tallies, voters) = route_mesh(2).await;
@@ -558,6 +558,10 @@ async fn a_vote_over_an_electorate_route_is_one_send_in_a_partial_mesh() {
         assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "node {v} holds a route to node 0");
         assert!(!nodes.agents[v].peer_list_tx.borrow().contains(&id0), "node {v} does not forward to node 0");
     }
+    // A route is direct only once its writer is connected (#1013's review): the warm's `Ping` dials during the first
+    // ballot, whose promise and votes flood.
+    let ok = until(Duration::from_secs(10), || voters.iter().all(|&v| writer_state(&nodes.agents[v], &id0).is_some_and(|(c, _)| c))).await;
+    assert!(ok, "the voters' route writers never connected");
     for b in 1..4 {
         let slot = format!("votes2p/route/{b}");
         for v in route_ballot(&nodes, &voters, &slot, ConsensusConfig::default()).await {
@@ -677,5 +681,35 @@ async fn a_route_whose_proposer_comes_back_is_direct_again_after_one_backoff() {
         let (sends, frames) = vote_sends(&nodes, &tallies, slot, v).await;
         assert_eq!((sends, frames), (2, 2), "the route is direct again: one send per vote frame");
     }
+    nodes.stop_routes().await;
+}
+
+/// **A first warm to a proposer this voter cannot dial still floods the promise and the votes** (#1013's review, S1).
+/// Node 0 is undialable and the voter's writer to it is gone, so the ballot's `PREPARE` warms a route: a writer spawned
+/// and pinged, dialling. A frame to a peer that is only routed (neither a forwarding target nor pinned) goes direct only
+/// while the route's writer is **connected**; dialling, it floods and the writer is handed its copy. So the promise and
+/// the votes reach node 0 through relays and a ballot with a quorum of both commits at its first try. Seen failing first
+/// (2026-12-16) on §226's rule for routes (direct while dialling), the reviewer's probe: the promise went into the
+/// dialling writer alone and was lost with the dial, `Timeout { ballots_tried: 1, .. }`.
+#[tokio::test]
+async fn a_first_warm_to_an_undialable_proposer_still_floods_the_promise_and_the_votes() {
+    let (nodes, _tallies, voters) = route_mesh(1).await;
+    let v = voters[0];
+    let id0 = nodes.agents[0].node_id().clone();
+    let all: Vec<usize> = (0..ROUTE_N).collect();
+    nodes.markers(&all, &all, SignalScope::Cluster).await;
+    let keepers: Vec<usize> = (1..ROUTE_N).filter(|&i| nodes.agents[i].peer_list_tx.borrow().contains(&id0)).collect();
+    let ok = until(Duration::from_secs(10), || keepers.iter().all(|&i| writer_state(&nodes.agents[i], &id0).is_some_and(|(c, _)| c))).await;
+    assert!(ok && !keepers.is_empty(), "node 0's keepers {keepers:?} never connected to it");
+    let _pause = Undialable::new(&id0);
+    mycelium_core::writer::evict_peer_writer(&nodes.agents[v].peer_writers, &id0);
+    assert!(!nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "no route before the first proposal");
+    let mut cfg = ConsensusConfig::default();
+    cfg.quorum_size = 2;
+    cfg.max_ballots = 1;
+    let res = nodes.agents[0].consensus().group_propose(GROUP, "votes2p/route-first", Bytes::from_static(b"v"), cfg).await;
+    assert!(committed(&res), "the first ballot to an undialable proposer: {res:?}");
+    assert!(nodes.agents[v].task_ctx.electorate_routes.contains(&id0), "the PREPARE warmed a route");
+    assert!(nodes.agents[v].system_stats().electorate_route_floods >= 3, "the promise and both votes flooded, counted");
     nodes.stop_routes().await;
 }

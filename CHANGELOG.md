@@ -27,8 +27,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
   opens an electorate route when it admits a `Group` proposal whose group is no larger than the node's fan-out `k`,
   from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
-  when none is live. The shard sends an `Individual` frame to a routed peer alone unless the route's writer is backing
-  off; then it floods and hands the writer its copy, so the writer redials after its backoff, as a pin's does (§226).
+  when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
+  writer is connected; otherwise it floods and hands the writer its copy, so the writer connects or redials after its
+  backoff, as a pin's does (§226). A promise raced by the warm, or votes lost to a failing first dial, flood as before.
   At most `k` routes; a full set refuses a new one unless an entry is replaceable (writer ended or backing off, or the
   peer now a forwarding target or pinned); a connected or dialling route is never replaced. The health tick releases
   an entry whose writer ended or whose peer gained another direct route. No route for `Cluster`/`Groups` proposals or

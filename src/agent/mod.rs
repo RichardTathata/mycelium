@@ -655,10 +655,11 @@ pub struct SystemStats {
     /// state means RPC-heavy pairs lack direct peering and pay relay latency.
     pub individual_flood_fallbacks: u64,
     /// Electorate routes this node holds (#874 PR 3a, `deprecations.md` §227): direct routes to proposers of its groups
-    /// of at most `k` members, opened by the consensus listener while `consensus_votes_to_proposer` is on. At most `k`.
+    /// of at most `k` members, opened by the consensus listener while `consensus_votes_to_proposer` is on. At most `k`,
+    /// as resolved when each entry opened; the set does not shrink when `k` falls (it drains as entries release).
     pub electorate_routes: u64,
-    /// `Individual` frames to a peer with an electorate route that flooded because the route's writer was backing off
-    /// (§227). A sustained rise beside `individual_flood_fallbacks` says the routes are not holding.
+    /// `Individual` frames to a peer with an electorate route that flooded because the route's writer was not
+    /// connected (dialling, backing off or gone; for a forwarding target or pin also routed, backing off) (§227). A sustained rise beside `individual_flood_fallbacks` says the routes are not holding.
     pub electorate_route_floods: u64,
     /// Number of background tasks currently tracked in the agent's `JoinSet`.
     ///

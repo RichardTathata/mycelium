@@ -421,6 +421,31 @@ pub(super) async fn run_gossip_shard(
         }};
     }
 
+    // Whether a peer that is **only** an electorate route (neither a forwarding target nor pinned) may take its direct
+    // route: only while its writer is **connected** (#1013's review, S1). A route is warmed at the proposal, ahead of the
+    // promise, so its writer is usually still dialling when the promise leaves; under §226's rule a dialling writer is
+    // direct, and a dial that failed lost the promise (and a `PROPOSE`'s votes) that flooded before routes. Dialling,
+    // backing off or ended, the frame floods and the writer is handed its copy (below), so it connects. The cached
+    // sender is checked against the entry, as in `direct_route_usable!`.
+    macro_rules! route_connected {
+        ($peer:expr) => {{
+            let peer: &NodeId = $peer;
+            let guard = peer_writers.pin();
+            match guard.get(peer).filter(|e| e.is_live()) {
+                Some(e) => {
+                    if sender_cache.get(peer).is_some_and(|(tx, _)| !tx.same_channel(&e.tx)) {
+                        sender_cache.insert(peer.clone(), (e.tx.clone(), writer_stream("forward", peer)));
+                    }
+                    e.connected.load(Ordering::Acquire) && !e.backing_off.load(Ordering::Acquire)
+                }
+                None => {
+                    sender_cache.remove(peer);
+                    false
+                }
+            }
+        }};
+    }
+
     loop {
         tokio::select! { biased;
             result = gossip_rx.recv() => {
@@ -536,13 +561,19 @@ pub(super) async fn run_gossip_shard(
                                 // `direct_route_usable!`). A writer in its backoff drops what it dequeues,
                                 // so a frame sent to it alone was lost, never flooded — for as long as this
                                 // node could not dial the target, even with relays that reach it.
-                                let direct = (is_target || pinned || routed) && direct_route_usable!(target);
+                                // A forwarding target or a pin by §226's rule; a peer that is only routed while its
+                                // writer is connected (`route_connected!`, #1013's review).
+                                let direct = if is_target || pinned {
+                                    direct_route_usable!(target)
+                                } else {
+                                    routed && route_connected!(target)
+                                };
                                 if direct {
                                     // Direct route: the targeted-send optimization.
                                     send_to_peer!(target, data);
                                 } else if is_target || pinned || routed {
-                                    // A direct route whose writer is backing off: flood, as below, counted
-                                    // as a fallback. A forwarding target is in the flood; a pin or an
+                                    // A direct route whose writer is backing off (or, for a peer that is only
+                                    // routed, not connected): flood, as below, counted as a fallback. A forwarding target is in the flood; a pin or an
                                     // electorate route outside it is handed its copy too, last (the macro's
                                     // `continue` on a missing writer must not cut the flood short), so its
                                     // writer redials once its backoff ends — a writer dials only when it

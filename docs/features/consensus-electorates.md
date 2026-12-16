@@ -49,14 +49,16 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   fan-out `k`, from a member in its `peers` that is not already one of its forwarding targets or pinned. The route
   carries every `Individual` frame to that proposer by the
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) rule's direct path: one send per vote while
-  its writer is connected or dialling. A node holds at most `k` routes. A route whose writer is backing off (the
-  proposer down, restarting, or refusing this node) floods its votes through relays and hands the writer a copy, so it
-  redials once its backoff ends and is direct again when the proposer answers
+  its writer is connected. A node holds at most `k` routes. While the route's writer is dialling or backing off (the
+  proposer down, restarting, or refusing this node), its frames flood through relays, as they did before routes, and
+  the writer is handed a copy, so it connects or redials once its backoff ends and is direct again when the proposer
+  answers
   ([deprecations §226](../guide/deprecations.md)). A group larger than `k`, the fleet-wide `consensus_electorate`
   included, and `Cluster` or `Groups` proposals get no route, and their votes flood. Pinning (`connect_peer`) is no
   longer needed for this; a pin still works, and a pinned proposer needs no route. `/stats` shows `electorate_routes`
   and `electorate_route_floods`. A failed dial still loses the votes it took while dialling: up to
-  `handshake_timeout_ms` of them.
+  `handshake_timeout_ms` of them, unless the vote is to a proposer that is only routed: those flood until the writer
+  is connected.
 - `a_safety_sensitive_proposal_is_decided_only_by_an_electorate_group`, in [`src/lib_tests.rs`](../../src/lib_tests.rs):
   a leadership outside an electorate is refused, then the group is joined, declared and decides.
 

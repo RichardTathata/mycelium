@@ -2322,10 +2322,11 @@ impl ConsensusEngine {
     /// deprecations §227), once its `PREPARE*` or `PROPOSE*` passed `electorate_admits` (and, under `[tls]`, its signer
     /// is the proposer it names: `decode_verify`). Only while `consensus_votes_to_proposer` is on, for a `Group(g)`
     /// proposal whose group — the verified electorate's members, or else the `grp/{g}/` roster — is no larger than this
-    /// node's resolved fan-out `k`, from a member in this node's `peers` (`electorate_routes::route_wanted`). The set
+    /// node's resolved fan-out `k` (as resolved now: the entry keeps its slot if `k` later falls), from a member in this
+    /// node's `peers` (`electorate_routes::route_wanted`). The set
     /// does the rest (`ElectorateRoutes::warm`): no entry for a forwarding target or a pin, at most `k` entries, and a
     /// writer spawned and pinged only when none is live — never into one that is backing off.
-    fn warm_electorate_route(&self, scope: &SignalScope, proposer: &NodeId) {
+    pub(crate) fn warm_electorate_route(&self, scope: &SignalScope, proposer: &NodeId) {
         let cfg = &self.task_ctx.config;
         if !cfg.consensus_votes_to_proposer || *proposer == self.task_ctx.node_id { return; }
         let SignalScope::Group(group) = scope else { return };
@@ -2340,7 +2341,7 @@ impl ConsensusEngine {
             }
         };
         let in_peers = peers.pin().contains_key(proposer);
-        if !crate::agent::electorate_routes::route_wanted(true, scope, g, k, member, in_peers) { return; }
+        if !crate::agent::electorate_routes::route_wanted(g, k, member, in_peers) { return; }
         let t = &self.task_ctx;
         t.electorate_routes.warm(proposer, k, || {
             // As `connect_peer`'s warm-up: spawn the writer and hand it a `Ping` so it dials now, during the
