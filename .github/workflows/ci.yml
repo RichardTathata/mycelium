@@ -466,6 +466,8 @@ jobs:
           test -x "$bin"
           MYCELIUM_EGRESS_OTHER_UID_LIVE_REQUIRED=1 "$bin" --exact \
             activation_egress::tests::another_users_connection_is_closed_at_accept
+      # docker.io pulls (adobe/s3mock) through mirror.gcr.io, Docker Hub the fallback (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
       # The S3-compatible fixture: MinIO in a container, one bucket made with the runner's AWS CLI.
       - name: Start an S3-compatible store with the test bucket
         run: |

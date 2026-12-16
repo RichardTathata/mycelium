@@ -41,6 +41,29 @@ claim (calibration ledger, 2026-07-10).
 A pull request's newer commit cancels its older run of this workflow, and `case-coverage` does not start in a
 cancelled run ([testing.md](testing.md), *A pull request's older CI run is cancelled by its newer one*, 2026-12-15).
 
+### docker.io pulls go through a mirror (2026-12-16)
+
+Hosted runners pull anonymously from shared IPs, and Docker Hub throttles them: PR #1003's Docker jobs failed with
+429 *too many failed login attempts* on `alpine:3.19` and `kindest/node`. Each Docker job (the five here and
+`ci.yml`'s `wasm-host`, which runs `adobe/s3mock`) runs `.github/actions/docker-hub-mirror` before its first pull. It
+adds `mirror.gcr.io` (Google's public pull-through cache, no credential) to the daemon's `registry-mirrors`, restarts
+the daemon, prints `Registry Mirrors` and fails if the mirror is absent. The daemon falls back to Docker Hub on any
+mirror miss or error, so the mirror can only remove failures.
+
+The daemon mirror covers what the daemon pulls: `docker run`/`pull`, compose's pulls, and `docker build` / compose
+builds on the default builder (dockerd's embedded BuildKit reads the daemon's mirrors). It does **not** reach:
+
+| Puller | Covered how |
+|---|---|
+| kind's node image (`kindest/node`) | The host daemon pulls it: covered. |
+| The kind node's own containerd (Calico's three `docker.io/calico/*` images, `busybox`, `curlimages/curl`) | `scripts/test-confined-fleet.sh` writes `certs.d/docker.io/hosts.toml` in each node from `DOCKER_IO_MIRROR`, which the action exports; `tests/confined-fleet/kind.yaml` sets containerd's `config_path` for older node images. |
+| A `docker-container` buildx builder (`release.yml`'s `setup-buildx-action`) | Not covered. Its pulls are by digest; the fix without a secret is `buildkitd-config-inline` with a docker.io mirror, left for a change that runs the release checker's own review. |
+| A job `container:` (`one-hour.yml`'s `python:3.12-slim-bookworm`) | Not covered: it is pulled before any step runs. |
+| `scale-nightly.yml` | Self-hosted runner, its own IP: not affected. |
+
+Images not in the mirror's cache still come from Docker Hub, anonymously; if that becomes the failure, the remaining
+fix is a `docker/login-action` step with a Docker Hub token, which needs a credential the maintainer creates.
+
 ## Harness diagnostics (a red gate names its own cause)
 
 Added 2026-07-10 after a bare "FAIL" with empty stderr cost several diagnosis rounds:

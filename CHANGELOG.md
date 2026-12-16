@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+- **CI pulls docker.io images through a mirror, Docker Hub the fallback** (2026-12-16). CI only. PR #1003's Docker
+  jobs failed pulling `alpine:3.19` and `kindest/node` when Docker Hub refused the shared runners' anonymous pulls
+  (429, "too many failed login attempts"). A composite step, `.github/actions/docker-hub-mirror`, points the runner's
+  Docker daemon at Google's public `mirror.gcr.io` (no credential) in the five cluster-suite jobs and the WASM host
+  job, prints the daemon's `Registry Mirrors` and fails if it is missing; the confined-fleet test gives each kind
+  node's containerd the same mirror for Calico's and the stand-ins' images (`DOCKER_IO_MIRROR`). Image pins and
+  digests are unchanged. Not covered: the release build's buildx builder and the One-hour job's container
+  (`cluster-suites.md` in the wiki).
 - **Electorate routes measured** (#874 PR 3b, design note §8.10; test only). The `#[ignore]`d
   `vote_sends_with_electorate_routes_are_at_or_below_group_scope` runs every cell of §8.6, and its results are recorded:
   a routed vote costs about one send (4.1–14.4 sends a ballot against 512–4 036 at the group's scope, N = 30 and 64).

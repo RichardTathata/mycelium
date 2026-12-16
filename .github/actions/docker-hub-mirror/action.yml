@@ -1,0 +1,51 @@
+# Docker Hub pulls through a public mirror, with Docker Hub as the fallback.
+#
+# Every Docker-using job here pulls docker.io images anonymously from shared GitHub runner IPs, and Docker Hub answers
+# those with 429 and "authentication required" when the IPs are throttled (2026-12-16, PR #1003's cluster suites and
+# WASM host job). This step points the runner's Docker daemon at Google's public pull-through mirror for docker.io,
+# `mirror.gcr.io`. The daemon tries the mirror first and falls back to Docker Hub on any miss or error, so a mirror
+# outage costs nothing that was not already at risk. It needs no credential.
+#
+# What it covers: every pull the daemon makes — `docker pull` / `docker run`, compose's pulls, and builds on the
+# default builder (dockerd's embedded BuildKit, which compose and `docker build` use here; it reads the daemon's
+# mirrors). A pull by digest stays a pull by digest: the content is verified against the pinned digest whichever
+# registry serves it. What it does not cover: a `docker-container` buildx builder (setup-buildx-action), a job
+# `container:` (pulled before any step runs), and a puller of its own, such as the containerd inside a kind node. For
+# the last it exports DOCKER_IO_MIRROR, which `scripts/test-confined-fleet.sh` writes into each kind node's
+# containerd hosts.toml.
+#
+# To see it in a run: this step prints the daemon's `Registry Mirrors` (from `docker info`) and fails if the mirror is
+# not among them; the confined-fleet job also prints each kind node's hosts.toml.
+name: Docker Hub mirror
+description: Point the runner's Docker daemon at a docker.io pull-through mirror (mirror.gcr.io), Docker Hub the fallback.
+inputs:
+  mirror:
+    description: The docker.io mirror's URL.
+    required: false
+    default: https://mirror.gcr.io
+runs:
+  using: composite
+  steps:
+    - name: Configure the Docker daemon's docker.io mirror
+      shell: bash
+      env:
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        set -euo pipefail
+        f=/etc/docker/daemon.json
+        cur='{}'
+        if sudo test -s "$f"; then cur=$(sudo cat "$f"); fi
+        # Merge into whatever the runner image configured; never replace it.
+        jq --arg m "$MIRROR" '."registry-mirrors" = (((."registry-mirrors" // []) + [$m]) | unique)' <<<"$cur" \
+          | sudo tee "$f.new" >/dev/null
+        sudo mv "$f.new" "$f"
+        echo "daemon.json:"; sudo cat "$f"
+        # docker.service is Type=notify: the restart returns once the daemon is serving.
+        sudo systemctl restart docker
+        mirrors=$(docker info --format '{{json .RegistryConfig.Mirrors}}')
+        echo "Registry Mirrors (docker info): $mirrors"
+        if ! grep -qF "${MIRROR%/}" <<<"$mirrors"; then
+          echo "::error::the Docker daemon did not take the docker.io mirror $MIRROR"
+          exit 1
+        fi
+        echo "DOCKER_IO_MIRROR=$MIRROR" >> "$GITHUB_ENV"

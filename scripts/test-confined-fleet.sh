@@ -60,6 +60,18 @@ trap cleanup EXIT
 
 echo "== cluster: kind + Calico ${CALICO_VERSION}"
 "$KIND" create cluster --name "$CLUSTER" --config "$HERE/tests/confined-fleet/kind.yaml"  # no --wait: nodes cannot be Ready until the CNI is installed below
+# DOCKER_IO_MIRROR (CI sets it, .github/actions/docker-hub-mirror): the host daemon's mirror does not reach the node's
+# own containerd, which pulls Calico's images and the stand-ins from docker.io. Give it the same mirror, with Docker
+# Hub as the fallback (`server`); containerd reads hosts.toml at each pull, so no restart. Nothing is pulled before
+# this: the CNI is not installed yet.
+if [ -n "${DOCKER_IO_MIRROR:-}" ]; then
+  for node in $("$KIND" get nodes --name "$CLUSTER"); do
+    docker exec "$node" mkdir -p /etc/containerd/certs.d/docker.io
+    printf 'server = "https://registry-1.docker.io"\n\n[host."%s"]\n  capabilities = ["pull", "resolve"]\n' "${DOCKER_IO_MIRROR%/}" \
+      | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/docker.io/hosts.toml
+    echo "== $node: docker.io hosts.toml"; docker exec "$node" cat /etc/containerd/certs.d/docker.io/hosts.toml
+  done
+fi
 kubectl apply -f "https://raw.githubusercontent.com/projectcalico/calico/${CALICO_VERSION}/manifests/calico.yaml" >/dev/null
 kubectl -n kube-system rollout status daemonset/calico-node --timeout=300s
 kubectl wait --for=condition=Ready nodes --all --timeout=300s
