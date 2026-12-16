@@ -428,13 +428,14 @@ mod tests {
         a.task_ctx.electorates.pin().insert(Arc::from(group), Arc::new(decl));
     }
 
-    /// **The listener's own checks** (#1013's review, M1), driven through `ConsensusEngine::warm_electorate_route`
-    /// itself: a route opens for a member of a small group, from the roster and from an electorate (the controls); and
-    /// none with the switch off, for a `Cluster` or `Groups` proposal, for a group larger than `k` (by its electorate's
-    /// size, whatever the roster says), or for a proposer outside the group (by the electorate when there is one, even
-    /// if the roster names it). `k` = 8: the node knows ten peers. Seen failing first (2026-12-16) under three plants in
-    /// `warm_electorate_route`: membership forced `true` failed at "a roster non-member"; `g` forced to 0 failed at "a
-    /// roster group of k + 1"; the switch check dropped failed at "the switch off".
+    /// **The listener's own checks** (#1013's review, M1; electorates only since 2026-12-16), driven through
+    /// `ConsensusEngine::warm_electorate_route` itself: a route opens for a member of a small verified electorate (the
+    /// control); and none for a plain group's member, with the switch off, for a `Cluster` or `Groups` proposal, for an
+    /// electorate larger than `k` (whatever the roster says), for a proposer outside the electorate (even if the roster
+    /// names it), or for one outside `peers`. `k` = 8: the node knows ten peers. Seen failing first (2026-12-16) under
+    /// three plants in `warm_electorate_route`: membership forced `true` failed at "an electorate non-member the roster
+    /// names"; `g` forced to 0 failed at "an electorate of k + 1 whose roster is 2"; the switch check dropped failed at
+    /// "the switch off".
     #[tokio::test]
     async fn the_listener_opens_a_route_only_with_the_switch_on_to_a_member_of_a_group_no_larger_than_k() {
         let (on, off) = (agent(true), agent(false));
@@ -445,36 +446,30 @@ mod tests {
         let (me, off_me) = (on.node_id().clone(), off.node_id().clone());
         let outsider = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
         let grp = |g: &str| SignalScope::Group(Arc::from(g));
-        // Each proposal on its group's `leader/` slot, which binds a plain group to its scope (2026-12-16).
         let opened = |a: &crate::GossipAgent, scope: SignalScope, p: &NodeId| {
-            let slot = match &scope { SignalScope::Group(g) => format!("leader/{g}"), _ => "app/x".to_string() };
-            engine(a).warm_electorate_route(&scope, &slot, p);
+            engine(a).warm_electorate_route(&scope, p);
             a.task_ctx.electorate_routes.contains(p)
         };
         let big: Vec<&NodeId> = peers[1..9].iter().chain([&me]).collect();
-        roster(&on, "r", &[&me, &peers[0]]);
-        roster(&on, "r-out", &[&me, &outsider]);
-        roster(&on, "r-big", &big);
-        roster(&on, "e-out", &[&me, &peers[5]]);
-        roster(&on, "e-big", &[&me, &peers[6]]);
-        roster(&on, "r-unpeered", &[&me, &outsider]);
         electorate(&on, "e", &[&me, &peers[4]]);
         electorate(&on, "e-out", &[&me, &outsider]);
+        roster(&on, "e-out", &[&me, &peers[5]]);
         electorate(&on, "e-big", &big);
-        roster(&off, "r", &[&off_me, &peers[0]]);
+        roster(&on, "e-big", &[&me, &peers[6]]);
+        electorate(&on, "e-unpeered", &[&me, &outsider]);
+        electorate(&on, "e2", &[&me, &peers[8]]);
+        roster(&on, "r", &[&me, &peers[0]]);
+        electorate(&off, "e", &[&off_me, &peers[4]]);
 
-        assert!(opened(&on, grp("r"), &peers[0]), "control: a roster member of a group of 2");
         assert!(opened(&on, grp("e"), &peers[4]), "control: an electorate member of a group of 2");
-        assert!(!opened(&on, grp("r-out"), &peers[1]), "a roster non-member");
+        assert!(!opened(&on, grp("r"), &peers[0]), "a plain group's member (a roster, not an electorate)");
         assert!(!opened(&on, grp("e-out"), &peers[5]), "an electorate non-member the roster names");
-        assert!(!opened(&on, grp("r-big"), &peers[2]), "a roster group of k + 1");
         assert!(!opened(&on, grp("e-big"), &peers[6]), "an electorate of k + 1 whose roster is 2");
-        assert!(!opened(&on, grp("r-unpeered"), &outsider), "a member outside this node's peers");
+        assert!(!opened(&on, grp("e-unpeered"), &outsider), "a member outside this node's peers");
         assert!(!opened(&on, SignalScope::Cluster, &peers[7]), "a Cluster proposal");
-        roster(&on, "r2", &[&me, &peers[8]]);
-        assert!(!opened(&on, SignalScope::Groups(vec![Arc::from("r2")]), &peers[8]), "a Groups proposal");
-        assert!(!opened(&off, grp("r"), &peers[0]), "the switch off");
-        assert_eq!(on.task_ctx.electorate_routes.len(), 2, "only the two controls opened a route");
+        assert!(!opened(&on, SignalScope::Groups(vec![Arc::from("e2")]), &peers[8]), "a Groups proposal");
+        assert!(!opened(&off, grp("e"), &peers[4]), "the switch off");
+        assert_eq!(on.task_ctx.electorate_routes.len(), 1, "only the control opened a route");
     }
 
     /// A node with ten peers (`k` = 8) and the switch on, and `p`, one of them, in the plain group `r` with it.
@@ -488,26 +483,14 @@ mod tests {
     }
 
     /// **A plain-group proposal on an ordinary slot opens no route** (maintainer's decision, 2026-12-16): its scope is
-    /// outside the signed payload and its roster is not owner-signed, so nothing binds the group. Nor does a `leader/`
-    /// slot that names another group. Seen failing first (2026-12-16) with the slot-family check removed from
-    /// `warm_electorate_route`: "an ordinary plain-group slot" opened a route.
+    /// outside the signed payload and its roster is not owner-signed, so nothing binds the group (and since the same
+    /// day no plain-group slot opens one: the tests below). Seen failing first (2026-12-16) with #1016's slot-family check
+    /// removed from `warm_electorate_route`: "an ordinary plain-group slot" opened a route.
     #[tokio::test]
     async fn a_plain_group_proposal_on_an_ordinary_slot_opens_no_route() {
         let (a, p) = plain_group_node();
-        engine(&a).warm_electorate_route(&SignalScope::Group(Arc::from("r")), "app/1", &p);
+        engine(&a).warm_electorate_route(&SignalScope::Group(Arc::from("r")), &p);
         assert!(!a.task_ctx.electorate_routes.contains(&p), "an ordinary plain-group slot");
-        engine(&a).warm_electorate_route(&SignalScope::Group(Arc::from("r")), "leader/other", &p);
-        assert!(!a.task_ctx.electorate_routes.contains(&p), "a leader slot naming another group");
-    }
-
-    /// **A plain group's `leader/{g}` proposal still opens a route** (maintainer's decision, 2026-12-16): the slot's
-    /// family binds the group to the scope (`check_slot_family`). Seen failing first (2026-12-16) with every plain-group
-    /// proposal refused a route (the `None` arm returning at once): no route opened.
-    #[tokio::test]
-    async fn a_plain_groups_leader_slot_still_opens_a_route() {
-        let (a, p) = plain_group_node();
-        engine(&a).warm_electorate_route(&SignalScope::Group(Arc::from("r")), "leader/r", &p);
-        assert!(a.task_ctx.electorate_routes.contains(&p), "a leader/{{g}} slot binds the plain group");
     }
 
     /// **The re-scope attack opens no route** (maintainer's decision, 2026-12-16). P's genuine `PREPARE` for an ordinary
@@ -543,5 +526,79 @@ mod tests {
         }
         assert!(!x.task_ctx.electorate_routes.contains(&p), "a re-scoped PREPARE aimed a route at P");
         listener.abort();
+    }
+
+    /// Feeds `msgs` (scope, message) to `x`'s own consensus listener, as if relayed by `forger`, then a sentinel
+    /// `PREPARE` at the cluster's scope; returns once the sentinel is answered (its promise in `x`'s acceptor memory),
+    /// so every message before it has been handled — the listener takes them in order.
+    async fn through_the_listener(x: &crate::GossipAgent, forger: &NodeId, msgs: Vec<(SignalScope, crate::consensus::ConsensusMsg)>) {
+        use crate::consensus::{consensus_kind, encode_consensus_msg, run_consensus_listener, ConsensusMsg};
+        let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
+        let (tx_propose, rx_propose) = tokio::sync::mpsc::channel(8);
+        let (_tx_commit, rx_commit) = tokio::sync::mpsc::channel(4);
+        let listener = tokio::spawn(run_consensus_listener(engine(x), cancel_rx, x.shutdown_tx.subscribe(), rx_propose, rx_commit));
+        let sentinel = "app/sentinel";
+        let someone = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
+        let tail = (SignalScope::Cluster, ConsensusMsg::Prepare { slot: Arc::from(sentinel), ballot: 1, proposer: someone });
+        for (n, (scope, msg)) in msgs.into_iter().chain([tail]).enumerate() {
+            tx_propose.send(crate::Signal {
+                kind: Arc::from(consensus_kind::PROPOSE), scope, payload: encode_consensus_msg(&msg),
+                sender: forger.clone(), nonce: n as u64 + 1,
+            }).await.unwrap();
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !x.task_ctx.consensus_accepted.pin().contains_key(sentinel) {
+            assert!(tokio::time::Instant::now() < deadline, "the listener never answered the sentinel");
+            tokio::task::yield_now().await;
+        }
+        listener.abort();
+    }
+
+    /// **A plain group's `leader/{g}` proposal opens no route** (maintainer's decision, 2026-12-16: verified
+    /// electorates only). A `leader/{g}` `PREPARE` carries no freshness, so a genuine one could be replayed for ever,
+    /// and without `[tls]` one can be forged outright: here, a `leader/h` `PREPARE` naming P under a forged two-member
+    /// group `h` (`grp/h/{X}`, `grp/h/{P}`), the reviewer's probe on #1016, reaches X's listener. Seen failing first
+    /// (2026-12-16) against #1016's head (`22854be5`, the `leader/` exception): X held a route to P.
+    #[tokio::test]
+    async fn a_plain_groups_leader_slot_opens_no_route() {
+        use crate::consensus::ConsensusMsg;
+        let (x, p) = plain_group_node();
+        let me = x.node_id().clone();
+        roster(&x, "h", &[&me, &p]);
+        let forger = NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap();
+        through_the_listener(&x, &forger, vec![
+            (SignalScope::Group(Arc::from("h")), ConsensusMsg::Prepare { slot: Arc::from("leader/h"), ballot: 1, proposer: p.clone() }),
+            (SignalScope::Group(Arc::from("r")), ConsensusMsg::Prepare { slot: Arc::from("leader/r"), ballot: 1, proposer: p.clone() }),
+        ]).await;
+        assert!(!x.task_ctx.electorate_routes.contains(&p), "a plain group's leader slot aimed a route at P");
+    }
+
+    /// **A genesis `PREPARE` under a plain group opens no route** (the reviewer's genesis probe on #1016): an
+    /// `electorate/{g}/{epoch}` slot under `Group(g)` with no verified electorate yet, admitted by a node with
+    /// `[persistence]` (a genesis is answered only by one). Seen failing first (2026-12-16) against #1016's head
+    /// (`22854be5`, whose exception covered the genesis family too): X held a route to P.
+    #[tokio::test]
+    async fn a_genesis_prepare_under_a_plain_group_opens_no_route() {
+        use crate::config::{OnUnreadable, PersistenceConfig, SyncMode};
+        use crate::consensus::ConsensusMsg;
+        let mut cfg = GossipConfig::default();
+        cfg.bind_port = crate::test_util::alloc_port();
+        cfg.consensus_votes_to_proposer = true;
+        cfg.persistence = Some(PersistenceConfig {
+            base_path: std::env::temp_dir().join(format!("mycelium-routes-genesis-{}", cfg.bind_port)),
+            sync_mode: SyncMode::Flush, snapshot_wal_threshold: 1_000, snapshot_interval_secs: 3_600,
+            on_unreadable: OnUnreadable::Refuse,
+        });
+        let x = crate::GossipAgent::new(NodeId::new("127.0.0.1", cfg.bind_port).unwrap(), cfg);
+        let peers: Vec<NodeId> = (0..10).map(|_| NodeId::new("127.0.0.1", crate::test_util::alloc_port()).unwrap()).collect();
+        for p in &peers { x.peers.pin().insert(p.clone(), mycelium_core::sim_seam::mono_instant()); }
+        let p = peers[0].clone();
+        let me = x.node_id().clone();
+        roster(&x, "r", &[&me, &p]);
+        through_the_listener(&x, &peers[1], vec![(
+            SignalScope::Group(Arc::from("r")),
+            ConsensusMsg::PrepareIn { slot: Arc::from("electorate/r/1"), ballot: 1, proposer: p.clone(), epoch: 0, electorate: [0; 32] },
+        )]).await;
+        assert!(!x.task_ctx.electorate_routes.contains(&p), "a genesis PREPARE under a plain group aimed a route at P");
     }
 }

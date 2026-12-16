@@ -45,9 +45,9 @@ This feature is turned on in code: `consensus` is a default feature of `mycelium
   mesh most of a vote's sends. In a partial mesh, a vote with no direct route floods, and an electorate few nodes
   forward to paid more sends than at the group's scope ([design note § Measured](../design/consensus-votes-individual.md)).
   So, with the switch on, a voter opens an **electorate route** to a proposer it heard (2.44.0,
-  [deprecations §227](../guide/deprecations.md)): when it admits a `Group` proposal of an electorate, or of a plain
-  group on its `leader/{g}` slot (an ordinary plain-group slot's scope is not signed, so it opens none), whose group
-  is no larger than its fan-out `k`, from a member in its `peers` that is not already one of its forwarding targets or pinned. The route
+  [deprecations §227](../guide/deprecations.md)): when it admits a `Group` proposal of a **verified electorate** (a
+  plain group opens none: its scope is not signed and a proposal carries no freshness), whose group is no larger than
+  its fan-out `k`, from a member in its `peers` that is not already one of its forwarding targets or pinned. The route
   carries every `Individual` frame to that proposer by the
   [`signal.forwarding`](../reference/rule-catalogue.md#signalforwarding) rule's direct path: one send per vote while
   its writer is connected. A node holds at most `k` routes. While the route's writer is dialling or backing off (the

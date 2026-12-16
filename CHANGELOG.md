@@ -19,8 +19,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release) while a writer to its peer was started or redialling; brief (in practice `k + 1`) with a non-zero
   `writer_idle_timeout_secs`, persisting and able to accumulate with `0`. The owner-signed-records row and §227 also
   say that for a roster group without `[tls]` forged groups and proposals can direct up to one route per node at a
-  proposer (bounded by its `max_connections`); `[tls]` does not close it, so a roster group now opens routes only on
-  its `leader/{g}` slot (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
+  proposer (bounded by its `max_connections`); `[tls]` does not close it, so only a verified electorate now opens a
+  route (maintainer, 2026-12-16; the entry above). The deprecations index gains §228's row.
 - **Fixed: a dialer could miss its bootstrap peer for a health interval, SWIM off only** (2026-12-15, #1010). The TCP
   Ping arm pinged back only a sender new to its peers table, which also fills from other nodes' piggybacked
   `known_peers`; a bootstrap that had heard of its dialer second-hand sent no ping-back, so the dialer did not list the
@@ -74,9 +74,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Electorate routes: with `consensus_votes_to_proposer` on, a voter holds a direct route to a proposer it heard**
   (§227, #874 PR 3a; design note §8, revised for §226). A vote with no direct route to its proposer flooded, and in a
   partial mesh an electorate few nodes forward to paid more sends than at the group's scope. Now the consensus listener
-  opens an electorate route when it admits a `Group` proposal of a verified electorate, or of a plain group on its
-  `leader/{g}` slot (an ordinary plain-group slot's scope is unsigned and could be re-scoped under a forged group, so
-  it opens none; maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
+  opens an electorate route when it admits a `Group` proposal of a verified electorate (a plain group opens none: its
+  scope is unsigned and a proposal carries no freshness, so it could be re-scoped or replayed under a forged group;
+  maintainer, 2026-12-16), whose group is no larger than the node's fan-out `k`,
   from a member in its `peers` that is not already a forwarding target or pinned, and warms the writer (a `Ping`) only
   when none is live. The shard sends an `Individual` frame to a peer that is only routed alone only while the route's
   writer is connected; otherwise it floods and, at the frame's originator only (a routed relay adds no copy), hands

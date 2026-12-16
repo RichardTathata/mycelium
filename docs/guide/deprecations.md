@@ -9859,13 +9859,13 @@ and a pin (`connect_peer`). Its consensus listener opens one when it admits a `P
 electorate's gate and, under `[tls]`, the signer check) and all of these hold:
 - the switch is on at this node; routes follow it, and there is no separate switch;
 - the proposal is `Group(g)` scoped (`Cluster` and `Groups` proposals open none);
-- **the group's binding to the proposal is signed** (maintainer's decision, 2026-12-16): `g` is a verified electorate,
-  or a plain group and the slot is one whose family names `g` (`leader/{g}`, or an `electorate/{g}/…` genesis), which
-  `check_slot_family` refuses under any other group. An ordinary plain-group slot opens no route: the scope is a frame
-  field outside the signed payload and `grp/` is not owner-signed, so under `[tls]` an admitted member could re-emit a
-  proposer's genuine `PREPARE` under a forged two-member group naming any node and the proposer, and aim about every
-  node's route at one proposer. Ordinary plain-group routes wait for the scope to be signed;
-- the group is no larger than `k`, this node's resolved fan-out (the electorate's members, or else the `grp/{g}/` roster);
+- **`g` is a verified electorate** (maintainer's decision, 2026-12-16: verified electorates only). A plain group opens
+  no route on any slot. Its scope is a frame field outside the signed payload and `grp/` is not owner-signed, so under
+  `[tls]` an admitted member could re-emit a proposer's genuine `PREPARE` under a forged two-member group naming any
+  node and the proposer; and no slot family closes it, because a `PREPARE` carries no freshness: a genuine
+  `leader/{g}` one can be replayed for ever, to rotating forged `grp/g/` members, so route fan-in at a proposer would
+  grow towards N over time. Plain-group routes wait for proposals that carry a signed group and freshness;
+- the group is no larger than `k`, this node's resolved fan-out (the electorate's member count);
 - the proposer is a member, is in this node's `peers`, and is neither one of its forwarding targets nor pinned.
 
 The route warms the writer (spawn it and send a `Ping`, as `connect_peer` does) only when no live writer to the
@@ -9905,21 +9905,18 @@ proposer exists, so the dial happens during the proposer's phase 1, ahead of the
   before.
 - **With `group_aware_forwarding` off,** routes are opened and counted but carry nothing: that branch sends every
   frame to every forwarding target. With no forwarding targets at all, only a pin is a route, as under §226.
-- **Forged rosters.** A plain group's roster is read for a route only on its `leader/{g}` slot, and only for `g` and
-  membership: an admitted member that forges `grp/{g}/{X}` entries can add at most `k − |G|` nodes (`|G|` the real
-  members) before the group exceeds `k` and opens no route at all.
-- **Without `[tls]`** the roster and `peers` are hearsay, so a forged `PREPARE` can make this node open a route to a
-  node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
+- **Without `[tls]`** an electorate's certificate, proposals and `peers` are hearsay, so a forged `PREPARE` can make
+  this node open a route to a node another member named: at most `k` at a time. Dial attempts follow the forged rate, and the backing-off writers
   left behind are bounded by §226's undialable-peer bound (one per peer this node cannot dial), not by `k`. Hearsay
   in `peers` can also inflate `k` itself, logarithmically. A route that fails to connect is replaceable, and a route
-  decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery. **Per
-  proposer**, forged two-member groups (`grp/{h}/{X}` and `grp/{h}/{P}`) plus a proposal naming `P` under `Group(h)`
-  could direct up to one route per node at `P` (about N, bounded by `P`'s `max_connections`), and `[tls]` does not
-  close it: the scope is outside the signed payload, so a member can re-scope `P`'s genuine signed `PREPARE`. So since
-  2026-12-16 (maintainer's decision) a roster group opens routes only on its `leader/{g}` slot, which
-  `check_slot_family` refuses under any other group (the first condition above); a verified electorate requires both
-  voter and proposer in its certified member set. The residual is the `k − |G|` forged members of a leader-slot group
-  (*Forged rosters*, above).
+  decides nothing about what a vote says or who counts it. No counter attributes a route to a forgery.
+- **Per proposer, under `[tls]`, the bound holds:** only verified electorates route; an electorate's membership is
+  committed at genesis with its members' signed votes, and a proposal names its digest, so the warm's own check — the
+  group read from the verified electorate, both this node and the proposer among its members — limits the routes to
+  one proposer to that electorate's other members (at most `k − 1`). The binding that remains is that check, not a
+  slot family. **Without `[tls]` it does not hold:** proposals, `grp/` keys and an electorate's certificate are all
+  unsigned there, so forged proposals (under forged electorates) can still aim about N routes at a proposer, bounded
+  by its `max_connections`, as for any unsigned traffic.
 
 **New readings.** `SystemStats::electorate_routes` (the set's size) and `SystemStats::electorate_route_floods` (frames
 to a routed peer that flooded because its writer was not connected), the same keys in `GET /stats`, and the metrics

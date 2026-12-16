@@ -597,7 +597,9 @@ pub(super) async fn run_gossip_shard(
                                     // a route to the target added a copy per relayed frame, about 255 sends per
                                     // remote frame against 221 without routes. The originator's own frames still
                                     // drive its route's redial. `sender_hash` is the origin's (a relay passes the
-                                    // signal's `sender`, an emit this node's own).
+                                    // signal's `sender`, an emit this node's own). `sender` is not authenticated: a
+                                    // frame forged with `sender = self` only restores the one copy per frame a
+                                    // relay handed before this rule, with no amplification.
                                     let originated = sender_hash == self_id.id_hash();
                                     if (pinned || (routed && originated)) && !is_target {
                                         send_to_peer!(target, data);

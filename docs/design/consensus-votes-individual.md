@@ -660,13 +660,13 @@ member. With rotating proposers, as in the §6 harness, it is at most `g − 1`.
      PR 3 inert where votes still go at the proposal's scope, and PR 4's flip turns both on together. The cost is that
      promises and refusals, which already go `Individual`, gain routes only where votes do (Q1).
    - **The proposal's scope is `Group(g)`.** `Cluster` and `Groups` open no route (point 7).
-   - **The group is no larger than `k`:** `g ≤ k`, where `g` is the electorate's member count or, for a plain group,
-     the roster's size, and `k` is this node's resolved fan-out. A larger group opens no route (point 7).
-   - **The proposer is a member:** in `ElectorateDecl::members` when `g` has an electorate, otherwise in the `grp/{g}/`
-     roster — and a plain group only on a slot that names it (`leader/{g}`), whose family binds the group to the scope
-     (maintainer's decision, 2026-12-16; §8.8 decision 2).
+   - **The group is a verified electorate** (maintainer's decision, 2026-12-16; §8.8 decision 2): a plain group opens
+     no route on any slot.
+   - **The group is no larger than `k`:** `g ≤ k`, where `g` is the electorate's member count, and `k` is this node's
+     resolved fan-out. A larger group opens no route (point 7).
+   - **The proposer is a member:** in `ElectorateDecl::members`.
    - **The proposer is in this node's own view of the membership (`peers`).** Under `[tls]`, the proposer is also the
-     signer. Without `[tls]`, both the roster and `peers` are hearsay (§8.1). A forged `PREPARE` can then make this node
+     signer. Without `[tls]`, an electorate's certificate and `peers` are hearsay (§8.1). A forged `PREPARE` can then make this node
      warm a route to any node another member has named. The worst case is `k` routes, each a connection to a node in
      `peers`. Further forged proposers are refused until those routes idle out (point 4, §8.4).
    - **The proposer is not already in `targets`.** A forwarding target already has a direct route. A route to it would
@@ -1000,13 +1000,16 @@ arm, the tick's release, and two counters. That is more than 15 files, so two PR
 1. **Routes follow `consensus_votes_to_proposer`.** No separate switch: one knob, and PR 4 turns both on.
 2. **The bounds are `k`.** A group gets routes only when `g ≤ k`, and a node holds at most `k` routes, `k` its resolved
    fan-out. No new config field.
-   **Amended by the maintainer, 2026-12-16:** routes open for **electorates and plain groups' leader slots; ordinary
-   plain-group routes wait for the scope to be signed.** The scope is outside the signed payload and `grp/` is not
-   owner-signed, so a member could re-scope a proposer's genuine `PREPARE` under a forged two-member group and aim
-   about every node's route at one proposer. A verified electorate's members are certified; a `leader/{g}` (or
-   `electorate/{g}/…`) slot binds `g` to the scope through `check_slot_family`. Built in the follow-up to #1013
-   (`warm_electorate_route`); tests `a_plain_group_proposal_on_an_ordinary_slot_opens_no_route`,
-   `a_prepare_re_scoped_under_a_forged_group_opens_no_route`, `a_plain_groups_leader_slot_still_opens_a_route`.
+   **Amended by the maintainer, 2026-12-16: verified electorates only; plain-group routes wait for proposals that
+   carry a signed group and freshness.** The scope is outside the signed payload and `grp/` is not owner-signed, so a
+   member could re-scope a proposer's genuine `PREPARE` under a forged two-member group and aim about every node's
+   route at one proposer; and a `PREPARE` carries no freshness, so even a slot-bound `leader/{g}` one replays for ever
+   to rotating forged members (an exception for leader slots, first built, was dropped the same day). Under `[tls]` the
+   per-proposer bound then holds: an electorate's membership is committed and its digest binds the group, and the
+   warm's own check admits only its members. Without `[tls]` it does not: forged proposals under forged electorates can
+   still aim about N routes at a proposer. Built in the follow-up to #1013 (`warm_electorate_route`); tests
+   `a_plain_group_proposal_on_an_ordinary_slot_opens_no_route`, `a_prepare_re_scoped_under_a_forged_group_opens_no_route`,
+   `a_plain_groups_leader_slot_opens_no_route`, `a_genesis_prepare_under_a_plain_group_opens_no_route`.
 3. **A pin's flood floor** is the dependency's own PR (§226).
 4. **E5** ("any connected writer is a direct route" for every `Individual` frame) is not part of this row; it would be
    its own question.
